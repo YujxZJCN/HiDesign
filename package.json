@@ -1,0 +1,24 @@
+{
+  "name": "hidesign-monorepo",
+  "private": true,
+  "version": "0.2.0",
+  "type": "module",
+  "license": "Apache-2.0",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace=@hidesign/web",
+    "build": "npm run build --workspace=@hidesign/web",
+    "start": "npm run start --workspace=@hidesign/web",
+    "typecheck": "npm run typecheck --workspace=@hidesign/shared && npm run typecheck --workspace=@hidesign/db && npm run typecheck --workspace=@hidesign/open-design-kit && npm run typecheck --workspace=@hidesign/agent-core && npm run typecheck --workspace=@hidesign/web",
+    "test": "node --import ./scripts/register-ts-loader.mjs --test tests/*.test.ts",
+    "db:migrate": "node scripts/db-migrate.mjs",
+    "extract:assets": "node scripts/extract-open-design-assets.mjs",
+    "sync:excalidraw-assets": "node scripts/sync-excalidraw-assets.mjs"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.3"
+  }
+}

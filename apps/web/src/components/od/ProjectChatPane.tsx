@@ -1,0 +1,2260 @@
+'use client';
+
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  AlertCircle,
+  ArrowDown,
+  ArrowRight,
+  ArrowUp,
+  AtSign,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  FileCode2,
+  Globe,
+  ImagePlus,
+  Layers,
+  Loader2,
+  PanelLeftClose,
+  Pencil,
+  Quote,
+  RotateCcw,
+  Search,
+  Square,
+  SwatchBook,
+  X,
+} from 'lucide-react';
+import { GenUISurfaceCard } from '@hidesign/open-design-kit/genui';
+import { KitLocaleProvider } from '@hidesign/open-design-kit/i18n';
+import { ChatMarkdown } from './ChatMarkdown';
+import { HiDesignMark } from './HiDesignMark';
+import { InfoTip } from './InfoTip';
+import { RawText, useI18n } from '../../lib/i18n';
+import { compressImageFileToDataUrl } from '../../lib/imageUtils';
+import {
+  findDesignSystemBySlug,
+  formatDesignSystemCompactLabel,
+  formatDesignSystemDocLabel,
+  formatDesignSystemFullName,
+  matchesDesignSystemCatalogSearch,
+} from '../../lib/designSystemDisplay';
+import {
+  countSanitizedSemanticSketchElements,
+  formatModelDisplayLabel,
+  getAiProviderShortTag,
+  getDesignSystemSourceShortBadge,
+  isLocalCliProvider,
+  LOCAL_CLI_DEFAULT_MODEL,
+  normalizeLegacyIdeaTraceLabel,
+  sanitizeAssistantReply,
+  STAGE_META,
+  stripLeakedStagePrefix,
+  type AgentToolStepRecord,
+  type AiProviderId,
+  type AssetCatalog,
+  type ByokProviderConfig,
+  type ContextChipRef,
+  type ProjectRecord,
+  type ReferenceImageAttachment,
+  type SavedModelProfile,
+  type StageActionProposal,
+  type StageMode,
+  type StageSyncSource,
+  type StageWorkflowSummary,
+} from '@hidesign/shared';
+
+export interface StreamingTextSnapshot {
+  thinking: string;
+  text: string;
+}
+
+export interface StreamingTextStore {
+  getSnapshot: () => StreamingTextSnapshot;
+  subscribe: (listener: () => void) => () => void;
+  reset: (initial?: Partial<StreamingTextSnapshot>) => void;
+  appendThinking: (delta: string) => void;
+  appendText: (delta: string) => void;
+  flush: () => void;
+  dispose: () => void;
+}
+
+const EMPTY_STREAMING_TEXT: StreamingTextSnapshot = { thinking: '', text: '' };
+
+export function createStreamingTextStore(): StreamingTextStore {
+  let snapshot: StreamingTextSnapshot = EMPTY_STREAMING_TEXT;
+  let pendingThinking = '';
+  let pendingText = '';
+  let rafId = 0;
+  const listeners = new Set<() => void>();
+
+  const emit = () => {
+    listeners.forEach((listener) => listener());
+  };
+
+  const flush = () => {
+    if (rafId && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(rafId);
+    }
+    rafId = 0;
+    if (!pendingThinking && !pendingText) return;
+    snapshot = {
+      thinking: pendingThinking ? snapshot.thinking + pendingThinking : snapshot.thinking,
+      text: pendingText ? snapshot.text + pendingText : snapshot.text,
+    };
+    pendingThinking = '';
+    pendingText = '';
+    emit();
+  };
+
+  const scheduleFlush = () => {
+    if (rafId) return;
+    if (typeof requestAnimationFrame === 'function') {
+      rafId = requestAnimationFrame(flush);
+    } else {
+      flush();
+    }
+  };
+
+  return {
+    getSnapshot: () => snapshot,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    reset: (initial) => {
+      if (rafId && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(rafId);
+      }
+      rafId = 0;
+      pendingThinking = '';
+      pendingText = '';
+      const nextThinking = initial?.thinking ?? '';
+      const nextText = initial?.text ?? '';
+      if (snapshot.thinking === nextThinking && snapshot.text === nextText) return;
+      snapshot =
+        !nextThinking && !nextText
+          ? EMPTY_STREAMING_TEXT
+          : { thinking: nextThinking, text: nextText };
+      emit();
+    },
+    appendThinking: (delta) => {
+      if (!delta) return;
+      pendingThinking += delta;
+      scheduleFlush();
+    },
+    appendText: (delta) => {
+      if (!delta) return;
+      pendingText += delta;
+      scheduleFlush();
+    },
+    flush,
+    dispose: () => {
+      if (rafId && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(rafId);
+      }
+      rafId = 0;
+      pendingThinking = '';
+      pendingText = '';
+      listeners.clear();
+    },
+  };
+}
+
+export interface StreamingChatState {
+  active: boolean;
+  /** Server-side resumable run identifier */
+  runId?: string;
+  /** True when this live run was restored/re-attached after a page reload */
+  resumed?: boolean;
+  /** The project id the currently streaming AI run belongs to */
+  projectId?: string;
+  /** The stage the currently streaming AI run belongs to (may differ if user peeked at another stage) */
+  stage?: StageMode;
+  thinking: string;
+  toolSteps: AgentToolStepRecord[];
+  text: string;
+  /** Lightweight phase flags updated once per phase so host chrome/workspace never re-renders on every token */
+  hasThinking?: boolean;
+  hasText?: boolean;
+  startedAt?: number;
+  pendingUser?: {
+    prompt: string;
+    displayPrompt?: string;
+    attachments?: ReferenceImageAttachment[];
+    contextRefs?: ContextChipRef[];
+    quotedContext?: string;
+  };
+}
+
+export interface QueuedChatItem {
+  id: string;
+  projectId: string;
+  stage: StageMode;
+  prompt: string;
+  displayContent?: string;
+  referenceImages?: ReferenceImageAttachment[];
+  contextRefs?: ContextChipRef[];
+  quotedContext?: string;
+}
+
+interface ProjectChatPaneProps {
+  project: ProjectRecord;
+  stage: StageMode;
+  workflow: StageWorkflowSummary;
+  activeFilePath: string;
+  catalog: AssetCatalog | null;
+  byok: ByokProviderConfig;
+  vaultProvider?: AiProviderId;
+  savedModels?: SavedModelProfile[];
+  activeModelId?: string;
+  streaming: StreamingChatState;
+  streamingTextStore?: StreamingTextStore;
+  globalStreamingActive?: boolean;
+  otherProjectBusyName?: string;
+  queuedItems: QueuedChatItem[];
+  quotedContext: string | null;
+  onClearQuote: () => void;
+  onSetQuote: (quote: string) => void;
+  onCollapse: () => void;
+  onSwitchStage?: (stage: StageMode) => void;
+  onExecuteStageProposal?: (turnId: string, proposal: StageActionProposal) => void;
+  onSelectDesignSystem: (slug: string, accent: string) => void;
+  onOpenDesignSystemPreview: (slug: string) => void;
+  onOpenDesignSystemEdit?: (slug: string) => void;
+  onOpenCreateDesignSystem: () => void;
+  onOpenExtractUrlDesignSystem?: () => void;
+  onRespondGenUI: (surfaceId: string, selectedIds: string[]) => void;
+  onSendMessage: (payload: {
+    prompt: string;
+    referenceImages?: ReferenceImageAttachment[];
+    contextRefs?: ContextChipRef[];
+    quotedContext?: string;
+  }) => Promise<void>;
+  onEnqueueMessage: (item: Omit<QueuedChatItem, 'id' | 'projectId'>) => void;
+  onRemoveQueuedItem: (id: string) => void;
+  onStopStreaming: () => void;
+  onRetryPrompt?: (
+    prompt: string,
+    turnStage: StageMode,
+    syncSource?: StageSyncSource,
+    displayContent?: string
+  ) => void;
+  onSelectSavedModel: (modelId: string) => void;
+  onOpenModelSettings: () => void;
+  canWriteProject?: boolean;
+  canWriteDesignSystem?: boolean;
+  canManageVault?: boolean;
+}
+
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+
+export const CHAT_PREPAINT_SCROLL_SCRIPT =
+  '(()=>{try{var e=document.querySelector(\'[data-hidesign-chat-scroll="true"]\');if(e)e.scrollTop=e.scrollHeight;}catch(_){}})();';
+
+function stripMarkdownForQuote(md: string, codePlaceholder = '[代码]'): string {
+  return md
+    .replace(/```[\s\S]*?```/g, ` ${codePlaceholder} `)
+    .replace(/<br\s*\/?>/gi, ' ')
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '$1')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/^>\s?/gm, '')
+    .replace(/^\s*[-*•]\s+/gm, '')
+    .replace(/\|/g, ' ')
+    .replace(/[*`~_]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 120);
+}
+
+const NOOP_SUBSCRIBE = () => () => undefined;
+const GET_EMPTY_STREAMING_TEXT = () => EMPTY_STREAMING_TEXT;
+
+const StreamingElapsedTimer: React.FC<{ startedAt?: number }> = React.memo(({ startedAt }) => {
+  const [elapsedSec, setElapsedSec] = useState(() =>
+    startedAt ? Math.max(0, Math.floor((Date.now() - startedAt) / 1000)) : 0
+  );
+
+  useEffect(() => {
+    const base = startedAt || Date.now();
+    setElapsedSec(Math.max(0, Math.floor((Date.now() - base) / 1000)));
+    const timer = setInterval(() => {
+      setElapsedSec(Math.max(0, Math.floor((Date.now() - base) / 1000)));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [startedAt]);
+
+  return (
+    <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-[#9b9a94]">
+      {elapsedSec}s
+    </span>
+  );
+});
+StreamingElapsedTimer.displayName = 'StreamingElapsedTimer';
+
+interface CommittedChatActions {
+  onSetQuote: (quote: string) => void;
+  onOpenModelSettings: () => void;
+  onRetryPrompt?: (
+    prompt: string,
+    turnStage: StageMode,
+    syncSource?: StageSyncSource,
+    displayContent?: string
+  ) => void;
+  onExecuteStageProposal?: (turnId: string, proposal: StageActionProposal) => void;
+  onSwitchStage?: (stage: StageMode) => void;
+}
+
+const CommittedChatMessages: React.FC<{
+  messages: ProjectRecord['messages'];
+  stage: StageMode;
+  designSystems: NonNullable<AssetCatalog['designSystems']>;
+  busy: boolean;
+  canWriteProject: boolean;
+  canManageVault: boolean;
+  actionsRef: React.MutableRefObject<CommittedChatActions>;
+}> = React.memo(({ messages, stage, designSystems, busy, canWriteProject, canManageVault, actionsRef }) => {
+  const { locale, isEn, t, tx, localizeNode } = useI18n();
+  return localizeNode(
+  <>
+    {messages.map((m, idx) => {
+      const prevStage = idx > 0 ? messages[idx - 1]?.stage : null;
+      const showStageDivider = Boolean(m.stage && m.stage !== prevStage);
+      const turnStageMeta = STAGE_META[m.stage || 'idea'];
+      return (
+        <React.Fragment key={m.id}>
+          {showStageDivider && (
+            <div className="flex items-center gap-2 py-0.5 select-none">
+              <span className="h-px flex-1 bg-black/[0.06]" />
+              <span className="rounded-full bg-[#f4f4f2] px-2 py-0.5 text-[10.5px] text-[#7a7973]">
+                {t(turnStageMeta.shortTitle)}
+              </span>
+              <span className="h-px flex-1 bg-black/[0.06]" />
+            </div>
+          )}
+          <div
+            className={`chat-turn-cv group flex flex-col ${m.role === 'user' ? 'items-end' : 'items-start'}`}
+          >
+            {m.role === 'user' ? (
+              <div className="max-w-[90%] space-y-1.5">
+                {m.quotedContext && (
+                  <div className="border-l-2 border-black/[0.2] pl-2.5 text-[11px] text-[#666560]">
+                    <RawText>{m.quotedContext}</RawText>
+                  </div>
+                )}
+                {m.contextRefs && m.contextRefs.length > 0 && (
+                  <div className="flex flex-wrap justify-end gap-1">
+                    {m.contextRefs.map((ref) => (
+                      <span
+                        key={ref.id}
+                        className="rounded-[5px] bg-[#f4f4f2] px-1.5 py-0.5 font-mono text-[10.5px] text-[#575652]"
+                      >
+                        @
+                        {ref.kind === 'design-system' ? (
+                          <RawText>
+                            {formatDesignSystemDocLabel(ref.value, designSystems, 'DESIGN.md', '/', locale)}
+                          </RawText>
+                        ) : (
+                          <RawText>{t(ref.label)}</RawText>
+                        )}
+                      </span>
+                    ))}
+                  </div>
+                )}
+                {m.attachments && m.attachments.length > 0 && (
+                  <div className="flex flex-wrap justify-end gap-1.5">
+                    {m.attachments.map((att, attIdx) => (
+                      <div
+                        key={attIdx}
+                        className="overflow-hidden rounded-[7px] border border-black/[0.08] bg-white p-0.5"
+                      >
+                        {att.dataUrl ? (
+                          <img
+                            src={att.dataUrl}
+                            alt={att.name}
+                            className="max-h-24 max-w-[160px] h-auto w-auto rounded-[5px] bg-[#fafaf9] object-contain"
+                          />
+                        ) : (
+                          <span className="px-1.5 text-[10.5px] text-[#666560]">
+                            <RawText>{att.name}</RawText>
+                          </span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <div
+                  className="rounded-[8px] bg-[#f4f3ef] px-3 py-2 text-[13px] leading-[1.6] text-[#181715]"
+                  data-i18n-raw="true"
+                  title={m.displayContent ? m.content : undefined}
+                >
+                  <RawText>{m.displayContent ? t(m.displayContent) : m.content}</RawText>
+                </div>
+              </div>
+            ) : (
+              <div className="w-full space-y-2 text-[13px] leading-[1.68] text-[#141413]">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-[11.5px] text-[#8e8d87]">
+                    <HiDesignMark size={15} />
+                    <span className="font-medium text-[#141413]">HiDesign</span>
+                    {m.modelUsed && m.modelUsed !== 'seed-demo' && (
+                      <span className="font-mono text-[10px] text-[#9b9a94]">
+                        <RawText>{m.modelUsed}</RawText>
+                      </span>
+                    )}
+                  </div>
+                  {canWriteProject && m.content.trim().length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        actionsRef.current.onSetQuote(
+                          stripMarkdownForQuote(
+                            sanitizeAssistantReply(m.content),
+                            isEn ? '[code]' : '[代码]'
+                          )
+                        )
+                      }
+                      className="inline-flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-[10.5px] text-[#8e8d87] opacity-0 transition hover:bg-black/[0.04] hover:text-[#141413] group-hover:opacity-100"
+                      title="引用继续追问"
+                    >
+                      <Quote className="h-3 w-3" /> 引用
+                    </button>
+                  )}
+                </div>
+
+                {/* Quiet Collapsible Thinking */}
+                {m.thinking && (
+                  <details className="group/think text-[11.5px] text-[#8a8880]">
+                    <summary className="inline-flex cursor-pointer list-none items-center gap-1 hover:text-[#181715]">
+                      <ChevronRight className="h-3 w-3 transition-transform group-open/think:rotate-90" />
+                      <span className="group-open/think:hidden">查看思路</span>
+                      <span className="hidden group-open/think:inline">收起思路</span>
+                    </summary>
+                    <pre className="mt-1.5 whitespace-pre-wrap border-l border-black/[0.1] pl-3 font-sans text-[11.5px] leading-relaxed text-[#68665f]">
+                      <RawText>{m.thinking}</RawText>
+                    </pre>
+                  </details>
+                )}
+
+                {/* Minimal Left-Rule Execution Trace (auto-collapses > 4 steps to keep transcript scannable) */}
+                {m.toolSteps && m.toolSteps.length > 0 ? (
+                  m.toolSteps.length > 4 ? (
+                    <details className="group/steps border-l border-black/[0.1] pl-3 py-0.5 text-[11.5px] text-[#68665f]">
+                      <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 hover:text-[#181715]">
+                        <Check className="h-3 w-3 shrink-0 text-[#57554e]" />
+                        <span>
+                          {isEn
+                            ? `Completed ${m.toolSteps.length} ${m.toolSteps.length === 1 ? 'step' : 'steps'}`
+                            : `已执行 ${m.toolSteps.length} 项操作`}
+                        </span>
+                        <span className="font-mono text-[10px] text-[#a2a19b]">
+                          {m.toolSteps.reduce((acc, s) => acc + (s.durationMs || 0), 0)}ms ·{' '}
+                          <span className="group-open/steps:hidden">展开</span>
+                          <span className="hidden group-open/steps:inline">收起</span>
+                        </span>
+                      </summary>
+                      <div className="mt-1.5 space-y-1">
+                        {m.toolSteps.map((step) => (
+                          <div key={step.id} className="flex items-center justify-between gap-2">
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              <Check className="h-3 w-3 shrink-0 text-[#575652]" />
+                              <span className="truncate">
+                                <RawText>{t(normalizeLegacyIdeaTraceLabel(step.label))}</RawText>
+                              </span>
+                            </div>
+                            {typeof step.durationMs === 'number' && (
+                              <span className="shrink-0 font-mono text-[10px] tabular-nums text-[#a2a19b]">
+                                {step.durationMs}ms
+                              </span>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </details>
+                  ) : (
+                    <div className="space-y-1 border-l border-black/[0.1] pl-3 py-0.5">
+                      {m.toolSteps.map((step) => (
+                        <div
+                          key={step.id}
+                          className="flex items-center justify-between gap-2 text-[11.5px] text-[#666560]"
+                        >
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <Check className="h-3 w-3 shrink-0 text-[#575652]" />
+                            <span className="truncate">
+                              <RawText>{t(normalizeLegacyIdeaTraceLabel(step.label))}</RawText>
+                            </span>
+                          </div>
+                          {typeof step.durationMs === 'number' && (
+                            <span className="shrink-0 font-mono text-[10px] tabular-nums text-[#a2a19b]">
+                              {step.durationMs}ms
+                            </span>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )
+                ) : (
+                  m.actionsTaken &&
+                  m.actionsTaken.length > 0 && (
+                    <div className="space-y-1 border-l border-black/[0.1] pl-3 py-0.5">
+                      {m.actionsTaken.map((act, actIdx) => (
+                        <div
+                          key={actIdx}
+                          className="flex items-center gap-1.5 text-[11.5px] text-[#666560]"
+                        >
+                          <Check className="h-3 w-3 shrink-0 text-[#575652]" />
+                          <span>
+                            <RawText>{t(normalizeLegacyIdeaTraceLabel(act))}</RawText>
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )
+                )}
+
+                {m.error ? (
+                  m.errorCode === 'MODEL_NOT_CONFIGURED' ? (
+                    <div className="rounded-[9px] border border-amber-300/80 bg-amber-50/60 p-3 text-[12px] text-[#3d3d3a]">
+                      <div className="flex items-start gap-2">
+                        <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="font-medium text-[#141413]">
+                            <RawText>{t(m.error.split('｜')[0])}</RawText>
+                          </div>
+                          {m.error.includes('｜') && (
+                            <div className="text-[11.5px] leading-relaxed text-[#575652]">
+                              <RawText>{t(m.error.split('｜').slice(1).join('｜'))}</RawText>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                      <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                        {canManageVault ? (
+                          <button
+                            type="button"
+                            onClick={() => actionsRef.current.onOpenModelSettings()}
+                            className="whitespace-nowrap rounded-[6px] bg-[#141413] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#2b2b28]"
+                          >
+                            打开模型配置
+                          </button>
+                        ) : (
+                          <span className="text-[11px] text-[#68665f]">
+                            请联系空间管理员配置模型密钥
+                          </span>
+                        )}
+                        {canWriteProject && m.retryPrompt && actionsRef.current.onRetryPrompt && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() =>
+                              actionsRef.current.onRetryPrompt?.(
+                                m.retryPrompt!,
+                                m.stage || stage,
+                                m.retrySyncSource,
+                                m.retryDisplayContent
+                              )
+                            }
+                            className="inline-flex items-center gap-1 whitespace-nowrap rounded-[6px] border border-black/[0.12] bg-white px-2.5 py-1 text-[11px] font-medium text-[#3d3d3a] hover:border-black/[0.28] hover:text-[#141413] disabled:opacity-40"
+                          >
+                            <RotateCcw className="h-3 w-3" /> 配置后重试
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="rounded-[9px] border border-red-200 bg-red-50/75 p-3 text-[12px] text-red-900">
+                      <div className="flex items-start gap-2">
+                        <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-600" />
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="font-medium">
+                            <RawText>{t(m.error.split('｜')[0])}</RawText>
+                          </div>
+                          {m.error.includes('｜') && (
+                            <div className="text-[11.5px] leading-relaxed text-red-800/85">
+                              <RawText>{t(m.error.split('｜').slice(1).join('｜'))}</RawText>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                      {(canWriteProject || canManageVault) && (
+                        <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                          {canWriteProject && m.retryPrompt && actionsRef.current.onRetryPrompt && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() =>
+                                actionsRef.current.onRetryPrompt?.(
+                                  m.retryPrompt!,
+                                  m.stage || stage,
+                                  m.retrySyncSource,
+                                  m.retryDisplayContent
+                                )
+                              }
+                              className="inline-flex items-center gap-1 whitespace-nowrap rounded-[6px] bg-[#141413] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#2b2b28] disabled:opacity-40"
+                            >
+                              <RotateCcw className="h-3 w-3" /> 重试上一条
+                            </button>
+                          )}
+                          {canManageVault && (
+                            <button
+                              type="button"
+                              onClick={() => actionsRef.current.onOpenModelSettings()}
+                              className="whitespace-nowrap rounded-[6px] border border-red-300 bg-white px-2.5 py-1 text-[11px] font-medium text-red-900 hover:bg-red-50"
+                            >
+                              检查模型配置
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )
+                ) : (
+                  <>
+                    <ChatMarkdown content={sanitizeAssistantReply(m.content) || m.content} />
+                    {m.stageProposal && (
+                      <div
+                        data-hidesign-handoff-card={m.stageProposal.targetStage}
+                        className="mt-2 rounded-[9px] border border-black/[0.1] bg-[#fafaf9] p-3"
+                      >
+                        <div className="flex items-center justify-between gap-2 text-[11px] text-[#666560]">
+                          <span className="inline-flex items-center gap-1.5 font-medium text-[#141413]">
+                            <span className="h-1.5 w-1.5 rounded-full bg-[#141413]" />
+                            <span>
+                              {isEn
+                                ? `Suggested: switch to "${t(STAGE_META[m.stageProposal.targetStage].shortTitle)}" to execute`
+                                : `建议切至「${STAGE_META[m.stageProposal.targetStage].shortTitle}」执行`}
+                            </span>
+                          </span>
+                          {m.stageProposal.executed && (
+                            <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-[#15803d]/10 px-2 py-0.5 text-[10.5px] font-medium text-[#15803d]">
+                              <Check className="h-2.5 w-2.5" /> 已执行
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-1 text-[12px] leading-relaxed text-[#575652]">
+                          <RawText>{t(m.stageProposal.reason)}</RawText>
+                        </p>
+                        <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                          {canWriteProject && (
+                            <button
+                              type="button"
+                              data-hidesign-stage-proposal-execute="true"
+                              disabled={busy || Boolean(m.stageProposal.executed)}
+                              onClick={() =>
+                                actionsRef.current.onExecuteStageProposal?.(m.id, m.stageProposal!)
+                              }
+                              className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-[7px] px-3 py-1.5 text-[11.5px] font-medium transition ${
+                                m.stageProposal.executed
+                                  ? 'border border-black/[0.08] bg-white text-[#8e8d87]'
+                                  : 'bg-[#141413] text-white hover:bg-[#2b2b28] disabled:opacity-40'
+                              }`}
+                            >
+                              <span>
+                                {m.stageProposal.executed ? (
+                                  tx('已切换并执行', 'Switched & Executed')
+                                ) : (
+                                  <RawText>{t(m.stageProposal.buttonLabel)}</RawText>
+                                )}
+                              </span>
+                              {!m.stageProposal.executed && <ArrowRight className="h-3 w-3" />}
+                            </button>
+                          )}
+                          {!m.stageProposal.executed && actionsRef.current.onSwitchStage && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                actionsRef.current.onSwitchStage?.(m.stageProposal!.targetStage)
+                              }
+                              className="whitespace-nowrap rounded-[6px] px-2 py-1 text-[11px] text-[#666560] transition hover:bg-black/[0.05] hover:text-[#141413]"
+                            >
+                              仅切换查看
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        </React.Fragment>
+      );
+    })}
+  </>
+  );
+});
+CommittedChatMessages.displayName = 'CommittedChatMessages';
+
+const LiveStreamingTurn: React.FC<{
+  streaming: StreamingChatState;
+  streamingTextStore?: StreamingTextStore;
+  stage: StageMode;
+  lastCommittedStage: StageMode | null | undefined;
+  designSystems: NonNullable<AssetCatalog['designSystems']>;
+  scrollRef: React.RefObject<HTMLDivElement | null>;
+  isNearBottomRef: React.MutableRefObject<boolean>;
+  canWriteProject: boolean;
+  onStopStreaming: () => void;
+}> = React.memo(
+  ({
+    streaming,
+    streamingTextStore,
+    stage,
+    lastCommittedStage,
+    designSystems,
+    scrollRef,
+    isNearBottomRef,
+    canWriteProject,
+    onStopStreaming,
+  }) => {
+    const { locale, t, tx, localizeNode } = useI18n();
+    const storeSnap = useSyncExternalStore(
+      streamingTextStore ? streamingTextStore.subscribe : NOOP_SUBSCRIBE,
+      streamingTextStore ? streamingTextStore.getSnapshot : GET_EMPTY_STREAMING_TEXT,
+      GET_EMPTY_STREAMING_TEXT
+    );
+    const liveThinking = streamingTextStore ? storeSnap.thinking : streaming.thinking;
+    const liveText = streamingTextStore ? storeSnap.text : streaming.text;
+
+    useEffect(() => {
+      if (!isNearBottomRef.current) return;
+      const el = scrollRef.current;
+      if (!el) return;
+      el.scrollTop = el.scrollHeight;
+    }, [liveText, liveThinking, isNearBottomRef, scrollRef]);
+
+    const streamStage = streaming.stage || stage;
+    const showLiveDivider = streamStage !== lastCommittedStage;
+    const runningStep = [...streaming.toolSteps]
+      .reverse()
+      .find((s) => s.status === 'running');
+    const statusLabel = runningStep
+      ? t(normalizeLegacyIdeaTraceLabel(runningStep.label))
+      : liveText || streaming.hasText
+        ? tx('输出回复', 'Responding')
+        : liveThinking || streaming.hasThinking
+          ? tx('整理思路', 'Thinking')
+          : tx('连接中', 'Connecting');
+
+    return localizeNode(
+      <div
+        className="space-y-4"
+        data-hidesign-streaming-turn="true"
+        data-hidesign-run-id={streaming.runId || ''}
+      >
+        {showLiveDivider && (
+          <div className="flex items-center gap-2 py-0.5 select-none">
+            <span className="h-px flex-1 bg-black/[0.06]" />
+            <span className="rounded-full bg-[#f4f4f2] px-2 py-0.5 text-[10.5px] text-[#7a7973]">
+              {t(STAGE_META[streamStage].shortTitle)}
+            </span>
+            <span className="h-px flex-1 bg-black/[0.06]" />
+          </div>
+        )}
+        {streaming.pendingUser && (
+          <div className="flex flex-col items-end">
+            <div className="max-w-[90%] space-y-1.5">
+              {streaming.pendingUser.quotedContext && (
+                <div className="border-l-2 border-black/[0.2] pl-2.5 text-[11px] text-[#666560]">
+                  <RawText>{streaming.pendingUser.quotedContext}</RawText>
+                </div>
+              )}
+              {streaming.pendingUser.contextRefs &&
+                streaming.pendingUser.contextRefs.length > 0 && (
+                  <div className="flex flex-wrap justify-end gap-1">
+                    {streaming.pendingUser.contextRefs.map((ref) => (
+                      <span
+                        key={ref.id}
+                        className="rounded-[5px] bg-[#f4f4f2] px-1.5 py-0.5 font-mono text-[10.5px] text-[#575652]"
+                      >
+                        @
+                        {ref.kind === 'design-system' ? (
+                          <RawText>
+                            {formatDesignSystemDocLabel(
+                              ref.value,
+                              designSystems,
+                              'DESIGN.md',
+                              '/',
+                              locale
+                            )}
+                          </RawText>
+                        ) : (
+                          <RawText>{t(ref.label)}</RawText>
+                        )}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              {streaming.pendingUser.attachments &&
+                streaming.pendingUser.attachments.length > 0 && (
+                  <div className="flex flex-wrap justify-end gap-1.5">
+                    {streaming.pendingUser.attachments.map((att, idx) => (
+                      <div
+                        key={idx}
+                        className="overflow-hidden rounded-[7px] border border-black/[0.08] bg-white p-0.5"
+                      >
+                        <img
+                          src={att.dataUrl}
+                          alt={att.name}
+                          className="max-h-24 max-w-[160px] h-auto w-auto rounded-[5px] bg-[#fafaf9] object-contain"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                )}
+              <div
+                className="rounded-[8px] bg-[#f4f3ef] px-3 py-2 text-[13px] leading-[1.6] text-[#181715]"
+                data-i18n-raw="true"
+              >
+                <RawText>
+                  {streaming.pendingUser.displayPrompt
+                    ? t(streaming.pendingUser.displayPrompt)
+                    : streaming.pendingUser.prompt}
+                </RawText>
+              </div>
+            </div>
+          </div>
+        )}
+
+        <div className="w-full space-y-2 text-[13px]">
+          <div className="flex items-center justify-between gap-2 text-[11.5px] text-[#68665f]">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <HiDesignMark size={15} />
+              <Loader2 className="h-3 w-3 shrink-0 animate-spin text-[#181715]" />
+              <span className="truncate font-medium text-[#181715]">
+                <RawText>{statusLabel}</RawText>
+              </span>
+              <StreamingElapsedTimer startedAt={streaming.startedAt} />
+              {streaming.resumed && (
+                <span className="shrink-0 whitespace-nowrap rounded bg-black/[0.05] px-1.5 py-0.5 text-[10px] text-[#666560]">
+                  已恢复
+                </span>
+              )}
+            </div>
+            {canWriteProject && (
+              <button
+                type="button"
+                data-hidesign-stop-streaming="true"
+                onClick={onStopStreaming}
+                className="shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 text-[10.5px] text-[#8e8d87] transition hover:bg-black/[0.05] hover:text-[#141413]"
+              >
+                停止
+              </button>
+            )}
+          </div>
+
+          {liveThinking && (
+            <div className="border-l border-black/[0.1] pl-3 text-[11.5px] text-[#666560]">
+              <div className="mb-0.5 flex items-center gap-1 text-[10.5px] text-[#8e8d87]">
+                <ChevronDown className="h-3 w-3" /> 思路
+              </div>
+              <pre className="whitespace-pre-wrap font-sans leading-relaxed">
+                <RawText>{liveThinking}</RawText>
+              </pre>
+            </div>
+          )}
+
+          {streaming.toolSteps.length > 0 && (
+            <div className="space-y-1 border-l border-black/[0.1] pl-3">
+              {streaming.toolSteps.map((step) => (
+                <div
+                  key={step.id}
+                  className="flex items-center justify-between gap-2 text-[11.5px] text-[#666560]"
+                >
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    {step.status === 'running' ? (
+                      <Loader2 className="h-3 w-3 shrink-0 animate-spin text-[#141413]" />
+                    ) : (
+                      <Check className="h-3 w-3 shrink-0 text-[#575652]" />
+                    )}
+                    <span className="truncate">
+                      <RawText>{t(normalizeLegacyIdeaTraceLabel(step.label))}</RawText>
+                    </span>
+                  </div>
+                  {typeof step.durationMs === 'number' && (
+                    <span className="shrink-0 font-mono text-[10px] tabular-nums text-[#a2a19b]">
+                      {step.durationMs}ms
+                    </span>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+
+          {liveText && <ChatMarkdown content={stripLeakedStagePrefix(liveText)} streaming />}
+        </div>
+      </div>
+    );
+  }
+);
+LiveStreamingTurn.displayName = 'LiveStreamingTurn';
+
+export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
+  project,
+  stage,
+  workflow,
+  activeFilePath,
+  catalog,
+  byok,
+  vaultProvider,
+  savedModels,
+  activeModelId,
+  streaming,
+  streamingTextStore,
+  globalStreamingActive = false,
+  otherProjectBusyName,
+  queuedItems,
+  quotedContext,
+  onClearQuote,
+  onSetQuote,
+  onCollapse,
+  onSwitchStage,
+  onExecuteStageProposal,
+  onSelectDesignSystem,
+  onOpenDesignSystemPreview,
+  onOpenDesignSystemEdit,
+  onOpenCreateDesignSystem,
+  onOpenExtractUrlDesignSystem,
+  onRespondGenUI,
+  onSendMessage,
+  onEnqueueMessage,
+  onRemoveQueuedItem,
+  onStopStreaming,
+  onRetryPrompt,
+  onSelectSavedModel,
+  onOpenModelSettings,
+  canWriteProject = true,
+  canWriteDesignSystem,
+  canManageVault = true,
+}) => {
+  const { locale, isEn, t, tx, localizeNode } = useI18n();
+  const effectiveCanWriteDs = canWriteDesignSystem ?? canWriteProject;
+  const [input, setInput] = useState('');
+  const [dsOpen, setDsOpen] = useState(false);
+  const [dsSearch, setDsSearch] = useState('');
+  const [atOpen, setAtOpen] = useState(false);
+  const [modelOpen, setModelOpen] = useState(false);
+  const [stageFilter, setStageFilter] = useState<'all' | 'current'>('all');
+  const [attachments, setAttachments] = useState<ReferenceImageAttachment[]>([]);
+  const [imageError, setImageError] = useState<string | null>(null);
+  const [contextRefs, setContextRefs] = useState<ContextChipRef[]>([]);
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const isNearBottomRef = useRef(true);
+  const lastScrolledProjectIdRef = useRef<string | null>(null);
+  const composerRef = useRef<HTMLDivElement>(null);
+  const headerRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const chatActionsRef = useRef<CommittedChatActions>({
+    onSetQuote,
+    onOpenModelSettings,
+    onRetryPrompt,
+    onExecuteStageProposal,
+    onSwitchStage,
+  });
+  chatActionsRef.current = {
+    onSetQuote,
+    onOpenModelSettings,
+    onRetryPrompt,
+    onExecuteStageProposal,
+    onSwitchStage,
+  };
+
+  // On project switch or initial mount, clear per-project composer draft state & snap cleanly to bottom before paint
+  useIsomorphicLayoutEffect(() => {
+    setInput('');
+    setAttachments([]);
+    setContextRefs([]);
+    setImageError(null);
+    setDsOpen(false);
+    setAtOpen(false);
+    setModelOpen(false);
+    setStageFilter('all');
+    isNearBottomRef.current = true;
+    setShowScrollBottom(false);
+    const el = scrollRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [project.id]);
+
+  // Smart scroll: only pin to bottom if user hasn't intentionally scrolled up to read history
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    if (lastScrolledProjectIdRef.current !== project.id) {
+      lastScrolledProjectIdRef.current = project.id;
+      el.scrollTop = el.scrollHeight;
+      return;
+    }
+    if (!isNearBottomRef.current) return;
+    el.scrollTo({
+      top: el.scrollHeight,
+      behavior: streaming.active ? 'auto' : 'smooth',
+    });
+  }, [
+    project.id,
+    project.messages.length,
+    streaming.active,
+    streaming.pendingUser?.prompt,
+    streaming.text,
+    streaming.toolSteps.length,
+  ]);
+
+  useEffect(() => {
+    if (!canWriteProject) {
+      setDsOpen(false);
+      setAtOpen(false);
+      setAttachments([]);
+      setContextRefs([]);
+      setImageError(null);
+    }
+  }, [canWriteProject]);
+
+  // Dismiss inline popovers on Escape or outside pointerdown
+  useEffect(() => {
+    if (!dsOpen && !atOpen && !modelOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setDsOpen(false);
+        setAtOpen(false);
+        setModelOpen(false);
+      }
+    };
+    const onPointer = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (dsOpen && headerRef.current && !headerRef.current.contains(target)) {
+        setDsOpen(false);
+      }
+      if ((atOpen || modelOpen) && composerRef.current && !composerRef.current.contains(target)) {
+        setAtOpen(false);
+        setModelOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('mousedown', onPointer);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('mousedown', onPointer);
+    };
+  }, [dsOpen, atOpen, modelOpen]);
+
+  useEffect(() => {
+    if (!dsOpen && dsSearch) {
+      setDsSearch('');
+    }
+  }, [dsOpen, dsSearch]);
+
+  const scrollToBottom = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    isNearBottomRef.current = true;
+    setShowScrollBottom(false);
+    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+  };
+
+  const designSystems = useMemo(() => catalog?.designSystems || [], [catalog?.designSystems]);
+  const activeDsItem = useMemo(
+    () => findDesignSystemBySlug(project.productGraph.designSystemSlug, designSystems) || null,
+    [project.productGraph.designSystemSlug, designSystems]
+  );
+  const isLiveModel = Boolean(
+    (isLocalCliProvider(byok.provider) && Boolean(byok.model.trim())) || byok.apiKey.trim()
+  );
+  const stageMeta = STAGE_META[stage];
+  const sketchElementCount = useMemo(
+    () => (atOpen ? countSanitizedSemanticSketchElements(project.sketchSceneJson) : 0),
+    [atOpen, project.sketchSceneJson]
+  );
+  const hasPrototypeFiles = Object.keys(project.files || {}).length > 0;
+  const visibleMessages = useMemo(
+    () =>
+      stageFilter === 'current'
+        ? project.messages.filter((m) => (m.stage || 'idea') === stage)
+        : project.messages,
+    [project.messages, stageFilter, stage]
+  );
+  const lastVisibleStage =
+    visibleMessages.length > 0
+      ? visibleMessages[visibleMessages.length - 1]?.stage || 'idea'
+      : null;
+  const isCrossStageElementQuote = Boolean(
+    quotedContext &&
+      stage !== 'prototype' &&
+      /^\[(?:选中元素|画布批注|元素|Selected Element|Canvas Pin|Element)/i.test(quotedContext.trim())
+  );
+
+  const addImageFiles = (files: FileList | File[]) => {
+    setImageError(null);
+    const list = Array.from(files);
+    if (list.length === 0) return;
+    const arr = list.filter((f) => f.type.startsWith('image/')).slice(0, 3);
+    if (arr.length === 0) {
+      setImageError(tx('仅支持上传图片格式（PNG / JPG / WebP）', 'Only image formats (PNG / JPG / WebP) are supported'));
+      return;
+    }
+    arr.forEach((file) => {
+      void compressImageFileToDataUrl(file)
+        .then((res) => {
+          setAttachments((prev) =>
+            prev.length >= 3
+              ? prev
+              : [
+                  ...prev,
+                  {
+                    id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                    name: file.name || 'clipboard-image.png',
+                    dataUrl: res.dataUrl,
+                    size: res.size,
+                  },
+                ]
+          );
+        })
+        .catch((err) => {
+          setImageError(err instanceof Error ? t(err.message) : tx('图片处理失败', 'Failed to process image'));
+        });
+    });
+  };
+
+  const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    if (!canWriteProject) return;
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    const files: File[] = [];
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i];
+      if (item.type.startsWith('image/')) {
+        const file = item.getAsFile();
+        if (file) files.push(file);
+      }
+    }
+    if (files.length > 0) {
+      e.preventDefault();
+      addImageFiles(files);
+    }
+  };
+
+  const addContextRef = (ref: Omit<ContextChipRef, 'id'>) => {
+    setContextRefs((prev) => {
+      if (prev.some((c) => c.kind === ref.kind && c.value === ref.value)) return prev;
+      return [...prev, { ...ref, id: `ctx-${Date.now()}-${Math.random().toString(36).slice(2, 5)}` }];
+    });
+    setAtOpen(false);
+  };
+
+  const handleSubmit = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!canWriteProject) return;
+    const trimmed = input.trim();
+    if (!trimmed && attachments.length === 0) return;
+
+    const payload = {
+      prompt:
+        trimmed ||
+        tx(
+          '请参考我上传的图片进行设计与修改',
+          'Please design and refine based on my uploaded reference image(s).'
+        ),
+      referenceImages: attachments.length > 0 ? [...attachments] : undefined,
+      contextRefs: contextRefs.length > 0 ? [...contextRefs] : undefined,
+      quotedContext: quotedContext || undefined,
+    };
+
+    setInput('');
+    setAttachments([]);
+    setContextRefs([]);
+    if (quotedContext) onClearQuote();
+
+    if (streaming.active || globalStreamingActive) {
+      onEnqueueMessage({ ...payload, stage });
+      return;
+    }
+
+    isNearBottomRef.current = true;
+    setShowScrollBottom(false);
+    await onSendMessage(payload);
+  };
+
+  return localizeNode(
+    <section className="flex h-full min-h-0 flex-col border-r border-black/[0.06] bg-white">
+      {/* Quiet Chat Header */}
+      <div
+        ref={headerRef}
+        data-hidesign-top-region="chat-header"
+        className="relative flex h-[40px] shrink-0 items-center justify-between gap-2 border-b border-black/[0.06] bg-white px-3.5"
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          <span
+            className="truncate text-[13px] font-medium text-[#141413]"
+            data-i18n-raw="true"
+            title={project.name}
+          >
+            <RawText>{project.name}</RawText>
+          </span>
+          <button
+            onClick={() => {
+              if (!canWriteProject) {
+                onOpenDesignSystemPreview(project.productGraph.designSystemSlug);
+                return;
+              }
+              setDsOpen((v) => !v);
+            }}
+            className="inline-flex max-w-[120px] shrink-0 items-center gap-1 rounded-[5px] bg-[#f4f4f2] px-1.5 py-0.5 font-mono text-[10.5px] text-[#666560] transition hover:bg-black/[0.07] hover:text-[#141413]"
+            data-i18n-raw="true"
+            title={
+              canWriteProject
+                ? isEn
+                  ? `Switch or preview design system (${formatDesignSystemFullName(project.productGraph.designSystemSlug, designSystems, locale)})`
+                  : `切换或预览设计规范（${formatDesignSystemFullName(project.productGraph.designSystemSlug, designSystems, locale)}）`
+                : isEn
+                  ? `Preview design system (${formatDesignSystemFullName(project.productGraph.designSystemSlug, designSystems, locale)})`
+                  : `预览设计规范（${formatDesignSystemFullName(project.productGraph.designSystemSlug, designSystems, locale)}）`
+            }
+          >
+            <span className="truncate">
+              <RawText>
+                {formatDesignSystemCompactLabel(project.productGraph.designSystemSlug, designSystems, locale)}
+              </RawText>
+            </span>
+          </button>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1.5">
+          {project.messages.length > 0 && (
+            <div
+              className="inline-flex items-center rounded-[6px] bg-[#f4f4f2] p-0.5 text-[10.5px]"
+              title="筛选显示全部阶段或仅当前阶段对话"
+            >
+              <button
+                type="button"
+                onClick={() => setStageFilter('all')}
+                className={`whitespace-nowrap rounded-[4px] px-1.5 py-0.5 transition ${
+                  stageFilter === 'all'
+                    ? 'bg-white font-medium text-[#141413] shadow-xs'
+                    : 'text-[#7a7973] hover:text-[#141413]'
+                }`}
+              >
+                全部
+              </button>
+              <button
+                type="button"
+                onClick={() => setStageFilter('current')}
+                className={`whitespace-nowrap rounded-[4px] px-1.5 py-0.5 transition ${
+                  stageFilter === 'current'
+                    ? 'bg-white font-medium text-[#141413] shadow-xs'
+                    : 'text-[#7a7973] hover:text-[#141413]'
+                }`}
+              >
+                本阶段
+              </button>
+            </div>
+          )}
+          <button
+            onClick={onCollapse}
+            className="hidden h-6 w-6 shrink-0 place-items-center rounded-[5px] text-[#8e8d87] hover:bg-black/[0.04] hover:text-[#141413] md:grid"
+            title="收起对话栏"
+          >
+            <PanelLeftClose className="h-3.5 w-3.5" />
+          </button>
+        </div>
+
+        {/* Inline Design System Switcher */}
+        {canWriteProject && dsOpen && (
+          <div className="absolute top-10 left-3 z-40 w-[360px] max-w-[calc(100vw-24px)] rounded-[10px] border border-black/[0.1] bg-white p-2 shadow-[0_12px_32px_rgba(20,20,19,0.12)]">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-1.5 py-1">
+              <span className="whitespace-nowrap text-[11px] font-medium text-[#8e8d87]">
+                {isEn ? `Design Systems (${designSystems.length})` : `切换规范 (${designSystems.length})`}
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {effectiveCanWriteDs && activeDsItem?.isCustom && onOpenDesignSystemEdit && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDsOpen(false);
+                      onOpenDesignSystemEdit(activeDsItem.slug);
+                    }}
+                    className="inline-flex items-center gap-0.5 whitespace-nowrap text-[11px] font-medium text-[#141413] hover:underline"
+                  >
+                    <Pencil className="h-2.5 w-2.5" /> 编辑当前
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDsOpen(false);
+                    onOpenDesignSystemPreview(project.productGraph.designSystemSlug);
+                  }}
+                  className="whitespace-nowrap text-[11px] text-[#575652] hover:text-[#141413] hover:underline"
+                >
+                  预览当前
+                </button>
+                {effectiveCanWriteDs && onOpenExtractUrlDesignSystem && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDsOpen(false);
+                      onOpenExtractUrlDesignSystem();
+                    }}
+                    className="inline-flex items-center gap-0.5 whitespace-nowrap rounded-[5px] border border-black/[0.12] bg-white px-1.5 py-0.5 text-[10.5px] text-[#3d3d3a] hover:border-black/[0.28] hover:text-[#141413]"
+                    title="输入网址提炼设计规范"
+                  >
+                    <Globe className="h-2.5 w-2.5" /> 网址
+                  </button>
+                )}
+                {effectiveCanWriteDs && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDsOpen(false);
+                      onOpenCreateDesignSystem();
+                    }}
+                    className="whitespace-nowrap rounded-[5px] bg-[#141413] px-1.5 py-0.5 text-[10.5px] text-white"
+                  >
+                    + 新建
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="px-1 pt-1 pb-1.5">
+              <div className="relative">
+                <Search className="pointer-events-none absolute top-1/2 left-2 h-3 w-3 -translate-y-1/2 text-[#9b9991]" />
+                <input
+                  value={dsSearch}
+                  onChange={(e) => setDsSearch(e.target.value)}
+                  placeholder="搜索规范名、分类、来源..."
+                  className="h-7 w-full rounded-[6px] border border-black/[0.1] bg-[#fafaf9] pr-6 pl-6.5 text-[11.5px] text-[#141413] outline-none placeholder:text-[#9b9991] focus:border-[#141413] focus:bg-white"
+                />
+                {dsSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setDsSearch('')}
+                    aria-label="清空规范搜索"
+                    className="absolute top-1/2 right-1.5 grid h-4 w-4 -translate-y-1/2 place-items-center rounded text-[#8e8d87] hover:text-[#141413]"
+                  >
+                    <X className="h-2.5 w-2.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="thin-scroll -mx-1 mt-0.5 grid max-h-64 grid-cols-2 gap-0.5 overflow-y-auto p-1">
+              {(() => {
+                const filteredList = dsSearch.trim()
+                  ? designSystems.filter((ds) => matchesDesignSystemCatalogSearch(ds, dsSearch))
+                  : designSystems;
+                if (filteredList.length === 0) {
+                  return (
+                    <div className="col-span-2 py-5 text-center text-[11.5px] text-[#8e8d87]">
+                      未找到匹配的规范
+                    </div>
+                  );
+                }
+                return filteredList.map((ds) => {
+                  const active = ds.slug === project.productGraph.designSystemSlug;
+                  const shortBadge = getDesignSystemSourceShortBadge(ds);
+                  const fullLabel = formatDesignSystemFullName(ds.slug, [ds], locale);
+                  if (ds.isCustom) {
+                    return (
+                      <div
+                        key={ds.slug}
+                        className={`flex min-w-0 items-center rounded-[6px] text-[12px] transition ${
+                          active
+                            ? 'bg-[#141413] font-medium text-white'
+                            : 'text-[#3d3d3a] hover:bg-[#f4f4f2]'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onSelectDesignSystem(ds.slug, ds.swatch.accent);
+                            setDsOpen(false);
+                          }}
+                          className="flex min-w-0 flex-1 items-center gap-1.5 py-1.5 pr-1 pl-2 text-left"
+                        >
+                          <span
+                            className="h-2.5 w-2.5 shrink-0 rounded-full border border-black/15"
+                            style={{ background: ds.swatch.accent }}
+                          />
+                          <span
+                            className="min-w-0 truncate"
+                            data-i18n-raw="true"
+                            title={fullLabel}
+                          >
+                            <RawText>{fullLabel}</RawText>
+                          </span>
+                          {shortBadge && shortBadge !== '自建' && (
+                            <span
+                              className={`shrink-0 whitespace-nowrap rounded px-1 text-[9px] ${
+                                active
+                                  ? 'bg-white/15 text-white/85'
+                                  : 'bg-black/[0.06] text-[#666560]'
+                              }`}
+                            >
+                              {t(shortBadge)}
+                            </span>
+                          )}
+                        </button>
+                        {effectiveCanWriteDs && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDsOpen(false);
+                              if (onOpenDesignSystemEdit) {
+                                onOpenDesignSystemEdit(ds.slug);
+                              } else {
+                                onOpenDesignSystemPreview(ds.slug);
+                              }
+                            }}
+                            data-i18n-raw="true"
+                            title={isEn ? `Edit "${fullLabel}" system` : `编辑「${fullLabel}」规范`}
+                            aria-label={isEn ? `Edit "${fullLabel}" system` : `编辑「${fullLabel}」规范`}
+                            className={`mr-1 grid h-5 w-5 shrink-0 place-items-center rounded-[4px] transition ${
+                              active
+                                ? 'text-white/75 hover:bg-white/15 hover:text-white'
+                                : 'text-[#8e8d87] hover:bg-black/[0.06] hover:text-[#141413]'
+                            }`}
+                          >
+                            <Pencil className="h-2.5 w-2.5" />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  }
+                  return (
+                    <button
+                      key={ds.slug}
+                      type="button"
+                      onClick={() => {
+                        onSelectDesignSystem(ds.slug, ds.swatch.accent);
+                        setDsOpen(false);
+                      }}
+                      className={`flex items-center gap-1.5 rounded-[6px] px-2 py-1.5 text-left text-[12px] transition ${
+                        active
+                          ? 'bg-[#141413] font-medium text-white'
+                          : 'text-[#3d3d3a] hover:bg-[#f4f4f2]'
+                      }`}
+                    >
+                      <span
+                        className="h-2.5 w-2.5 shrink-0 rounded-full border border-black/15"
+                        style={{ background: ds.swatch.accent }}
+                      />
+                      <span
+                        className="min-w-0 truncate"
+                        data-i18n-raw="true"
+                        title={fullLabel}
+                      >
+                        <RawText>{fullLabel}</RawText>
+                      </span>
+                    </button>
+                  );
+                });
+              })()}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Editorial Chat Transcript */}
+      <div className="relative flex-1 min-h-0">
+      <div
+        ref={scrollRef}
+        data-hidesign-chat-scroll="true"
+        onScroll={() => {
+          const el = scrollRef.current;
+          if (!el) return;
+          const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+          isNearBottomRef.current = distFromBottom < 80;
+          setShowScrollBottom(distFromBottom > 180);
+        }}
+        className="thin-scroll h-full space-y-5 overflow-y-auto px-4 py-4"
+      >
+        {project.messages.length === 0 && !streaming.active && (
+          <div className="rounded-[8px] border border-dashed border-black/[0.1] bg-[#faf9f6] p-4 text-[12px] leading-relaxed text-[#68665f]">
+            {!canWriteProject ? (
+              <div className="text-[#8a8880]">当前空间为只读模式，暂无对话记录。</div>
+            ) : isLiveModel ? (
+              <div className="text-[#8a8880]">输入想法开始，或在右侧直接编辑。</div>
+            ) : (
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 font-medium text-[#181715]">
+                  <span>未配置模型</span>
+                  <InfoTip
+                    size="xs"
+                    label="离线编辑说明"
+                    content="未配置模型或本地 CLI 时，仍可在右侧手绘草图、新建页面或编辑源码。"
+                  />
+                </div>
+                {canManageVault ? (
+                  <button
+                    type="button"
+                    onClick={onOpenModelSettings}
+                    className="shrink-0 rounded-[6px] bg-[#181715] px-2.5 py-1 text-[11.5px] font-medium text-white transition hover:bg-[#2e2c29]"
+                  >
+                    配置模型
+                  </button>
+                ) : (
+                  <span className="shrink-0 text-[11px] text-[#8a8880]">联系管理员配置</span>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {stageFilter === 'current' &&
+          visibleMessages.length === 0 &&
+          project.messages.length > 0 &&
+          !streaming.active && (
+            <div className="rounded-[9px] border border-dashed border-black/[0.1] bg-[#fafaf9] px-3.5 py-3 text-[12px] text-[#666560]">
+              <span>
+                {isEn
+                  ? `No messages in "${t(stageMeta.shortTitle)}" yet.`
+                  : `「${stageMeta.shortTitle}」暂无对话记录。`}
+              </span>
+              <button
+                type="button"
+                onClick={() => setStageFilter('all')}
+                className="ml-1.5 font-medium text-[#141413] underline underline-offset-2 hover:opacity-75"
+              >
+                查看全部记录
+              </button>
+            </div>
+          )}
+
+        <CommittedChatMessages
+          messages={visibleMessages}
+          stage={stage}
+          designSystems={designSystems}
+          busy={streaming.active || globalStreamingActive}
+          canWriteProject={canWriteProject}
+          canManageVault={canManageVault}
+          actionsRef={chatActionsRef}
+        />
+
+        {/* Optimistic User Turn + Live SSE Streaming Turn */}
+        {streaming.active && (
+          <LiveStreamingTurn
+            streaming={streaming}
+            streamingTextStore={streamingTextStore}
+            stage={stage}
+            lastCommittedStage={
+              project.messages.length > 0 ? project.messages[project.messages.length - 1]?.stage : null
+            }
+            designSystems={designSystems}
+            scrollRef={scrollRef}
+            isNearBottomRef={isNearBottomRef}
+            canWriteProject={canWriteProject}
+            onStopStreaming={onStopStreaming}
+          />
+        )}
+
+        {/* Live Stage Transition Indicator when user switched stage after the latest message */}
+        {!streaming.active &&
+          stageFilter === 'all' &&
+          lastVisibleStage &&
+          lastVisibleStage !== stage && (
+            <div className="flex items-center gap-2 py-1 select-none">
+              <span className="h-px flex-1 bg-black/[0.08]" />
+              <span className="inline-flex items-center gap-1 rounded-full border border-black/[0.08] bg-[#fafaf9] px-2.5 py-0.5 text-[10.5px] text-[#575652]">
+                <span>
+                  {isEn ? `Switched to "${t(stageMeta.shortTitle)}"` : `已切至「${stageMeta.shortTitle}」`}
+                </span>
+                <InfoTip
+                  size="xs"
+                  label="阶段作用域说明"
+                  content="接下来的对话仅作用于当前阶段，不会自动改动其它阶段。"
+                />
+              </span>
+              <span className="h-px flex-1 bg-black/[0.08]" />
+            </div>
+          )}
+
+        {/* Stage-Scoped GenUI Decision Surface: Idea stage scope lives cleanly on the Right Spec Sheet; only unresolved Sketch/Prototype inline clarifications render inside Chat */}
+        {stage !== 'idea' &&
+          (() => {
+            const stageSurfaces = project.productGraph.genuiSurfaces.filter(
+              (s) => s.stage === stage && (!s.resolvedValue || s.resolvedValue.length === 0)
+            );
+            return stageSurfaces.slice(0, 1).map((surface) => (
+              <div key={surface.id} className="pt-1">
+                <KitLocaleProvider locale={locale}>
+                  <GenUISurfaceCard
+                    spec={surface}
+                    variant="chat"
+                    busy={streaming.active}
+                    readOnly={!canWriteProject}
+                    onRespond={canWriteProject ? onRespondGenUI : undefined}
+                  />
+                </KitLocaleProvider>
+              </div>
+            ));
+          })()}
+      </div>
+
+      {showScrollBottom && (
+        <button
+          type="button"
+          onClick={scrollToBottom}
+          className="absolute right-4 bottom-3 z-20 inline-flex items-center gap-1 rounded-full border border-black/[0.1] bg-white/95 px-2.5 py-1 text-[11px] font-medium text-[#141413] shadow-[0_6px_18px_rgba(20,20,19,0.12)] backdrop-blur-sm transition hover:bg-[#f8f8f7]"
+        >
+          <ArrowDown className="h-3 w-3" /> 回到底部
+        </button>
+      )}
+      </div>
+
+      {/* Bottom Docked Studio Composer */}
+      <div
+        ref={composerRef}
+        data-hidesign-bottom-dock="chat-composer"
+        className="relative shrink-0 border-t border-black/[0.06] bg-[#faf9f6] p-3 space-y-2"
+      >
+        {/* Cross-project busy notice when another tab is currently running */}
+        {!streaming.active && globalStreamingActive && otherProjectBusyName && (
+          <div className="flex items-center justify-between gap-2 rounded-[7px] border border-black/[0.08] bg-white px-2.5 py-1.5 text-[11px] text-[#57554e]">
+            <span className="flex min-w-0 items-center gap-1.5 truncate">
+              <Loader2 className="h-3 w-3 shrink-0 animate-spin text-[#181715]" />
+              <span className="truncate">
+                {isEn ? (
+                  <>
+                    &ldquo;<RawText>{otherProjectBusyName}</RawText>&rdquo; is running
+                    {canWriteProject ? ' · New messages will queue' : ''}
+                  </>
+                ) : (
+                  <>
+                    「<RawText>{otherProjectBusyName}</RawText>」处理中
+                    {canWriteProject ? ' · 发送后将排队' : ''}
+                  </>
+                )}
+              </span>
+            </span>
+          </div>
+        )}
+
+        {/* Background Stream Notice when user peeked at a different stage mid-run */}
+        {streaming.active && streaming.stage && streaming.stage !== stage && (
+          <div className="flex items-center justify-between gap-2 rounded-[7px] border border-black/[0.08] bg-white px-2.5 py-1.5 text-[11px] text-[#57554e]">
+            <span className="flex min-w-0 items-center gap-1.5 truncate">
+              <Loader2 className="h-3 w-3 shrink-0 animate-spin text-[#181715]" />
+              <span className="truncate">
+                {isEn
+                  ? `Updating "${t(STAGE_META[streaming.stage].shortTitle)}" in background...`
+                  : `正在后台更新「${STAGE_META[streaming.stage].shortTitle}」...`}
+              </span>
+            </span>
+            {onSwitchStage && (
+              <button
+                type="button"
+                onClick={() => onSwitchStage(streaming.stage!)}
+                className="shrink-0 whitespace-nowrap font-medium text-[#141413] underline underline-offset-2 hover:opacity-75"
+              >
+                切回查看
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* QueuedSendStack (scoped to active project, preserving each queued item's target stage) */}
+        {(() => {
+          const projectQueue = queuedItems.filter((q) => q.projectId === project.id);
+          if (projectQueue.length === 0) return null;
+          return (
+          <div className="rounded-[8px] border border-black/[0.08] bg-white p-2 text-[11.5px]">
+            <div className="mb-1 flex items-center gap-1.5 text-[10.5px] text-[#8e8d87]">
+              <span>{isEn ? `Queued (${projectQueue.length})` : `队列中 (${projectQueue.length})`}</span>
+              <InfoTip
+                size="xs"
+                side="top"
+                label="发送队列说明"
+                content="当前任务完成后，将按各条目原阶段依次自动发送。"
+              />
+            </div>
+            <div className="space-y-1">
+              {projectQueue.map((q) => (
+                <div
+                  key={q.id}
+                  className="flex items-center justify-between gap-2 rounded-[5px] bg-[#f8f8f7] px-2 py-1 text-[#141413]"
+                >
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <span className="shrink-0 whitespace-nowrap rounded bg-black/[0.06] px-1 py-0.5 text-[9.5px] font-medium text-[#575652]">
+                      {t(STAGE_META[q.stage]?.label || q.stage)}
+                    </span>
+                    <span className="truncate">
+                      <RawText>{q.displayContent ? t(q.displayContent) : q.prompt}</RawText>
+                    </span>
+                  </div>
+                  {canWriteProject && (
+                    <button
+                      type="button"
+                      onClick={() => onRemoveQueuedItem(q.id)}
+                      className="shrink-0 text-[#8e8d87] hover:text-[#141413]"
+                      title="移除"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+          );
+        })()}
+
+        {/* QuoteBar */}
+        {quotedContext && (
+          <div className="rounded-[8px] border border-black/[0.1] bg-white px-2.5 py-1.5 text-[11.5px] text-[#3d3d3a]">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex min-w-0 items-start gap-1.5">
+                <Quote className="mt-0.5 h-3 w-3 shrink-0 text-[#8e8d87]" />
+                <span className="line-clamp-2">
+                  <RawText>{quotedContext}</RawText>
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={onClearQuote}
+                className="shrink-0 rounded p-0.5 text-[#8e8d87] hover:text-[#141413]"
+                title="清除引用"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+            {isCrossStageElementQuote && (
+              <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-black/[0.06] pt-1 text-[10.5px] text-[#666560]">
+                <span>来自「3 原型」· 当前阶段仅作只读参考</span>
+                {onSwitchStage && (
+                  <button
+                    type="button"
+                    onClick={() => onSwitchStage('prototype')}
+                    className="shrink-0 whitespace-nowrap font-medium text-[#141413] underline underline-offset-2 hover:opacity-75"
+                  >
+                    切回 3 原型修改
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* @Context Picker Popover (anchored directly above composer container) */}
+        {canWriteProject && atOpen && (
+          <div className="thin-scroll absolute bottom-full left-3 mb-2 z-40 max-h-[260px] w-80 max-w-[calc(100vw-24px)] overflow-y-auto rounded-[10px] border border-black/[0.1] bg-white p-1.5 text-[12px] shadow-[0_12px_32px_rgba(20,20,19,0.12)]">
+            <div className="flex items-center justify-between px-2 py-1 text-[10.5px] font-medium text-[#8e8d87]">
+              <span>引用上下文</span>
+              <span className="font-normal">
+                {isEn ? `Scope: ${t(stageMeta.shortTitle)}` : `作用于 ${stageMeta.shortTitle}`}
+              </span>
+            </div>
+            {(() => {
+              const liveScreens = project.productGraph.screens.filter(
+                (scr) => scr.filePath in (project.files || {})
+              );
+              const allScreensLabel = isEn
+                ? `All Screens (${liveScreens.length})`
+                : `全部页面（${liveScreens.length} 页）`;
+              return (
+                <>
+                  {liveScreens.length >= 2 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        addContextRef({
+                          kind: 'file',
+                          label: allScreensLabel,
+                          value: '*',
+                        })
+                      }
+                      className="mb-0.5 flex w-full items-center gap-2 rounded-[6px] px-2 py-1.5 text-left text-[#141413] hover:bg-[#f4f4f2]"
+                    >
+                      <Layers className="h-3.5 w-3.5 shrink-0 text-[#666560]" />
+                      <span className="truncate font-medium">{allScreensLabel}</span>
+                      <span className="ml-auto shrink-0 whitespace-nowrap rounded bg-[#141413]/[0.07] px-1 py-0.5 text-[9.5px] font-medium text-[#3d3d3a]">
+                        {stage === 'prototype' ? '全站上下文' : '只读参考'}
+                      </span>
+                    </button>
+                  )}
+                  {liveScreens.map((scr) => {
+                    const roleBadge =
+                      stage === 'prototype'
+                        ? scr.filePath === activeFilePath
+                          ? '当前可编辑'
+                          : '可读写'
+                        : '只读参考';
+                    return (
+                      <button
+                        key={scr.id}
+                        type="button"
+                        onClick={() =>
+                          addContextRef({
+                            kind: 'file',
+                            label: scr.title ? `${scr.title} (${scr.filePath})` : scr.filePath,
+                            value: scr.filePath,
+                          })
+                        }
+                        className="flex w-full items-center gap-2 rounded-[6px] px-2 py-1.5 text-left text-[#141413] hover:bg-[#f4f4f2]"
+                      >
+                        <FileCode2 className="h-3.5 w-3.5 shrink-0 text-[#666560]" />
+                        <span className="truncate font-medium text-[11.5px]">
+                          <RawText>{scr.title || scr.filePath}</RawText>
+                        </span>
+                        <span className="shrink-0 font-mono text-[10px] text-[#8e8d87]">
+                          <RawText>{scr.filePath}</RawText>
+                        </span>
+                        <span
+                          className={`ml-auto shrink-0 whitespace-nowrap rounded px-1 py-0.5 text-[9.5px] ${
+                            roleBadge === '只读参考'
+                              ? 'bg-black/[0.04] text-[#8e8d87]'
+                              : 'bg-[#141413]/[0.07] font-medium text-[#3d3d3a]'
+                          }`}
+                        >
+                          {roleBadge}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </>
+              );
+            })()}
+            <button
+              type="button"
+              onClick={() => {
+                addContextRef({
+                  kind: 'design-system',
+                  label: formatDesignSystemDocLabel(
+                    project.productGraph.designSystemSlug,
+                    designSystems,
+                    'DESIGN.md',
+                    '/',
+                    locale
+                  ),
+                  value: project.productGraph.designSystemSlug,
+                });
+              }}
+              className="flex w-full items-center gap-2 rounded-[6px] px-2 py-1.5 text-left text-[#141413] hover:bg-[#f4f4f2]"
+            >
+              <SwatchBook className="h-3.5 w-3.5 shrink-0 text-[#666560]" />
+              <span className="truncate">当前设计规范 (DESIGN.md)</span>
+              <span className="ml-auto shrink-0 whitespace-nowrap rounded bg-black/[0.04] px-1 py-0.5 text-[9.5px] text-[#8e8d87]">
+                规范参考
+              </span>
+            </button>
+            {sketchElementCount > 0 && (
+              <button
+                type="button"
+                onClick={() =>
+                  addContextRef({
+                    kind: 'sketch',
+                    label: isEn
+                      ? `Sketch Canvas (${sketchElementCount} ${sketchElementCount === 1 ? 'element' : 'elements'})`
+                      : `草图画布 (${sketchElementCount} 元素)`,
+                    value: 'sketch.excalidraw.json',
+                  })
+                }
+                className="flex w-full items-center gap-2 rounded-[6px] px-2 py-1.5 text-left text-[#141413] hover:bg-[#f4f4f2]"
+              >
+                <FileCode2 className="h-3.5 w-3.5 shrink-0 text-[#666560]" />
+                <span className="truncate">
+                  {isEn
+                    ? `Sketch Canvas (${sketchElementCount} ${sketchElementCount === 1 ? 'element' : 'elements'})`
+                    : `草图画布 (${sketchElementCount} 元素)`}
+                </span>
+                <span
+                  className={`ml-auto shrink-0 whitespace-nowrap rounded px-1 py-0.5 text-[9.5px] ${
+                    stage === 'sketch'
+                      ? 'bg-[#141413]/[0.07] font-medium text-[#3d3d3a]'
+                      : 'bg-black/[0.04] text-[#8e8d87]'
+                  }`}
+                >
+                  {stage === 'sketch' ? '当前可编辑' : '只读参考'}
+                </span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Compact unconfigured-model notice strip above composer (omitted when empty-chat card already shows it) */}
+        {!isLiveModel && (project.messages.length > 0 || streaming.active) && (
+          <div className="mb-2 flex items-center justify-between gap-2 rounded-[7px] border border-amber-300/70 bg-amber-50/55 px-2.5 py-1.5 text-[11px] text-[#57554e]">
+            <span className="flex min-w-0 items-center gap-1.5 truncate">
+              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" />
+              <span className="truncate">未配置模型或本地 CLI</span>
+            </span>
+            {canManageVault ? (
+              <button
+                type="button"
+                onClick={onOpenModelSettings}
+                className="shrink-0 whitespace-nowrap font-medium text-[#181715] underline underline-offset-2 hover:opacity-75"
+              >
+                去配置
+              </button>
+            ) : (
+              <span className="shrink-0 whitespace-nowrap text-[10.5px] text-[#8a8880]">联系管理员配置</span>
+            )}
+          </div>
+        )}
+
+        {/* Inline Model Switcher Popover (strictly user-configured models, zero phantom presets) */}
+        {modelOpen && (() => {
+          const fallbackList: SavedModelProfile[] =
+            isLiveModel && byok.model.trim()
+              ? [
+                  {
+                    id: `${byok.provider}::${byok.model.trim()}`,
+                    provider: byok.provider,
+                    model: byok.model.trim(),
+                    baseUrl: byok.baseUrl,
+                    keyPreview: '',
+                    visionSupported: byok.visionSupported,
+                    updatedAt: '',
+                  },
+                ]
+              : [];
+          const configuredModels =
+            savedModels && savedModels.length > 0 ? savedModels : fallbackList;
+          const resolvedActiveId =
+            activeModelId ||
+            (byok.model.trim() ? `${byok.provider}::${byok.model.trim()}` : '');
+
+          return (
+            <div
+              data-hidesign-model-popover="true"
+              className="thin-scroll absolute right-3 bottom-full mb-2 z-40 max-h-[280px] w-68 max-w-[calc(100vw-24px)] overflow-y-auto rounded-[10px] border border-black/[0.1] bg-white p-1.5 text-[12px] shadow-[0_14px_36px_rgba(24,23,21,0.14)]"
+            >
+              <div className="px-2 py-1 text-[10.5px] font-medium text-[#8a8880]">
+                {isEn ? 'Configured Models' : '已配置模型'}
+                {vaultProvider ? ` · ${getAiProviderShortTag(vaultProvider)}` : ''}
+              </div>
+              {configuredModels.length === 0 ? (
+                <div className="px-2 py-2 text-[11.5px] text-[#8a8880]">
+                  暂未添加模型
+                </div>
+              ) : (
+                <div className="space-y-0.5">
+                  {configuredModels.map((m) => {
+                    const active = m.id === resolvedActiveId;
+                    const itemLabel =
+                      isLocalCliProvider(m.provider) && m.model === LOCAL_CLI_DEFAULT_MODEL
+                        ? tx('默认模型', 'Default Model')
+                        : formatModelDisplayLabel(m.provider, m.model, locale);
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        disabled={!canManageVault && !active}
+                        onClick={() => {
+                          setModelOpen(false);
+                          if (!active && canManageVault) {
+                            onSelectSavedModel(m.id);
+                          }
+                        }}
+                        className={`flex w-full items-center justify-between gap-2 rounded-[6px] px-2 py-1.5 text-left transition disabled:cursor-default disabled:opacity-55 ${
+                          active
+                            ? 'bg-[#181715] font-medium text-white'
+                            : 'text-[#181715] hover:bg-[#f4f3ef]'
+                        }`}
+                      >
+                        <span className="truncate">
+                          <RawText>{itemLabel}</RawText>
+                        </span>
+                        <span className="shrink-0 font-mono text-[10px] opacity-70">
+                          {active ? tx('当前', 'Active') : getAiProviderShortTag(m.provider)}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+              {!canManageVault && configuredModels.length > 0 && (
+                <div className="mt-1 px-2 text-[10.5px] text-[#8a8880]">
+                  仅所有者或管理员可切换工作区模型
+                </div>
+              )}
+              <div className="mt-1 border-t border-black/[0.06] pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setModelOpen(false);
+                    onOpenModelSettings();
+                  }}
+                  className="w-full rounded-[6px] px-2 py-1.5 text-left text-[11.5px] text-[#57554e] hover:bg-[#f4f3ef] hover:text-[#181715]"
+                >
+                  {canManageVault ? '管理或添加模型...' : '查看模型配置...'}
+                </button>
+              </div>
+            </div>
+          );
+        })()}
+
+        <form
+          onSubmit={handleSubmit}
+          className="rounded-[8px] border border-black/[0.11] bg-white p-2.5 transition focus-within:border-black/[0.28]"
+        >
+          {/* Clickable Stage Scope Switcher inside Composer (synced with Right Stepper & mobile-accessible) */}
+          <div
+            data-hidesign-chat-stage-switcher="true"
+            className="mb-1.5 flex items-center justify-between gap-2 border-b border-black/[0.05] pb-1.5 text-[10.5px] text-[#8e8d87]"
+          >
+            <div className="inline-flex min-w-0 items-center gap-1">
+              <div className="inline-flex min-w-0 items-center gap-0.5 rounded-[6px] bg-[#f4f4f2] p-0.5">
+                {(['idea', 'sketch', 'prototype'] as const).map((tabId) => {
+                  const meta = STAGE_META[tabId];
+                  const active = stage === tabId;
+                  const status = workflow.stageStatus[tabId];
+                  const isStale = status === 'stale';
+                  return (
+                    <button
+                      key={tabId}
+                      type="button"
+                      onClick={() => onSwitchStage?.(tabId)}
+                      title={
+                        isStale
+                          ? isEn
+                            ? `Switch to "${t(meta.shortTitle)}" (upstream changes pending sync · view only)`
+                            : `切至「${meta.shortTitle}」（有上游待同步变更 · 仅切换视图）`
+                          : isEn
+                            ? `Switch to "${t(meta.shortTitle)}"`
+                            : `切至「${meta.shortTitle}」`
+                      }
+                      className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[5px] px-2 py-0.5 text-[10.5px] transition ${
+                        active
+                          ? 'bg-[#141413] font-medium text-white'
+                          : 'text-[#666560] hover:bg-black/[0.05] hover:text-[#141413]'
+                      }`}
+                    >
+                      <span>{t(meta.shortTitle)}</span>
+                      {isStale && (
+                        <span
+                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                            active ? 'bg-amber-300' : 'bg-amber-500'
+                          }`}
+                        />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+              <InfoTip
+                size="xs"
+                side="top"
+                label="当前阶段作用域说明"
+                content={stageMeta.aiBoundaryHint}
+              />
+            </div>
+            {stage === 'prototype' && hasPrototypeFiles && (
+              <span
+                className="max-w-[120px] truncate rounded bg-[#f4f4f2] px-1.5 py-0.5 font-mono text-[10px] text-[#575652]"
+                data-i18n-raw="true"
+                title={isEn ? `Active screen: ${activeFilePath}` : `当前编辑页面：${activeFilePath}`}
+              >
+                <RawText>{activeFilePath}</RawText>
+              </span>
+            )}
+          </div>
+
+          {imageError && (
+            <div className="mb-2 flex items-center justify-between rounded-[6px] border border-red-200 bg-red-50 px-2 py-1 text-[11px] text-red-700">
+              <span>{t(imageError)}</span>
+              <button
+                type="button"
+                onClick={() => setImageError(null)}
+                className="text-red-500 hover:text-red-800"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+          )}
+
+          {(attachments.length > 0 || contextRefs.length > 0) && (
+            <div className="mb-2 flex flex-wrap items-center gap-1.5">
+              {attachments.map((att) => (
+                <div
+                  key={att.id}
+                  className="inline-flex items-center gap-1.5 rounded-[6px] border border-black/[0.08] bg-[#f8f8f7] p-0.5 pr-1.5 text-[11px] text-[#141413]"
+                >
+                  <img
+                    src={att.dataUrl}
+                    alt={att.name}
+                    className="h-5 w-5 rounded-[4px] object-cover"
+                  />
+                  <span className="max-w-[90px] truncate">
+                    <RawText>{att.name}</RawText>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setAttachments((prev) => prev.filter((a) => a.id !== att.id))}
+                    className="text-[#8e8d87] hover:text-[#141413]"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              ))}
+              {contextRefs.map((ref) => (
+                <span
+                  key={ref.id}
+                  className="inline-flex items-center gap-1 rounded-[5px] bg-[#f1f1ef] px-1.5 py-0.5 font-mono text-[10.5px] text-[#141413]"
+                >
+                  @
+                  {ref.kind === 'design-system' ? (
+                    <RawText>
+                      {formatDesignSystemDocLabel(ref.value, designSystems, 'DESIGN.md', '/', locale)}
+                    </RawText>
+                  ) : (
+                    <RawText>{t(ref.label)}</RawText>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setContextRefs((prev) => prev.filter((c) => c.id !== ref.id))}
+                  >
+                    <X className="h-2.5 w-2.5" />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+
+          {!canWriteProject && (
+            <div
+              data-chat-readonly-notice="true"
+              className="mb-1.5 rounded-[6px] bg-[#faf9f6] px-2 py-1 text-[11px] text-[#68665f]"
+            >
+              当前为只读权限（查看者），可切换阶段浏览产物并在原型画布添加评审批注。
+            </div>
+          )}
+
+          <textarea
+            rows={2}
+            disabled={!canWriteProject}
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onPaste={handlePaste}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                void handleSubmit();
+              }
+            }}
+            placeholder={
+              !canWriteProject
+                ? tx('只读角色不可向 AI 发送修改指令', 'Read-only viewers cannot send edit prompts to AI')
+                : streaming.active || globalStreamingActive
+                  ? isEn
+                    ? `Running — type your next prompt (queued under "${t(stageMeta.shortTitle)}")...`
+                    : `处理中，可继续输入下一条（按「${stageMeta.shortTitle}」排队）...`
+                  : stage === 'idea'
+                    ? tx(
+                        '补充或调整简报、方向、功能或新建视觉规范...',
+                        'Refine brief, directions, features, or create a visual design system...'
+                      )
+                    : stage === 'sketch'
+                      ? tx(
+                          '调整线框结构、增删模块或流程...',
+                          'Adjust wireframe layout, add/remove modules, or refine flows...'
+                        )
+                      : tx(
+                          '描述页面改动、粘贴截图或用 @ 引用文件...',
+                          'Describe screen edits, paste screenshots, or @mention files...'
+                        )
+            }
+            className="w-full resize-none bg-transparent px-0.5 text-[13px] leading-relaxed text-[#141413] placeholder:text-[#a2a19b] outline-none disabled:cursor-not-allowed disabled:opacity-60"
+          />
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/*"
+            multiple
+            disabled={!canWriteProject}
+            className="hidden"
+            onChange={(e) => {
+              if (!canWriteProject) return;
+              if (e.target.files) addImageFiles(e.target.files);
+              e.target.value = '';
+            }}
+          />
+
+          <div className="mt-2 flex items-center justify-between gap-1 pt-0.5">
+            <div className="flex items-center gap-0.5">
+              <button
+                type="button"
+                disabled={!canWriteProject}
+                onClick={() => fileInputRef.current?.click()}
+                className="grid h-6 w-6 place-items-center rounded-[5px] text-[#666560] transition hover:bg-black/[0.05] hover:text-[#141413] disabled:cursor-not-allowed disabled:opacity-40"
+                title={canWriteProject ? '上传参考图' : '只读角色不可上传修改'}
+              >
+                <ImagePlus className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                disabled={!canWriteProject}
+                onClick={() => {
+                  setModelOpen(false);
+                  setAtOpen((v) => !v);
+                }}
+                className={`grid h-6 w-6 place-items-center rounded-[5px] transition disabled:cursor-not-allowed disabled:opacity-40 ${
+                  atOpen
+                    ? 'bg-[#141413] text-white'
+                    : 'text-[#666560] hover:bg-black/[0.05] hover:text-[#141413]'
+                }`}
+                title={canWriteProject ? '引用页面或规范 (@)' : '只读角色不可引用修改'}
+              >
+                <AtSign className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!isLiveModel) {
+                    onOpenModelSettings();
+                    return;
+                  }
+                  setAtOpen(false);
+                  setModelOpen((v) => !v);
+                }}
+                className="inline-flex h-6 items-center gap-1 rounded-[5px] px-1.5 text-[11px] text-[#666560] hover:bg-black/[0.05] hover:text-[#141413]"
+                title={
+                  isLiveModel
+                    ? canManageVault
+                      ? '切换模型'
+                      : '查看当前工作区模型'
+                    : '尚未配置模型或本地 CLI，点击查看'
+                }
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${isLiveModel ? 'bg-[#15803d]' : 'bg-amber-500'}`}
+                />
+                <span className="max-w-[140px] truncate">
+                  {isLiveModel ? (
+                    <RawText>{formatModelDisplayLabel(byok.provider, byok.model, locale)}</RawText>
+                  ) : (
+                    tx('未配置模型', 'No Model Configured')
+                  )}
+                </span>
+              </button>
+            </div>
+
+            {canWriteProject && streaming.active && !input.trim() && attachments.length === 0 ? (
+              <button
+                type="button"
+                data-hidesign-stop-streaming="true"
+                onClick={onStopStreaming}
+                className="grid h-7 w-7 shrink-0 place-items-center rounded-[6px] bg-[#141413] text-white transition hover:bg-[#2b2b28]"
+                title="停止"
+              >
+                <Square className="h-2.5 w-2.5 fill-current" />
+              </button>
+            ) : (
+              <button
+                type="submit"
+                disabled={!canWriteProject || (!input.trim() && attachments.length === 0)}
+                className="od-send-btn grid h-7 w-7 shrink-0 place-items-center rounded-[6px]"
+                title={!canWriteProject ? '只读角色不可发送' : streaming.active ? '加入队列' : '发送'}
+              >
+                <ArrowUp className="h-3.5 w-3.5 stroke-[2.2]" />
+              </button>
+            )}
+          </div>
+        </form>
+      </div>
+    </section>
+  );
+});
+ProjectChatPane.displayName = 'ProjectChatPane';

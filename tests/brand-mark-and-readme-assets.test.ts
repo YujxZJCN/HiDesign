@@ -1,0 +1,248 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import test from 'node:test';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import sharp from 'sharp';
+import { HiDesignMark } from '../apps/web/src/components/od/HiDesignMark.tsx';
+import { WorkspaceChrome } from '../apps/web/src/components/od/WorkspaceChrome.tsx';
+import { AuthModal } from '../apps/web/src/components/StudioModals.tsx';
+
+const REPO_ROOT = path.resolve(process.cwd());
+
+function toGithubHeadingSlug(heading: string): string {
+  return heading
+    .trim()
+    .toLowerCase()
+    .replace(/`/g, '')
+    .replace(/[^\p{L}\p{N}\s-]/gu, '')
+    .replace(/\s/g, '-');
+}
+
+test('HiDesignMark renders consistent geometry across dark/light variants and size thresholds', () => {
+  const compactDark = renderToStaticMarkup(React.createElement(HiDesignMark, { size: 15 }));
+  assert.match(compactDark, /data-hidesign-mark="true"/);
+  assert.match(compactDark, /width="15" height="15"/);
+  assert.match(compactDark, /fill="#181715"/);
+  assert.match(compactDark, /fill="#b84a27"/);
+  // Compact icons (<28px) omit micro corner registration marks for legibility
+  assert.equal(compactDark.includes('M4.75 7.25V4.75H7.25'), false);
+
+  const largeLight = renderToStaticMarkup(
+    React.createElement(HiDesignMark, { size: 32, variant: 'light', className: 'custom-cls' })
+  );
+  assert.match(largeLight, /width="32" height="32"/);
+  assert.match(largeLight, /fill="#faf9f6"/);
+  assert.match(largeLight, /M4.75 7.25V4.75H7.25/);
+  assert.match(largeLight, /custom-cls/);
+});
+
+test('HiDesignMark is wired across collapsed/project WorkspaceChrome, unauthenticated AuthModal, EntryHomeView, ProjectChatPane, reset-password, and share pages', async () => {
+  const baseChromeProps = {
+    activeProjectId: null,
+    openProjectIds: [] as string[],
+    projects: [],
+    isLiveModel: false,
+    modelLabel: '',
+    onToggleRail: () => {},
+    onGoHome: () => {},
+    onSelectProjectTab: () => {},
+    onCloseProjectTab: () => {},
+    onOpenNewProject: () => {},
+    onOpenCommandPalette: () => {},
+    onOpenModelSettings: () => {},
+  };
+
+  // Expanded rail on Home keeps Home icon in chrome (since rail displays HiDesignMark directly below)
+  const expandedHomeHtml = renderToStaticMarkup(
+    React.createElement(WorkspaceChrome, {
+      ...baseChromeProps,
+      activeView: 'home',
+      railOpen: true,
+    })
+  );
+  assert.equal(expandedHomeHtml.includes('data-hidesign-mark="true"'), false);
+
+  // Collapsed rail on Home surfaces HiDesignMark in WorkspaceChrome
+  const collapsedHomeHtml = renderToStaticMarkup(
+    React.createElement(WorkspaceChrome, {
+      ...baseChromeProps,
+      activeView: 'home',
+      railOpen: false,
+    })
+  );
+  assert.ok(collapsedHomeHtml.includes('data-hidesign-mark="true"'));
+
+  // Project view surfaces HiDesignMark in WorkspaceChrome regardless of railOpen
+  const projectChromeHtml = renderToStaticMarkup(
+    React.createElement(WorkspaceChrome, {
+      ...baseChromeProps,
+      activeView: 'project',
+      railOpen: true,
+    })
+  );
+  assert.ok(projectChromeHtml.includes('data-hidesign-mark="true"'));
+
+  // Unauthenticated AuthModal renders HiDesignMark in header
+  const unauthedModalHtml = renderToStaticMarkup(
+    React.createElement(AuthModal, {
+      open: true,
+      user: null,
+      authMode: 'accounts',
+      authRequired: true,
+      onAuthed: () => {},
+      onLogout: async () => {},
+      onClose: () => {},
+    })
+  );
+  assert.ok(unauthedModalHtml.includes('data-hidesign-mark="true"'));
+
+  for (const [rel, pattern] of [
+    ['apps/web/src/components/od/EntryHomeView.tsx', /<HiDesignMark\b/],
+    ['apps/web/src/components/od/ProjectChatPane.tsx', /<HiDesignMark\b/],
+    ['apps/web/src/components/StudioModals.tsx', /<HiDesignMark\b/],
+    ['apps/web/app/reset-password/page.tsx', /<HiDesignMark\b/],
+    ['apps/web/app/share/[slug]/page.tsx', /<HiDesignMark\b/],
+    [
+      'apps/web/app/share/[slug]/page.tsx',
+      /flex min-w-0 flex-wrap items-center gap-x-2\.5 gap-y-1\.5[\s\S]*?min-w-0 basis-full sm:basis-auto/,
+    ],
+  ] as const) {
+    const src = await fs.readFile(path.join(REPO_ROOT, rel), 'utf8');
+    assert.match(src, pattern, `Expected ${rel} to match ${pattern}`);
+  }
+});
+
+test('apple-icon.png, logo SVGs, live Studio screenshots, and English README anchors/assets are valid and size-optimized', async () => {
+  const applePath = path.join(REPO_ROOT, 'apps/web/app/apple-icon.png');
+  const [appleMeta, appleRaw] = await Promise.all([
+    sharp(applePath).metadata(),
+    sharp(applePath).ensureAlpha().raw().toBuffer(),
+  ]);
+  assert.equal(appleMeta.format, 'png');
+  assert.equal(appleMeta.width, 180);
+  assert.equal(appleMeta.height, 180);
+  // Apple HIG requires full-bleed opaque corners (alpha = 255 at (0,0)) so iOS squircle masking never introduces black corners
+  assert.equal(appleRaw[3], 255);
+
+  for (const logoName of ['logo.svg', 'logo-dark.svg']) {
+    const svg = await fs.readFile(path.join(REPO_ROOT, 'docs/assets', logoName), 'utf8');
+    assert.match(svg, /<svg\b/);
+    assert.match(svg, /#181715/);
+    assert.match(svg, /#faf9f6/);
+    assert.match(svg, /#b84a27/);
+  }
+
+  const expectedScreenshots = [
+    'docs/assets/home-en.png',
+    'docs/assets/idea-en.png',
+    'docs/assets/sketch-en.png',
+    'docs/assets/prototype-en.png',
+    'docs/assets/design-systems-en.png',
+    'docs/assets/versions-review-en.png',
+    'docs/assets/models-en.png',
+  ];
+
+  for (const shotRel of expectedScreenshots) {
+    const abs = path.join(REPO_ROOT, shotRel);
+    const [stat, meta, raw] = await Promise.all([
+      fs.stat(abs),
+      sharp(abs).metadata(),
+      sharp(abs).ensureAlpha().raw().toBuffer({ resolveWithObject: true }),
+    ]);
+    assert.equal(meta.format, 'png', `${shotRel} must be a PNG`);
+    assert.equal(meta.width, 1600, `Expected ${shotRel} width to be 1600, got ${meta.width}`);
+    assert.equal(meta.height, 1000, `Expected ${shotRel} height to be 1000, got ${meta.height}`);
+    assert.ok(
+      stat.size > 40 * 1024 && stat.size < 300 * 1024,
+      `Expected ${shotRel} to stay optimized between 40KB and 300KB, got ${stat.size} bytes`
+    );
+    // All 4 rounded corners must remain cleanly transparent (alpha === 0) with no palette-quantization halos on dark backgrounds
+    const { data, info } = raw;
+    const cornerAlpha = [
+      data[3],
+      data[(info.width - 1) * 4 + 3],
+      data[(info.height - 1) * info.width * 4 + 3],
+      data[((info.height - 1) * info.width + (info.width - 1)) * 4 + 3],
+    ];
+    assert.deepEqual(
+      cornerAlpha,
+      [0, 0, 0, 0],
+      `Expected ${shotRel} to have clean transparent corners (alpha=0), got ${JSON.stringify(cornerAlpha)}`
+    );
+  }
+
+  await assert.rejects(
+    fs.stat(path.join(REPO_ROOT, 'README.zh-CN.md')),
+    'README.zh-CN.md should not exist when keeping an English-only README'
+  );
+
+  const referencedAssets = new Set<string>();
+  const readmeRel = 'README.md';
+  const md = await fs.readFile(path.join(REPO_ROOT, readmeRel), 'utf8');
+  assert.equal(
+    /[\u4e00-\u9fff]/.test(md),
+    false,
+    'README.md must remain English-only with zero CJK characters'
+  );
+  for (const shotName of [
+    './docs/assets/home-en.png',
+    './docs/assets/idea-en.png',
+    './docs/assets/sketch-en.png',
+    './docs/assets/prototype-en.png',
+    './docs/assets/design-systems-en.png',
+    './docs/assets/versions-review-en.png',
+    './docs/assets/models-en.png',
+  ]) {
+    assert.ok(
+      md.includes(`<a href="${shotName}">`),
+      `${readmeRel} must wrap ${shotName} in a click-to-zoom link`
+    );
+  }
+  assert.ok(md.includes('## Contributing'), `${readmeRel} must contain "## Contributing"`);
+  assert.ok(
+    md.includes('assets/design-systems/<slug>/'),
+    `${readmeRel} must document assets/design-systems/<slug>/`
+  );
+  assert.ok(
+    md.includes('designSystemTaxonomy.ts') && md.includes('i18nCatalog.ts'),
+    `${readmeRel} must document category taxonomy and bilingual tag mapping files`
+  );
+
+  const slugs = new Set(
+    [...md.matchAll(/^#{1,6}\s+(.+)$/gm)].map((m) => toGithubHeadingSlug(m[1]))
+  );
+  const refs = [
+    ...[...md.matchAll(/(?:href|src|srcset)="([^"]+)"/g)].map((m) => m[1]),
+    ...[...md.matchAll(/\]\(([^)]+)\)/g)].map((m) => m[1]),
+  ];
+  for (const ref of refs) {
+    if (/^https?:\/\//.test(ref)) continue;
+    if (ref.startsWith('#')) {
+      assert.ok(slugs.has(ref.slice(1)), `Broken heading anchor "${ref}" in ${readmeRel}`);
+    } else {
+      const cleanRel = ref.split('#')[0];
+      if (cleanRel) {
+        const absRef = path.resolve(REPO_ROOT, cleanRel);
+        const st = await fs.stat(absRef);
+        assert.ok(st.isFile(), `Missing local asset "${cleanRel}" referenced in ${readmeRel}`);
+        const relFromRepo = path.relative(REPO_ROOT, absRef).replaceAll(path.sep, '/');
+        if (relFromRepo.startsWith('docs/assets/')) {
+          referencedAssets.add(relFromRepo);
+        }
+      }
+    }
+  }
+
+  // Ensure docs/assets/ contains no orphaned or unreferenced files
+  const diskAssets = (await fs.readdir(path.join(REPO_ROOT, 'docs/assets')))
+    .filter((f) => !f.startsWith('.'))
+    .map((f) => `docs/assets/${f}`)
+    .sort();
+  assert.deepEqual(
+    diskAssets,
+    [...referencedAssets].sort(),
+    'Every file in docs/assets/ must be referenced by README.md'
+  );
+});

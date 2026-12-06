@@ -1,0 +1,12 @@
+HiDesign — packages/open-design-kit
+Copyright (c) HiDesign Contributors
+
+This package includes code adapted from OpenDesign (https://github.com/nexu-io/open-design),
+licensed under the Apache License, Version 2.0.
+
+Adapted modules:
+- src/edit-mode/     (from apps/web/src/edit-mode/)
+- src/sketch/        (from apps/web/src/components/SketchEditor.tsx, sketch-model.ts, sketch-colors.ts)
+- src/draw-overlay/  (adapted from apps/web/src/components/PreviewDrawOverlay.tsx)
+- src/comments/      (adapted from apps/web/src/comments/anchor.ts)
+- src/genui/         (adapted from apps/web/src/components/GenUISurfaceRenderer.tsx)

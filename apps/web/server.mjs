@@ -1,0 +1,427 @@
+import fs from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
+import path from 'node:path';
+import tls from 'node:tls';
+import { fileURLToPath } from 'node:url';
+import next from 'next';
+import { getCollabRuntime } from './src/lib/collabRuntime.mjs';
+import { upgradeHttpToWebSocket } from './src/lib/wsCodec.mjs';
+
+const CA_ENV_KEYS = [
+  'SSL_CERT_FILE',
+  'NODE_EXTRA_CA_CERTS',
+  'CURL_CA_BUNDLE',
+  'REQUESTS_CA_BUNDLE',
+  'PIP_CERT',
+  'GIT_SSL_CAINFO',
+  'AWS_CA_BUNDLE',
+  'GRPC_DEFAULT_SSL_ROOTS_FILE_PATH',
+  'npm_config_cafile',
+];
+const PEM_BLOCK_RE = /-----BEGIN CERTIFICATE-----[\r\n]+[\s\S]+?-----END CERTIFICATE-----/g;
+
+function sanitizeStartupTlsEnvironment() {
+  for (const key of CA_ENV_KEYS) {
+    const val = process.env[key]?.trim();
+    if (!val) continue;
+    try {
+      const st = fs.statSync(val);
+      if (!st.isFile() || st.size <= 0) delete process.env[key];
+    } catch {
+      delete process.env[key];
+    }
+  }
+  if (process.env.SSL_CERT_DIR?.trim()) {
+    const validDirs = process.env.SSL_CERT_DIR
+      .split(path.delimiter)
+      .map((d) => d.trim())
+      .filter((d) => {
+        if (!d) return false;
+        try {
+          return fs.statSync(d).isDirectory();
+        } catch {
+          return false;
+        }
+      });
+    if (validDirs.length > 0) process.env.SSL_CERT_DIR = validDirs.join(path.delimiter);
+    else delete process.env.SSL_CERT_DIR;
+  }
+
+  const readPems = (fp) => {
+    if (!fp) return [];
+    try {
+      return (fs.readFileSync(fp, 'utf8').match(PEM_BLOCK_RE) || []).map((b) => b.trim());
+    } catch {
+      return [];
+    }
+  };
+  const sslFile = process.env.SSL_CERT_FILE?.trim();
+  const sslPems = readPems(sslFile);
+  const extraPems = readPems(process.env.NODE_EXTRA_CA_CERTS?.trim());
+
+  if (sslFile && sslPems.length < 20) {
+    if (sslPems.length > 0 && !process.env.NODE_EXTRA_CA_CERTS) {
+      process.env.NODE_EXTRA_CA_CERTS = sslFile;
+    }
+    delete process.env.SSL_CERT_FILE;
+  }
+
+  if (typeof tls.setDefaultCACertificates === 'function' && typeof tls.getCACertificates === 'function') {
+    try {
+      const merged = new Set([
+        ...(tls.getCACertificates('bundled') || []),
+        ...(tls.getCACertificates('extra') || []),
+        ...sslPems,
+        ...extraPems,
+      ]);
+      if (merged.size > 0) {
+        tls.setDefaultCACertificates(Array.from(merged));
+      }
+    } catch {
+      // ignore if restricted by runtime flags
+    }
+  }
+}
+
+async function stripDeadLoopbackProxiesAtBoot() {
+  const proxyKeys = ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy'];
+  const checked = new Map();
+  let strippedAny = false;
+  for (const key of proxyKeys) {
+    const raw = process.env[key]?.trim();
+    if (!raw) continue;
+    let parsed;
+    try {
+      parsed = new URL(raw);
+    } catch {
+      continue;
+    }
+    const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    const isLoopback =
+      host === 'localhost' ||
+      host.endsWith('.localhost') ||
+      host === '::1' ||
+      host === '0:0:0:0:0:0:0:1' ||
+      /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
+    if (!isLoopback) continue;
+    const defaultPort =
+      parsed.protocol === 'https:'
+        ? 443
+        : parsed.protocol === 'socks5:' ||
+            parsed.protocol === 'socks5h:' ||
+            parsed.protocol === 'socks:'
+          ? 1080
+          : 80;
+    const port = Number(parsed.port || defaultPort);
+    const k = `${host}:${port}`;
+    if (!checked.has(k)) {
+      const alive = await new Promise((resolve) => {
+        const sock = net.connect({ host, port });
+        const done = (ok) => {
+          sock.destroy();
+          resolve(ok);
+        };
+        sock.setTimeout(200);
+        sock.once('connect', () => done(true));
+        sock.once('timeout', () => done(false));
+        sock.once('error', () => done(false));
+      });
+      checked.set(k, alive);
+    }
+    if (!checked.get(k)) {
+      delete process.env[key];
+      strippedAny = true;
+    }
+  }
+  if (
+    strippedAny &&
+    process.env.NODE_EXTRA_CA_CERTS &&
+    /[\\/]proxy_cert_\d+\.pem$/i.test(process.env.NODE_EXTRA_CA_CERTS.trim())
+  ) {
+    delete process.env.NODE_EXTRA_CA_CERTS;
+  }
+}
+
+sanitizeStartupTlsEnvironment();
+
+// Guard against Node 25's stub global `localStorage` when invoked without `--no-experimental-webstorage`
+if (
+  'localStorage' in globalThis &&
+  typeof globalThis.localStorage !== 'undefined' &&
+  typeof globalThis.localStorage?.getItem !== 'function'
+) {
+  try {
+    Reflect.deleteProperty(globalThis, 'localStorage');
+  } catch {
+    // ignore if non-configurable
+  }
+}
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+function parseCliArgs(argv) {
+  let dev = process.env.NODE_ENV !== 'production';
+  let port = Number(process.env.PORT || 3000);
+  let hostname = process.env.HOSTNAME || '0.0.0.0';
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--dev') dev = true;
+    else if (arg === '--prod' || arg === '--start') dev = false;
+    else if ((arg === '-p' || arg === '--port') && argv[i + 1]) {
+      const parsed = Number(argv[++i]);
+      if (Number.isFinite(parsed) && parsed > 0) port = Math.floor(parsed);
+    } else if ((arg === '-H' || arg === '--hostname') && argv[i + 1]) {
+      hostname = argv[++i];
+    }
+  }
+  return { dev, port, hostname };
+}
+
+function isOriginAllowedForUpgrade(req) {
+  const origin = req.headers.origin;
+  if (!origin) return true; // Non-browser WS clients or same-origin tools without Origin header
+  const host = req.headers.host;
+  const trustProxy = Boolean(
+    (process.env.HIDESIGN_TRUST_PROXY_USER_HEADER || '').trim() ||
+      /^(1|true|yes|on)$/i.test((process.env.HIDESIGN_TRUST_PROXY || '').trim())
+  );
+  const forwardedHost = trustProxy
+    ? String(req.headers['x-forwarded-host'] || '')
+        .split(',')[0]
+        .trim()
+    : '';
+  if (!host && !forwardedHost) return false;
+  try {
+    const parsedOrigin = new URL(origin);
+    const originHost = parsedOrigin.host.toLowerCase();
+    if (host && originHost === host.toLowerCase()) return true;
+    if (forwardedHost && originHost === forwardedHost.toLowerCase()) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+async function main() {
+  await stripDeadLoopbackProxiesAtBoot();
+  const { dev, port, hostname } = parseCliArgs(process.argv.slice(2));
+  const runtime = getCollabRuntime();
+  runtime.wsServerEnabled = true;
+
+  const nextApp = next({
+    dev,
+    dir: __dirname,
+    hostname,
+    port,
+  });
+
+  await nextApp.prepare();
+  const handle = nextApp.getRequestHandler();
+  // NextCustomServer exposes the active dev HMR + router upgrade handler on `.upgradeHandler`
+  // (`getInit().upgradeHandler`); `.getUpgradeHandler()` delegates to the inner server which misses
+  // `/_next/webpack-hmr` in dev mode and stalls browser WebSocket queues.
+  const nextUpgrade =
+    typeof nextApp.upgradeHandler === 'function'
+      ? nextApp.upgradeHandler
+      : nextApp.getUpgradeHandler();
+
+  // Prevent NextCustomServer from registering a duplicate raw 'upgrade' listener that collides with /api/collab/ws
+  if (nextApp && typeof nextApp === 'object' && 'didWebSocketSetup' in nextApp) {
+    nextApp.didWebSocketSetup = true;
+  }
+
+  const server = http.createServer((req, res) => {
+    void handle(req, res);
+  });
+
+  server.on('upgrade', (req, socket, head) => {
+    let pathname = '/';
+    let urlObj = null;
+    try {
+      urlObj = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+      pathname = urlObj.pathname;
+    } catch {
+      socket.destroy();
+      return;
+    }
+
+    if (pathname !== '/api/collab/ws') {
+      // Forward HMR (`/_next/webpack-hmr`) and any other Next.js upgrades cleanly
+      void Promise.resolve(nextUpgrade(req, socket, head)).catch(() => {
+        socket.destroy();
+      });
+      return;
+    }
+
+    if (!isOriginAllowedForUpgrade(req)) {
+      socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
+    const ticket = urlObj.searchParams.get('ticket') || '';
+    const clientId = (urlObj.searchParams.get('clientId') || '').trim().slice(0, 80);
+    const verified = runtime.verifyTicket(ticket);
+    if (!verified || !clientId) {
+      socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
+    const ws = upgradeHttpToWebSocket(req, socket, head);
+    if (!ws) return;
+
+    const initialStage = urlObj.searchParams.get('stage');
+    const initialScreen = urlObj.searchParams.get('screen') || undefined;
+
+    const leave = runtime.joinRoom({
+      clientId,
+      workspaceId: verified.workspaceId,
+      projectId: verified.projectId,
+      userId: verified.userId,
+      userName: verified.userName,
+      avatarUrl: verified.avatarUrl,
+      role: verified.role,
+      isWorkspaceOwner: verified.isWorkspaceOwner,
+      canWrite: Boolean(verified.canWrite),
+      color: verified.color,
+      stage:
+        initialStage === 'idea' || initialStage === 'sketch' || initialStage === 'prototype'
+          ? initialStage
+          : 'idea',
+      screenFilePath: initialScreen,
+      transport: 'ws',
+      send: (msg, opts) => ws.sendJson(msg, opts),
+      sendWsFrame: (frameBuf, opts) => ws.sendRawFrame(frameBuf, opts),
+      close: (code, reason) => ws.close(code, reason),
+    });
+
+    const heartbeatTimer = setInterval(() => {
+      if (!ws.isOpen) {
+        clearInterval(heartbeatTimer);
+        return;
+      }
+      ws.ping();
+    }, 25_000);
+    if (typeof heartbeatTimer.unref === 'function') {
+      heartbeatTimer.unref();
+    }
+
+    ws.onPong(() => {
+      runtime.touchPeer(verified.workspaceId, verified.projectId, clientId);
+    });
+
+    ws.onMessage((rawText) => {
+      let parsed;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        ws.sendJson({ type: 'error', code: 'INVALID_JSON', message: '无效的消息格式' });
+        return;
+      }
+      runtime.handleClientMessage(
+        verified.workspaceId,
+        verified.projectId,
+        clientId,
+        parsed,
+        verified.userId
+      );
+    });
+
+    ws.onClose(() => {
+      clearInterval(heartbeatTimer);
+      leave();
+    });
+  });
+
+  server.listen(port, hostname, () => {
+    const displayHost = hostname === '0.0.0.0' ? 'localhost' : hostname;
+    console.log(
+      `> HiDesign ready on http://${displayHost}:${port} (mode=${dev ? 'dev' : 'prod'}, ws=/api/collab/ws)`
+    );
+  });
+
+  let shuttingDown = false;
+  const shutdown = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+
+    const hardForceTimer = setTimeout(() => process.exit(0), 6000);
+    if (typeof hardForceTimer.unref === 'function') hardForceTimer.unref();
+
+    const finishExit = async () => {
+      try {
+        if (typeof globalThis.__hidesignFlushPendingProjectStoreWrites === 'function') {
+          await Promise.race([
+            Promise.resolve(globalThis.__hidesignFlushPendingProjectStoreWrites()).catch(
+              () => undefined
+            ),
+            new Promise((resolve) => {
+              const t = setTimeout(resolve, 2500);
+              if (typeof t.unref === 'function') t.unref();
+            }),
+          ]);
+        }
+        if (typeof globalThis.__hidesignFlushPendingProjectStoreWritesSync === 'function') {
+          try {
+            globalThis.__hidesignFlushPendingProjectStoreWritesSync();
+          } catch {
+            // ignore
+          }
+        }
+        if (typeof globalThis.__hidesignClosePgDb === 'function') {
+          await Promise.race([
+            Promise.resolve(globalThis.__hidesignClosePgDb()).catch(() => undefined),
+            new Promise((resolve) => {
+              const t = setTimeout(resolve, 2500);
+              if (typeof t.unref === 'function') t.unref();
+            }),
+          ]);
+        }
+      } finally {
+        clearTimeout(hardForceTimer);
+        process.exit(0);
+      }
+    };
+
+    try {
+      runtime.shutdown?.();
+    } catch {
+      // ignore
+    }
+
+    let closedServer = false;
+    const onServerClosed = () => {
+      if (closedServer) return;
+      closedServer = true;
+      clearTimeout(idleRetryTimer);
+      clearTimeout(drainTimer);
+      void finishExit();
+    };
+
+    server.close(onServerClosed);
+    // Close already-idle HTTP keep-alive sockets immediately, and re-sweep briefly after
+    // SSE streams finish flushing their closing chunk and become idle keep-alive sockets.
+    server.closeIdleConnections?.();
+    const idleRetryTimer = setTimeout(() => {
+      server.closeIdleConnections?.();
+    }, 100);
+    if (typeof idleRetryTimer.unref === 'function') idleRetryTimer.unref();
+
+    const drainTimer = setTimeout(() => {
+      server.closeAllConnections?.();
+      onServerClosed();
+    }, 2000);
+    if (typeof drainTimer.unref === 'function') drainTimer.unref();
+  };
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
+}
+
+main().catch((err) => {
+  console.error('Failed to start HiDesign server:', err);
+  process.exit(1);
+});

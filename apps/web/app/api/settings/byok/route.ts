@@ -1,0 +1,187 @@
+import { NextResponse } from 'next/server';
+import {
+  assertSafeByokBaseUrl,
+  formatModelErrorForUser,
+  getLocalCliAccessPolicy,
+  isVisionCapableModel,
+  normalizeExplicitCliModel,
+} from '@hidesign/agent-core';
+import {
+  activateWorkspaceSavedModel,
+  deleteWorkspaceByokSecret,
+  deleteWorkspaceSavedModel,
+  getWorkspaceByokStatus,
+  resolveRequestUser,
+  saveWorkspaceByokSecret,
+} from '@hidesign/db';
+import {
+  isAiProviderId,
+  isLocalCliProvider,
+  LOCAL_CLI_DEFAULT_MODEL,
+  type AiProviderId,
+  type ByokVaultStatus,
+} from '@hidesign/shared';
+import { checkWorkspacePermission } from '../../../../src/lib/authz';
+
+export const dynamic = 'force-dynamic';
+
+function enrichVault(v: ByokVaultStatus): ByokVaultStatus {
+  if (!v.configured || !v.provider || !v.model) return v;
+  return {
+    ...v,
+    visionSupported: isVisionCapableModel(v.provider, v.model, v.visionOverride),
+    savedModels: (v.savedModels || []).map((m) => ({
+      ...m,
+      visionSupported: isVisionCapableModel(m.provider, m.model, m.visionOverride),
+    })),
+  };
+}
+
+export async function GET(request: Request) {
+  const user = await resolveRequestUser(request);
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  const vault = await getWorkspaceByokStatus(user.workspaceId);
+  return NextResponse.json({ vault: enrichVault(vault) });
+}
+
+export async function POST(request: Request) {
+  try {
+    const user = await resolveRequestUser(request);
+    if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    const denied = checkWorkspacePermission(user, 'vault:manage');
+    if (denied) return denied;
+    let rawBody: unknown;
+    try {
+      rawBody = await request.json();
+    } catch {
+      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
+    }
+    if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+      return NextResponse.json({ error: 'Request body must be a JSON object' }, { status: 400 });
+    }
+    const body = rawBody as Record<string, unknown>;
+    const rawProvider = body.provider;
+    let provider: AiProviderId = 'openrouter';
+    if (rawProvider !== undefined && rawProvider !== null && rawProvider !== '') {
+      if (typeof rawProvider !== 'string' || !isAiProviderId(rawProvider)) {
+        return NextResponse.json({ error: '不支持的模型供应商' }, { status: 400 });
+      }
+      provider = rawProvider;
+    }
+    if (body.model !== undefined && body.model !== null && typeof body.model !== 'string') {
+      return NextResponse.json({ error: '模型名称格式不正确' }, { status: 400 });
+    }
+    if (body.apiKey !== undefined && body.apiKey !== null && typeof body.apiKey !== 'string') {
+      return NextResponse.json({ error: 'API Key 格式不正确' }, { status: 400 });
+    }
+    if (body.baseUrl !== undefined && body.baseUrl !== null && typeof body.baseUrl !== 'string') {
+      return NextResponse.json(
+        {
+          error: '自定义 Base URL 格式不正确，请填写完整的 http(s):// 地址',
+          hint: '请填写完整的 https:// 模型接口地址（如 https://api.openai.com/v1），且不要在 URL 中嵌入账号或密码。',
+        },
+        { status: 400 }
+      );
+    }
+
+    const isLocal = isLocalCliProvider(provider);
+
+    if (isLocal) {
+      const policy = getLocalCliAccessPolicy();
+      if (!policy.allowed) {
+        return NextResponse.json(
+          { error: policy.reason || '当前环境已禁用本地 CLI 接入' },
+          { status: 403 }
+        );
+      }
+    }
+
+    const model = ((body.model as string | undefined) || '').trim() || (isLocal ? LOCAL_CLI_DEFAULT_MODEL : '');
+    if (!model) {
+      return NextResponse.json({ error: '请填写模型名称' }, { status: 400 });
+    }
+    if (isLocal) {
+      normalizeExplicitCliModel(model);
+    }
+    let safeBaseUrl: string | undefined;
+    if (!isLocal) {
+      try {
+        safeBaseUrl = await assertSafeByokBaseUrl(body.baseUrl as string | undefined);
+      } catch (urlErr) {
+        const diag = formatModelErrorForUser(urlErr, provider, model);
+        return NextResponse.json({ error: diag.error, hint: diag.hint }, { status: 400 });
+      }
+    }
+    const vault = await saveWorkspaceByokSecret(user.workspaceId, {
+      provider,
+      model,
+      apiKey: isLocal ? '' : (body.apiKey as string | undefined) || '',
+      baseUrl: safeBaseUrl,
+      visionSupported:
+        typeof body.visionSupported === 'boolean' ? body.visionSupported : undefined,
+    });
+    return NextResponse.json({ vault: enrichVault(vault) });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    const status = msg.includes('HIDESIGN_ENCRYPTION_KEY') ? 500 : 400;
+    return NextResponse.json({ error: msg }, { status });
+  }
+}
+
+export async function PATCH(request: Request) {
+  try {
+    const user = await resolveRequestUser(request);
+    if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    const denied = checkWorkspacePermission(user, 'vault:manage');
+    if (denied) return denied;
+    let rawBody: unknown;
+    try {
+      rawBody = await request.json();
+    } catch {
+      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
+    }
+    if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+      return NextResponse.json({ error: 'Request body must be a JSON object' }, { status: 400 });
+    }
+    const body = rawBody as { modelId?: unknown };
+    const modelId = typeof body.modelId === 'string' ? body.modelId.trim() : '';
+    if (!modelId) {
+      return NextResponse.json({ error: '缺少目标模型 ID' }, { status: 400 });
+    }
+    const targetProvider = modelId.split('::')[0];
+    if (isLocalCliProvider(targetProvider)) {
+      const policy = getLocalCliAccessPolicy();
+      if (!policy.allowed) {
+        return NextResponse.json(
+          { error: policy.reason || '当前环境已禁用本地 CLI 接入' },
+          { status: 403 }
+        );
+      }
+    }
+    const vault = await activateWorkspaceSavedModel(user.workspaceId, modelId);
+    if (!vault) {
+      return NextResponse.json({ error: '未找到对应的已保存模型' }, { status: 404 });
+    }
+    return NextResponse.json({ vault: enrichVault(vault) });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : String(err) },
+      { status: 400 }
+    );
+  }
+}
+
+export async function DELETE(request: Request) {
+  const user = await resolveRequestUser(request);
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  const denied = checkWorkspacePermission(user, 'vault:manage');
+  if (denied) return denied;
+  const url = new URL(request.url);
+  const modelId = url.searchParams.get('modelId')?.trim();
+  if (modelId) {
+    const vault = await deleteWorkspaceSavedModel(user.workspaceId, modelId);
+    return NextResponse.json({ vault: enrichVault(vault) });
+  }
+  await deleteWorkspaceByokSecret(user.workspaceId);
+  return NextResponse.json({ vault: { configured: false } });
+}

@@ -1,0 +1,140 @@
+import { NextResponse } from 'next/server';
+import {
+  assertSafeByokBaseUrl,
+  checkRateLimit,
+  extractDesignSystemFromWebsite,
+  formatModelErrorForUser,
+  resolveModelRuntime,
+} from '@hidesign/agent-core';
+import {
+  getPersistentWorkspaceUsage,
+  getWorkspaceByokConfig,
+  recordPersistentWorkspaceUsage,
+  resolveRequestUser,
+} from '@hidesign/db';
+import {
+  isDailyRunQuotaExceeded,
+  isLocalCliProvider,
+  type ExtractWebsiteDesignSystemRequest,
+} from '@hidesign/shared';
+import { checkWorkspacePermission } from '../../../../src/lib/authz';
+
+export const dynamic = 'force-dynamic';
+
+function getExtractRateLimitPerMin(): number {
+  const parsed = Number(process.env.HIDESIGN_ASSETS_EXTRACT_RATE_LIMIT_PER_MIN || 15);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 15;
+}
+
+export async function POST(request: Request) {
+  try {
+    const user = await resolveRequestUser(request);
+    if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    const denied = checkWorkspacePermission(user, 'design_system:write');
+    if (denied) return denied;
+
+    const rl = await checkRateLimit(
+      `assets:extract-url:${user.workspaceId}`,
+      getExtractRateLimitPerMin(),
+      60
+    );
+    if (!rl.allowed) {
+      const retryAfter = Math.max(1, rl.resetAtEpochSec - Math.floor(Date.now() / 1000));
+      return NextResponse.json(
+        { error: '网址提炼请求过于频繁，请稍后再试' },
+        {
+          status: 429,
+          headers: {
+            'Retry-After': String(retryAfter),
+            'X-RateLimit-Limit': String(rl.limit),
+            'X-RateLimit-Remaining': '0',
+          },
+        }
+      );
+    }
+
+    let body: ExtractWebsiteDesignSystemRequest;
+    try {
+      const parsed: unknown = await request.json();
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return NextResponse.json({ error: 'Invalid JSON request body' }, { status: 400 });
+      }
+      body = parsed as ExtractWebsiteDesignSystemRequest;
+    } catch {
+      return NextResponse.json({ error: 'Invalid JSON request body' }, { status: 400 });
+    }
+
+    if (!body.url?.trim()) {
+      return NextResponse.json({ error: '请输入要提炼设计规范的网站网址' }, { status: 400 });
+    }
+
+    const wantAi = body.useAiEnhancement !== false;
+    const vaultByok = !wantAi
+      ? undefined
+      : body.byok && (isLocalCliProvider(body.byok.provider) || body.byok.apiKey?.trim())
+        ? body.byok
+        : await getWorkspaceByokConfig(user.workspaceId);
+
+    if (
+      wantAi &&
+      vaultByok &&
+      !isLocalCliProvider(vaultByok.provider) &&
+      vaultByok.baseUrl?.trim()
+    ) {
+      try {
+        await assertSafeByokBaseUrl(vaultByok.baseUrl);
+      } catch (urlErr) {
+        const diag = formatModelErrorForUser(urlErr, vaultByok.provider, vaultByok.model);
+        return NextResponse.json({ error: diag.error, hint: diag.hint }, { status: 400 });
+      }
+    }
+
+    let effectiveUseAi = wantAi && Boolean(resolveModelRuntime(vaultByok));
+    if (effectiveUseAi) {
+      const currentUsage = await getPersistentWorkspaceUsage(user.workspaceId);
+      if (isDailyRunQuotaExceeded(currentUsage)) {
+        // Gracefully fall back to deterministic CSS extraction when daily LLM quota is reached
+        effectiveUseAi = false;
+      }
+    }
+
+    let llmUsageTokens = 0;
+    const result = await extractDesignSystemFromWebsite(
+      {
+        ...body,
+        url: body.url.trim(),
+        useAiEnhancement: effectiveUseAi,
+        byok: effectiveUseAi ? vaultByok : undefined,
+      },
+      user.workspaceId,
+      {
+        onLlmUsage: ({ succeeded, estimatedTokens }) => {
+          if (succeeded && estimatedTokens > 0) {
+            llmUsageTokens = estimatedTokens;
+          }
+        },
+      }
+    );
+
+    if (llmUsageTokens > 0) {
+      await recordPersistentWorkspaceUsage(user.workspaceId, llmUsageTokens).catch(() => undefined);
+    }
+
+    return NextResponse.json(result, { status: body.previewOnly ? 200 : 201 });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    const isClientErr =
+      msg.includes('SSRF') ||
+      msg.includes('格式不正确') ||
+      msg.includes('仅支持') ||
+      msg.includes('请输入') ||
+      msg.includes('缺少有效主机名') ||
+      msg.includes('不允许包含') ||
+      msg.includes('不是网页 HTML') ||
+      msg.includes('内容为空') ||
+      msg.startsWith('Invalid');
+    const isUpstreamErr = msg.includes('超时') || msg.includes('HTTP ') || msg.includes('fetch failed');
+    const status = isClientErr ? 400 : isUpstreamErr ? 502 : 500;
+    return NextResponse.json({ error: msg }, { status });
+  }
+}

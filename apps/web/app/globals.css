@@ -1,0 +1,209 @@
+@import "tailwindcss";
+@source "../../../packages/open-design-kit/src";
+
+@theme inline {
+  --font-sans: "MiSans VF", "MiSans", "PingFang SC", "Microsoft YaHei", -apple-system, sans-serif;
+  --font-display: "MiSans VF", "MiSans", "PingFang SC", "Microsoft YaHei", -apple-system, sans-serif;
+}
+
+/* ============================================================
+   HiDesign — Architectural Drafting Studio Surface System
+   Warm paper canvas, stone chrome, crisp 1px hairlines, CJK-tuned type.
+   ============================================================ */
+:root {
+  --bg: #fcfbf9;
+  --bg-app: #fcfbf9;
+  --bg-surface: #ffffff;
+  --bg-panel: #f4f3ef;
+  --bg-subtle: #ebe9e3;
+  --bg-muted: #e1dfd8;
+  --bg-fill-tertiary: rgba(24, 23, 21, 0.03);
+  --bg-fill-secondary: rgba(24, 23, 21, 0.06);
+
+  --border: rgba(24, 23, 21, 0.10);
+  --border-soft: rgba(24, 23, 21, 0.065);
+  --border-strong: rgba(24, 23, 21, 0.22);
+  --border-card: rgba(24, 23, 21, 0.09);
+
+  --text: #3a3935;
+  --text-strong: #181715;
+  --text-muted: #68665f;
+  --text-soft: #8e8c84;
+  --text-faint: #bcbab2;
+
+  /* Restrained studio ink + quiet vermilion registration mark */
+  --studio-accent: #b84a27;
+  --brand-ink: #181715;
+  --brand-surface: #ebe9e3;
+  --brand-border: rgba(24, 23, 21, 0.2);
+  --send-ground: #ffffff;
+  --send-ink: #181715;
+
+  --shadow-xs: 0 1px 1px rgba(24, 23, 21, 0.03);
+  --shadow-sm: 0 1px 2px rgba(24, 23, 21, 0.05), 0 0 0 1px rgba(24, 23, 21, 0.04);
+  --shadow-md: 0 6px 20px -6px rgba(24, 23, 21, 0.08), 0 1px 3px rgba(24, 23, 21, 0.04);
+  --shadow-lg: 0 16px 36px -10px rgba(24, 23, 21, 0.14), 0 2px 8px rgba(24, 23, 21, 0.05);
+
+  --font-display: "MiSans VF", "MiSans", "PingFang SC", "Microsoft YaHei", -apple-system, sans-serif;
+  --font-sans: "MiSans VF", "MiSans", "PingFang SC", "Microsoft YaHei", -apple-system, sans-serif;
+  --font-mono: ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+
+@layer base {
+  html,
+  body {
+    height: 100%;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    -webkit-font-smoothing: antialiased;
+  }
+
+  button:not(.excalidraw *),
+  input:not(.excalidraw *),
+  textarea:not(.excalidraw *),
+  select:not(.excalidraw *) {
+    font-family: inherit;
+  }
+
+  button:not(.excalidraw *):focus-visible,
+  a:not(.excalidraw *):focus-visible {
+    outline: 2px solid rgba(24, 23, 21, 0.32);
+    outline-offset: 1px;
+  }
+}
+
+/* Strictly isolate Excalidraw sketch canvas & WYSIWYG text editor from platform MiSans font */
+.excalidraw,
+.excalidraw .excalidraw-wysiwyg {
+  font-family: initial;
+}
+
+/* Prevent Excalidraw's overflow:hidden container from programmatically scrolling when popovers/inputs focus,
+   isolate internal layout/style/paint from the surrounding studio DOM, and handle horizontal overscroll in CSS
+   instead of mutating inline style on <html>. */
+.excalidraw.excalidraw-container {
+  overflow: clip;
+  contain: layout style paint;
+  overscroll-behavior: none;
+}
+
+/* Right-click / context menu is disabled in the sketch canvas (also prevents any 1-frame touch long-press flash) */
+.excalidraw .popover:has(> .context-menu),
+.excalidraw .context-menu {
+  display: none;
+}
+
+.studio-title {
+  font-family: var(--font-display);
+  font-weight: 560;
+  color: var(--text-strong);
+  letter-spacing: 0;
+  line-height: 1.35;
+  text-wrap: balance;
+}
+
+.od-serif-title {
+  font-family: var(--font-display);
+  font-weight: 560;
+  color: var(--text-strong);
+  letter-spacing: 0;
+  line-height: 1.35;
+  text-wrap: balance;
+}
+
+.od-send-btn {
+  background: var(--send-ink);
+  color: var(--send-ground);
+  transition: background 120ms ease, transform 90ms ease, opacity 120ms ease;
+}
+
+.od-send-btn:hover:not(:disabled) {
+  background: #2e2d29;
+}
+
+.od-send-btn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.od-send-btn:disabled {
+  background: #e6e4de;
+  color: #a6a49c;
+}
+
+.od-brand-pill-active {
+  background: #141413;
+  color: #ffffff;
+  border-color: #141413;
+}
+
+.od-tick {
+  display: inline-grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: #ecece8;
+  color: #141413;
+  font-size: 9px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.thin-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+.thin-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.thin-scroll::-webkit-scrollbar-thumb {
+  background: rgba(20, 20, 19, 0.12);
+  border-radius: 999px;
+}
+.thin-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(20, 20, 19, 0.24);
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+@keyframes hidesign-indeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
+
+.hidesign-progress-rail {
+  width: 35%;
+  animation: hidesign-indeterminate 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+/* Skip offscreen chat turn layout/paint while preserving remembered heights for smooth scrolling & split-pane resize */
+.chat-turn-cv {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 120px;
+}
+
+/* English typography & word-wrap rhythm: keep Latin UI crisp at 13px root scale without awkward mid-word breaks */
+html:lang(en) body {
+  word-break: normal;
+  overflow-wrap: break-word;
+  -webkit-hyphens: none;
+  hyphens: none;
+}
+
+html:lang(en) .studio-title,
+html:lang(en) .od-serif-title {
+  line-height: 1.28;
+}

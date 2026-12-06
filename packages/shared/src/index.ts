@@ -1,0 +1,1069 @@
+import type { WorkspacePermission } from './permissions';
+import type { StageSyncSource, StageSyncState } from './stageWorkflow';
+import type { CommentMentionRecord } from './collabCrdt';
+import type { DesignSystemSourceMeta } from './designSystemTaxonomy';
+import type { UiLocale } from './i18n';
+import type {
+  SketchArrowhead,
+  SketchFillStyle,
+  SketchFontFamilyPreset,
+  SketchStrokeStyle,
+  SketchTextAlign,
+  SketchVerticalAlign,
+  WireframeDeviceTarget,
+  WireframeLayoutConfig,
+} from './wireframeConfig';
+
+export type StageMode = 'idea' | 'sketch' | 'prototype';
+
+/** Orthogonal transient view lifecycle state for Stage 3 prototype preview (never mutates persisted tweaks). */
+export type PrototypeViewState = 'populated' | 'empty' | 'loading' | 'error';
+
+/** Independent theme polarity control: follows Design System by default, or forces light/dark preview. */
+export type ThemePolarity = 'auto' | 'light' | 'dark';
+
+/** Legacy alias retained for callers importing PrototypeStateMode. */
+export type PrototypeStateMode = PrototypeViewState;
+
+/** Explicit Stage 3 prototype file architecture strategy (linked with Stage 2 wireframe layout). */
+export type PrototypeArchitecture = 'auto' | 'single-spa' | 'multi-page';
+
+export interface PrototypeConfig {
+  architecture: PrototypeArchitecture;
+  entryFilePath?: string;
+}
+
+export interface PrototypePreviewContext {
+  stateMode?: PrototypeViewState;
+  themePolarity?: ThemePolarity;
+  viewport?: 'desktop' | 'tablet' | 'mobile';
+}
+
+export type CloudAiProviderId = 'openrouter' | 'anthropic' | 'google' | 'openai' | 'deepseek';
+export type LocalCliProviderId = 'local-codex' | 'local-claude';
+export type AiProviderId = CloudAiProviderId | LocalCliProviderId;
+
+export const LOCAL_CLI_DEFAULT_MODEL = 'default';
+
+export const CLOUD_AI_PROVIDERS: readonly CloudAiProviderId[] = [
+  'openrouter',
+  'anthropic',
+  'google',
+  'openai',
+  'deepseek',
+];
+
+export function isCloudAiProvider(provider?: string | null): provider is CloudAiProviderId {
+  return (
+    provider === 'openrouter' ||
+    provider === 'anthropic' ||
+    provider === 'google' ||
+    provider === 'openai' ||
+    provider === 'deepseek'
+  );
+}
+
+export function isLocalCliProvider(provider?: string | null): provider is LocalCliProviderId {
+  return provider === 'local-codex' || provider === 'local-claude';
+}
+
+export function isAiProviderId(provider?: string | null): provider is AiProviderId {
+  return isCloudAiProvider(provider) || isLocalCliProvider(provider);
+}
+
+export function getAiProviderLabel(provider: AiProviderId, locale: UiLocale = 'zh'): string {
+  switch (provider) {
+    case 'local-codex':
+      return locale === 'en' ? 'Local Codex CLI' : '本地 Codex CLI';
+    case 'local-claude':
+      return locale === 'en' ? 'Local Claude Code' : '本地 Claude Code';
+    case 'openrouter':
+      return 'OpenRouter';
+    case 'anthropic':
+      return 'Anthropic';
+    case 'google':
+      return 'Google AI Studio';
+    case 'openai':
+      return 'OpenAI';
+    case 'deepseek':
+      return 'DeepSeek';
+  }
+}
+
+export function getAiProviderShortTag(provider: AiProviderId, locale: UiLocale = 'zh'): string {
+  switch (provider) {
+    case 'local-codex':
+      return locale === 'en' ? 'Codex Local' : 'Codex 本地';
+    case 'local-claude':
+      return locale === 'en' ? 'Claude Local' : 'Claude 本地';
+    default:
+      return provider;
+  }
+}
+
+export function formatModelDisplayLabel(
+  provider: AiProviderId,
+  model?: string | null,
+  locale: UiLocale = 'zh'
+): string {
+  const trimmed = (model || '').trim();
+  if (isLocalCliProvider(provider)) {
+    if (!trimmed || trimmed.toLowerCase() === LOCAL_CLI_DEFAULT_MODEL) {
+      return getAiProviderShortTag(provider, locale);
+    }
+    return trimmed.split('/').pop() || trimmed;
+  }
+  return trimmed.split('/').pop() || trimmed || provider;
+}
+
+export interface LocalCliRuntimeStatus {
+  provider: LocalCliProviderId;
+  label: string;
+  binary: string;
+  enabled: boolean;
+  installed: boolean;
+  authenticated: boolean;
+  binaryPath?: string;
+  version?: string;
+  authDetail?: string;
+  defaultModel?: string;
+  suggestedModels?: string[];
+  loginHint: string;
+  reason?: string;
+}
+
+export interface LocalRuntimesResponse {
+  enabled: boolean;
+  disabledReason?: string;
+  runtimes: LocalCliRuntimeStatus[];
+  checkedAt: string;
+}
+
+export interface ByokProviderConfig {
+  provider: AiProviderId;
+  model: string;
+  apiKey: string;
+  baseUrl?: string;
+  /** Optional explicit/probed multimodal capability override: true=vision, false=text-only, undefined=auto */
+  visionSupported?: boolean;
+}
+
+export interface TensionCard {
+  id: string;
+  title: string;
+  tagline: string;
+  persona: string;
+  differentiator: string;
+  accentHint: string;
+  recommendedDesignSystem: string;
+}
+
+export interface GenUIDecisionOption {
+  id: string;
+  label: string;
+  description?: string;
+  tag?: string;
+}
+
+export interface GenUIDecisionSurface {
+  id: string;
+  stage?: StageMode;
+  kind: 'choice' | 'multi-choice' | 'confirmation';
+  title: string;
+  description?: string;
+  options: GenUIDecisionOption[];
+  defaultSelected?: string[];
+  resolvedValue?: string[];
+}
+
+export interface DesignTweaks {
+  /** Only overrides the active Design System when explicitly customized by the user */
+  accentColor?: string;
+  radiusPx?: number;
+  densityScale: number;
+  fontMood: 'design-system' | 'sans' | 'editorial' | 'mono';
+  /** Legacy dark mode flag retained for backward compatibility with persisted projects */
+  darkMode: boolean;
+  /** Orthogonal theme polarity: 'auto' (follow Design System), 'light', or 'dark' */
+  themePolarity?: ThemePolarity;
+}
+
+export interface ScreenSpec {
+  id: string;
+  code: string;
+  title: string;
+  route: string;
+  filePath: string;
+  purpose: string;
+}
+
+export interface ProductGraph {
+  brief: string;
+  activeTensionId: string;
+  tensionCards: TensionCard[];
+  genuiSurfaces: GenUIDecisionSurface[];
+  designSystemSlug: string;
+  /** True when the user or Agent explicitly chose/locked a design system (false/omitted for default placeholder 'claude') */
+  designSystemLocked?: boolean;
+  wireframeTemplateSlug: string;
+  /** Orthogonal Sketch device (auto | desktop | mobile) & screen layout (auto | single | multi-flow) */
+  wireframeConfig?: WireframeLayoutConfig;
+  prototypeTemplateSlug: string;
+  /** Explicit Stage 3 prototype architecture & entry screen config */
+  prototypeConfig?: PrototypeConfig;
+  tweaks: DesignTweaks;
+  screens: ScreenSpec[];
+}
+
+export interface VersionActorInfo {
+  userId?: string;
+  userName: string;
+  role?: WorkspaceRole;
+}
+
+export interface ArtifactVersionRecord {
+  id: string;
+  projectId: string;
+  parentVersionId: string | null;
+  branchName: string;
+  stage: StageMode;
+  kind: 'excalidraw_scene' | 'prototype_html';
+  filePath: string;
+  label: string;
+  content: string;
+  createdAt: string;
+  /** Optional authenticated user ID when created or triggered by a logged-in workspace member */
+  createdByUserId?: string;
+  /** Optional display name of the member who created or triggered this snapshot */
+  createdByName?: string;
+  /** Optional workspace role of the creator at snapshot creation time */
+  createdByRole?: WorkspaceRole;
+  /** Optional user-starred milestone flag */
+  pinned?: boolean;
+  /** Optional user note / milestone annotation */
+  note?: string;
+  /** Optional batch/group ID linking coordinated multi-page snapshots captured or generated together */
+  groupId?: string;
+  /** Optional human label for a coordinated multi-page snapshot group */
+  groupLabel?: string;
+  /** Wire-only hint set by `?lite=1` / SSR bootstrap when bulky historical `content` was stripped for lazy hydration */
+  contentOmitted?: boolean;
+  /** Wire-only original byte length when `contentOmitted` is true */
+  contentBytes?: number;
+}
+
+export interface ProjectCommentRecord {
+  id: string;
+  projectId: string;
+  filePath: string;
+  author: string;
+  /** Optional authenticated user ID when posted by a logged-in workspace member */
+  authorUserId?: string;
+  role: string;
+  elementId: string;
+  elementLabel: string;
+  selector?: string;
+  htmlHint?: string;
+  /** Normalized 0..100 coordinates over the prototype canvas as fallback when DOM anchor is unavailable */
+  xPct?: number;
+  yPct?: number;
+  /** Last known DOM bounding rect inside iframe viewport (px) for anchor.ts recovery */
+  anchorRect?: { x: number; y: number; width: number; height: number };
+  anchoredVersion?: number;
+  body: string;
+  /** Resolved workspace members mentioned via `@member` in this comment */
+  mentions?: CommentMentionRecord[];
+  status: 'open' | 'resolved_by_agent';
+  createdAt: string;
+}
+
+export interface CritiqueItemRecord {
+  id: string;
+  stage: StageMode;
+  /** Optional target HTML screen filePath (e.g. 'detail.html') for multi-screen prototype reviews */
+  filePath?: string;
+  personaName: string;
+  personaRole: string;
+  severity: 'insight' | 'warning' | 'opportunity';
+  title: string;
+  comment: string;
+  fixPrompt: string;
+  resolved: boolean;
+}
+
+export interface ReferenceImageAttachment {
+  id: string;
+  name: string;
+  dataUrl: string;
+  size?: number;
+}
+
+export interface ContextChipRef {
+  id: string;
+  kind: 'file' | 'design-system' | 'sketch';
+  label: string;
+  value: string;
+}
+
+export interface AgentToolStepRecord {
+  id: string;
+  name: string;
+  label: string;
+  status: 'running' | 'done' | 'error';
+  detail?: string;
+  durationMs?: number;
+}
+
+export interface StageActionProposal {
+  id: string;
+  targetStage: StageMode;
+  actionKind: 'advance' | 'sync' | 'edit';
+  buttonLabel: string;
+  reason: string;
+  followUpPrompt: string;
+  displayPrompt?: string;
+  syncSource?: StageSyncSource;
+  executed?: boolean;
+}
+
+export interface ChatTurnRecord {
+  id: string;
+  role: 'user' | 'assistant';
+  stage: StageMode;
+  agentBadge?: string;
+  content: string;
+  /** Concise human-friendly display label for button-triggered system prompts */
+  displayContent?: string;
+  thinking?: string;
+  toolSteps?: AgentToolStepRecord[];
+  actionsTaken?: string[];
+  stageProposal?: StageActionProposal;
+  attachments?: { name: string; dataUrl?: string }[];
+  contextRefs?: ContextChipRef[];
+  quotedContext?: string;
+  modelUsed?: string;
+  /** Present when an Agent/LLM turn fails or no API key is configured */
+  error?: string;
+  errorCode?: 'MODEL_NOT_CONFIGURED' | 'MODEL_ERROR';
+  retryPrompt?: string;
+  retrySyncSource?: StageSyncSource;
+  retryDisplayContent?: string;
+  createdAt: string;
+}
+
+export interface ProjectRecord {
+  id: string;
+  workspaceId: string;
+  name: string;
+  slug: string;
+  activeStage: StageMode;
+  productGraph: ProductGraph;
+  sketchSceneJson: string;
+  activeScreenFilePath: string;
+  files: Record<string, string>;
+  versions: ArtifactVersionRecord[];
+  /** Tracks the active baseline version ID per artifact key ('sketch' or filePath e.g. 'index.html') */
+  activeVersionByKey?: Record<string, string>;
+  comments: ProjectCommentRecord[];
+  critiques: CritiqueItemRecord[];
+  messages: ChatTurnRecord[];
+  /** Tracks upstream/downstream sync revisions across Idea -> Sketch -> Prototype */
+  stageSync?: StageSyncState;
+  shareSlug: string;
+  /** Explicit opt-in flag for public share links; defaults to false (private) when unset */
+  shareEnabled?: boolean;
+  updatedAt: string;
+}
+
+/** Public share view of a project with internal workspace identifiers stripped. */
+export type PublicProjectRecord = Omit<ProjectRecord, 'workspaceId'>;
+
+/**
+ * Consistent case-insensitive boolean environment flag parser shared across `@hidesign/db`
+ * and `@hidesign/agent-core`.
+ */
+export function parseEnvBooleanFlag(raw: string | undefined): boolean | undefined {
+  const normalized = (raw || '').trim().toLowerCase();
+  if (!normalized) return undefined;
+  if (normalized === 'true' || normalized === '1' || normalized === 'on' || normalized === 'yes') {
+    return true;
+  }
+  if (normalized === 'false' || normalized === '0' || normalized === 'off' || normalized === 'no') {
+    return false;
+  }
+  return undefined;
+}
+
+export type AuthMode = 'none' | 'password' | 'accounts';
+export type AuthSource = 'local' | 'password' | 'session' | 'proxy';
+
+export interface AuthCapabilities {
+  mode: AuthMode;
+  authRequired: boolean;
+  passwordConfigured: boolean;
+  allowSignup: boolean;
+  inviteRequired: boolean;
+  sharedWorkspace: boolean;
+  proxyHeaderEnabled: boolean;
+  isFirstUserBootstrap?: boolean;
+  /** True in `accounts` mode when at least one active workspace invite code exists */
+  workspaceInviteAvailable?: boolean;
+  /** True when external SMTP or Resend email delivery is configured (otherwise local outbox fallback is used) */
+  emailConfigured?: boolean;
+  /** Active email transport backend */
+  emailDeliveryMode?: 'smtp' | 'resend' | 'local-outbox';
+}
+
+export function getAccessPasswordFromEnv(
+  env: Record<string, string | undefined> = process.env
+): string {
+  return (env.HIDESIGN_ACCESS_PASSWORD || '').trim();
+}
+
+/**
+ * Resolves the unified HiDesign auth mode across `@hidesign/db`, `@hidesign/agent-core`, and `@hidesign/web`:
+ * - Explicit `HIDESIGN_AUTH_MODE=none | password | accounts` always takes precedence (unrecognized non-empty values fail closed).
+ * - Otherwise, non-empty `HIDESIGN_ACCESS_PASSWORD` activates `password` mode.
+ * - Otherwise, legacy `HIDESIGN_REQUIRE_AUTH=true|1|on|yes` activates `accounts` mode.
+ * - Default is `none` (zero-friction local single-user studio).
+ */
+export function resolveAuthMode(
+  env: Record<string, string | undefined> = process.env
+): AuthMode {
+  const explicit = (env.HIDESIGN_AUTH_MODE || '').trim().toLowerCase();
+  if (explicit === 'none' || explicit === 'password' || explicit === 'accounts') {
+    return explicit;
+  }
+  const accessPassword = getAccessPasswordFromEnv(env);
+  if (explicit) {
+    // Unrecognized explicit HIDESIGN_AUTH_MODE fails closed rather than silently exposing the app
+    return accessPassword ? 'password' : 'accounts';
+  }
+  if (accessPassword) {
+    return 'password';
+  }
+  if (parseEnvBooleanFlag(env.HIDESIGN_REQUIRE_AUTH) === true) {
+    return 'accounts';
+  }
+  return 'none';
+}
+
+export function isAuthRequiredFromEnv(
+  env: Record<string, string | undefined> = process.env
+): boolean {
+  return resolveAuthMode(env) !== 'none';
+}
+
+export function isSignupAllowedFromEnv(
+  env: Record<string, string | undefined> = process.env
+): boolean {
+  return parseEnvBooleanFlag(env.HIDESIGN_ALLOW_SIGNUP) === true;
+}
+
+export function getInviteCodeFromEnv(
+  env: Record<string, string | undefined> = process.env
+): string {
+  return (env.HIDESIGN_INVITE_CODE || '').trim();
+}
+
+export function isSharedWorkspaceEnabledFromEnv(
+  env: Record<string, string | undefined> = process.env
+): boolean {
+  return parseEnvBooleanFlag(env.HIDESIGN_SHARED_WORKSPACE) === true;
+}
+
+export function getTrustProxyUserHeaderFromEnv(
+  env: Record<string, string | undefined> = process.env
+): string {
+  return (env.HIDESIGN_TRUST_PROXY_USER_HEADER || '').trim().toLowerCase();
+}
+
+export function getTrustProxyEmailHeaderFromEnv(
+  env: Record<string, string | undefined> = process.env
+): string {
+  return (env.HIDESIGN_TRUST_PROXY_EMAIL_HEADER || '').trim().toLowerCase();
+}
+
+export function getTrustProxyNameHeaderFromEnv(
+  env: Record<string, string | undefined> = process.env
+): string {
+  return (env.HIDESIGN_TRUST_PROXY_NAME_HEADER || '').trim().toLowerCase();
+}
+
+export function getTrustProxyAdminUsersFromEnv(
+  env: Record<string, string | undefined> = process.env
+): Set<string> {
+  const raw = (env.HIDESIGN_TRUST_PROXY_ADMIN_USERS || '').trim();
+  if (!raw) return new Set();
+  return new Set(
+    raw
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean)
+  );
+}
+
+export interface DesignSystemCatalogItem {
+  id: string;
+  slug: string;
+  name: string;
+  category: string;
+  description: string;
+  swatch: {
+    accent: string;
+    bg: string;
+    ink: string;
+  };
+  files: string[];
+  hasComponentsHtml?: boolean;
+  isCustom?: boolean;
+  /** Optional concise Chinese/English style tags for multi-axis search */
+  tags?: string[];
+  /** Optional provenance metadata for URL-extracted, imported, subscribed, or custom specs */
+  source?: DesignSystemSourceMeta;
+}
+
+export interface TemplateCatalogItem {
+  id: string;
+  name: string;
+  stage: 'sketch' | 'prototype';
+  fileCount: number;
+}
+
+export interface SkillCatalogItem {
+  id: string;
+  stage: 'idea' | 'critique' | 'prototype';
+  fileCount: number;
+}
+
+export interface AssetCatalog {
+  extractedAt: string;
+  upstream: string;
+  license: string;
+  designSystems: DesignSystemCatalogItem[];
+  templates: TemplateCatalogItem[];
+  skills: SkillCatalogItem[];
+}
+
+export interface AnnotationTargetedElement {
+  id: string;
+  tag: string;
+  text: string;
+  htmlSnippet: string;
+  rect?: { x: number; y: number; width: number; height: number };
+}
+
+export interface AgentRunRequest {
+  projectId: string;
+  stage: StageMode;
+  prompt: string;
+  /** Concise human-facing summary rendered in chat bubble for button-triggered prompts */
+  displayContent?: string;
+  /** Present when the user explicitly triggers an upstream-to-downstream sync or initial stage generation */
+  syncSource?: StageSyncSource;
+  activeFilePath?: string;
+  /** Current transient Stage 3 preview context so AI knows active view state, theme polarity, and viewport */
+  previewContext?: PrototypePreviewContext;
+  sketchPngBase64?: string;
+  referenceImages?: ReferenceImageAttachment[];
+  contextRefs?: ContextChipRef[];
+  quotedContext?: string;
+  annotation?: {
+    tool: string;
+    note: string;
+    bounds: { x: number; y: number; width: number; height: number } | null;
+    screenshotBase64?: string;
+    targetedElements?: AnnotationTargetedElement[];
+  };
+  byok?: ByokProviderConfig;
+  /** Active UI language preference so the Agent replies and authors copy in the matching language */
+  locale?: UiLocale;
+}
+
+export interface AgentTokenUsage {
+  promptTokens?: number;
+  completionTokens?: number;
+  totalTokens?: number;
+}
+
+export interface AgentRunResponse {
+  project: ProjectRecord;
+  reply: string;
+  thinking?: string;
+  toolSteps?: AgentToolStepRecord[];
+  agentBadge: string;
+  actionsTaken: string[];
+  stageProposal?: StageActionProposal;
+  catalog?: AssetCatalog;
+  createdDesignSystems?: DesignSystemCatalogItem[];
+  modelUsed: string;
+  mode: 'live-llm';
+  switchStage?: StageMode;
+  tokenUsage?: AgentTokenUsage;
+}
+
+export interface ActiveAgentPendingUser {
+  prompt: string;
+  displayPrompt?: string;
+  syncSource?: StageSyncSource;
+  attachments?: ReferenceImageAttachment[];
+  contextRefs?: ContextChipRef[];
+  quotedContext?: string;
+}
+
+export type AgentRunLifecycleStatus = 'running' | 'completed' | 'error' | 'aborted' | 'interrupted';
+
+export interface ActiveAgentRunSnapshot {
+  runId: string;
+  projectId: string;
+  workspaceId: string;
+  stage: StageMode;
+  status: AgentRunLifecycleStatus;
+  startedAt: number;
+  updatedAt: number;
+  pendingUser: ActiveAgentPendingUser;
+  thinking: string;
+  toolSteps: AgentToolStepRecord[];
+  text: string;
+  baseProject?: ProjectRecord;
+  latestProject?: ProjectRecord;
+  latestCatalog?: AssetCatalog;
+  finalResponse?: AgentRunResponse;
+  error?: string;
+  errorCode?: 'MODEL_NOT_CONFIGURED' | 'MODEL_ERROR';
+}
+
+export type AgentStreamEvent =
+  | { type: 'run_started'; runId: string; projectId: string; stage: StageMode; startedAt: number }
+  | { type: 'run_snapshot'; snapshot: ActiveAgentRunSnapshot }
+  | { type: 'thinking_delta'; delta: string }
+  | { type: 'tool_start'; step: AgentToolStepRecord }
+  | { type: 'tool_done'; step: AgentToolStepRecord }
+  | { type: 'text_delta'; delta: string }
+  | { type: 'project_update'; project: ProjectRecord; switchStage?: StageMode }
+  | {
+      type: 'catalog_update';
+      catalog: AssetCatalog;
+      designSystem?: DesignSystemCatalogItem;
+      action?: 'created' | 'updated';
+    }
+  | { type: 'done'; response: AgentRunResponse }
+  | { type: 'aborted'; runId: string }
+  | { type: 'error'; message: string; code?: 'MODEL_NOT_CONFIGURED' | 'MODEL_ERROR' };
+
+export interface CreateCustomDesignSystemRequest {
+  /** Clone an existing built-in or custom design system into a new editable custom copy */
+  cloneFromSlug?: string;
+  name?: string;
+  slugHint?: string;
+  category?: string;
+  description?: string;
+  tags?: string[];
+  source?: DesignSystemSourceMeta;
+  accentColor?: string;
+  bgColor?: string;
+  surfaceColor?: string;
+  inkColor?: string;
+  mutedColor?: string;
+  borderColor?: string;
+  accentOnColor?: string;
+  radiusPx?: number;
+  styleMood?: 'minimal' | 'editorial' | 'bold' | 'dark' | 'soft';
+  fontDisplay?: string;
+  fontBody?: string;
+  designMd?: string;
+  tokensCss?: string;
+  /** Skip secondary LLM enrichment call when the caller (e.g. Idea Agent) already authored tokens & DESIGN.md */
+  skipLlmEnrichment?: boolean;
+  referenceImageBase64?: string;
+  byok?: ByokProviderConfig;
+  /** Active UI language preference so the Agent replies and authors copy in the matching language */
+  locale?: UiLocale;
+}
+
+export interface UpdateCustomDesignSystemRequest {
+  slug: string;
+  name?: string;
+  category?: string;
+  description?: string;
+  tags?: string[];
+  source?: DesignSystemSourceMeta;
+  accentColor?: string;
+  bgColor?: string;
+  surfaceColor?: string;
+  inkColor?: string;
+  mutedColor?: string;
+  borderColor?: string;
+  accentOnColor?: string;
+  radiusPx?: number;
+  styleMood?: 'minimal' | 'editorial' | 'bold' | 'dark' | 'soft';
+  fontDisplay?: string;
+  fontBody?: string;
+  designMd?: string;
+  tokensCss?: string;
+}
+
+export interface ExtractWebsiteDesignSystemRequest {
+  url: string;
+  name?: string;
+  category?: string;
+  /** When true, returns extracted draft + evidence without persisting */
+  previewOnly?: boolean;
+  /** When true (default), enriches DESIGN.md & naming with configured workspace model if available */
+  useAiEnhancement?: boolean;
+  byok?: ByokProviderConfig;
+  /** Active UI language preference so the Agent replies and authors copy in the matching language */
+  locale?: UiLocale;
+}
+
+export interface WebsiteDesignExtractionEvidence {
+  sourceUrl: string;
+  finalUrl: string;
+  hostname: string;
+  pageTitle?: string;
+  metaDescription?: string;
+  themeColor?: string;
+  stylesheetsAnalyzed: number;
+  cssVarsFound: number;
+  detectedFonts: string[];
+  detectedColors: string[];
+  detectedRadiiPx: number[];
+  llmEnhanced: boolean;
+  /** How the page was analyzed: real headless browser rendering vs static HTML/CSS fetch */
+  captureMode?: 'browser' | 'static';
+  /** Whether a real rendered viewport screenshot was analyzed alongside DOM computed styles */
+  screenshotAnalyzed?: boolean;
+  /** Whether a multimodal vision model inspected the rendered screenshot */
+  visionEnhanced?: boolean;
+  /** Optional non-fatal note when browser capture degraded to static HTML/CSS analysis */
+  captureNote?: string;
+}
+
+export interface WebsiteDesignExtractionDraft {
+  name: string;
+  slugHint: string;
+  category: string;
+  description: string;
+  tags: string[];
+  styleMood: 'minimal' | 'editorial' | 'bold' | 'dark' | 'soft';
+  accentColor: string;
+  bgColor: string;
+  surfaceColor: string;
+  inkColor: string;
+  mutedColor: string;
+  borderColor: string;
+  accentOnColor: string;
+  radiusPx: number;
+  fontDisplay: string;
+  fontBody: string;
+  tokensCss: string;
+  designMd: string;
+  sourceUrl: string;
+}
+
+export interface ExtractWebsiteDesignSystemResponse {
+  draft: WebsiteDesignExtractionDraft;
+  evidence: WebsiteDesignExtractionEvidence;
+  previewSpecimenHtml?: string;
+  designSystem?: DesignSystemCatalogItem;
+  catalog?: AssetCatalog;
+}
+
+export type ImportDesignSystemFormat =
+  | 'auto'
+  | 'hidesign-json'
+  | 'w3c-dtcg'
+  | 'css-tokens'
+  | 'tailwind-config'
+  | 'design-md'
+  | 'bundle-files';
+
+export interface ImportDesignSystemFileInput {
+  name: string;
+  content: string;
+}
+
+export interface ImportDesignSystemRequest {
+  /** Single pasted text payload (JSON / CSS / DESIGN.md / Tailwind) */
+  content?: string;
+  /** Optional filename hint when pasting single payload */
+  fileName?: string;
+  /** Multiple dropped/uploaded files (e.g. DESIGN.md + tokens.css + manifest.json) */
+  files?: ImportDesignSystemFileInput[];
+  /** Optional remote URL to fetch and import directly */
+  url?: string;
+  format?: ImportDesignSystemFormat;
+  nameOverride?: string;
+  categoryOverride?: string;
+  /** When true, parses and validates without saving */
+  previewOnly?: boolean;
+  /** Optional indices (0-based) to import when confirming a subset of a batch */
+  selectedIndices?: number[];
+}
+
+export interface ParsedImportDesignSystemDraft {
+  name: string;
+  slugHint?: string;
+  category: string;
+  description: string;
+  tags: string[];
+  styleMood: 'minimal' | 'editorial' | 'bold' | 'dark' | 'soft';
+  swatch: {
+    accent: string;
+    bg: string;
+    ink: string;
+  };
+  tokensCss: string;
+  designMd: string;
+  detectedFormat: Exclude<ImportDesignSystemFormat, 'auto'>;
+  sourceUrl?: string;
+  upstreamSlug?: string;
+}
+
+export interface ImportDesignSystemResponse {
+  detectedFormat: string;
+  drafts: ParsedImportDesignSystemDraft[];
+  warnings: string[];
+  imported?: DesignSystemCatalogItem[];
+  catalog?: AssetCatalog;
+}
+
+export interface DesignSystemSubscriptionRecord {
+  id: string;
+  workspaceId: string;
+  name: string;
+  url: string;
+  description?: string;
+  categoryOverride?: string;
+  autoSync?: boolean;
+  status: 'idle' | 'synced' | 'error';
+  lastSyncedAt?: string;
+  lastError?: string;
+  itemCount: number;
+  syncedSlugs: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateDesignSystemSubscriptionRequest {
+  name?: string;
+  url: string;
+  categoryOverride?: string;
+  autoSync?: boolean;
+}
+
+export interface UpdateDesignSystemSubscriptionRequest {
+  id: string;
+  name?: string;
+  url?: string;
+  categoryOverride?: string;
+  autoSync?: boolean;
+  resync?: boolean;
+}
+
+export interface DesignSystemSubscriptionSyncResult {
+  subscription: DesignSystemSubscriptionRecord;
+  created: DesignSystemCatalogItem[];
+  updated: DesignSystemCatalogItem[];
+  warnings: string[];
+}
+
+export type WorkspaceRole = 'owner' | 'admin' | 'editor' | 'viewer';
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  name: string;
+  avatarUrl?: string;
+  workspaceId: string;
+  workspaceName: string;
+  role: WorkspaceRole;
+  /** True when this user is the effective owner of the active workspace (owner role or workspace ownerUserId) */
+  isWorkspaceOwner?: boolean;
+  /** Server-computed effective RBAC permissions inside the active workspace */
+  permissions?: WorkspacePermission[];
+  isGuest?: boolean;
+  authSource?: AuthSource;
+}
+
+export interface WorkspaceSummary {
+  id: string;
+  name: string;
+  slug: string;
+  ownerUserId?: string;
+  role: WorkspaceRole;
+  isOwner: boolean;
+  isCurrent: boolean;
+  isDefaultShared?: boolean;
+  memberCount: number;
+  projectCount: number;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface WorkspaceMemberInfo {
+  userId: string;
+  email: string;
+  name: string;
+  avatarUrl?: string;
+  role: WorkspaceRole;
+  isOwner: boolean;
+  isSelf: boolean;
+  joinedAt: string;
+}
+
+export interface WorkspaceInviteInfo {
+  id: string;
+  workspaceId: string;
+  code: string;
+  role: WorkspaceRole;
+  createdByUserId: string;
+  createdByName?: string;
+  maxUses: number | null;
+  usesCount: number;
+  expiresAt: string | null;
+  createdAt: string;
+  isExpired: boolean;
+  isExhausted: boolean;
+}
+
+export interface UserSessionInfo {
+  id: string;
+  workspaceId: string;
+  workspaceName: string;
+  isCurrent: boolean;
+  createdAt: string;
+  expiresAt: string;
+}
+
+export interface UsageSummaryRecord {
+  workspaceId: string;
+  windowDate: string;
+  agentRuns: number;
+  estimatedTokens: number;
+  /** Explicit positive integer daily cap, or null when unlimited (default). */
+  dailyRunLimit: number | null;
+  /** Remaining runs today when dailyRunLimit is configured, or null when unlimited. */
+  remainingRuns: number | null;
+}
+
+/**
+ * Parses `HIDESIGN_DAILY_RUN_LIMIT`.
+ * Unset, empty, non-numeric, or <= 0 (after Math.floor) disables the daily cap (returns null).
+ * Only an explicit positive integer (floored) enables 429 daily run quota enforcement.
+ */
+export function parseDailyRunLimit(raw: string | undefined | null): number | null {
+  const trimmed = typeof raw === 'string' ? raw.trim() : '';
+  if (!trimmed) return null;
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed)) return null;
+  const floored = Math.floor(parsed);
+  return floored > 0 ? floored : null;
+}
+
+export function isDailyRunQuotaExceeded(
+  usage: Pick<UsageSummaryRecord, 'dailyRunLimit' | 'remainingRuns'>
+): boolean {
+  return (
+    usage.dailyRunLimit != null &&
+    Number.isFinite(usage.dailyRunLimit) &&
+    usage.dailyRunLimit > 0 &&
+    usage.remainingRuns != null &&
+    Number.isFinite(usage.remainingRuns) &&
+    usage.remainingRuns <= 0
+  );
+}
+
+export interface SavedModelProfile {
+  id: string;
+  provider: AiProviderId;
+  model: string;
+  baseUrl?: string;
+  keyPreview: string;
+  visionSupported?: boolean;
+  visionOverride?: boolean;
+  updatedAt: string;
+}
+
+export interface ByokVaultStatus {
+  configured: boolean;
+  provider?: AiProviderId;
+  model?: string;
+  baseUrl?: string;
+  keyPreview?: string;
+  visionSupported?: boolean;
+  /** Persisted explicit or probed vision setting (undefined = auto) */
+  visionOverride?: boolean;
+  updatedAt?: string;
+  /** Active saved model profile id (`${provider}::${model}`) */
+  activeModelId?: string;
+  /** Strictly user-saved models in this workspace (never hardcoded presets) */
+  savedModels?: SavedModelProfile[];
+}
+
+export interface ByokConnectivityTestResult {
+  ok: boolean;
+  provider: AiProviderId;
+  model: string;
+  visionSupported: boolean;
+  visionSource?: 'probed' | 'manual' | 'heuristic';
+  latencyMs?: number;
+  replyPreview?: string;
+  error?: string;
+  hint?: string;
+}
+
+export interface FreeformSketchElement {
+  type: 'rectangle' | 'ellipse' | 'diamond' | 'arrow' | 'line' | 'text';
+  x: number;
+  y: number;
+  width?: number;
+  height?: number;
+  points?: Array<[number, number]>;
+  label?: string;
+  text?: string;
+  strokeColor?: string;
+  textColor?: string;
+  backgroundColor?: string;
+  fillStyle?: SketchFillStyle;
+  strokeStyle?: SketchStrokeStyle;
+  strokeWidth?: number;
+  roughness?: number;
+  opacity?: number;
+  fontSize?: number;
+  fontFamily?: SketchFontFamilyPreset | number;
+  textAlign?: SketchTextAlign;
+  verticalAlign?: SketchVerticalAlign;
+  roundness?: boolean;
+  startArrowhead?: SketchArrowhead;
+  endArrowhead?: SketchArrowhead;
+}
+
+export interface TensionShuffleJobSnapshot {
+  jobId: string;
+  projectId: string;
+  workspaceId: string;
+  tensionId: string;
+  status: 'running' | 'done' | 'error';
+  startedAt: number;
+  updatedAt: number;
+  card?: TensionCard;
+  error?: string;
+}
+
+export * from './sketchSemantic';
+export * from './stageWorkflow';
+export * from './sketchSanitizer';
+export * from './antiSlopLint';
+export * from './versionDiff';
+export * from './wireframeConfig';
+export * from './designSystemTokens';
+export * from './designSystemTaxonomy';
+export * from './prototypeTheme';
+export * from './prototypeScreens';
+export * from './permissions';
+export * from './collabCrdt';
+export * from './mentions';
+export * from './ideaFeatureCopy';
+export * from './i18n';
+export * from './i18nCatalog';

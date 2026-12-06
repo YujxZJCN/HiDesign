@@ -1,0 +1,694 @@
+'use client';
+
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  AlertCircle,
+  ArrowRightLeft,
+  CheckCircle2,
+  FileCode2,
+  FolderKanban,
+  GitBranch,
+  Globe,
+  Inbox,
+  KeyRound,
+  Layers,
+  Loader2,
+  Lock,
+  MessageSquareWarning,
+  Moon,
+  Pencil,
+  Plus,
+  Rss,
+  Search,
+  Share2,
+  Sun,
+  SunMoon,
+  SwatchBook,
+  Upload,
+  User,
+} from 'lucide-react';
+import {
+  getWorkspaceRoleLabel,
+  type AuthMode,
+  type DesignSystemCatalogItem,
+  type ProjectRecord,
+  type PrototypeViewState,
+  type StageMode,
+  type ThemePolarity,
+  type WorkspaceSummary,
+} from '@hidesign/shared';
+import {
+  findDesignSystemBySlug,
+  formatDesignSystemCommandHint,
+  formatDesignSystemCompactLabel,
+  formatDesignSystemFullName,
+  getDesignSystemCommandSearchText,
+} from '../../lib/designSystemDisplay';
+import { RawText, useI18n } from '../../lib/i18n';
+
+interface CommandItem {
+  id: string;
+  group: string;
+  label: string;
+  rawLabel?: boolean;
+  hint?: string;
+  rawHint?: boolean;
+  hintSuffix?: string;
+  searchText?: string;
+  icon: React.ReactNode;
+  run: () => void;
+}
+
+interface CommandPaletteModalProps {
+  open: boolean;
+  projects: ProjectRecord[];
+  activeProject: ProjectRecord | null;
+  designSystems: DesignSystemCatalogItem[];
+  onClose: () => void;
+  onOpenProject: (id: string) => void;
+  onNewProject: () => void;
+  onChangeStage: (stage: StageMode) => void;
+  onSelectDesignSystem: (slug: string) => void;
+  onOpenDesignSystems?: () => void;
+  onEditDesignSystem?: (item: DesignSystemCatalogItem) => void;
+  onOpenExtractUrlDesignSystem?: () => void;
+  onOpenImportDesignSystem?: () => void;
+  onOpenSubscriptionsModal?: () => void;
+  onOpenModelSettings: () => void;
+  onOpenShare: () => void;
+  onToggleCritique?: () => void;
+  onToggleVersions?: () => void;
+  authMode?: AuthMode;
+  authRequired?: boolean;
+  canWriteProject?: boolean;
+  canWriteDesignSystem?: boolean;
+  workspaces?: WorkspaceSummary[];
+  onSwitchWorkspace?: (workspaceId: string) => void;
+  onOpenAuth?: () => void;
+  onSelectScreenFile?: (filePath: string) => void;
+  onSetViewState?: (mode: PrototypeViewState) => void;
+  onSetThemePolarity?: (polarity: ThemePolarity) => void;
+  activeViewState?: PrototypeViewState;
+  activeThemePolarity?: ThemePolarity;
+}
+
+export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
+  open,
+  projects,
+  activeProject,
+  designSystems,
+  onClose,
+  onOpenProject,
+  onNewProject,
+  onChangeStage,
+  onSelectDesignSystem,
+  onOpenDesignSystems,
+  onEditDesignSystem,
+  onOpenExtractUrlDesignSystem,
+  onOpenImportDesignSystem,
+  onOpenSubscriptionsModal,
+  onOpenModelSettings,
+  onOpenShare,
+  onToggleCritique,
+  onToggleVersions,
+  authMode = 'none',
+  authRequired = false,
+  canWriteProject = true,
+  canWriteDesignSystem = canWriteProject,
+  workspaces = [],
+  onSwitchWorkspace,
+  onOpenAuth,
+  onSelectScreenFile,
+  onSetViewState,
+  onSetThemePolarity,
+  activeViewState,
+  activeThemePolarity,
+}) => {
+  const { locale, isEn, toggleLocale, t, localizeNode } = useI18n();
+  const [query, setQuery] = useState('');
+  const [activeIdx, setActiveIdx] = useState(0);
+
+  useEffect(() => {
+    if (open) {
+      setQuery('');
+      setActiveIdx(0);
+    }
+  }, [open]);
+
+  const items = useMemo<CommandItem[]>(() => {
+    if (!open) return [];
+    const list: CommandItem[] = [
+      ...(canWriteProject
+        ? [
+            {
+              id: 'act-new',
+              group: '常用操作',
+              label: '新建项目',
+              hint: '回到首页创建',
+              icon: <Plus className="h-3.5 w-3.5" />,
+              run: onNewProject,
+            },
+          ]
+        : []),
+      {
+        id: 'act-model',
+        group: '常用操作',
+        label: '模型配置',
+        hint: '云端 API / 本地 CLI',
+        searchText: 'model api byok cli settings 模型 配置',
+        icon: <KeyRound className="h-3.5 w-3.5" />,
+        run: onOpenModelSettings,
+      },
+      {
+        id: 'act-toggle-locale',
+        group: '常用操作',
+        label: isEn ? 'Switch Interface Language: 简体中文' : '切换界面语言：English',
+        rawLabel: true,
+        hint: isEn ? 'Current: EN' : '当前：中文',
+        rawHint: true,
+        searchText: 'language locale english chinese switch 语言 切换 英文 中文 中英',
+        icon: <Globe className="h-3.5 w-3.5" />,
+        run: toggleLocale,
+      },
+      ...(onOpenDesignSystems
+        ? [
+            {
+              id: 'act-ds-library',
+              group: '常用操作',
+              label: '浏览与管理设计规范库',
+              hint: `${designSystems.length} 套规范`,
+              icon: <SwatchBook className="h-3.5 w-3.5" />,
+              run: onOpenDesignSystems,
+            },
+          ]
+        : []),
+      ...(canWriteDesignSystem && onOpenExtractUrlDesignSystem
+        ? [
+            {
+              id: 'act-ds-extract-url',
+              group: '常用操作',
+              label: '从网址提炼设计规范',
+              hint: isEn ? 'From website URL' : '输入 URL 提取色彩与字体',
+              searchText: 'url website extract 网址 网站 提炼 提取 规范',
+              icon: <Globe className="h-3.5 w-3.5" />,
+              run: onOpenExtractUrlDesignSystem,
+            },
+          ]
+        : []),
+      ...(canWriteDesignSystem && onOpenImportDesignSystem
+        ? [
+            {
+              id: 'act-ds-import',
+              group: '常用操作',
+              label: '导入设计规范',
+              hint: 'JSON / CSS / MD / DTCG',
+              searchText: 'import json css tokens dtcg figma tailwind local file paste url 导入 规范 本地文件 粘贴 远程链接',
+              icon: <Upload className="h-3.5 w-3.5" />,
+              run: onOpenImportDesignSystem,
+            },
+          ]
+        : []),
+      ...(onOpenSubscriptionsModal
+        ? [
+            {
+              id: 'act-ds-subscriptions',
+              group: '常用操作',
+              label: '管理设计规范订阅',
+              hint: canWriteDesignSystem
+                ? isEn
+                  ? 'External feeds'
+                  : '订阅与同步外部规范源'
+                : isEn
+                  ? 'Subscribed feeds'
+                  : '查看已订阅规范源',
+              searchText: 'subscribe subscription rss feed github sync 订阅 同步 规范源',
+              icon: <Rss className="h-3.5 w-3.5" />,
+              run: onOpenSubscriptionsModal,
+            },
+          ]
+        : []),
+      ...(authRequired && authMode === 'password' && onOpenAuth
+        ? [
+            {
+              id: 'act-access-gate',
+              group: '常用操作',
+              label: '锁定工作空间',
+              hint: '访问密码保护',
+              searchText: 'lock 锁定 密码 解锁',
+              icon: <Lock className="h-3.5 w-3.5" />,
+              run: onOpenAuth,
+            },
+          ]
+        : authRequired && authMode === 'accounts' && onOpenAuth
+          ? [
+              {
+                id: 'act-auth',
+                group: '常用操作',
+                label: '账户与工作空间',
+                hint: isEn ? 'Workspaces & roles' : '空间管理 / 成员权限 / 账号安全',
+                searchText: 'account login logout workspace member role 账户 工作空间 空间 成员 权限 登录 退出',
+                icon: <User className="h-3.5 w-3.5" />,
+                run: onOpenAuth,
+              },
+              ...(onSwitchWorkspace && workspaces.length > 1
+                ? workspaces
+                    .filter((ws) => !ws.isCurrent)
+                    .map((ws) => ({
+                      id: `switch-ws-${ws.id}`,
+                      group: '切换空间',
+                      label: `切换空间：${ws.name}`,
+                      hint: getWorkspaceRoleLabel(ws.role, { isWorkspaceOwner: ws.isOwner }, locale),
+                      rawHint: true,
+                      hintSuffix: `${ws.projectCount} 项目`,
+                      searchText: `workspace space switch 空间 切换 ${ws.name}`,
+                      icon: <ArrowRightLeft className="h-3.5 w-3.5" />,
+                      run: () => onSwitchWorkspace(ws.id),
+                    }))
+                : []),
+            ]
+          : []),
+    ];
+
+    if (activeProject) {
+      const activeDs = findDesignSystemBySlug(
+        activeProject.productGraph.designSystemSlug,
+        designSystems
+      );
+      list.push(
+        ...(canWriteDesignSystem && activeDs?.isCustom && onEditDesignSystem
+          ? [
+              {
+                id: 'act-edit-active-ds',
+                group: '当前项目',
+                label: `编辑当前设计规范：${formatDesignSystemFullName(activeDs.slug, [activeDs], locale)}`,
+                hint: '配色 / 圆角 / 文档',
+                searchText: 'edit design system custom 编辑规范 自定义 修改',
+                icon: <Pencil className="h-3.5 w-3.5" />,
+                run: () => onEditDesignSystem(activeDs),
+              },
+            ]
+          : []),
+        {
+          id: 'stage-idea',
+          group: '当前项目',
+          label: '切换到「1 想法」',
+          hint: activeProject.activeStage === 'idea' ? '当前' : activeProject.name,
+          rawHint: activeProject.activeStage !== 'idea',
+          searchText: 'stage 1 idea brief direction 想法 阶段',
+          icon: <Layers className="h-3.5 w-3.5" />,
+          run: () => onChangeStage('idea'),
+        },
+        {
+          id: 'stage-sketch',
+          group: '当前项目',
+          label: '切换到「2 草图」',
+          hint: activeProject.activeStage === 'sketch' ? '当前' : activeProject.name,
+          rawHint: activeProject.activeStage !== 'sketch',
+          searchText: 'stage 2 sketch wireframe canvas 草图 线框 阶段',
+          icon: <Layers className="h-3.5 w-3.5" />,
+          run: () => onChangeStage('sketch'),
+        },
+        {
+          id: 'stage-prototype',
+          group: '当前项目',
+          label: '切换到「3 原型」',
+          hint: activeProject.activeStage === 'prototype' ? '当前' : activeProject.name,
+          rawHint: activeProject.activeStage !== 'prototype',
+          searchText: 'stage 3 prototype preview code 原型 预览 阶段',
+          icon: <Layers className="h-3.5 w-3.5" />,
+          run: () => onChangeStage('prototype'),
+        },
+        {
+          id: 'act-share',
+          group: '当前项目',
+          label: '分享与导出',
+          hint: 'ZIP / React / HTML',
+          icon: <Share2 className="h-3.5 w-3.5" />,
+          run: onOpenShare,
+        },
+        ...(onToggleCritique
+          ? [
+              {
+                id: 'act-critique',
+                group: '当前项目',
+                label: '设计审查清单',
+                hint: `${activeProject.critiques.filter((c) => !c.resolved).length} 待处理`,
+                icon: <MessageSquareWarning className="h-3.5 w-3.5" />,
+                run: onToggleCritique,
+              },
+            ]
+          : []),
+        ...(onToggleVersions
+          ? [
+              {
+                id: 'act-versions',
+                group: '当前项目',
+                label: '版本树与快照',
+                hint: `${activeProject.versions.length} 个快照`,
+                icon: <GitBranch className="h-3.5 w-3.5" />,
+                run: onToggleVersions,
+              },
+            ]
+          : [])
+      );
+
+      // Screen switching commands when prototype has screens
+      const liveScreens = activeProject.productGraph.screens.filter(
+        (s) => s.filePath in (activeProject.files || {})
+      );
+      if (onSelectScreenFile && liveScreens.length > 0) {
+        for (const scr of liveScreens) {
+          list.push({
+            id: `screen-${scr.filePath}`,
+            group: '原型页面',
+            label: `打开页面：${scr.title || scr.filePath}`,
+            hint: scr.filePath === activeProject.activeScreenFilePath ? '当前页' : scr.filePath,
+            searchText: `${scr.title} ${scr.filePath} ${scr.purpose || ''} 页面 切换`,
+            icon: <FileCode2 className="h-3.5 w-3.5" />,
+            run: () => {
+              onChangeStage('prototype');
+              onSelectScreenFile(scr.filePath);
+            },
+          });
+        }
+      }
+
+      // View state & theme polarity commands when prototype has screens
+      if (liveScreens.length > 0 && onSetViewState) {
+        const viewStateCommands: Array<{
+          id: PrototypeViewState;
+          label: string;
+          keywords: string;
+          icon: React.ReactNode;
+        }> = [
+          {
+            id: 'populated',
+            label: '预览视图态：正常态',
+            keywords: 'populated 正常态 恢复 默认',
+            icon: <CheckCircle2 className="h-3.5 w-3.5" />,
+          },
+          {
+            id: 'empty',
+            label: '预览视图态：空态',
+            keywords: 'empty 空态 无数据 冷启动',
+            icon: <Inbox className="h-3.5 w-3.5" />,
+          },
+          {
+            id: 'loading',
+            label: '预览视图态：加载态',
+            keywords: 'loading 加载态 骨架屏 skeleton',
+            icon: <Loader2 className="h-3.5 w-3.5" />,
+          },
+          {
+            id: 'error',
+            label: '预览视图态：报错态',
+            keywords: 'error 报错态 异常 兜底',
+            icon: <AlertCircle className="h-3.5 w-3.5" />,
+          },
+        ];
+        for (const vs of viewStateCommands) {
+          list.push({
+            id: `viewstate-${vs.id}`,
+            group: '原型预览控制',
+            label: vs.label,
+            hint: activeViewState === vs.id ? '当前' : undefined,
+            searchText: vs.keywords,
+            icon: vs.icon,
+            run: () => {
+              onChangeStage('prototype');
+              onSetViewState(vs.id);
+            },
+          });
+        }
+      }
+
+      if (canWriteProject && liveScreens.length > 0 && onSetThemePolarity) {
+        const polarityCommands: Array<{
+          id: ThemePolarity;
+          label: string;
+          keywords: string;
+          icon: React.ReactNode;
+        }> = [
+          {
+            id: 'auto',
+            label: '主题极性：跟随设计规范',
+            keywords: 'theme auto 跟随规范 默认 主题',
+            icon: <SunMoon className="h-3.5 w-3.5" />,
+          },
+          {
+            id: 'light',
+            label: '主题极性：浅色预览',
+            keywords: 'theme light 浅色 日间 亮色',
+            icon: <Sun className="h-3.5 w-3.5" />,
+          },
+          {
+            id: 'dark',
+            label: '主题极性：深色预览',
+            keywords: 'theme dark 深色 暗黑 夜间',
+            icon: <Moon className="h-3.5 w-3.5" />,
+          },
+        ];
+        for (const pol of polarityCommands) {
+          list.push({
+            id: `theme-${pol.id}`,
+            group: '原型预览控制',
+            label: pol.label,
+            hint: activeThemePolarity === pol.id ? '当前' : undefined,
+            searchText: pol.keywords,
+            icon: pol.icon,
+            run: () => {
+              onChangeStage('prototype');
+              onSetThemePolarity(pol.id);
+            },
+          });
+        }
+      }
+    }
+
+    for (const p of projects) {
+      const ds = findDesignSystemBySlug(p.productGraph.designSystemSlug, designSystems);
+      const dsLabel = formatDesignSystemCompactLabel(
+        p.productGraph.designSystemSlug,
+        designSystems,
+        locale
+      );
+      list.push({
+        id: `proj-${p.id}`,
+        group: '打开项目',
+        label: p.name,
+        rawLabel: true,
+        hint: dsLabel || undefined,
+        rawHint: true,
+        hintSuffix: `${Object.keys(p.files).length} 页`,
+        searchText: ds?.name && ds.name !== dsLabel ? ds.name : undefined,
+        icon: <FolderKanban className="h-3.5 w-3.5" />,
+        run: () => onOpenProject(p.id),
+      });
+    }
+
+    if (canWriteDesignSystem && onEditDesignSystem) {
+      const activeCustomSlug =
+        activeProject &&
+        findDesignSystemBySlug(activeProject.productGraph.designSystemSlug, designSystems)
+          ?.isCustom
+          ? findDesignSystemBySlug(activeProject.productGraph.designSystemSlug, designSystems)
+              ?.slug
+          : undefined;
+      for (const ds of designSystems) {
+        if (!ds.isCustom || ds.slug === activeCustomSlug) continue;
+        list.push({
+          id: `edit-ds-${ds.slug}`,
+          group: '编辑设计规范',
+          label: `编辑自建规范：${formatDesignSystemFullName(ds.slug, [ds], locale)}`,
+          hint: formatDesignSystemCommandHint(ds, locale) || '配色 / 圆角 / 文档',
+          rawHint: Boolean(formatDesignSystemCommandHint(ds, locale)),
+          searchText: `edit custom design system 编辑规范 自定义 修改 ${getDesignSystemCommandSearchText(ds)}`,
+          icon: <Pencil className="h-3.5 w-3.5" />,
+          run: () => onEditDesignSystem(ds),
+        });
+      }
+    }
+
+    if (canWriteProject && activeProject) {
+      for (const ds of designSystems) {
+        list.push({
+          id: `ds-${ds.slug}`,
+          group: '切换设计规范',
+          label: `应用规范：${formatDesignSystemFullName(ds.slug, [ds], locale)}`,
+          hint: formatDesignSystemCommandHint(ds, locale),
+          rawHint: true,
+          searchText: `apply design system theme ${getDesignSystemCommandSearchText(ds)}`,
+          icon: <SwatchBook className="h-3.5 w-3.5" />,
+          run: () => onSelectDesignSystem(ds.slug),
+        });
+      }
+    }
+
+    const localized = list.map((it) => ({
+      ...it,
+      group: t(it.group),
+      label: it.rawLabel ? it.label : t(it.label),
+      hint: it.hint ? (it.rawHint ? it.hint : t(it.hint)) : undefined,
+      hintSuffix: it.hintSuffix ? t(it.hintSuffix) : undefined,
+      searchText: [it.searchText, it.rawLabel ? '' : it.label, it.group, it.hint]
+        .filter(Boolean)
+        .join(' '),
+    }));
+
+    const q = query.trim().toLowerCase();
+    if (!q) return localized.slice(0, 14);
+    return localized
+      .filter(
+        (it) =>
+          it.label.toLowerCase().includes(q) ||
+          (it.hint || '').toLowerCase().includes(q) ||
+          (it.hintSuffix || '').toLowerCase().includes(q) ||
+          (it.searchText || '').toLowerCase().includes(q) ||
+          it.group.toLowerCase().includes(q)
+      )
+      .slice(0, 14);
+  }, [
+    projects,
+    activeProject,
+    designSystems,
+    query,
+    onOpenProject,
+    onNewProject,
+    onChangeStage,
+    onSelectDesignSystem,
+    onOpenDesignSystems,
+    onEditDesignSystem,
+    onOpenExtractUrlDesignSystem,
+    onOpenImportDesignSystem,
+    onOpenSubscriptionsModal,
+    onOpenModelSettings,
+    onOpenShare,
+    onToggleCritique,
+    onToggleVersions,
+    authMode,
+    authRequired,
+    canWriteProject,
+    canWriteDesignSystem,
+    workspaces,
+    onSwitchWorkspace,
+    onOpenAuth,
+    onSelectScreenFile,
+    onSetViewState,
+    onSetThemePolarity,
+    activeViewState,
+    activeThemePolarity,
+    open,
+    locale,
+    isEn,
+    toggleLocale,
+    t,
+  ]);
+
+  useEffect(() => {
+    setActiveIdx(0);
+  }, [query]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  const execute = (item: CommandItem | undefined) => {
+    if (!item) return;
+    onClose();
+    item.run();
+  };
+
+  return localizeNode(
+    <div
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/35 px-4 pt-[14vh]"
+      onClick={onClose}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="命令面板"
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-[600px] overflow-hidden rounded-[10px] border border-black/[0.12] bg-white shadow-[0_18px_48px_rgba(24,23,21,0.16)]"
+      >
+        <div className="flex items-center gap-2 border-b border-black/[0.06] px-3.5 py-2.5">
+          <Search className="h-4 w-4 text-[#8a8880]" />
+          <input
+            autoFocus
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                onClose();
+              } else if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                setActiveIdx((i) => (items.length ? (i + 1) % items.length : 0));
+              } else if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                setActiveIdx((i) => (items.length ? (i - 1 + items.length) % items.length : 0));
+              } else if (e.key === 'Enter') {
+                e.preventDefault();
+                execute(items[activeIdx]);
+              }
+            }}
+            placeholder="搜索项目、切换阶段、应用设计规范..."
+            className="flex-1 bg-transparent text-[13px] text-[#181715] placeholder:text-[#9c9a92] outline-none"
+          />
+          <kbd className="rounded bg-[#f4f3ef] px-1.5 py-0.5 font-mono text-[10px] tracking-[0.06em] text-[#68665f]">
+            ESC
+          </kbd>
+        </div>
+
+        <div className="thin-scroll max-h-[340px] overflow-y-auto p-1.5">
+          {items.length === 0 ? (
+            <div className="py-8 text-center text-[12px] text-[#8a8880]">没有匹配的命令</div>
+          ) : (
+            items.map((item, idx) => (
+              <button
+                key={item.id}
+                type="button"
+                onMouseEnter={() => setActiveIdx(idx)}
+                onClick={() => execute(item)}
+                className={`flex w-full items-center justify-between gap-3 rounded-[7px] px-2.5 py-2 text-left text-[12.5px] transition ${
+                  idx === activeIdx
+                    ? 'bg-[#f4f3ef] font-medium text-[#181715]'
+                    : 'text-[#3d3c37] hover:bg-[#faf9f6]'
+                }`}
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  <span className="shrink-0 text-[#8a8880]">{item.icon}</span>
+                  <span className="truncate"><RawText>{item.label}</RawText></span>
+                </span>
+                <span
+                  className="flex max-w-[40%] shrink-0 items-center justify-end gap-1 font-mono text-[10.5px] text-[#8e8c84]"
+                  title={
+                    [item.hint, item.hintSuffix].filter(Boolean).join(' · ') || item.group
+                  }
+                >
+                  {item.hint || item.hintSuffix ? (
+                    <>
+                      {item.hint && <span className="min-w-0 truncate"><RawText>{item.hint}</RawText></span>}
+                      {item.hint && item.hintSuffix && <span className="shrink-0">·</span>}
+                      {item.hintSuffix && <span className="shrink-0"><RawText>{item.hintSuffix}</RawText></span>}
+                    </>
+                  ) : (
+                    <span className="truncate"><RawText>{item.group}</RawText></span>
+                  )}
+                </span>
+              </button>
+            ))
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

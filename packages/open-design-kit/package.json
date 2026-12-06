@@ -1,0 +1,29 @@
+{
+  "name": "@hidesign/open-design-kit",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./edit-mode": "./src/edit-mode/index.ts",
+    "./sketch": "./src/sketch/index.ts",
+    "./sketch-model": "./src/sketch/sketch-model.ts",
+    "./sketch-canvas": "./src/sketch/HiDesignSketchCanvas.tsx",
+    "./draw-overlay": "./src/draw-overlay/index.ts",
+    "./comments": "./src/comments/index.ts",
+    "./genui": "./src/genui/index.ts",
+    "./i18n": "./src/i18n.tsx"
+  },
+  "dependencies": {
+    "@excalidraw/excalidraw": "0.18.1",
+    "lucide-react": "^0.511.0"
+  },
+  "peerDependencies": {
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  }
+}

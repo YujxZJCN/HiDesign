@@ -1,0 +1,194 @@
+import { deflateRawSync } from 'node:zlib';
+import { NextResponse } from 'next/server';
+import { loadDesignSystemBundle } from '@hidesign/agent-core';
+import { getProjectById, resolveRequestUser } from '@hidesign/db';
+import {
+  normalizeProjectScreens,
+  resolveEntryScreenFilePath,
+  resolveRequestUiLocale,
+} from '@hidesign/shared';
+import {
+  buildInteractiveMultiPageBundleHtml,
+  buildReactAppRouter,
+  buildReactTailwindComponent,
+  buildReactZipStarterFiles,
+  buildStandaloneInlinedHtml,
+  buildZipArchive,
+} from '../../../../../src/lib/exporters';
+import { formatDesignSystemCompactLabel } from '../../../../../src/lib/designSystemDisplay';
+
+export const dynamic = 'force-dynamic';
+
+export async function GET(
+  request: Request,
+  context: { params: Promise<{ id: string }> }
+) {
+  const user = await resolveRequestUser(request);
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  const { id } = await context.params;
+  const rawProject = await getProjectById(id, user.workspaceId);
+  if (!rawProject) {
+    return NextResponse.json({ error: 'Project not found' }, { status: 404 });
+  }
+  const project = normalizeProjectScreens(rawProject);
+
+  const url = new URL(request.url);
+  const format = url.searchParams.get('format') || 'zip';
+  const targetFile = url.searchParams.get('file') || resolveEntryScreenFilePath(project);
+
+  const dsBundle = await loadDesignSystemBundle(
+    project.productGraph.designSystemSlug,
+    project.workspaceId
+  );
+  let dsHeaderLabel = formatDesignSystemCompactLabel(project.productGraph.designSystemSlug);
+  if (dsBundle.isCustom && dsBundle.manifestJson) {
+    try {
+      const parsed = JSON.parse(dsBundle.manifestJson) as { name?: string };
+      if (typeof parsed.name === 'string' && parsed.name.trim()) {
+        dsHeaderLabel = parsed.name.trim();
+      }
+    } catch {
+      // ignore malformed manifest JSON
+    }
+  }
+  const safeSlug =
+    (project.slug || 'hidesign-project').replace(/[^a-zA-Z0-9._-]/g, '_') || 'hidesign-project';
+
+  if (format === 'single-html') {
+    const rawHtml = project.files[targetFile] || Object.values(project.files)[0] || '';
+    const standalone = buildStandaloneInlinedHtml(
+      rawHtml,
+      dsBundle.tokensCss,
+      project.productGraph.tweaks
+    );
+    return new Response(standalone, {
+      headers: {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Disposition': `attachment; filename="${safeSlug}-${targetFile.replace(/[^a-zA-Z0-9._-]/g, '_')}"`,
+      },
+    });
+  }
+
+  if (format === 'react-tailwind') {
+    const rawHtml = project.files[targetFile] || Object.values(project.files)[0] || '';
+    const screenBase = targetFile.replace(/\.html$/i, '') || 'index';
+    const tsx = buildReactTailwindComponent({
+      componentName: `${project.slug}-${screenBase}`,
+      html: rawHtml,
+      tokensCss: dsBundle.tokensCss,
+      tweaks: project.productGraph.tweaks,
+      designSystemSlug: project.productGraph.designSystemSlug,
+      designSystemLabel: dsHeaderLabel,
+    });
+    const inline = url.searchParams.get('preview') === '1';
+    return new Response(tsx, {
+      headers: {
+        'Content-Type': 'text/plain; charset=utf-8',
+        ...(inline
+          ? {}
+          : {
+              'Content-Disposition': `attachment; filename="${safeSlug}-${screenBase.replace(/[^a-zA-Z0-9._-]/g, '_')}.tsx"`,
+            }),
+      },
+    });
+  }
+
+  if (format === 'interactive-bundle') {
+    const reqLocale = resolveRequestUiLocale(request.headers, url.searchParams.get('locale'));
+    const bundleHtml = buildInteractiveMultiPageBundleHtml(project, dsBundle.tokensCss, reqLocale);
+    return new Response(bundleHtml, {
+      headers: {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Disposition': `attachment; filename="${safeSlug}-interactive-bundle.html"`,
+      },
+    });
+  }
+
+  const entries: Array<{ name: string; content: string }> = [];
+  const orderedFiles =
+    project.productGraph.screens.length > 0
+      ? project.productGraph.screens
+          .map((s) => s.filePath)
+          .filter((fp) => fp in project.files)
+      : Object.keys(project.files);
+
+  for (const filePath of orderedFiles) {
+    const html = project.files[filePath] || '';
+    entries.push({
+      name: filePath,
+      content: buildStandaloneInlinedHtml(html, dsBundle.tokensCss, project.productGraph.tweaks),
+    });
+    const baseName = filePath.replace(/\.html$/i, '') || 'screen';
+    entries.push({
+      name: `react/${baseName}.tsx`,
+      content: buildReactTailwindComponent({
+        componentName: `${project.slug}-${baseName}`,
+        html,
+        tokensCss: dsBundle.tokensCss,
+        tweaks: project.productGraph.tweaks,
+        designSystemSlug: project.productGraph.designSystemSlug,
+        designSystemLabel: dsHeaderLabel,
+      }),
+    });
+  }
+  if (orderedFiles.length >= 2) {
+    entries.push({
+      name: 'react/AppRouter.tsx',
+      content: buildReactAppRouter(project),
+    });
+  }
+  if (orderedFiles.length >= 1) {
+    const entryBaseName =
+      resolveEntryScreenFilePath(project).replace(/\.html$/i, '') ||
+      orderedFiles[0].replace(/\.html$/i, '') ||
+      'index';
+    entries.push(
+      ...buildReactZipStarterFiles({
+        projectName: project.name,
+        projectSlug: project.slug,
+        entryBaseName,
+        hasMultiPageRouter: orderedFiles.length >= 2,
+      })
+    );
+  }
+  if (dsBundle.designMd) entries.push({ name: 'DESIGN.md', content: dsBundle.designMd });
+  if (dsBundle.tokensCss) entries.push({ name: 'tokens.css', content: dsBundle.tokensCss });
+  entries.push({
+    name: 'sketch.excalidraw.json',
+    content: project.sketchSceneJson || '{}',
+  });
+  entries.push({
+    name: 'hidesign-handoff.mcp.json',
+    content: JSON.stringify(
+      {
+        protocol: 'hidesign-handoff/v1',
+        derivedFrom: 'nexu-io/open-design (Apache-2.0)',
+        project: {
+          id: project.id,
+          name: project.name,
+          slug: project.slug,
+          brief: project.productGraph.brief,
+        },
+        designSystem: project.productGraph.designSystemSlug,
+        prototypeConfig: project.productGraph.prototypeConfig,
+        entryFilePath: resolveEntryScreenFilePath(project),
+        tweaks: project.productGraph.tweaks,
+        screens: project.productGraph.screens,
+        files: Object.keys(project.files),
+      },
+      null,
+      2
+    ),
+  });
+
+  const zipBytes = buildZipArchive(entries, {
+    deflateRaw: (raw) => new Uint8Array(deflateRawSync(raw)),
+  });
+  const zipBuffer = Buffer.from(zipBytes);
+  return new Response(zipBuffer, {
+    headers: {
+      'Content-Type': 'application/zip',
+      'Content-Disposition': `attachment; filename="${safeSlug}-hidesign-bundle.zip"`,
+    },
+  });
+}

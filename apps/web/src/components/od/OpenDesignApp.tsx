@@ -1,0 +1,8274 @@
+'use client';
+
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  parseSketchWorkspaceDocument,
+  serializeExcalidrawSketchScene,
+  type DrawAnnotationSubmission,
+  type ExcalidrawSketchScene,
+} from '@hidesign/open-design-kit';
+import {
+  addScopeOptionToProject,
+  applySketchElementPatchesCrdt,
+  applyScopeOptionUpdate,
+  applyTensionCardUpdate,
+  areSketchScenesEquivalent,
+  buildCompactSketchKeepaliveDelta,
+  collapseProjectToSingleScreen,
+  computeProjectPatch,
+  computeSketchContentRev,
+  countSemanticSketchElementsFromArray,
+  countSketchScreenFrames,
+  deleteScreenFromProject,
+  dismissPrototypeDrift,
+  dismissSketchDrift,
+  ensureSnapshotBeforeOverwrite,
+  evaluateStageWorkflow,
+  extractHtmlTitle,
+  formatModelDisplayLabel,
+  getAiProviderShortTag,
+  getArtifactVersionKey,
+  getBranchDisplayLabel,
+  getTweaksThemePolarity,
+  getWorkspaceRoleLabel,
+  hasOmittedVersionContent,
+  hasWorkspacePermission,
+  isCustomVersionBranch,
+  isEffectiveWorkspaceOwner,
+  isLocalCliProvider,
+  isRawSketchSkeleton,
+  localizeSystemVersionLabel,
+  mergeAgentResultIntoLatestProject,
+  mergeCrdtSketchElementOrSlimPatch,
+  mergeSketchElementsCrdt,
+  mergeSketchSceneJsonCrdt,
+  prepareStageSyncBeforeDesignSystemMutation,
+  prepareStageSyncBeforeIdeaMutation,
+  buildWireframePromptDirective,
+  formatWireframeConfigLabel,
+  formatWireframeDeviceLabel,
+  formatWireframeLayoutLabel,
+  migrateLegacyWireframeSelection,
+  normalizeProjectScreens,
+  normalizeProjectWireframeCompat,
+  normalizePrototypeArchitecture,
+  normalizeWireframeLayoutConfig,
+  pickWinningSketchElement,
+  prepareStageSyncBeforeSketchMutation,
+  primeLiveSketchElementsCache,
+  primeSanitizedSketchSceneFromMemory,
+  reconcileSketchHydrationSync,
+  removeScopeOptionFromProject,
+  removeVersionWithReparent,
+  reorderProjectScreens,
+  resolveActiveBranchName,
+  resolveEffectivePrototypeArchitecture,
+  resolveEntryScreenFilePath,
+  resolveParentVersionId,
+  resolveWireframeConfig,
+  rewriteScreenReferencesInProject,
+  sanitizeExcalidrawSceneJson,
+  sanitizeIdeaFeatureTitle,
+  STAGE_META,
+  translateUiText,
+  type ActiveAgentPendingUser,
+  type ActiveAgentRunSnapshot,
+  type AgentStreamEvent,
+  type AntiSlopFinding,
+  type ApplyProjectPatchMergeSummary,
+  type ArtifactVersionRecord,
+  type AssetCatalog,
+  type AuthCapabilities,
+  type AuthMode,
+  type AuthUser,
+  type ByokProviderConfig,
+  type ByokVaultStatus,
+  type ContextChipRef,
+  type CritiqueItemRecord,
+  type DesignSystemCatalogItem,
+  type DesignSystemSubscriptionRecord,
+  type DesignTweaks,
+  type NotificationRecord,
+  type ProjectCommentRecord,
+  type ProjectPatchPayload,
+  type ProjectRecord,
+  type PrototypeConfig,
+  type PrototypeViewState,
+  type ReferenceImageAttachment,
+  type SketchCrdtDeltaPayload,
+  type SketchCrdtElement,
+  type StageActionProposal,
+  type StageMode,
+  type StageSyncSource,
+  type TensionCard,
+  type TensionShuffleJobSnapshot,
+  type ThemePolarity,
+  type UsageSummaryRecord,
+  type UiLocale,
+  type VersionActorInfo,
+  type WireframeLayoutConfig,
+  type WorkspaceMemberInfo,
+  type WorkspaceRole,
+  type WorkspaceSummary,
+} from '@hidesign/shared';
+import { useProjectCollaboration } from '../../lib/useProjectCollaboration';
+import type { WorkspaceStateSyncPayload } from './AccountWorkspacePanel';
+import { WorkspaceChrome } from './WorkspaceChrome';
+import { EntryHomeView, type HomeSection } from './EntryHomeView';
+import {
+  CHAT_PREPAINT_SCROLL_SCRIPT,
+  createStreamingTextStore,
+  ProjectChatPane,
+  type QueuedChatItem,
+  type StreamingChatState,
+  type StreamingTextStore,
+} from './ProjectChatPane';
+import { ProjectRightWorkspace } from './ProjectRightWorkspace';
+import { preloadSketchCanvasModule } from './SketchCanvasHost';
+import { SKETCH_PREVIEW_PREPAINT_SCRIPT } from '../../lib/sketchPreviewCache';
+import type { ProjectWorkspaceBootstrap } from '../../lib/workspaceBootstrapTypes';
+import {
+  CreateDesignSystemModal,
+  DesignSystemPreviewModal,
+  type DesignSystemModalTab,
+} from './DesignSystemModals';
+import {
+  DesignSystemSubscriptionsModal,
+  ExtractUrlDesignSystemModal,
+  ImportDesignSystemModal,
+} from './DesignSystemAcquireModals';
+import {
+  AuthModal,
+  CritiqueDrawer,
+  ModelSettingsModal,
+  ShareHandoffModal,
+  VersionTreeModal,
+} from '../StudioModals';
+import { CommandPaletteModal } from './CommandPaletteModal';
+import type { NotificationWorkspaceSyncEvent } from './NotificationBell';
+import { StudioErrorBoundary } from './StudioErrorBoundary';
+import {
+  classifyDraggableToastRegion,
+  computeToastLayout,
+  type ToastLayoutStyle,
+  type ViewportRect,
+} from '../../lib/toastLayout';
+import {
+  findDesignSystemBySlug,
+  formatDesignSystemFullName,
+} from '../../lib/designSystemDisplay';
+import { getWireframeStyleSpec } from '../../lib/wireframeStyleMeta';
+import {
+  mergeSettledDesignTokens,
+  selectMissingTokenSlugs,
+} from '../../lib/thumbnailScale';
+import { RawText, useI18n } from '../../lib/i18n';
+
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+
+const sharedTextEncoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
+
+function utf8ByteLength(str: string): number {
+  if (sharedTextEncoder) {
+    return sharedTextEncoder.encode(str).byteLength;
+  }
+  let bytes = 0;
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff) {
+      bytes += 4;
+      i += 1;
+    } else bytes += 3;
+  }
+  return bytes;
+}
+
+/**
+ * When merging a `?lite=1` project response (where historical versions carry `content: ''` +
+ * `contentOmitted: true` to avoid transferring 20+ MB on initial load) against an already-hydrated
+ * local copy, preserve any previously loaded version contents by version id and clear the
+ * `contentOmitted` / `contentBytes` markers so diffing/restore never downgrade local version history.
+ */
+function preserveHydratedVersionContents(
+  existing: ProjectRecord | undefined,
+  incoming: ProjectRecord
+): ProjectRecord {
+  if (!existing || !existing.versions?.length || !incoming.versions?.length) {
+    return incoming;
+  }
+  const contentById = new Map<string, string>();
+  for (const v of existing.versions) {
+    if (!v.contentOmitted && v.content) contentById.set(v.id, v.content);
+  }
+  if (contentById.size === 0) return incoming;
+  let restoredAny = false;
+  const mergedVersions = incoming.versions.map((v) => {
+    if (v.contentOmitted || v.content === '') {
+      const prevContent = contentById.get(v.id);
+      if (prevContent !== undefined) {
+        restoredAny = true;
+        const { contentOmitted: _omitted, contentBytes: _bytes, ...rest } = v;
+        return { ...rest, content: prevContent };
+      }
+    }
+    return v;
+  });
+  return restoredAny ? { ...incoming, versions: mergedVersions } : incoming;
+}
+
+const TOAST_LAYOUT_SELECTOR =
+  '[data-hidesign-bottom-dock], [data-hidesign-top-region], [data-hidesign-fullscreen-overlay], [data-hidesign-overlay-top-region]';
+
+function nodeAffectsToastLayout(node: Node): boolean {
+  if (!(node instanceof Element)) return false;
+  return node.matches(TOAST_LAYOUT_SELECTOR) || Boolean(node.querySelector(TOAST_LAYOUT_SELECTOR));
+}
+
+function toViewportRect(el: Element): ViewportRect {
+  const r = el.getBoundingClientRect();
+  return {
+    left: r.left,
+    right: r.right,
+    top: r.top,
+    bottom: r.bottom,
+    width: r.width,
+    height: r.height,
+  };
+}
+
+const DEFAULT_BYOK: ByokProviderConfig = {
+  provider: 'openrouter',
+  model: '',
+  apiKey: '',
+  baseUrl: '',
+};
+
+const DEFAULT_AUTH_CAPABILITIES: AuthCapabilities = {
+  mode: 'none',
+  authRequired: false,
+  passwordConfigured: false,
+  allowSignup: false,
+  inviteRequired: false,
+  sharedWorkspace: false,
+  proxyHeaderEnabled: false,
+};
+
+const EMPTY_STREAMING: StreamingChatState = {
+  active: false,
+  thinking: '',
+  toolSteps: [],
+  text: '',
+};
+
+function escapeHtmlText(text: string): string {
+  return String(text || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function buildNewScreenHtml(
+  projectName: string,
+  title: string,
+  filePath: string,
+  screens: { title: string; filePath: string }[],
+  brief?: string,
+  locale: UiLocale = 'zh'
+): string {
+  const safeProjectName = escapeHtmlText(projectName);
+  const safeTitle = escapeHtmlText(title);
+  const safeFilePath = escapeHtmlText(filePath);
+  const safeBrief = escapeHtmlText((brief || '').trim().slice(0, 140));
+  const navButtons = screens
+    .map(
+      (s) =>
+        `<button type="button" class="tab${s.filePath === filePath ? ' active' : ''}" data-nav-target="${escapeHtmlText(s.filePath)}">${escapeHtmlText(s.title)}</button>`
+    )
+    .join('\n        ');
+  const htmlLang = locale === 'en' ? 'en' : 'zh-CN';
+  const emptyCopy =
+    locale === 'en'
+      ? 'Blank screen — ask AI in the left chat to build this page, or open the HTML editor to craft it manually.'
+      : '空白页面 — 可在左侧对话让 AI 编写页面内容，或开启源码编辑手动搭建。';
+  return `<!doctype html>
+<html lang="${htmlLang}">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${safeProjectName} — ${safeTitle}</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg, #ffffff);
+      color: var(--fg, var(--ink, #181715));
+      font-family: var(--font-body, "PingFang SC", "Noto Sans SC", -apple-system, BlinkMacSystemFont, sans-serif);
+      padding: calc(24px * var(--pad-scale, 1));
+      line-height: 1.65;
+    }
+    h1, h2, h3 { font-family: var(--font-display, var(--font-body, inherit)); }
+    .wrap { max-width: 960px; margin: 0 auto; display: flex; flex-direction: column; gap: 20px; }
+    .bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--border, rgba(24, 23, 21, 0.12));
+      flex-wrap: wrap;
+    }
+    .tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+    .tab {
+      border: 1px solid var(--border, rgba(24, 23, 21, 0.12));
+      background: var(--surface, #faf9f6);
+      padding: 6px 12px;
+      border-radius: var(--radius-sm, var(--radius, 8px));
+      font-size: 12.5px;
+      cursor: pointer;
+      color: var(--fg, var(--ink, #181715));
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .tab.active {
+      background: var(--accent, #181715);
+      color: var(--accent-on, #ffffff);
+      border-color: var(--accent, #181715);
+    }
+    .blank-stage {
+      min-height: 360px;
+      border: 1px dashed var(--border, rgba(24, 23, 21, 0.16));
+      border-radius: var(--radius-md, var(--radius, 10px));
+      background: var(--surface, #faf9f6);
+      padding: 32px;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: flex-start;
+      gap: 10px;
+    }
+    .meta { font-size: 11.5px; color: var(--muted, #68665f); font-family: var(--font-mono, ui-monospace, monospace); }
+    h1 { font-size: 22px; line-height: 1.35; letter-spacing: 0; }
+    p { font-size: 13.5px; color: var(--muted, #68665f); max-width: 520px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="bar" data-od-id="od-shell-header">
+      <strong>${safeProjectName}</strong>
+      <nav class="tabs">
+        ${navButtons}
+      </nav>
+    </header>
+    <main class="blank-stage" data-hidesign-main="true" data-od-id="od-shell-main">
+      <span class="meta">${safeFilePath}</span>
+      <h1>${safeTitle}</h1>
+      <p>${safeBrief || emptyCopy}</p>
+    </main>
+  </div>
+</body>
+</html>`;
+}
+
+function buildByokFromVault(vault: ByokVaultStatus | null | undefined): ByokProviderConfig {
+  if (vault?.configured && vault.provider) {
+    return {
+      provider: vault.provider,
+      model: vault.model || '',
+      baseUrl: vault.baseUrl || '',
+      apiKey: '',
+      visionSupported: vault.visionOverride,
+    };
+  }
+  return DEFAULT_BYOK;
+}
+
+export const OpenDesignApp: React.FC<{
+  initialProjectId?: string;
+  initialBootstrap?: ProjectWorkspaceBootstrap;
+}> = ({ initialProjectId, initialBootstrap }) => {
+  const { locale, isEn, t, tx } = useI18n();
+  const localeRef = useRef<UiLocale>(locale);
+  localeRef.current = locale;
+  const bootstrappedProject = initialBootstrap?.activeProject
+    ? normalizeProjectScreens(normalizeProjectWireframeCompat(initialBootstrap.activeProject))
+    : null;
+  const bootstrappedNeedsAuth = Boolean(
+    initialBootstrap?.hydrated && initialBootstrap.authRequired && !initialBootstrap.user
+  );
+  const bootstrappedMissingProject = Boolean(
+    initialBootstrap?.hydrated && initialProjectId && initialBootstrap.projectNotFound
+  );
+
+  // Kick off Excalidraw chunk import as early as possible on the client when booting into Stage 2
+  const startedInitialSketchPreloadRef = useRef(false);
+  if (
+    typeof window !== 'undefined' &&
+    !startedInitialSketchPreloadRef.current &&
+    bootstrappedProject?.activeStage === 'sketch'
+  ) {
+    startedInitialSketchPreloadRef.current = true;
+    void preloadSketchCanvasModule();
+  }
+
+  const [projects, setProjects] = useState<ProjectRecord[]>(() =>
+    bootstrappedProject ? [bootstrappedProject] : []
+  );
+  const projectsRef = useRef<ProjectRecord[]>(projects);
+  projectsRef.current = projects;
+  const locallyMutatedProjectIdsRef = useRef<Set<string>>(new Set());
+  const hydratedVersionProjectIdsRef = useRef<Set<string>>(
+    new Set(
+      bootstrappedProject && !hasOmittedVersionContent(bootstrappedProject)
+        ? [bootstrappedProject.id]
+        : []
+    )
+  );
+  const hydratingVersionProjectIdsRef = useRef<Set<string>>(new Set());
+  const lastPersistedSketchByProjectRef = useRef<Map<string, string>>(
+    new Map(
+      bootstrappedProject ? [[bootstrappedProject.id, bootstrappedProject.sketchSceneJson || '']] : []
+    )
+  );
+  const projectMutationSeqRef = useRef<Map<string, number>>(new Map());
+  const refreshVersionsInFlightRef = useRef(0);
+  const persistChainRef = useRef<Promise<void>>(Promise.resolve());
+  const updateProjectsState = useCallback(
+    (updater: (prev: ProjectRecord[]) => ProjectRecord[]) => {
+      const prevList = projectsRef.current;
+      const rawNext = updater(prevList);
+      if (rawNext === prevList) return prevList;
+      const prevById = new Map<string, ProjectRecord>();
+      for (let i = 0; i < prevList.length; i += 1) {
+        prevById.set(prevList[i].id, prevList[i]);
+      }
+      let anyChanged = rawNext.length !== prevList.length;
+      const nextList = rawNext.map((p, idx) => {
+        const prevMatch = prevById.get(p.id);
+        if (prevMatch === p) {
+          if (!anyChanged && prevList[idx] !== p) anyChanged = true;
+          return p;
+        }
+        anyChanged = true;
+        return normalizeProjectScreens(normalizeProjectWireframeCompat(p));
+      });
+      if (!anyChanged) return prevList;
+      projectsRef.current = nextList;
+      setProjects(nextList);
+      return nextList;
+    },
+    []
+  );
+  const [catalog, setCatalog] = useState<AssetCatalog | null>(
+    () => initialBootstrap?.catalog ?? null
+  );
+  const [tokensBySlug, setTokensBySlug] = useState<Record<string, string>>(() => {
+    const slug = (bootstrappedProject?.productGraph.designSystemSlug || '').trim();
+    const css = initialBootstrap?.designBundle?.tokensCss;
+    return slug && css ? { [slug]: css } : {};
+  });
+
+  // Auth, Workspaces, Vault & Usage state
+  const [user, setUser] = useState<AuthUser | null>(() => initialBootstrap?.user ?? null);
+  const userRef = useRef<AuthUser | null>(user);
+  userRef.current = user;
+  const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>(
+    () => initialBootstrap?.workspaces ?? []
+  );
+  const [authMode, setAuthMode] = useState<AuthMode>(() => initialBootstrap?.authMode ?? 'none');
+  const [authRequired, setAuthRequired] = useState(() =>
+    Boolean(initialBootstrap?.authRequired)
+  );
+  const [authCapabilities, setAuthCapabilities] = useState<AuthCapabilities>(
+    () => initialBootstrap?.authCapabilities ?? DEFAULT_AUTH_CAPABILITIES
+  );
+  const [vaultStatus, setVaultStatus] = useState<ByokVaultStatus>(
+    () => initialBootstrap?.vaultStatus ?? { configured: false }
+  );
+  const [usage, setUsage] = useState<UsageSummaryRecord | null>(
+    () => initialBootstrap?.usage ?? null
+  );
+
+  // OpenDesign entry-first navigation synced with URL (/ or /p/[id])
+  const [activeView, setActiveView] = useState<'home' | 'project'>(() => {
+    if (!initialProjectId || bootstrappedMissingProject) return 'home';
+    return 'project';
+  });
+  const [workspaceLoading, setWorkspaceLoading] = useState(() =>
+    initialBootstrap?.hydrated ? false : Boolean(initialProjectId)
+  );
+  const [homeSection, setHomeSection] = useState<HomeSection>('home');
+  const [heroSelectedDs, setHeroSelectedDs] = useState<string>('claude');
+  const [heroDsLocked, setHeroDsLocked] = useState<boolean>(false);
+  const handleSelectHeroDs = useCallback((slug: string) => {
+    setHeroSelectedDs(slug);
+    setHeroDsLocked(true);
+  }, []);
+  const [railOpen, setRailOpen] = useState(true);
+  const [openProjectIds, setOpenProjectIds] = useState<string[]>(() => {
+    if (!initialProjectId || bootstrappedMissingProject) return [];
+    return [initialProjectId];
+  });
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(() => {
+    if (!initialProjectId || bootstrappedMissingProject) return null;
+    return initialProjectId;
+  });
+  const activeProjectIdRef = useRef<string | null>(activeProjectId);
+  activeProjectIdRef.current = activeProjectId;
+
+  // Split-pane chat width, collapse & mobile single-pane mode (< 768px)
+  const [chatWidth, setChatWidth] = useState(410);
+  const [prototypeViewState, setPrototypeViewState] = useState<PrototypeViewState>('populated');
+  const prototypeViewStateRef = useRef<PrototypeViewState>(prototypeViewState);
+  prototypeViewStateRef.current = prototypeViewState;
+  const prototypeViewportRef = useRef<'desktop' | 'tablet' | 'mobile'>('desktop');
+  const handlePrototypeViewportChange = useCallback((vp: 'desktop' | 'tablet' | 'mobile') => {
+    prototypeViewportRef.current = vp;
+  }, []);
+  useEffect(() => {
+    setPrototypeViewState('populated');
+  }, [activeProjectId]);
+  const [resizingSplit, setResizingSplit] = useState(false);
+  const [chatCollapsed, setChatCollapsed] = useState(false);
+  const [isMobileViewport, setIsMobileViewport] = useState(false);
+  const [mobilePane, setMobilePane] = useState<'canvas' | 'chat'>('canvas');
+  const resizingRef = useRef(false);
+  const chatPaneContainerRef = useRef<HTMLDivElement | null>(null);
+  const splitDragWidthRef = useRef(410);
+  const splitDragRafRef = useRef(0);
+  const splitDragCleanupRef = useRef<(() => void) | null>(null);
+  const autoCollapsedRailRef = useRef(false);
+
+  // Sync responsive rail & mobile single-pane mode on resize (cleanly restores auto-collapsed rail on desktop!)
+  useEffect(() => {
+    const syncViewport = () => {
+      const w = window.innerWidth;
+      setIsMobileViewport(w < 768);
+      if (w < 900) {
+        setRailOpen((prev) => {
+          if (prev) autoCollapsedRailRef.current = true;
+          return false;
+        });
+      } else if (w >= 1024 && autoCollapsedRailRef.current) {
+        autoCollapsedRailRef.current = false;
+        setRailOpen(true);
+      }
+    };
+    syncViewport();
+    window.addEventListener('resize', syncViewport);
+    return () => window.removeEventListener('resize', syncViewport);
+  }, []);
+
+  const [designBundle, setDesignBundle] = useState<{ designMd: string; tokensCss: string }>(() =>
+    initialBootstrap?.designBundle
+      ? {
+          designMd: initialBootstrap.designBundle.designMd,
+          tokensCss: initialBootstrap.designBundle.tokensCss,
+        }
+      : {
+          designMd: '',
+          tokensCss: '',
+        }
+  );
+  const [byok, setByok] = useState<ByokProviderConfig>(() =>
+    buildByokFromVault(initialBootstrap?.vaultStatus)
+  );
+
+  // Streaming chat + QueuedSendStack + QuoteBar + Resumable Run Tracking
+  const [streaming, setStreaming] = useState<StreamingChatState>(EMPTY_STREAMING);
+  const streamingTextStoreRef = useRef<StreamingTextStore | null>(null);
+  if (!streamingTextStoreRef.current) {
+    streamingTextStoreRef.current = createStreamingTextStore();
+  }
+  const [queuedItems, setQueuedItems] = useState<QueuedChatItem[]>([]);
+  const [quotedContext, setQuotedContext] = useState<string | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const activeRunIdRef = useRef<string | null>(null);
+  const userRequestedStopRef = useRef(false);
+  const pageUnloadingRef = useRef(false);
+  const sketchFlushRef = useRef<(() => Promise<void>) | null>(null);
+  const tweaksFlushRef = useRef<(() => void) | null>(null);
+  const manualEditFlushRef = useRef<(() => void) | null>(null);
+  const flushSyncLocalDrafts = useCallback(() => {
+    try {
+      tweaksFlushRef.current?.();
+    } catch {
+      // ignore tweaks flush errors
+    }
+    try {
+      manualEditFlushRef.current?.();
+    } catch {
+      // ignore manual edit flush errors
+    }
+  }, []);
+  const attachToAgentRunRef = useRef<
+    ((snapshot: ActiveAgentRunSnapshot, opts?: { silent?: boolean }) => Promise<ProjectRecord | null>) | null
+  >(null);
+
+  // Track real page reload/close so an aborted fetch on refresh NEVER flashes a fake network error,
+  // NEVER cancels the server-side Agent run, and flushes pending Direct Edit / Tweaks drafts with keepalive.
+  useEffect(() => {
+    const markUnloading = () => {
+      pageUnloadingRef.current = true;
+      flushSyncLocalDrafts();
+    };
+    const markVisible = () => {
+      pageUnloadingRef.current = false;
+    };
+    window.addEventListener('beforeunload', markUnloading);
+    window.addEventListener('pagehide', markUnloading);
+    window.addEventListener('pageshow', markVisible);
+    return () => {
+      window.removeEventListener('beforeunload', markUnloading);
+      window.removeEventListener('pagehide', markUnloading);
+      window.removeEventListener('pageshow', markVisible);
+    };
+  }, []);
+
+  // Modals & Drawers
+  const [modelModalOpen, setModelModalOpen] = useState(false);
+  const [authModalOpen, setAuthModalOpen] = useState(bootstrappedNeedsAuth);
+  const [cmdOpen, setCmdOpen] = useState(false);
+  const [shareModalOpen, setShareModalOpen] = useState(false);
+  const [critiqueOpen, setCritiqueOpen] = useState(false);
+  const [versionsOpen, setVersionsOpen] = useState(false);
+  const versionsOpenRef = useRef(versionsOpen);
+  versionsOpenRef.current = versionsOpen;
+  const [refreshingVersions, setRefreshingVersions] = useState(false);
+  const [previewDsState, setPreviewDsState] = useState<{
+    item: DesignSystemCatalogItem;
+    initialTab: DesignSystemModalTab;
+  } | null>(null);
+  const [createDsOpen, setCreateDsOpen] = useState(false);
+  const [extractUrlDsOpen, setExtractUrlDsOpen] = useState(false);
+  const [importDsOpen, setImportDsOpen] = useState(false);
+  const [subscriptionsModalOpen, setSubscriptionsModalOpen] = useState(false);
+  const [dsSubscriptions, setDsSubscriptions] = useState<DesignSystemSubscriptionRecord[]>([]);
+  const [syncingSubscriptions, setSyncingSubscriptions] = useState(false);
+  const autoSyncedWorkspacesRef = useRef<Set<string>>(new Set());
+  const duplicatingDsRef = useRef(false);
+  const [creating, setCreating] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [shufflingTension, setShufflingTension] = useState<{
+    projectId: string;
+    tensionId: string;
+    jobId?: string;
+  } | null>(null);
+  const shuffleAttachAbortRef = useRef<AbortController | null>(null);
+  const attachToShuffleJobRef = useRef<((job: TensionShuffleJobSnapshot) => Promise<void>) | null>(null);
+  const shuffledHistoryByCardRef = useRef<Record<string, string[]>>({});
+  const [toast, setToast] = useState<{ id: number; message: string } | null>(null);
+  const [toastLayout, setToastLayout] = useState<ToastLayoutStyle | null>(null);
+  const toastSeqRef = useRef(0);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rightPaneRef = useRef<HTMLDivElement | null>(null);
+  const toastPillRef = useRef<HTMLDivElement | null>(null);
+
+  // Real-time collaboration, workspace member directory (@mentions) & in-app notifications
+  const [workspaceMembers, setWorkspaceMembers] = useState<WorkspaceMemberInfo[]>([]);
+  const [membersRefreshSeq, setMembersRefreshSeq] = useState(0);
+  const [incomingNotification, setIncomingNotification] = useState<{
+    notification: NotificationRecord;
+    unreadCount?: number;
+  } | null>(null);
+  const [focusCommentId, setFocusCommentId] = useState<string | null>(null);
+  const sketchRemoteApplierRef = useRef<
+    ((delta: SketchCrdtDeltaPayload & { batchFrame?: boolean }) => ExcalidrawSketchScene | null) | null
+  >(null);
+  const flushOffstageSketchOpsRef = useRef<((onlyProjectId?: string) => void) | null>(null);
+  const lastSerializedSketchSceneRef = useRef<{
+    scene: ExcalidrawSketchScene;
+    json: string;
+  } | null>(null);
+  const canvasAuthoredSketchJsonByProjectRef = useRef<Map<string, string>>(new Map());
+  const serializeSketchSceneCached = useCallback((scene: ExcalidrawSketchScene): string => {
+    const cached = lastSerializedSketchSceneRef.current;
+    if (cached && cached.scene === scene) {
+      return cached.json;
+    }
+    const json = serializeExcalidrawSketchScene(scene);
+    primeLiveSketchElementsCache(json, scene.elements);
+    primeSanitizedSketchSceneFromMemory(json, scene.elements, scene.appState);
+    lastSerializedSketchSceneRef.current = { scene, json };
+    return json;
+  }, []);
+  const handleRemoteSketchApplied = useCallback(
+    (scene: ExcalidrawSketchScene) => {
+      const targetId = activeProjectIdRef.current;
+      if (!targetId) return;
+      // HiDesignSketchCanvas already debounces non-replaceAll remote notifications to 450ms
+      // post-gesture and always emits the canonical latest scene matching `lastSignatureRef`,
+      // so a stale snapshot can NEVER bounce back mid-drag and trigger `applyExternalScene`.
+      const serialized = serializeSketchSceneCached(scene);
+      canvasAuthoredSketchJsonByProjectRef.current.set(targetId, serialized);
+      updateProjectsState((prev) => {
+        let changed = false;
+        const next = prev.map((p) => {
+          if (p.id !== targetId || p.sketchSceneJson === serialized) return p;
+          changed = true;
+          return { ...p, sketchSceneJson: serialized };
+        });
+        return changed ? next : prev;
+      });
+    },
+    [serializeSketchSceneCached, updateProjectsState]
+  );
+  const handleRegisterSketchRemoteApplier = useCallback(
+    (
+      fn:
+        | ((delta: SketchCrdtDeltaPayload & { batchFrame?: boolean }) => ExcalidrawSketchScene | null)
+        | null
+    ) => {
+      sketchRemoteApplierRef.current = fn;
+    },
+    []
+  );
+  const collabClientIdRef = useRef<string>('');
+  const pendingNotificationNavRef = useRef<NotificationRecord | null>(null);
+  const handleFocusCommentConsumed = useCallback(() => {
+    setFocusCommentId(null);
+  }, []);
+
+  const activeProject = projects.find((p) => p.id === activeProjectId) || null;
+  const stage: StageMode = activeProject?.activeStage || 'idea';
+  const activeProjectRef = useRef<ProjectRecord | null>(activeProject);
+  activeProjectRef.current = activeProject;
+  const stageRef = useRef<StageMode>(stage);
+  stageRef.current = stage;
+  const streamingActiveRef = useRef<boolean>(streaming.active);
+  streamingActiveRef.current = streaming.active;
+  const shufflingTensionRef = useRef(shufflingTension);
+  shufflingTensionRef.current = shufflingTension;
+  const catalogRef = useRef<AssetCatalog | null>(catalog);
+  catalogRef.current = catalog;
+  const byokRef = useRef<ByokProviderConfig>(byok);
+  byokRef.current = byok;
+  const isLiveModel = Boolean(vaultStatus.configured || byok.apiKey.trim());
+  const hasFullScreenModal =
+    modelModalOpen ||
+    authModalOpen ||
+    Boolean(previewDsState) ||
+    createDsOpen ||
+    extractUrlDsOpen ||
+    importDsOpen ||
+    subscriptionsModalOpen ||
+    shareModalOpen ||
+    versionsOpen ||
+    cmdOpen;
+
+  const notify = useCallback((msg: string) => {
+    const id = ++toastSeqRef.current;
+    const localized = localeRef.current === 'en' ? translateUiText(msg, 'en') : msg;
+    setToast({ id, message: localized });
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => {
+      toastTimerRef.current = null;
+      if (toastSeqRef.current === id) {
+        setToast(null);
+        setToastLayout(null);
+      }
+    }, 2800);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
+  useIsomorphicLayoutEffect(() => {
+    if (!toast) {
+      setToastLayout(null);
+      return;
+    }
+
+    const measure = () => {
+      const viewportWidth = document.documentElement.clientWidth || window.innerWidth;
+      const viewportHeight = document.documentElement.clientHeight || window.innerHeight;
+      const activeFullscreenOverlay = document.querySelector('[data-hidesign-fullscreen-overlay]');
+      const hasOverlay = hasFullScreenModal || Boolean(activeFullscreenOverlay);
+      const useRightPaneAnchor =
+        activeView === 'project' &&
+        Boolean(activeProject) &&
+        !isMobileViewport &&
+        viewportWidth >= 768 &&
+        !hasOverlay &&
+        Boolean(rightPaneRef.current);
+      const anchorRect =
+        useRightPaneAnchor && rightPaneRef.current ? toViewportRect(rightPaneRef.current) : null;
+      const bottomDocks = hasOverlay
+        ? []
+        : Array.from(document.querySelectorAll('[data-hidesign-bottom-dock]')).map(toViewportRect);
+      const topRegions: ViewportRect[] = [];
+      if (hasOverlay) {
+        if (activeFullscreenOverlay) {
+          activeFullscreenOverlay
+            .querySelectorAll('[data-hidesign-overlay-top-region]')
+            .forEach((el) => topRegions.push(toViewportRect(el)));
+        }
+      } else {
+        document.querySelectorAll('[data-hidesign-top-region]').forEach((el) => {
+          const rect = toViewportRect(el);
+          const isDragged = el.getAttribute('data-hidesign-floating-dragged') === 'true';
+          if (isDragged) {
+            const placement = classifyDraggableToastRegion(rect, viewportHeight, true);
+            if (placement === 'bottom') {
+              bottomDocks.push(rect);
+            } else if (placement === 'top') {
+              topRegions.push(rect);
+            }
+          } else {
+            topRegions.push(rect);
+          }
+        });
+      }
+      const estimatedToastHeightPx = toastPillRef.current?.getBoundingClientRect().height || 56;
+
+      const next = computeToastLayout({
+        viewportWidth,
+        viewportHeight,
+        anchorRect,
+        bottomDocks,
+        topRegions,
+        estimatedToastHeightPx,
+      });
+
+      setToastLayout((prev) =>
+        prev &&
+        prev.left === next.left &&
+        prev.width === next.width &&
+        prev.bottom === next.bottom &&
+        prev.maxWidth === next.maxWidth
+          ? prev
+          : next
+      );
+    };
+
+    let measureRaf = 0;
+    const scheduleMeasure = () => {
+      if (measureRaf) return;
+      measureRaf = window.requestAnimationFrame(() => {
+        measureRaf = 0;
+        measure();
+      });
+    };
+
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleMeasure) : null;
+    const syncResizeTargets = () => {
+      if (!ro) return;
+      ro.disconnect();
+      if (rightPaneRef.current) ro.observe(rightPaneRef.current);
+      if (toastPillRef.current) ro.observe(toastPillRef.current);
+      document
+        .querySelectorAll(
+          '[data-hidesign-bottom-dock], [data-hidesign-top-region], [data-hidesign-overlay-top-region]'
+        )
+        .forEach((el) => ro.observe(el));
+    };
+
+    measure();
+    syncResizeTargets();
+    window.addEventListener('resize', scheduleMeasure);
+
+    let mo: MutationObserver | null = null;
+    if (typeof MutationObserver !== 'undefined' && document.body) {
+      mo = new MutationObserver((records) => {
+        for (const rec of records) {
+          if (rec.type === 'attributes') {
+            scheduleMeasure();
+            return;
+          }
+          for (const added of rec.addedNodes) {
+            if (nodeAffectsToastLayout(added)) {
+              syncResizeTargets();
+              scheduleMeasure();
+              return;
+            }
+          }
+          for (const removed of rec.removedNodes) {
+            if (nodeAffectsToastLayout(removed)) {
+              syncResizeTargets();
+              scheduleMeasure();
+              return;
+            }
+          }
+        }
+      });
+      mo.observe(document.body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['data-hidesign-floating-dragged', 'data-hidesign-floating-pos'],
+      });
+    }
+
+    return () => {
+      if (measureRaf) window.cancelAnimationFrame(measureRaf);
+      window.removeEventListener('resize', scheduleMeasure);
+      ro?.disconnect();
+      mo?.disconnect();
+    };
+  }, [
+    toast,
+    activeView,
+    activeProject,
+    stage,
+    isMobileViewport,
+    mobilePane,
+    chatCollapsed,
+    hasFullScreenModal,
+    streaming.active,
+  ]);
+
+  const syncUrlPath = useCallback((nextPath: string, replace = false) => {
+    if (typeof window === 'undefined') return;
+    if (window.location.pathname === nextPath) return;
+    if (replace) {
+      window.history.replaceState(null, '', nextPath);
+    } else {
+      window.history.pushState(null, '', nextPath);
+    }
+  }, []);
+
+  // Batch fetch Design System tokens state (hoisted here so session/401 reset can safely cancel in-flight fetches)
+  const inFlightTokenSlugsRef = useRef<Set<string>>(new Set());
+  const tokenFetchEpochRef = useRef(0);
+  const workspaceLoadEpochRef = useRef(0);
+  const tokenAbortControllersRef = useRef<Set<AbortController>>(new Set());
+
+  const resetTokenFetchState = useCallback(() => {
+    tokenFetchEpochRef.current += 1;
+    for (const ctrl of tokenAbortControllersRef.current) {
+      ctrl.abort();
+    }
+    tokenAbortControllersRef.current.clear();
+    inFlightTokenSlugsRef.current.clear();
+  }, []);
+
+  /**
+   * Atomically wipes all workspace-scoped client state on logout or HTTP 401 so stale
+   * vault status, usage counters, open project tabs, or active project views never leak across sessions.
+   */
+  const clearWorkspaceSessionState = useCallback(
+    (opts?: { openAuthModal?: boolean; notifyMessage?: string }) => {
+      workspaceLoadEpochRef.current += 1;
+      locallyMutatedProjectIdsRef.current.clear();
+      hydratedVersionProjectIdsRef.current.clear();
+      hydratingVersionProjectIdsRef.current.clear();
+      lastPersistedSketchByProjectRef.current.clear();
+      projectMutationSeqRef.current.clear();
+      abortControllerRef.current?.abort();
+      shuffleAttachAbortRef.current?.abort();
+      setShufflingTension(null);
+      streamingTextStoreRef.current?.reset();
+      setStreaming(EMPTY_STREAMING);
+      resetTokenFetchState();
+      setTokensBySlug({});
+      setDesignBundle({ designMd: '', tokensCss: '' });
+      setHeroSelectedDs((prev) => (prev.startsWith('custom-') ? 'claude' : prev));
+      setHeroDsLocked(false);
+      // Strip workspace-private custom design systems immediately so they never linger across sessions
+      setCatalog((prev) =>
+        prev
+          ? {
+              ...prev,
+              designSystems: prev.designSystems.filter((d) => !d.isCustom),
+            }
+          : null
+      );
+      setUser(null);
+      setWorkspaces([]);
+      setWorkspaceMembers([]);
+      setIncomingNotification(null);
+      setFocusCommentId(null);
+      pendingNotificationNavRef.current = null;
+      setVaultStatus({ configured: false });
+      setByok(DEFAULT_BYOK);
+      setUsage(null);
+      updateProjectsState(() => []);
+      setOpenProjectIds([]);
+      setActiveProjectId(null);
+      setActiveView('home');
+      setQueuedItems([]);
+      setQuotedContext(null);
+      setModelModalOpen(false);
+      setShareModalOpen(false);
+      setCritiqueOpen(false);
+      setVersionsOpen(false);
+      setCmdOpen(false);
+      setPreviewDsState(null);
+      setCreateDsOpen(false);
+      setExtractUrlDsOpen(false);
+      setImportDsOpen(false);
+      setSubscriptionsModalOpen(false);
+      setDsSubscriptions([]);
+      setSyncingSubscriptions(false);
+      autoSyncedWorkspacesRef.current.clear();
+      syncUrlPath('/', true);
+      if (opts?.openAuthModal) {
+        setAuthModalOpen(true);
+      }
+      if (opts?.notifyMessage) {
+        notify(opts.notifyMessage);
+      }
+    },
+    [notify, resetTokenFetchState, syncUrlPath, updateProjectsState]
+  );
+
+  const handleUnauthorized = useCallback(
+    (customMsg?: string) => {
+      setAuthRequired(true);
+      clearWorkspaceSessionState({
+        openAuthModal: true,
+        notifyMessage: customMsg || '会话已失效或尚未解锁，请重新认证',
+      });
+      // Quietly refresh auth mode & capabilities so AuthModal always reflects live server config
+      void fetch('/api/auth/me', { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then(
+          (
+            meJson: {
+              authMode?: AuthMode;
+              authRequired?: boolean;
+              authCapabilities?: AuthCapabilities;
+            } | null
+          ) => {
+            if (!meJson) return;
+            if (meJson.authMode) setAuthMode(meJson.authMode);
+            if (typeof meJson.authRequired === 'boolean') setAuthRequired(meJson.authRequired);
+            if (meJson.authCapabilities) setAuthCapabilities(meJson.authCapabilities);
+          }
+        )
+        .catch(() => undefined);
+    },
+    [clearWorkspaceSessionState]
+  );
+
+  const refreshCatalog = useCallback(async () => {
+    const aRes = await fetch('/api/assets', { cache: 'no-store' });
+    const aJson = (await aRes.json()) as { catalog?: AssetCatalog };
+    if (aJson.catalog) setCatalog(aJson.catalog);
+  }, []);
+
+  const refreshDesignSystemSubscriptions = useCallback(async () => {
+    try {
+      const res = await fetch('/api/assets/subscriptions', { cache: 'no-store' });
+      if (!res.ok) return;
+      const json = (await res.json()) as { subscriptions?: DesignSystemSubscriptionRecord[] };
+      if (Array.isArray(json.subscriptions)) {
+        setDsSubscriptions(json.subscriptions);
+      }
+    } catch {
+      // non-fatal
+    }
+  }, []);
+
+  const loadWorkspaceDataRef = useRef<
+    ((opts?: { backgroundProjectSyncOnly?: boolean; skipAutoSwitch?: boolean }) => Promise<void>) | null
+  >(null);
+
+  const loadWorkspaceData = useCallback(
+    async (opts?: { backgroundProjectSyncOnly?: boolean; skipAutoSwitch?: boolean }) => {
+      const backgroundOnly = Boolean(opts?.backgroundProjectSyncOnly);
+      const loadEpoch = backgroundOnly
+        ? workspaceLoadEpochRef.current
+        : (workspaceLoadEpochRef.current += 1);
+      if (!backgroundOnly) {
+        locallyMutatedProjectIdsRef.current.clear();
+      }
+      let resolvedCanWrite = true;
+      let resolvedAuthMode: AuthMode = 'none';
+      let resolvedUser: AuthUser | null = null;
+      let resolvedWorkspacesCount = 0;
+      try {
+        if (!backgroundOnly) {
+          const [meRes, aRes] = await Promise.all([
+            fetch('/api/auth/me', { cache: 'no-store' }),
+            fetch('/api/assets', { cache: 'no-store' }),
+          ]);
+          if (loadEpoch !== workspaceLoadEpochRef.current) return;
+          const meJson = (await meRes.json()) as {
+            user?: AuthUser | null;
+            workspaces?: WorkspaceSummary[];
+            authMode?: AuthMode;
+            authRequired?: boolean;
+            authCapabilities?: AuthCapabilities;
+            vault?: ByokVaultStatus;
+            usage?: UsageSummaryRecord;
+          };
+          const aJson = (await aRes.json()) as { catalog?: AssetCatalog };
+          if (loadEpoch !== workspaceLoadEpochRef.current) return;
+          if (aJson.catalog) setCatalog(aJson.catalog);
+
+          const nextAuthRequired = Boolean(meJson.authRequired);
+          const nextAuthMode: AuthMode =
+            meJson.authMode || (nextAuthRequired ? 'accounts' : 'none');
+          resolvedAuthMode = nextAuthMode;
+          setAuthMode(nextAuthMode);
+          setAuthRequired(nextAuthRequired);
+          if (meJson.authCapabilities) {
+            setAuthCapabilities(meJson.authCapabilities);
+          }
+
+          if (nextAuthRequired && !meJson.user) {
+            clearWorkspaceSessionState({ openAuthModal: true });
+            return;
+          }
+
+          resolvedUser = meJson.user ?? null;
+          setUser(resolvedUser);
+          if (meJson.user) {
+            resolvedCanWrite = hasWorkspacePermission(meJson.user.role, 'project:write', {
+              isWorkspaceOwner: meJson.user.isWorkspaceOwner,
+            });
+          }
+          if (Array.isArray(meJson.workspaces)) {
+            resolvedWorkspacesCount = meJson.workspaces.length;
+            setWorkspaces(meJson.workspaces);
+          }
+          if (meJson.vault) {
+            setVaultStatus(meJson.vault);
+            setByok(buildByokFromVault(meJson.vault));
+          } else {
+            setVaultStatus({ configured: false });
+            setByok(DEFAULT_BYOK);
+          }
+          setUsage(meJson.usage ?? null);
+          const resolvedCanWriteDs =
+            resolvedAuthMode === 'none' ||
+            (meJson.user
+              ? hasWorkspacePermission(meJson.user.role, 'design_system:write', {
+                  isWorkspaceOwner: meJson.user.isWorkspaceOwner,
+                })
+              : false);
+          const resolvedWsKey = meJson.user?.workspaceId || 'default';
+          void fetch('/api/assets/subscriptions', { cache: 'no-store' })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((subJson: { subscriptions?: DesignSystemSubscriptionRecord[] } | null) => {
+              if (loadEpoch !== workspaceLoadEpochRef.current) return;
+              if (Array.isArray(subJson?.subscriptions)) {
+                setDsSubscriptions(subJson.subscriptions);
+                const AUTO_SYNC_STALE_MS = 6 * 60 * 60 * 1000;
+                const hasDueAutoSync =
+                  resolvedCanWriteDs &&
+                  !autoSyncedWorkspacesRef.current.has(resolvedWsKey) &&
+                  subJson.subscriptions.some((sub) => {
+                    if (!sub.autoSync) return false;
+                    if (!sub.lastSyncedAt) return true;
+                    const ts = Date.parse(sub.lastSyncedAt);
+                    return Number.isNaN(ts) || Date.now() - ts >= AUTO_SYNC_STALE_MS;
+                  });
+                if (hasDueAutoSync) {
+                  autoSyncedWorkspacesRef.current.add(resolvedWsKey);
+                  void fetch('/api/assets/subscriptions', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ action: 'sync-due' }),
+                  })
+                    .then((r) => (r.ok ? r.json() : null))
+                    .then(
+                      (
+                        syncJson: {
+                          subscriptions?: DesignSystemSubscriptionRecord[];
+                          catalog?: AssetCatalog;
+                          syncedCount?: number;
+                        } | null
+                      ) => {
+                        if (loadEpoch !== workspaceLoadEpochRef.current || !syncJson) return;
+                        if (Array.isArray(syncJson.subscriptions)) {
+                          setDsSubscriptions(syncJson.subscriptions);
+                        }
+                        if (syncJson.syncedCount && syncJson.syncedCount > 0 && syncJson.catalog) {
+                          setCatalog(syncJson.catalog);
+                          setTokensBySlug((prev) => {
+                            let changed = false;
+                            const next = { ...prev };
+                            for (const key of Object.keys(next)) {
+                              if (key.startsWith('custom-')) {
+                                delete next[key];
+                                changed = true;
+                              }
+                            }
+                            return changed ? next : prev;
+                          });
+                        }
+                      }
+                    )
+                    .catch(() => undefined);
+                }
+              }
+            })
+            .catch(() => undefined);
+        }
+
+        // Fetch active server-side runs BEFORE /api/projects so there is zero race window:
+        // - If a run finished before /api/agent/runs, /api/projects is guaranteed to read its saved result.
+        // - If a run was still active during /api/agent/runs, we immediately restore and attach to its live stream.
+        const runsRes = await fetch('/api/agent/runs', { cache: 'no-store' }).catch(() => null);
+        if (loadEpoch !== workspaceLoadEpochRef.current) return;
+        if (runsRes?.status === 401) {
+          handleUnauthorized();
+          return;
+        }
+        const runsJson = runsRes?.ok
+          ? ((await runsRes.json().catch(() => null)) as {
+              runs?: ActiveAgentRunSnapshot[];
+              shuffleJobs?: TensionShuffleJobSnapshot[];
+            } | null)
+          : null;
+        if (loadEpoch !== workspaceLoadEpochRef.current) return;
+        const serverRuns = Array.isArray(runsJson?.runs) ? runsJson!.runs! : [];
+        const serverShuffleJobs = Array.isArray(runsJson?.shuffleJobs) ? runsJson!.shuffleJobs! : [];
+
+        const pRes = await fetch('/api/projects?lite=1', { cache: 'no-store' });
+        if (loadEpoch !== workspaceLoadEpochRef.current) return;
+        if (pRes.status === 401) {
+          handleUnauthorized();
+          return;
+        }
+        if (pRes.ok) {
+          const pJson = (await pRes.json()) as { projects?: ProjectRecord[] };
+          if (loadEpoch !== workspaceLoadEpochRef.current) return;
+          if (pJson.projects) {
+            const nextProjects = pJson.projects;
+            const validIds = new Set(nextProjects.map((p) => p.id));
+
+            // Surface any unacknowledged background error or server-restart interruption with 1-click retry
+            const terminalNoticeRuns = serverRuns.filter(
+              (r) => (r.status === 'error' || r.status === 'interrupted') && validIds.has(r.projectId)
+            );
+            const mergeProjectRecord = (serverProj: ProjectRecord): ProjectRecord => {
+              const existing = projectsRef.current.find((p) => p.id === serverProj.id);
+              const normalizedServer = preserveHydratedVersionContents(
+                existing,
+                normalizeProjectScreens(normalizeProjectWireframeCompat(serverProj))
+              );
+              const baseProj =
+                backgroundOnly && existing
+                  ? locallyMutatedProjectIdsRef.current.has(normalizedServer.id)
+                    ? existing
+                    : existing.updatedAt === normalizedServer.updatedAt &&
+                        (existing.sketchSceneJson === normalizedServer.sketchSceneJson ||
+                          computeSketchContentRev(existing.sketchSceneJson) ===
+                            computeSketchContentRev(normalizedServer.sketchSceneJson)) &&
+                        existing.activeStage === normalizedServer.activeStage &&
+                        existing.activeScreenFilePath === normalizedServer.activeScreenFilePath &&
+                        existing.productGraph.prototypeConfig?.architecture ===
+                          normalizedServer.productGraph.prototypeConfig?.architecture &&
+                        existing.productGraph.prototypeConfig?.entryFilePath ===
+                          normalizedServer.productGraph.prototypeConfig?.entryFilePath &&
+                        existing.productGraph.wireframeConfig?.device ===
+                          normalizedServer.productGraph.wireframeConfig?.device &&
+                        existing.productGraph.wireframeConfig?.layout ===
+                          normalizedServer.productGraph.wireframeConfig?.layout &&
+                        Object.keys(existing.files).join('|') ===
+                          Object.keys(normalizedServer.files).join('|') &&
+                        existing.messages.length === normalizedServer.messages.length &&
+                        existing.versions.length === normalizedServer.versions.length &&
+                        existing.comments.length === normalizedServer.comments.length &&
+                        existing.critiques.length === normalizedServer.critiques.length
+                      ? existing
+                      : normalizedServer
+                  : normalizedServer;
+
+              const notices = terminalNoticeRuns.filter((r) => r.projectId === baseProj.id);
+              if (notices.length === 0) return baseProj;
+              let msgs = [...baseProj.messages];
+              for (const nr of notices) {
+                const last = msgs[msgs.length - 1];
+                const needsUserEcho = !(
+                  last &&
+                  last.role === 'user' &&
+                  last.content === nr.pendingUser.prompt
+                );
+                const ts = new Date(nr.updatedAt || Date.now()).toISOString();
+                msgs = [
+                  ...msgs,
+                  ...(needsUserEcho
+                    ? [
+                        {
+                          id: `msg-u-rec-${nr.runId}`,
+                          role: 'user' as const,
+                          stage: nr.stage,
+                          content: nr.pendingUser.prompt,
+                          ...(nr.pendingUser.displayPrompt
+                            ? { displayContent: nr.pendingUser.displayPrompt }
+                            : {}),
+                          quotedContext: nr.pendingUser.quotedContext,
+                          contextRefs: nr.pendingUser.contextRefs,
+                          createdAt: ts,
+                        },
+                      ]
+                    : []),
+                  {
+                    id: `msg-a-rec-${nr.runId}`,
+                    role: 'assistant' as const,
+                    stage: nr.stage,
+                    content: '',
+                    error:
+                      nr.error ||
+                      (localeRef.current === 'en'
+                        ? 'Previous generation was interrupted during reload｜Click Retry below to resend.'
+                        : '上次生成在刷新期间中断｜点击下方按钮可重新发送。'),
+                    errorCode: nr.errorCode || 'MODEL_ERROR',
+                    retryPrompt: nr.pendingUser.prompt,
+                    ...(nr.pendingUser.syncSource
+                      ? { retrySyncSource: nr.pendingUser.syncSource }
+                      : {}),
+                    ...(nr.pendingUser.displayPrompt
+                      ? { retryDisplayContent: nr.pendingUser.displayPrompt }
+                      : {}),
+                    createdAt: ts,
+                  },
+                ];
+              }
+              return { ...baseProj, messages: msgs };
+            };
+
+            const missingActiveId = activeProjectIdRef.current;
+            if (
+              !backgroundOnly &&
+              !opts?.skipAutoSwitch &&
+              !pendingNotificationNavRef.current &&
+              missingActiveId &&
+              !validIds.has(missingActiveId) &&
+              resolvedAuthMode === 'accounts' &&
+              resolvedUser &&
+              !resolvedUser.isGuest &&
+              resolvedUser.authSource === 'session' &&
+              resolvedWorkspacesCount > 1
+            ) {
+              const probeRes = await fetch(
+                `/api/projects/${encodeURIComponent(missingActiveId)}?autoSwitch=1`,
+                { cache: 'no-store' }
+              ).catch(() => null);
+              if (loadEpoch !== workspaceLoadEpochRef.current) return;
+              if (probeRes?.ok) {
+                const probeJson = (await probeRes.json().catch(() => null)) as {
+                  switchedWorkspace?: boolean;
+                } | null;
+                if (loadEpoch !== workspaceLoadEpochRef.current) return;
+                if (probeJson?.switchedWorkspace) {
+                  await loadWorkspaceDataRef.current?.({ skipAutoSwitch: true });
+                  return;
+                }
+              }
+            }
+
+            const projectsWithNotices = nextProjects.map(mergeProjectRecord);
+            for (const sp of nextProjects) {
+              if (!locallyMutatedProjectIdsRef.current.has(sp.id)) {
+                lastPersistedSketchByProjectRef.current.set(sp.id, sp.sketchSceneJson || '');
+              }
+            }
+            updateProjectsState(() => projectsWithNotices);
+
+            if (resolvedCanWrite) {
+              for (const nr of terminalNoticeRuns) {
+                void fetch(`/api/agent/runs/${encodeURIComponent(nr.runId)}`, {
+                  method: 'DELETE',
+                }).catch(() => undefined);
+              }
+            }
+
+            // Prune stale open tabs from any previous workspace/account session
+            setOpenProjectIds((prev) => prev.filter((id) => validIds.has(id)));
+            setActiveProjectId((curr) => {
+              if (curr && !validIds.has(curr)) {
+                setActiveView('home');
+                syncUrlPath('/', true);
+                return null;
+              }
+              return curr;
+            });
+
+            // Complete any deferred cross-workspace notification navigation once projects finish loading
+            const pendingNtf = pendingNotificationNavRef.current;
+            if (pendingNtf) {
+              pendingNotificationNavRef.current = null;
+              if (pendingNtf.projectId) {
+                const targetProj = projectsWithNotices.find((p) => p.id === pendingNtf.projectId);
+                if (targetProj) {
+                  const targetScreen =
+                    pendingNtf.screenFilePath &&
+                    pendingNtf.screenFilePath in (targetProj.files || {})
+                      ? pendingNtf.screenFilePath
+                      : targetProj.activeScreenFilePath;
+                  if (pendingNtf.commentId || pendingNtf.screenFilePath) {
+                    updateProjectsState((prev) =>
+                      prev.map((p) =>
+                        p.id === targetProj.id
+                          ? {
+                              ...p,
+                              activeStage: 'prototype',
+                              activeScreenFilePath: targetScreen,
+                            }
+                          : p
+                      )
+                    );
+                  }
+                  setOpenProjectIds((prev) =>
+                    prev.includes(targetProj.id) ? prev : [...prev, targetProj.id]
+                  );
+                  setActiveProjectId(targetProj.id);
+                  setActiveView('project');
+                  syncUrlPath(`/p/${encodeURIComponent(targetProj.id)}`);
+                  if (pendingNtf.commentId) {
+                    if (targetProj.comments.some((c) => c.id === pendingNtf.commentId)) {
+                      setFocusCommentId(pendingNtf.commentId);
+                    } else {
+                      notify('该批注已被删除或不存在');
+                    }
+                  }
+                } else {
+                  notify('关联项目已不存在或已被删除');
+                }
+              } else if (
+                pendingNtf.type === 'member_added' ||
+                pendingNtf.type === 'role_changed'
+              ) {
+                setAuthModalOpen(true);
+              }
+            }
+
+            // Restore any in-progress server run seamlessly (preferring the currently opened project URL)
+            const urlMatch =
+              typeof window !== 'undefined'
+                ? window.location.pathname.match(/^\/p\/([^/]+)/)
+                : null;
+            const preferredId =
+              (urlMatch?.[1] ? decodeURIComponent(urlMatch[1]) : null) || initialProjectId;
+
+            const runningRuns = serverRuns.filter(
+              (r) => r.status === 'running' && validIds.has(r.projectId)
+            );
+            if (runningRuns.length > 0 && !abortControllerRef.current) {
+              const targetRun =
+                runningRuns.find((r) => r.projectId === preferredId) || runningRuns[0];
+              if (targetRun && attachToAgentRunRef.current) {
+                void attachToAgentRunRef.current(targetRun);
+              }
+            }
+
+            // Restore any in-progress single-card direction shuffle seamlessly across page refreshes
+            const runningShuffleJobs = serverShuffleJobs.filter(
+              (j) => j.status === 'running' && validIds.has(j.projectId)
+            );
+            if (runningShuffleJobs.length > 0 && !shuffleAttachAbortRef.current) {
+              const targetShuffle =
+                runningShuffleJobs.find((j) => j.projectId === preferredId) ||
+                runningShuffleJobs[0];
+              if (targetShuffle && attachToShuffleJobRef.current) {
+                void attachToShuffleJobRef.current(targetShuffle);
+              }
+            }
+
+            // Surface & acknowledge any unacknowledged shuffle error that occurred during reload
+            const failedShuffleJobs = serverShuffleJobs.filter(
+              (j) => j.status === 'error' && validIds.has(j.projectId)
+            );
+            for (const fj of failedShuffleJobs) {
+              if (fj.error) {
+                notify(`换方向失败：${fj.error.split('｜')[0]}`);
+              }
+              if (resolvedCanWrite) {
+                void fetch(
+                  `/api/projects/${encodeURIComponent(fj.projectId)}/shuffle-tension?jobId=${encodeURIComponent(fj.jobId)}`,
+                  { method: 'DELETE' }
+                ).catch(() => undefined);
+              }
+            }
+          }
+        }
+      } finally {
+        setWorkspaceLoading(false);
+      }
+    },
+    [clearWorkspaceSessionState, handleUnauthorized, initialProjectId, notify, syncUrlPath, updateProjectsState]
+  );
+  loadWorkspaceDataRef.current = loadWorkspaceData;
+
+  // Debounced silent permission & workspace refresh for mid-session live role/membership changes
+  // (Editor <-> Viewer <-> Admin, ownership transfer, member added) without disrupting open route/state.
+  const silentAuthRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const silentAuthRefreshSeqRef = useRef(0);
+  const refreshAuthPermissionsSilently = useCallback(async () => {
+    const seq = ++silentAuthRefreshSeqRef.current;
+    try {
+      const meRes = await fetch('/api/auth/me', { cache: 'no-store' });
+      if (seq !== silentAuthRefreshSeqRef.current) return;
+      if (meRes.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+      if (!meRes.ok) return;
+      const meJson = (await meRes.json()) as {
+        user?: AuthUser | null;
+        workspaces?: WorkspaceSummary[];
+        authMode?: AuthMode;
+        authRequired?: boolean;
+        authCapabilities?: AuthCapabilities;
+        vault?: ByokVaultStatus;
+        usage?: UsageSummaryRecord;
+      };
+      if (seq !== silentAuthRefreshSeqRef.current) return;
+
+      const nextAuthRequired = Boolean(meJson.authRequired);
+      const nextAuthMode: AuthMode =
+        meJson.authMode || (nextAuthRequired ? 'accounts' : 'none');
+      setAuthMode(nextAuthMode);
+      setAuthRequired(nextAuthRequired);
+      if (meJson.authCapabilities) {
+        setAuthCapabilities(meJson.authCapabilities);
+      }
+
+      if (nextAuthRequired && !meJson.user) {
+        clearWorkspaceSessionState({ openAuthModal: true });
+        return;
+      }
+
+      const prevWorkspaceId = userRef.current?.workspaceId;
+      const nextUser = meJson.user ?? null;
+      setUser(nextUser);
+      if (Array.isArray(meJson.workspaces)) {
+        setWorkspaces(meJson.workspaces);
+      }
+      if (meJson.vault) {
+        setVaultStatus(meJson.vault);
+        setByok(buildByokFromVault(meJson.vault));
+      } else {
+        setVaultStatus({ configured: false });
+        setByok(DEFAULT_BYOK);
+      }
+      setUsage(meJson.usage ?? null);
+      setMembersRefreshSeq((s) => s + 1);
+
+      // If the active workspace itself changed (e.g. removed from current space while on Home),
+      // sync workspace projects cleanly; otherwise keep current project/route/canvas untouched!
+      if (prevWorkspaceId && nextUser?.workspaceId && prevWorkspaceId !== nextUser.workspaceId) {
+        void loadWorkspaceDataRef.current?.();
+      }
+    } catch {
+      // ignore transient network errors during silent sync
+    }
+  }, [clearWorkspaceSessionState, handleUnauthorized]);
+
+  const scheduleSilentAuthRefresh = useCallback(() => {
+    if (silentAuthRefreshTimerRef.current) {
+      clearTimeout(silentAuthRefreshTimerRef.current);
+    }
+    silentAuthRefreshTimerRef.current = setTimeout(() => {
+      silentAuthRefreshTimerRef.current = null;
+      void refreshAuthPermissionsSilently();
+    }, 120);
+  }, [refreshAuthPermissionsSilently]);
+
+  useEffect(() => {
+    return () => {
+      if (silentAuthRefreshTimerRef.current) {
+        clearTimeout(silentAuthRefreshTimerRef.current);
+        silentAuthRefreshTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const initialBootstrapHydratedRef = useRef(Boolean(initialBootstrap?.hydrated));
+  const initialBootstrapNeedsAuthRef = useRef(bootstrappedNeedsAuth);
+  const initialBootstrapMissingProjectRef = useRef(bootstrappedMissingProject);
+
+  useEffect(() => {
+    if (initialBootstrapMissingProjectRef.current) {
+      syncUrlPath('/', true);
+    }
+    if (initialBootstrapHydratedRef.current) {
+      if (initialBootstrapNeedsAuthRef.current) return;
+      void loadWorkspaceData({ backgroundProjectSyncOnly: true });
+      return;
+    }
+    void loadWorkspaceData();
+  }, [loadWorkspaceData, syncUrlPath]);
+
+  useEffect(() => {
+    if (activeView === 'project' && stage === 'sketch') {
+      void preloadSketchCanvasModule();
+    }
+  }, [activeView, stage]);
+
+  useEffect(() => {
+    return () => {
+      resetTokenFetchState();
+    };
+  }, [resetTokenFetchState]);
+
+  const projectSlugsKey = Array.from(
+    new Set(
+      projects
+        .map((p) => (p.productGraph.designSystemSlug || '').trim())
+        .filter(Boolean)
+    )
+  )
+    .sort()
+    .join('\0');
+  const projectTokenSlugs = useMemo(
+    () => (projectSlugsKey ? projectSlugsKey.split('\0') : []),
+    [projectSlugsKey]
+  );
+
+  useEffect(() => {
+    if (projectTokenSlugs.length === 0) return;
+    const batch = selectMissingTokenSlugs(
+      projectTokenSlugs,
+      tokensBySlug,
+      inFlightTokenSlugsRef.current
+    );
+    if (batch.length === 0) return;
+
+    const epoch = tokenFetchEpochRef.current;
+    const controller = new AbortController();
+    tokenAbortControllersRef.current.add(controller);
+    for (const slug of batch) inFlightTokenSlugsRef.current.add(slug);
+
+    const releaseBatch = () => {
+      tokenAbortControllersRef.current.delete(controller);
+      if (tokenFetchEpochRef.current === epoch) {
+        for (const slug of batch) inFlightTokenSlugsRef.current.delete(slug);
+      }
+    };
+
+    fetch(`/api/assets?tokens=${encodeURIComponent(batch.join(','))}`, {
+      cache: 'no-store',
+      signal: controller.signal,
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((json: { tokens?: Record<string, string> } | null) => {
+        releaseBatch();
+        if (tokenFetchEpochRef.current !== epoch) return;
+        setTokensBySlug((prev) => mergeSettledDesignTokens(prev, batch, json?.tokens));
+      })
+      .catch(() => {
+        releaseBatch();
+        if (controller.signal.aborted || tokenFetchEpochRef.current !== epoch) return;
+        setTokensBySlug((prev) => mergeSettledDesignTokens(prev, batch, null));
+      });
+  }, [projectTokenSlugs, tokensBySlug]);
+
+  // Browser Back / Forward URL synchronization (/ and /p/[id])
+  useEffect(() => {
+    const onPopState = () => {
+      const match = window.location.pathname.match(/^\/p\/([^/]+)/);
+      if (match?.[1]) {
+        const pid = decodeURIComponent(match[1]);
+        setOpenProjectIds((prev) => (prev.includes(pid) ? prev : [...prev, pid]));
+        setActiveProjectId(pid);
+        setActiveView('project');
+      } else {
+        setActiveView('home');
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  // Global Cmd/Ctrl+K Command Palette shortcut (disabled while locked behind AuthModal)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        if (authRequired && !user) return;
+        e.preventDefault();
+        setCmdOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [authRequired, user]);
+
+  const activeDsSlug = activeProject?.productGraph.designSystemSlug;
+  const activeDsSlugRef = useRef<string | undefined>(activeDsSlug);
+  activeDsSlugRef.current = activeDsSlug;
+  const bundleFetchSeqRef = useRef(0);
+
+  const fetchDesignSystemBundle = useCallback(
+    async (slug: string, opts?: { forceActive?: boolean }) => {
+      if (!slug) return;
+      const isTargetedActive = Boolean(opts?.forceActive || activeDsSlugRef.current === slug);
+      const seq = isTargetedActive ? ++bundleFetchSeqRef.current : 0;
+      const res = await fetch(`/api/assets?designSystem=${encodeURIComponent(slug)}&lite=1`, {
+        cache: 'no-store',
+      });
+      if (!res.ok) return;
+      const json = (await res.json()) as {
+        designSystem?: { designMd: string; tokensCss: string };
+      };
+      if (json.designSystem) {
+        if (
+          (opts?.forceActive || activeDsSlugRef.current === slug) &&
+          (!isTargetedActive || seq === bundleFetchSeqRef.current)
+        ) {
+          setDesignBundle({
+            designMd: json.designSystem.designMd,
+            tokensCss: json.designSystem.tokensCss,
+          });
+        }
+        const nextCss = json.designSystem!.tokensCss;
+        const normalizedSlug = slug.trim();
+        if (normalizedSlug) {
+          setTokensBySlug((prev) =>
+            Object.prototype.hasOwnProperty.call(prev, normalizedSlug) &&
+            prev[normalizedSlug] === nextCss
+              ? prev
+              : { ...prev, [normalizedSlug]: nextCss }
+          );
+        }
+      }
+    },
+    []
+  );
+
+  const preloadedDesignBundleSlugRef = useRef<string | undefined>(
+    initialBootstrap?.designBundle ? bootstrappedProject?.productGraph.designSystemSlug : undefined
+  );
+
+  useEffect(() => {
+    if (!activeDsSlug) return;
+    if (preloadedDesignBundleSlugRef.current === activeDsSlug) {
+      preloadedDesignBundleSlugRef.current = undefined;
+      return;
+    }
+    void fetchDesignSystemBundle(activeDsSlug);
+  }, [activeDsSlug, fetchDesignSystemBundle]);
+
+  // Smooth 120fps horizontal split-pane resize drag (synchronous listener attach + direct DOM width in rAF; zero React re-renders mid-drag)
+  const startSplitResize = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      splitDragCleanupRef.current?.();
+      resizingRef.current = true;
+      splitDragWidthRef.current = chatWidth;
+      document.body.style.cursor = 'col-resize';
+      document.body.style.userSelect = 'none';
+      setResizingSplit(true);
+
+      const applySplitWidth = () => {
+        splitDragRafRef.current = 0;
+        const pane = chatPaneContainerRef.current;
+        if (pane) {
+          pane.style.width = `${splitDragWidthRef.current}px`;
+        }
+      };
+
+      const cleanupListeners = () => {
+        if (splitDragRafRef.current) {
+          window.cancelAnimationFrame(splitDragRafRef.current);
+          splitDragRafRef.current = 0;
+        }
+        document.body.style.cursor = '';
+        document.body.style.userSelect = '';
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', finishResize);
+        window.removeEventListener('blur', finishResize);
+        splitDragCleanupRef.current = null;
+      };
+
+      const finishResize = () => {
+        if (!resizingRef.current) return;
+        resizingRef.current = false;
+        cleanupListeners();
+        const finalWidth = splitDragWidthRef.current;
+        if (chatPaneContainerRef.current) {
+          chatPaneContainerRef.current.style.width = `${finalWidth}px`;
+        }
+        setChatWidth(finalWidth);
+        setResizingSplit(false);
+      };
+
+      const onMove = (moveEv: MouseEvent) => {
+        if (!resizingRef.current) return;
+        if ((moveEv.buttons & 1) === 0) {
+          finishResize();
+          return;
+        }
+        const clamped = Math.round(Math.max(320, Math.min(580, moveEv.clientX)));
+        if (clamped === splitDragWidthRef.current) return;
+        splitDragWidthRef.current = clamped;
+        if (!splitDragRafRef.current) {
+          splitDragRafRef.current = window.requestAnimationFrame(applySplitWidth);
+        }
+      };
+
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', finishResize);
+      window.addEventListener('blur', finishResize);
+      splitDragCleanupRef.current = cleanupListeners;
+    },
+    [chatWidth]
+  );
+
+  useEffect(() => {
+    if (!isMobileViewport || !resizingRef.current) return;
+    resizingRef.current = false;
+    splitDragCleanupRef.current?.();
+    setResizingSplit(false);
+  }, [isMobileViewport]);
+
+  useEffect(() => {
+    return () => {
+      resizingRef.current = false;
+      splitDragCleanupRef.current?.();
+    };
+  }, []);
+
+  const ensureProjectVersionsHydrated = useCallback(
+    async (projectId: string) => {
+      if (hydratingVersionProjectIdsRef.current.has(projectId)) {
+        return;
+      }
+      const current = projectsRef.current.find((p) => p.id === projectId);
+      if (current && !hasOmittedVersionContent(current)) {
+        hydratedVersionProjectIdsRef.current.add(projectId);
+        return;
+      }
+      // If local state still contains omitted historical versions (e.g. newly pushed by a teammate
+      // over WS `project_sync` or `?lite=1` reconnect), force re-hydration instead of skipping!
+      hydratedVersionProjectIdsRef.current.delete(projectId);
+      const epochAtStart = workspaceLoadEpochRef.current;
+      hydratingVersionProjectIdsRef.current.add(projectId);
+      try {
+        const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}`, {
+          cache: 'no-store',
+        });
+        if (!res.ok || workspaceLoadEpochRef.current !== epochAtStart) return;
+        const json = (await res.json()) as { project?: ProjectRecord };
+        if (!json.project || workspaceLoadEpochRef.current !== epochAtStart) return;
+        const contentById = new Map<string, string>();
+        for (const v of json.project.versions || []) {
+          if (!v.contentOmitted && typeof v.content === 'string') {
+            contentById.set(v.id, v.content);
+          }
+        }
+        let stillHasOmitted = false;
+        updateProjectsState((prev) => {
+          let changed = false;
+          const next = prev.map((p) => {
+            if (p.id !== projectId) return p;
+            let projectChanged = false;
+            const nextVersions = p.versions.map((v) => {
+              if (v.contentOmitted || v.content === '') {
+                const hydratedContent = contentById.get(v.id);
+                if (hydratedContent !== undefined) {
+                  projectChanged = true;
+                  const { contentOmitted: _omitted, contentBytes: _bytes, ...rest } = v;
+                  return { ...rest, content: hydratedContent };
+                }
+                if (v.contentOmitted) stillHasOmitted = true;
+              }
+              return v;
+            });
+            if (!projectChanged) return p;
+            changed = true;
+            return { ...p, versions: nextVersions };
+          });
+          return changed ? next : prev;
+        });
+        if (!stillHasOmitted) {
+          hydratedVersionProjectIdsRef.current.add(projectId);
+        }
+      } catch {
+        // ignore transient network failures; Version modal open retries full refresh
+      } finally {
+        hydratingVersionProjectIdsRef.current.delete(projectId);
+      }
+    },
+    [updateProjectsState]
+  );
+
+  const openProjectTab = useCallback(
+    (projectId: string) => {
+      if (activeProjectIdRef.current && activeProjectIdRef.current !== projectId) {
+        flushSyncLocalDrafts();
+      }
+      setOpenProjectIds((prev) => (prev.includes(projectId) ? prev : [...prev, projectId]));
+      setActiveProjectId(projectId);
+      setActiveView('project');
+      setQuotedContext(null);
+      setCritiqueOpen(false);
+      setVersionsOpen(false);
+      syncUrlPath(`/p/${encodeURIComponent(projectId)}`);
+    },
+    [flushSyncLocalDrafts, syncUrlPath]
+  );
+
+  const goHomeView = useCallback(
+    (sec: HomeSection = 'home') => {
+      flushSyncLocalDrafts();
+      setHomeSection(sec);
+      setActiveView('home');
+      setQuotedContext(null);
+      setCritiqueOpen(false);
+      setVersionsOpen(false);
+      syncUrlPath('/');
+    },
+    [flushSyncLocalDrafts, syncUrlPath]
+  );
+
+  const handleToggleRail = useCallback(() => setRailOpen((v) => !v), []);
+  const handleOpenNewProject = useCallback(() => goHomeView('home'), [goHomeView]);
+  const handleOpenCommandPalette = useCallback(() => setCmdOpen(true), []);
+  const handleOpenModelSettings = useCallback(() => setModelModalOpen(true), []);
+  const handleOpenAuthModal = useCallback(() => setAuthModalOpen(true), []);
+  const handleOpenAuth = useCallback(() => handleUnauthorized(), [handleUnauthorized]);
+
+  // Effective RBAC permissions derived from server-authenticated user role & workspace ownership
+  const effectiveRole = user?.role || 'owner';
+  const roleCtx = useMemo(
+    () => ({ isWorkspaceOwner: user?.isWorkspaceOwner }),
+    [user?.isWorkspaceOwner]
+  );
+  const canWriteProject = hasWorkspacePermission(effectiveRole, 'project:write', roleCtx);
+  const canDeleteProject = hasWorkspacePermission(effectiveRole, 'project:delete', roleCtx);
+  const canShareProject = hasWorkspacePermission(effectiveRole, 'project:share', roleCtx);
+  const canManageComments = hasWorkspacePermission(effectiveRole, 'comment:manage', roleCtx);
+  const canWriteDesignSystem = hasWorkspacePermission(effectiveRole, 'design_system:write', roleCtx);
+  const canManageVault = hasWorkspacePermission(effectiveRole, 'vault:manage', roleCtx);
+
+  const promptMissingModelConfig = useCallback(
+    (actionSuffix?: string, overrideMessage?: string) => {
+      if (canManageVault) {
+        setModelModalOpen(true);
+        if (overrideMessage) {
+          notify(overrideMessage);
+        } else if (localeRef.current === 'en') {
+          notify(
+            actionSuffix
+              ? `Configure a model or enable Local CLI before ${translateUiText(actionSuffix, 'en').toLowerCase()}`
+              : 'Configure a model or enable Local CLI first'
+          );
+        } else {
+          notify(
+            actionSuffix
+              ? `请先配置模型或启用本地 CLI 后再${actionSuffix}`
+              : '请先配置模型或启用本地 CLI'
+          );
+        }
+      } else {
+        notify('当前工作区尚未配置模型，请联系空间所有者或管理员配置');
+      }
+    },
+    [canManageVault, notify]
+  );
+
+  useEffect(() => {
+    if (!canWriteDesignSystem) {
+      if (createDsOpen) setCreateDsOpen(false);
+      if (extractUrlDsOpen) setExtractUrlDsOpen(false);
+      if (importDsOpen) setImportDsOpen(false);
+    }
+  }, [canWriteDesignSystem, createDsOpen, extractUrlDsOpen, importDsOpen]);
+
+  const optimisticVersionActor = useMemo<VersionActorInfo | undefined>(() => {
+    if (authMode !== 'accounts' || !user || user.isGuest) return undefined;
+    const resolvedRole: WorkspaceRole = isEffectiveWorkspaceOwner(user.role, {
+      isWorkspaceOwner: user.isWorkspaceOwner,
+    })
+      ? 'owner'
+      : user.role;
+    const fallbackMemberLabel = isEn ? 'Member' : '成员';
+    return {
+      userId: user.id,
+      userName:
+        (user.name || user.email || fallbackMemberLabel).trim().slice(0, 80) ||
+        fallbackMemberLabel,
+      role: resolvedRole,
+    };
+  }, [authMode, user, isEn]);
+  const optimisticVersionActorFields = useMemo(
+    () =>
+      optimisticVersionActor
+        ? {
+            ...(optimisticVersionActor.userId
+              ? { createdByUserId: optimisticVersionActor.userId }
+              : {}),
+            ...(optimisticVersionActor.userName
+              ? { createdByName: optimisticVersionActor.userName }
+              : {}),
+            ...(optimisticVersionActor.role
+              ? { createdByRole: optimisticVersionActor.role }
+              : {}),
+          }
+        : {},
+    [optimisticVersionActor]
+  );
+  const optimisticVersionActorRef = useRef<VersionActorInfo | undefined>(optimisticVersionActor);
+  optimisticVersionActorRef.current = optimisticVersionActor;
+  const optimisticVersionActorFieldsRef = useRef(optimisticVersionActorFields);
+  optimisticVersionActorFieldsRef.current = optimisticVersionActorFields;
+
+  const handleWorkspaceSync = useCallback(
+    (payload: WorkspaceStateSyncPayload) => {
+      if (payload.workspaceSwitched) {
+        workspaceLoadEpochRef.current += 1;
+        locallyMutatedProjectIdsRef.current.clear();
+        projectMutationSeqRef.current.clear();
+        abortControllerRef.current?.abort();
+        shuffleAttachAbortRef.current?.abort();
+        setShufflingTension(null);
+        streamingTextStoreRef.current?.reset();
+        setStreaming(EMPTY_STREAMING);
+        resetTokenFetchState();
+        setTokensBySlug({});
+        setDesignBundle({ designMd: '', tokensCss: '' });
+        setHeroSelectedDs((prev) => (prev.startsWith('custom-') ? 'claude' : prev));
+        setHeroDsLocked(false);
+        setCatalog((prev) =>
+          prev
+            ? {
+                ...prev,
+                designSystems: prev.designSystems.filter((d) => !d.isCustom),
+              }
+            : null
+        );
+        updateProjectsState(() => []);
+        setWorkspaceMembers([]);
+        setFocusCommentId(null);
+        setOpenProjectIds([]);
+        setActiveProjectId(null);
+        setActiveView('home');
+        setQueuedItems([]);
+        setQuotedContext(null);
+        setModelModalOpen(false);
+        setShareModalOpen(false);
+        setCritiqueOpen(false);
+        setVersionsOpen(false);
+        setPreviewDsState(null);
+        setCreateDsOpen(false);
+        setExtractUrlDsOpen(false);
+        setImportDsOpen(false);
+        setSubscriptionsModalOpen(false);
+        setDsSubscriptions([]);
+        setSyncingSubscriptions(false);
+        syncUrlPath('/', true);
+      }
+      if (payload.user) {
+        setUser(payload.user);
+      }
+      if (Array.isArray(payload.workspaces)) {
+        setWorkspaces(payload.workspaces);
+      }
+      if (payload.vault) {
+        setVaultStatus(payload.vault);
+        setByok(buildByokFromVault(payload.vault));
+      }
+      if (payload.usage !== undefined) {
+        setUsage(payload.usage ?? null);
+      }
+      if (payload.notice) {
+        notify(payload.notice);
+      }
+      if (payload.workspaceSwitched) {
+        void loadWorkspaceData();
+      } else {
+        setMembersRefreshSeq((s) => s + 1);
+      }
+    },
+    [loadWorkspaceData, notify, resetTokenFetchState, syncUrlPath, updateProjectsState]
+  );
+
+  // Keep workspace member directory in sync for `@成员` comment mention autocomplete in accounts mode
+  useEffect(() => {
+    const wsId = user?.workspaceId;
+    if (
+      authMode !== 'accounts' ||
+      !user ||
+      user.isGuest ||
+      !wsId
+    ) {
+      setWorkspaceMembers([]);
+      return;
+    }
+    let cancelled = false;
+    fetch(`/api/workspaces/${encodeURIComponent(wsId)}/members`, { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((json: { members?: WorkspaceMemberInfo[] } | null) => {
+        if (!cancelled && Array.isArray(json?.members)) {
+          setWorkspaceMembers(json.members);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [authMode, user?.id, user?.workspaceId, user?.isGuest, user?.authSource, membersRefreshSeq]);
+
+  const handleQuickSwitchWorkspace = useCallback(
+    async (targetWorkspaceId: string) => {
+      try {
+        const res = await fetch(`/api/workspaces/${encodeURIComponent(targetWorkspaceId)}/switch`, {
+          method: 'POST',
+        });
+        if (res.status === 401) {
+          pendingNotificationNavRef.current = null;
+          handleUnauthorized();
+          return;
+        }
+        const json = (await res.json().catch(() => ({}))) as WorkspaceStateSyncPayload & {
+          error?: string;
+        };
+        if (!res.ok) {
+          pendingNotificationNavRef.current = null;
+          notify(json.error || '切换空间失败');
+          return;
+        }
+        handleWorkspaceSync({
+          ...json,
+          workspaceSwitched: true,
+          notice: json.user ? `已切换至空间「${json.user.workspaceName}」` : '已切换空间',
+        });
+      } catch {
+        pendingNotificationNavRef.current = null;
+        notify('网络异常，切换空间失败');
+      }
+    },
+    [handleUnauthorized, handleWorkspaceSync, notify]
+  );
+
+  const closeProjectTab = useCallback(
+    (projectId: string) => {
+      if (activeProjectIdRef.current === projectId) {
+        flushSyncLocalDrafts();
+      }
+      setQuotedContext(null);
+      setOpenProjectIds((prev) => {
+        const next = prev.filter((id) => id !== projectId);
+        if (activeProjectIdRef.current === projectId) {
+          if (next.length > 0) {
+            const fallbackId = next[next.length - 1];
+            setActiveProjectId(fallbackId);
+            syncUrlPath(`/p/${encodeURIComponent(fallbackId)}`);
+          } else {
+            setActiveProjectId(null);
+            setActiveView('home');
+            syncUrlPath('/');
+          }
+        }
+        return next;
+      });
+    },
+    [flushSyncLocalDrafts, syncUrlPath]
+  );
+
+  const handleRegisterSketchFlush = useCallback((fn: (() => Promise<void>) | null) => {
+    sketchFlushRef.current = fn;
+  }, []);
+  const handleRegisterTweaksFlush = useCallback((fn: (() => void) | null) => {
+    tweaksFlushRef.current = fn;
+  }, []);
+  const handleRegisterManualEditFlush = useCallback((fn: (() => void) | null) => {
+    manualEditFlushRef.current = fn;
+  }, []);
+  const flushPendingLocalChanges = useCallback(async () => {
+    flushSyncLocalDrafts();
+    try {
+      await sketchFlushRef.current?.();
+    } catch {
+      // ignore sketch flush errors before stream start
+    }
+    try {
+      await persistChainRef.current;
+    } catch {
+      // ignore prior persist errors
+    }
+  }, []);
+
+  const sendProjectPatch = useCallback(
+    (
+      projectId: string,
+      patch: ProjectPatchPayload,
+      opts?: {
+        keepalive?: boolean;
+        silent?: boolean;
+        expectedSeq?: number;
+        prevSnapshot?: ProjectRecord;
+      }
+    ): Promise<{ ok: boolean; project?: ProjectRecord }> => {
+      if (Object.keys(patch).length === 0) {
+        return Promise.resolve({ ok: true });
+      }
+      let effectivePatch: ProjectPatchPayload = patch;
+      let bodyStr = JSON.stringify(effectivePatch);
+      // On pagehide/unmount keepalive saves for large Excalidraw sketches (100+ elements easily
+      // exceed Chrome's hard 64 KiB keepalive limit), emit a field-level CRDT element delta against
+      // the last server-persisted sketch so drags/edits survive tab close under 60 KiB UTF-8.
+      if (
+        opts?.keepalive &&
+        typeof patch.sketchSceneJson === 'string' &&
+        !patch.replaceSketchScene &&
+        !patch.backupServerBeforeOverwrite &&
+        utf8ByteLength(bodyStr) >= 58_000
+      ) {
+        const baseSketch = lastPersistedSketchByProjectRef.current.get(projectId);
+        const compactDelta = buildCompactSketchKeepaliveDelta(baseSketch, patch.sketchSceneJson);
+        if (compactDelta) {
+          const { sketchSceneJson: _fullSketch, ...restPatch } = patch;
+          const deltaPatch: ProjectPatchPayload = {
+            ...restPatch,
+            sketchElementPatches: compactDelta.elements,
+            ...(compactDelta.appStateVisual
+              ? { sketchAppStateVisual: compactDelta.appStateVisual }
+              : {}),
+          };
+          const deltaBodyStr = JSON.stringify(deltaPatch);
+          if (utf8ByteLength(deltaBodyStr) < 60_000) {
+            effectivePatch = deltaPatch;
+            bodyStr = deltaBodyStr;
+          }
+        }
+      }
+      const useKeepalive = Boolean(opts?.keepalive && utf8ByteLength(bodyStr) < 60_000);
+      const isSilent = Boolean(opts?.silent);
+      const shouldSyncServerProject = Boolean(
+        effectivePatch.versions !== undefined ||
+          effectivePatch.deletedVersionIds !== undefined ||
+          effectivePatch.versionMetadataPatches !== undefined ||
+          effectivePatch.activeVersionByKey !== undefined ||
+          effectivePatch.files !== undefined ||
+          effectivePatch.backupServerBeforeOverwrite === true
+      );
+      const isHydratedLocally = hydratedVersionProjectIdsRef.current.has(projectId);
+      const putUrl = shouldSyncServerProject
+        ? isHydratedLocally
+          ? `/api/projects/${encodeURIComponent(projectId)}`
+          : `/api/projects/${encodeURIComponent(projectId)}?lite=1`
+        : isHydratedLocally
+          ? `/api/projects/${encodeURIComponent(projectId)}?compact=1`
+          : `/api/projects/${encodeURIComponent(projectId)}?compact=1&lite=1`;
+      const patchChangedStage = 'activeStage' in effectivePatch;
+      const patchChangedScreen = 'activeScreenFilePath' in effectivePatch;
+      const workspaceEpochAtSend = workspaceLoadEpochRef.current;
+
+      const patchReplacesSketch = Boolean(
+        effectivePatch.replaceSketchScene === true ||
+          (effectivePatch.backupServerBeforeOverwrite === true &&
+            typeof effectivePatch.sketchSceneJson === 'string')
+      );
+      const applyServerProjectPreservingLocalNav = (
+        serverProj: ProjectRecord,
+        applyOpts?: { forceReplaceSketch?: boolean }
+      ) => {
+        if (workspaceLoadEpochRef.current !== workspaceEpochAtSend) return;
+        lastPersistedSketchByProjectRef.current.set(projectId, serverProj.sketchSceneJson || '');
+        updateProjectsState((prev) =>
+          prev.map((p) => {
+            if (p.id !== projectId) return p;
+            const mergedVersionsProj = preserveHydratedVersionContents(p, serverProj);
+            const keepStage = patchChangedStage ? mergedVersionsProj.activeStage : p.activeStage;
+            const keepScreen = patchChangedScreen
+              ? mergedVersionsProj.activeScreenFilePath
+              : p.activeScreenFilePath && p.activeScreenFilePath in (mergedVersionsProj.files || {})
+                ? p.activeScreenFilePath
+                : mergedVersionsProj.activeScreenFilePath;
+            const nextSketchJson =
+              patchReplacesSketch || applyOpts?.forceReplaceSketch
+                ? mergedVersionsProj.sketchSceneJson
+                : mergeSketchSceneJsonCrdt(p.sketchSceneJson, mergedVersionsProj.sketchSceneJson);
+            return {
+              ...mergedVersionsProj,
+              sketchSceneJson: nextSketchJson,
+              activeStage: keepStage,
+              activeScreenFilePath: keepScreen,
+            };
+          })
+        );
+      };
+
+      const rollbackToPrevIfUnchanged = () => {
+        if (
+          opts?.prevSnapshot &&
+          workspaceLoadEpochRef.current === workspaceEpochAtSend &&
+          !abortControllerRef.current &&
+          (opts.expectedSeq === undefined ||
+            projectMutationSeqRef.current.get(projectId) === opts.expectedSeq)
+        ) {
+          const rollbackSnap = opts.prevSnapshot;
+          updateProjectsState((prev) =>
+            prev.map((p) => (p.id === projectId ? rollbackSnap : p))
+          );
+        }
+      };
+
+      // Serialize PUT requests to guarantee strict ordering (e.g. click Direction -> immediate Advance)
+      const task = persistChainRef.current.then(async (): Promise<{ ok: boolean; project?: ProjectRecord }> => {
+        if (!isSilent) setSaving(true);
+        try {
+          const res = await fetch(putUrl, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: bodyStr,
+            ...(useKeepalive ? { keepalive: true } : {}),
+          });
+          if (res.status === 401) {
+            rollbackToPrevIfUnchanged();
+            handleUnauthorized();
+            return { ok: false };
+          }
+          if (!res.ok) {
+            const errJson = (await res.json().catch(() => ({}))) as { error?: string };
+            notify(
+              res.status === 403
+                ? errJson.error || '当前角色无权修改此项目'
+                : errJson.error || `保存失败 (${res.status})，请检查网络或重新登录`
+            );
+            if (!useKeepalive) {
+              // Immediately roll back optimistic UI, then re-sync role (on 403) and authoritative server state
+              rollbackToPrevIfUnchanged();
+              if (res.status === 403) {
+                void fetch('/api/auth/me', { cache: 'no-store' })
+                  .then((r) => (r.ok ? r.json() : null))
+                  .then(
+                    (
+                      meJson: {
+                        user?: AuthUser | null;
+                        workspaces?: WorkspaceSummary[];
+                      } | null
+                    ) => {
+                      if (!meJson || workspaceLoadEpochRef.current !== workspaceEpochAtSend) return;
+                      if (meJson.user !== undefined) setUser(meJson.user);
+                      if (Array.isArray(meJson.workspaces)) setWorkspaces(meJson.workspaces);
+                    }
+                  )
+                  .catch(() => undefined);
+              }
+              if (
+                opts?.expectedSeq === undefined ||
+                projectMutationSeqRef.current.get(projectId) === opts.expectedSeq
+              ) {
+                void fetch(`/api/projects/${encodeURIComponent(projectId)}`, { cache: 'no-store' })
+                  .then((r) => (r.ok ? r.json() : null))
+                  .then((pJson: { project?: ProjectRecord } | null) => {
+                    if (
+                      pJson?.project &&
+                      !abortControllerRef.current &&
+                      (opts?.expectedSeq === undefined ||
+                        projectMutationSeqRef.current.get(projectId) === opts.expectedSeq)
+                    ) {
+                      applyServerProjectPreservingLocalNav(pJson.project, {
+                        forceReplaceSketch: true,
+                      });
+                    }
+                  })
+                  .catch(() => undefined);
+              }
+            }
+            return { ok: false };
+          }
+          if (
+            typeof patch.sketchSceneJson === 'string' &&
+            workspaceLoadEpochRef.current === workspaceEpochAtSend
+          ) {
+            lastPersistedSketchByProjectRef.current.set(projectId, patch.sketchSceneJson);
+          }
+          if (!useKeepalive) {
+            const okJson = (await res.json().catch(() => ({}))) as {
+              project?: ProjectRecord;
+              mergeSummary?: ApplyProjectPatchMergeSummary;
+            };
+            if (okJson.project && workspaceLoadEpochRef.current === workspaceEpochAtSend) {
+              lastPersistedSketchByProjectRef.current.set(
+                projectId,
+                okJson.project.sketchSceneJson || ''
+              );
+            }
+            if (okJson.mergeSummary) {
+              if (okJson.mergeSummary.conflictFiles.length > 0) {
+                notify('检测到同区域并发修改，已自动合并并备份先前版本至历史记录');
+              } else if (okJson.mergeSummary.mergedFiles.length > 0) {
+                notify('已自动合并同伴的并发页面改动');
+              }
+            }
+            if (okJson.project && (shouldSyncServerProject || Boolean(okJson.mergeSummary))) {
+              if (
+                !abortControllerRef.current &&
+                (opts?.expectedSeq === undefined ||
+                  projectMutationSeqRef.current.get(projectId) === opts.expectedSeq)
+              ) {
+                applyServerProjectPreservingLocalNav(okJson.project);
+              }
+              return { ok: true, project: okJson.project };
+            }
+          }
+          return { ok: true };
+        } catch (err) {
+          if (!useKeepalive) {
+            rollbackToPrevIfUnchanged();
+            notify(`保存异常：${err instanceof Error ? err.message : '网络中断'}`);
+          }
+          return { ok: false };
+        } finally {
+          if (!isSilent) setSaving(false);
+        }
+      });
+      persistChainRef.current = task.then(
+        () => undefined,
+        () => undefined
+      );
+      return task;
+    },
+    [handleUnauthorized, notify, updateProjectsState]
+  );
+
+  /**
+   * Applies a functional mutation onto the freshest ProjectRecord by id (eliminates stale closure races)
+   * and transmits ONLY the changed top-level fields as a minimal PATCH payload so concurrent background
+   * Agent saves and teammate edits on the server are NEVER overwritten.
+   */
+  const mutateAndPersistProject = useCallback(
+    async (
+      projectId: string,
+      updater: (latest: ProjectRecord) => ProjectRecord,
+      opts?: {
+        keepalive?: boolean;
+        silent?: boolean;
+        forceKeys?: Array<keyof ProjectRecord>;
+        forceFileContents?: Record<string, string>;
+        backupServerBeforeOverwrite?: boolean;
+        restoredFilePaths?: string[];
+        replaceSketchScene?: boolean;
+        explicitBaseFiles?: Record<string, string>;
+        explicitBaseBrief?: string;
+      }
+    ): Promise<{ ok: boolean; project: ProjectRecord | null }> => {
+      const latest = projectsRef.current.find((p) => p.id === projectId);
+      if (!latest) return { ok: false, project: null };
+      const updated = updater(latest);
+      const patch = computeProjectPatch(latest, updated);
+      if (opts?.explicitBaseFiles && 'files' in patch) {
+        patch.baseFiles = {
+          ...(patch.baseFiles || {}),
+          ...opts.explicitBaseFiles,
+        };
+      }
+      if (typeof opts?.explicitBaseBrief === 'string' && 'productGraph' in patch) {
+        patch.baseProductGraph = {
+          ...(patch.baseProductGraph || latest.productGraph),
+          brief: opts.explicitBaseBrief,
+        };
+      }
+      if (opts?.forceKeys) {
+        for (const k of opts.forceKeys) {
+          if (updated[k] !== undefined) {
+            (patch as Record<string, unknown>)[k] = updated[k];
+          }
+        }
+      }
+      if (opts?.forceFileContents && Object.keys(opts.forceFileContents).length > 0) {
+        const mergedForceFiles: Record<string, string> = { ...(patch.files || {}) };
+        const mergedUpdatedPaths = new Set(patch.updatedFilePaths || []);
+        for (const [fp, html] of Object.entries(opts.forceFileContents)) {
+          mergedForceFiles[fp] = html;
+          mergedUpdatedPaths.add(fp);
+        }
+        patch.files = mergedForceFiles;
+        patch.updatedFilePaths = Array.from(mergedUpdatedPaths);
+      }
+      if (opts?.backupServerBeforeOverwrite) {
+        patch.backupServerBeforeOverwrite = true;
+      }
+      if (opts?.restoredFilePaths && opts.restoredFilePaths.length > 0) {
+        patch.restoredFilePaths = opts.restoredFilePaths;
+      }
+      if (opts?.replaceSketchScene) {
+        patch.replaceSketchScene = true;
+      }
+      if (Object.keys(patch).length === 0) {
+        return { ok: true, project: latest };
+      }
+      if (!canWriteProject) {
+        const patchKeys = Object.keys(patch);
+        const viewOnlyKeys = new Set(['activeStage', 'activeScreenFilePath']);
+        const isViewNavigationOnly = patchKeys.every((k) => viewOnlyKeys.has(k));
+        if (isViewNavigationOnly) {
+          updateProjectsState((prev) => prev.map((p) => (p.id === projectId ? updated : p)));
+          return { ok: true, project: updated };
+        }
+        notify('当前角色为只读权限（查看者），无权修改项目内容');
+        return { ok: false, project: latest };
+      }
+      if (collabClientIdRef.current) {
+        patch.collabClientId = collabClientIdRef.current;
+      }
+      const nextSeq = (projectMutationSeqRef.current.get(projectId) || 0) + 1;
+      projectMutationSeqRef.current.set(projectId, nextSeq);
+      locallyMutatedProjectIdsRef.current.add(projectId);
+      if (updated !== latest) {
+        updateProjectsState((prev) => prev.map((p) => (p.id === projectId ? updated : p)));
+      }
+      const res = await sendProjectPatch(projectId, patch, {
+        keepalive: opts?.keepalive,
+        silent: opts?.silent,
+        expectedSeq: nextSeq,
+        prevSnapshot: latest,
+      });
+      return { ok: res.ok, project: res.project || (res.ok ? updated : latest) };
+    },
+    [canWriteProject, notify, sendProjectPatch, updateProjectsState]
+  );
+
+  // Project CRUD: Rename, Duplicate, Delete
+  const handleRenameProject = useCallback(
+    async (projectId: string, nextName: string) => {
+      const { ok } = await mutateAndPersistProject(projectId, (latest) => ({
+        ...latest,
+        name: nextName,
+      }));
+      if (ok) notify(`已重命名为「${nextName}」`);
+    },
+    [mutateAndPersistProject, notify]
+  );
+
+  const handleDuplicateProject = useCallback(
+    async (projectId: string) => {
+      if (!canWriteProject) {
+        notify('当前角色为只读权限（查看者），无权复制项目');
+        return;
+      }
+      const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}?lite=1`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'duplicate' }),
+      });
+      if (res.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+      const json = (await res.json().catch(() => ({}))) as {
+        project?: ProjectRecord;
+        error?: string;
+      };
+      if (res.ok && json.project) {
+        lastPersistedSketchByProjectRef.current.set(
+          json.project.id,
+          json.project.sketchSceneJson || ''
+        );
+        updateProjectsState((prev) => [json.project!, ...prev]);
+        notify(`已复制项目「${json.project.name}」`);
+      } else {
+        notify(json.error || '复制项目失败');
+      }
+    },
+    [canWriteProject, handleUnauthorized, notify, updateProjectsState]
+  );
+
+  const handleUpdateShareSettings = useCallback(
+    async (
+      projectId: string,
+      input: { shareEnabled?: boolean; rotateSlug?: boolean }
+    ) => {
+      if (!canShareProject) {
+        notify('当前角色为只读权限（查看者），无权管理公开分享链接');
+        return;
+      }
+      try {
+        const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}?lite=1`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'update-share',
+            ...input,
+            ...(collabClientIdRef.current ? { collabClientId: collabClientIdRef.current } : {}),
+          }),
+        });
+        if (res.status === 401) {
+          handleUnauthorized();
+          return;
+        }
+        const json = (await res.json().catch(() => ({}))) as {
+          project?: ProjectRecord;
+          error?: string;
+        };
+        if (res.ok && json.project) {
+          const nextProj = json.project;
+          updateProjectsState((prev) =>
+            prev.map((p) =>
+              p.id === nextProj.id
+                ? {
+                    ...p,
+                    shareEnabled: nextProj.shareEnabled,
+                    shareSlug: nextProj.shareSlug,
+                    updatedAt: nextProj.updatedAt,
+                  }
+                : p
+            )
+          );
+          if (input.rotateSlug) {
+            notify('已重置公开评审链接，旧链接已立即失效');
+          } else if (input.shareEnabled === true) {
+            notify('已开启公开评审链接');
+          } else if (input.shareEnabled === false) {
+            notify('已关闭公开评审链接');
+          }
+        } else {
+          notify(json.error || '更新公开分享设置失败');
+        }
+      } catch {
+        notify('网络异常，更新公开分享设置失败');
+      }
+    },
+    [canShareProject, handleUnauthorized, notify, updateProjectsState]
+  );
+
+  const handleDeleteProject = useCallback(
+    async (projectId: string) => {
+      if (!canDeleteProject) {
+        notify('当前角色为只读权限（查看者），无权删除项目');
+        return;
+      }
+      const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}`, {
+        method: 'DELETE',
+      });
+      if (res.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+      if (res.ok) {
+        lastPersistedSketchByProjectRef.current.delete(projectId);
+        hydratedVersionProjectIdsRef.current.delete(projectId);
+        updateProjectsState((prev) => prev.filter((p) => p.id !== projectId));
+        setQueuedItems((prev) => prev.filter((q) => q.projectId !== projectId));
+        closeProjectTab(projectId);
+        notify('已删除项目');
+      } else {
+        const errJson = (await res.json().catch(() => ({}))) as { error?: string };
+        notify(errJson.error || '删除项目失败');
+      }
+    },
+    [canDeleteProject, closeProjectTab, handleUnauthorized, notify, updateProjectsState]
+  );
+
+  const appendErrorTurnForProject = useCallback(
+    (
+      projectId: string,
+      runStage: StageMode,
+      pending: ActiveAgentPendingUser,
+      errMsg: string,
+      errCode: 'MODEL_NOT_CONFIGURED' | 'MODEL_ERROR' = 'MODEL_ERROR'
+    ) => {
+      const now = new Date().toISOString();
+      updateProjectsState((prev) =>
+        prev.map((p) => {
+          if (p.id !== projectId) return p;
+          const last = p.messages[p.messages.length - 1];
+          const needsUserEcho = !(last && last.role === 'user' && last.content === pending.prompt);
+          const nextMsgs = [
+            ...p.messages,
+            ...(needsUserEcho
+              ? [
+                  {
+                    id: `msg-u-err-${Date.now()}`,
+                    role: 'user' as const,
+                    stage: runStage,
+                    content: pending.prompt,
+                    ...(pending.displayPrompt ? { displayContent: pending.displayPrompt } : {}),
+                    quotedContext: pending.quotedContext,
+                    contextRefs: pending.contextRefs,
+                    createdAt: now,
+                  },
+                ]
+              : []),
+            {
+              id: `msg-a-err-${Date.now() + 1}`,
+              role: 'assistant' as const,
+              stage: runStage,
+              content: '',
+              error: errMsg,
+              errorCode: errCode,
+              retryPrompt: pending.prompt,
+              ...(pending.syncSource ? { retrySyncSource: pending.syncSource } : {}),
+              ...(pending.displayPrompt ? { retryDisplayContent: pending.displayPrompt } : {}),
+              createdAt: now,
+            },
+          ];
+          return { ...p, messages: nextMsgs };
+        })
+      );
+    },
+    [updateProjectsState]
+  );
+
+  const consumeAgentSseResponse = useCallback(
+    async (
+      res: Response,
+      ctx: {
+        projectId: string;
+        runStage: StageMode;
+        pendingUser: ActiveAgentPendingUser;
+        baseBeforeRun?: ProjectRecord;
+        resumed?: boolean;
+      }
+    ): Promise<{
+      completedProject: ProjectRecord | null;
+      sawTerminalEvent: boolean;
+      runId: string | null;
+    }> => {
+      let completedProject: ProjectRecord | null = null;
+      let sawTerminalEvent = false;
+      let lastAppliedAgentBase = ctx.baseBeforeRun;
+      let currentRunId: string | null = res.headers.get('X-HiDesign-Run-Id') || activeRunIdRef.current;
+      if (currentRunId) {
+        activeRunIdRef.current = currentRunId;
+        const headerRunId = currentRunId;
+        setStreaming((prev) => (prev.active ? { ...prev, runId: headerRunId } : prev));
+      }
+
+      if (!res.body) {
+        return { completedProject, sawTerminalEvent, runId: currentRunId };
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const frames = buffer.split('\n\n');
+        buffer = frames.pop() || '';
+
+        for (const frame of frames) {
+          const line = frame.split('\n').find((l) => l.startsWith('data: '));
+          if (!line) continue;
+          const rawJson = line.slice(6);
+          let ev: AgentStreamEvent;
+          try {
+            ev = JSON.parse(rawJson) as AgentStreamEvent;
+          } catch {
+            continue;
+          }
+
+          if (ev.type === 'run_started') {
+            currentRunId = ev.runId;
+            activeRunIdRef.current = ev.runId;
+            setStreaming((prev) => ({
+              ...prev,
+              runId: ev.runId,
+              startedAt: ev.startedAt,
+            }));
+          } else if (ev.type === 'run_snapshot') {
+            const snap = ev.snapshot;
+            currentRunId = snap.runId;
+            activeRunIdRef.current = snap.runId;
+            if (snap.baseProject) {
+              lastAppliedAgentBase = snap.baseProject;
+            }
+            streamingTextStoreRef.current?.reset({
+              thinking: snap.thinking,
+              text: snap.text,
+            });
+            setStreaming({
+              active: true,
+              runId: snap.runId,
+              resumed: ctx.resumed,
+              projectId: snap.projectId,
+              stage: snap.stage,
+              thinking: '',
+              toolSteps: snap.toolSteps,
+              text: '',
+              hasThinking: Boolean(snap.thinking),
+              hasText: Boolean(snap.text),
+              startedAt: snap.startedAt,
+              pendingUser: snap.pendingUser,
+            });
+            if (snap.latestCatalog) {
+              setCatalog(snap.latestCatalog);
+            }
+            if (snap.latestProject) {
+              const snapProj = snap.latestProject;
+              lastPersistedSketchByProjectRef.current.set(
+                snapProj.id,
+                snapProj.sketchSceneJson || ''
+              );
+              const stepBase = lastAppliedAgentBase;
+              lastAppliedAgentBase = snapProj;
+              updateProjectsState((prev) =>
+                prev.map((p) =>
+                  p.id === snapProj.id
+                    ? mergeAgentResultIntoLatestProject(p, snapProj, snap.stage, stepBase, {
+                        locale: localeRef.current,
+                      })
+                    : p
+                )
+              );
+              if (snap.latestCatalog && snapProj.productGraph.designSystemSlug) {
+                void fetchDesignSystemBundle(snapProj.productGraph.designSystemSlug, {
+                  forceActive: snapProj.id === activeProjectIdRef.current,
+                });
+              }
+            } else if (snap.latestCatalog) {
+              const currentProj = projectsRef.current.find((p) => p.id === snap.projectId);
+              const slugToRefresh = currentProj?.productGraph.designSystemSlug || activeDsSlugRef.current;
+              if (slugToRefresh) {
+                void fetchDesignSystemBundle(slugToRefresh, {
+                  forceActive: snap.projectId === activeProjectIdRef.current,
+                });
+              }
+            }
+          } else if (ev.type === 'thinking_delta') {
+            if (ev.delta) {
+              streamingTextStoreRef.current?.appendThinking(ev.delta);
+              setStreaming((prev) => (prev.hasThinking ? prev : { ...prev, hasThinking: true }));
+            }
+          } else if (ev.type === 'tool_start') {
+            setStreaming((prev) => ({
+              ...prev,
+              toolSteps: prev.toolSteps.some((s) => s.id === ev.step.id)
+                ? prev.toolSteps
+                : [...prev.toolSteps, ev.step],
+            }));
+          } else if (ev.type === 'tool_done') {
+            setStreaming((prev) => ({
+              ...prev,
+              toolSteps: prev.toolSteps.map((s) => (s.id === ev.step.id ? ev.step : s)),
+            }));
+          } else if (ev.type === 'text_delta') {
+            if (ev.delta) {
+              streamingTextStoreRef.current?.appendText(ev.delta);
+              setStreaming((prev) => (prev.hasText ? prev : { ...prev, hasText: true }));
+            }
+          } else if (ev.type === 'catalog_update') {
+            setCatalog(ev.catalog);
+            if (ev.designSystem) {
+              const updatedDs = ev.designSystem;
+              setPreviewDsState((curr) =>
+                curr && curr.item.slug === updatedDs.slug ? { ...curr, item: updatedDs } : curr
+              );
+              void fetchDesignSystemBundle(updatedDs.slug);
+            }
+          } else if (ev.type === 'project_update') {
+            // Advance stepBase across streamed project_update frames so multi-step Agent runs
+            // (write -> patch -> rename/delete -> end-of-run groupId) compute exact incremental
+            // deltas without resurrecting renamed/deleted screens or clobbering concurrent user edits.
+            lastPersistedSketchByProjectRef.current.set(
+              ev.project.id,
+              ev.project.sketchSceneJson || ''
+            );
+            const stepBase = lastAppliedAgentBase;
+            lastAppliedAgentBase = ev.project;
+            updateProjectsState((prev) =>
+              prev.map((p) =>
+                p.id === ev.project.id
+                  ? mergeAgentResultIntoLatestProject(p, ev.project, ctx.runStage, stepBase, {
+                      locale: localeRef.current,
+                    })
+                  : p
+              )
+            );
+          } else if (ev.type === 'done') {
+            sawTerminalEvent = true;
+            if (ev.response.catalog) {
+              setCatalog(ev.response.catalog);
+            }
+            lastPersistedSketchByProjectRef.current.set(
+              ev.response.project.id,
+              ev.response.project.sketchSceneJson || ''
+            );
+            let finalProj: ProjectRecord = ev.response.project;
+            const stepBase = lastAppliedAgentBase;
+            lastAppliedAgentBase = ev.response.project;
+            updateProjectsState((prev) =>
+              prev.map((p) => {
+                if (p.id !== ev.response.project.id) return p;
+                finalProj = mergeAgentResultIntoLatestProject(
+                  p,
+                  ev.response.project,
+                  ctx.runStage,
+                  stepBase,
+                  { locale: localeRef.current }
+                );
+                return finalProj;
+              })
+            );
+            completedProject = finalProj;
+            if (ev.response.catalog && finalProj.productGraph.designSystemSlug) {
+              void fetchDesignSystemBundle(finalProj.productGraph.designSystemSlug, {
+                forceActive: finalProj.id === activeProjectIdRef.current,
+              });
+            }
+            notify(`${STAGE_META[ctx.runStage].shortTitle}已更新完成`);
+            // Refresh usage counters quietly
+            fetch('/api/auth/me', { cache: 'no-store' })
+              .then((r) => (r.ok ? r.json() : null))
+              .then((j: { usage?: UsageSummaryRecord } | null) => {
+                if (j?.usage) setUsage(j.usage);
+              })
+              .catch(() => undefined);
+          } else if (ev.type === 'aborted') {
+            sawTerminalEvent = true;
+            notify('已停止当前生成');
+          } else if (ev.type === 'error') {
+            sawTerminalEvent = true;
+            appendErrorTurnForProject(
+              ctx.projectId,
+              ctx.runStage,
+              ctx.pendingUser,
+              ev.message,
+              ev.code || 'MODEL_ERROR'
+            );
+            notify(`执行失败：${ev.message.split('｜')[0]}`);
+          }
+        }
+      }
+
+      return { completedProject, sawTerminalEvent, runId: currentRunId };
+    },
+    [appendErrorTurnForProject, fetchDesignSystemBundle, notify, updateProjectsState]
+  );
+
+  // Explicit user Stop: cancels BOTH the local SSE reader AND the detached server-side LLM run.
+  const handleStopStreaming = useCallback(() => {
+    if (!canWriteProject) {
+      notify('当前角色为只读权限（查看者），无权中止运行中的任务');
+      return;
+    }
+    userRequestedStopRef.current = true;
+    const rid = activeRunIdRef.current;
+    if (rid) {
+      void fetch(`/api/agent/runs/${encodeURIComponent(rid)}`, { method: 'DELETE' })
+        .then((r) => {
+          if (r.status === 401) handleUnauthorized();
+        })
+        .catch(() => undefined);
+    }
+    abortControllerRef.current?.abort();
+  }, [canWriteProject, handleUnauthorized, notify]);
+
+  // Re-attach to an in-flight server Agent run after page reload, tab reopen, or 409 conflict
+  const attachToAgentRun = useCallback(
+    async (
+      snapshot: ActiveAgentRunSnapshot,
+      opts?: { silent?: boolean }
+    ): Promise<ProjectRecord | null> => {
+      if (abortControllerRef.current && activeRunIdRef.current === snapshot.runId) {
+        return null;
+      }
+      if (abortControllerRef.current) {
+        return null;
+      }
+
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+      activeRunIdRef.current = snapshot.runId;
+      userRequestedStopRef.current = false;
+      let completedProject: ProjectRecord | null = null;
+
+      streamingTextStoreRef.current?.reset({
+        thinking: snapshot.thinking,
+        text: snapshot.text,
+      });
+      setStreaming({
+        active: true,
+        runId: snapshot.runId,
+        resumed: true,
+        projectId: snapshot.projectId,
+        stage: snapshot.stage,
+        thinking: '',
+        toolSteps: snapshot.toolSteps,
+        text: '',
+        hasThinking: Boolean(snapshot.thinking),
+        hasText: Boolean(snapshot.text),
+        startedAt: snapshot.startedAt,
+        pendingUser: snapshot.pendingUser,
+      });
+
+      if (!opts?.silent) {
+        notify('已恢复进行中的任务');
+      }
+
+      try {
+        const res = await fetch(
+          `/api/agent/runs/${encodeURIComponent(snapshot.runId)}/stream`,
+          {
+            method: 'GET',
+            cache: 'no-store',
+            signal: controller.signal,
+          }
+        );
+
+        if (res.status === 401) {
+          handleUnauthorized();
+          return null;
+        }
+
+        if (res.status === 404) {
+          // Run already finished and aged out right before attach; refresh project & catalog quietly
+          void refreshCatalog();
+          const latestRes = await fetch(`/api/projects/${encodeURIComponent(snapshot.projectId)}`, {
+            cache: 'no-store',
+          }).catch(() => null);
+          if (latestRes?.status === 401) {
+            handleUnauthorized();
+            return null;
+          }
+          const latestJson = latestRes?.ok
+            ? ((await latestRes.json().catch(() => null)) as { project?: ProjectRecord } | null)
+            : null;
+          if (latestJson?.project) {
+            const refreshed = latestJson.project;
+            updateProjectsState((prev) =>
+              prev.map((p) => (p.id === refreshed.id ? refreshed : p))
+            );
+            completedProject = refreshed;
+          }
+          return completedProject;
+        }
+
+        if (!res.ok || !res.body) {
+          if (!pageUnloadingRef.current) {
+            appendErrorTurnForProject(
+              snapshot.projectId,
+              snapshot.stage,
+              snapshot.pendingUser,
+              `重连进行中的任务失败 (HTTP ${res.status})｜请点击重试继续生成。`
+            );
+          }
+          return null;
+        }
+
+        const outcome = await consumeAgentSseResponse(res, {
+          projectId: snapshot.projectId,
+          runStage: snapshot.stage,
+          pendingUser: snapshot.pendingUser,
+          resumed: true,
+        });
+        completedProject = outcome.completedProject;
+
+        if (!outcome.sawTerminalEvent && !userRequestedStopRef.current && !pageUnloadingRef.current) {
+          // Transient SSE drop while run may still be alive on server: refresh project & catalog once
+          void refreshCatalog();
+          const latestRes = await fetch(`/api/projects/${encodeURIComponent(snapshot.projectId)}`, {
+            cache: 'no-store',
+          }).catch(() => null);
+          if (latestRes?.status === 401) {
+            handleUnauthorized();
+            return null;
+          }
+          const latestJson = latestRes?.ok
+            ? ((await latestRes.json().catch(() => null)) as { project?: ProjectRecord } | null)
+            : null;
+          if (latestJson?.project) {
+            const refreshed = latestJson.project;
+            updateProjectsState((prev) =>
+              prev.map((p) => (p.id === refreshed.id ? refreshed : p))
+            );
+            completedProject = refreshed;
+          }
+        }
+      } catch (err) {
+        if (pageUnloadingRef.current) {
+          return null;
+        }
+        if ((err as Error)?.name === 'AbortError') {
+          if (userRequestedStopRef.current) {
+            notify('已停止当前生成');
+          }
+        } else {
+          const errMsg = `重连流中断：${err instanceof Error ? err.message : String(err)}｜请刷新页面或点击重试。`;
+          appendErrorTurnForProject(snapshot.projectId, snapshot.stage, snapshot.pendingUser, errMsg);
+          notify(errMsg.split('｜')[0]);
+        }
+      } finally {
+        if (abortControllerRef.current === controller) {
+          abortControllerRef.current = null;
+          activeRunIdRef.current = null;
+          userRequestedStopRef.current = false;
+          streamingTextStoreRef.current?.reset();
+          setStreaming(EMPTY_STREAMING);
+        }
+      }
+      return completedProject;
+    },
+    [
+      appendErrorTurnForProject,
+      consumeAgentSseResponse,
+      handleUnauthorized,
+      notify,
+      refreshCatalog,
+      updateProjectsState,
+    ]
+  );
+
+  attachToAgentRunRef.current = attachToAgentRun;
+
+  const attachToShuffleJob = useCallback(
+    async (job: TensionShuffleJobSnapshot) => {
+      if (shuffleAttachAbortRef.current) {
+        shuffleAttachAbortRef.current.abort();
+      }
+      const controller = new AbortController();
+      shuffleAttachAbortRef.current = controller;
+      setShufflingTension({
+        projectId: job.projectId,
+        tensionId: job.tensionId,
+        jobId: job.jobId,
+      });
+
+      try {
+        const res = await fetch(
+          `/api/projects/${encodeURIComponent(job.projectId)}/shuffle-tension?jobId=${encodeURIComponent(job.jobId)}&wait=1`,
+          {
+            method: 'GET',
+            cache: 'no-store',
+            signal: controller.signal,
+          }
+        );
+
+        if (res.status === 401) {
+          handleUnauthorized();
+          return;
+        }
+
+        if (res.status === 404) {
+          // Job finished and aged out before reconnect; quietly refresh project snapshot
+          const latestRes = await fetch(`/api/projects/${encodeURIComponent(job.projectId)}`, {
+            cache: 'no-store',
+          }).catch(() => null);
+          if (latestRes?.status === 401) {
+            handleUnauthorized();
+            return;
+          }
+          const latestJson = latestRes?.ok
+            ? ((await latestRes.json().catch(() => null)) as { project?: ProjectRecord } | null)
+            : null;
+          if (latestJson?.project) {
+            const refreshed = latestJson.project;
+            updateProjectsState((prev) =>
+              prev.map((p) => (p.id === refreshed.id ? refreshed : p))
+            );
+          }
+          return;
+        }
+
+        const json = (await res.json().catch(() => ({}))) as {
+          card?: TensionCard;
+          error?: string;
+          background?: boolean;
+        };
+        if (res.status === 202 || json.background) {
+          return;
+        }
+        if (!res.ok || !json.card) {
+          if (!pageUnloadingRef.current) {
+            notify(json.error?.split('｜')[0] || `换方向失败 (${res.status})`);
+          }
+          return;
+        }
+        const nextCard = json.card;
+        const historyKey = `${job.projectId}:${job.tensionId}`;
+        const prevList = shuffledHistoryByCardRef.current[historyKey] || [];
+        shuffledHistoryByCardRef.current[historyKey] = Array.from(
+          new Set([...prevList, nextCard.title].filter(Boolean))
+        ).slice(-8);
+        updateProjectsState((prev) =>
+          prev.map((p) =>
+            p.id === job.projectId ? applyTensionCardUpdate(p, job.tensionId, nextCard) : p
+          )
+        );
+        notify(`已换为新方向「${nextCard.title}」`);
+      } catch (err) {
+        if (pageUnloadingRef.current || (err as Error)?.name === 'AbortError') {
+          return;
+        }
+        notify(`换方向失败：${err instanceof Error ? err.message : '网络异常'}`);
+      } finally {
+        if (shuffleAttachAbortRef.current === controller) {
+          shuffleAttachAbortRef.current = null;
+          setShufflingTension((curr) =>
+            curr && curr.projectId === job.projectId && curr.tensionId === job.tensionId
+              ? null
+              : curr
+          );
+        }
+      }
+    },
+    [handleUnauthorized, notify, updateProjectsState]
+  );
+
+  attachToShuffleJobRef.current = attachToShuffleJob;
+
+  // On unmount, detach local SSE & shuffle wait listeners ONLY (never cancel server jobs!)
+  useEffect(() => {
+    const store = streamingTextStoreRef.current;
+    return () => {
+      abortControllerRef.current?.abort();
+      shuffleAttachAbortRef.current?.abort();
+      store?.dispose();
+    };
+  }, []);
+
+  // SSE Streaming Agent Runner with Detached Server Run + Reload Recovery + Stage/Project Isolation
+  const runAgentStream = useCallback(
+    async (
+      targetProject: ProjectRecord,
+      opts: {
+        prompt: string;
+        displayContent?: string;
+        stageOverride?: StageMode;
+        syncSource?: StageSyncSource;
+        sketchPngBase64?: string;
+        referenceImages?: ReferenceImageAttachment[];
+        contextRefs?: ContextChipRef[];
+        quotedContext?: string;
+        annotation?: DrawAnnotationSubmission;
+      }
+    ): Promise<ProjectRecord | null> => {
+      if (!canWriteProject) {
+        notify('当前角色为只读权限（查看者），无权向 AI 发送修改指令');
+        return null;
+      }
+      // Never allow two SSE streams to collide and corrupt streaming state or abort handles
+      if (abortControllerRef.current) {
+        notify('已有任务正在运行，请等待完成或先点击停止');
+        return null;
+      }
+
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+      activeRunIdRef.current = null;
+      userRequestedStopRef.current = false;
+      let completedProject: ProjectRecord | null = null;
+      let conflictRunToAttach: ActiveAgentRunSnapshot | null = null;
+
+      // Flush any debounced Excalidraw strokes and in-flight PUT patches BEFORE hitting /api/agent/stream
+      // so the server ALWAYS reads the user's latest edits rather than stale pre-flush disk state.
+      await flushPendingLocalChanges();
+
+      const freshTarget =
+        projectsRef.current.find((p) => p.id === targetProject.id) || targetProject;
+      const baseBeforeRun: ProjectRecord = JSON.parse(JSON.stringify(freshTarget));
+      const runStage: StageMode = opts.stageOverride || freshTarget.activeStage;
+      const pendingUser: ActiveAgentPendingUser = {
+        prompt: opts.prompt,
+        displayPrompt: opts.displayContent,
+        syncSource: opts.syncSource,
+        attachments: opts.referenceImages,
+        contextRefs: opts.contextRefs,
+        quotedContext: opts.quotedContext,
+      };
+      streamingTextStoreRef.current?.reset();
+      setStreaming({
+        active: true,
+        projectId: freshTarget.id,
+        stage: runStage,
+        thinking: '',
+        toolSteps: [],
+        text: '',
+        hasThinking: false,
+        hasText: false,
+        startedAt: Date.now(),
+        pendingUser,
+      });
+
+      try {
+        const res = await fetch('/api/agent/stream', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            projectId: freshTarget.id,
+            stage: runStage,
+            syncSource: opts.syncSource,
+            prompt: opts.prompt,
+            displayContent: opts.displayContent,
+            activeFilePath: freshTarget.activeScreenFilePath,
+            previewContext:
+              runStage === 'prototype'
+                ? {
+                    stateMode: prototypeViewStateRef.current,
+                    themePolarity: getTweaksThemePolarity(freshTarget.productGraph.tweaks),
+                    viewport: prototypeViewportRef.current,
+                  }
+                : undefined,
+            sketchPngBase64: opts.sketchPngBase64,
+            referenceImages: opts.referenceImages,
+            contextRefs: opts.contextRefs,
+            quotedContext: opts.quotedContext,
+            annotation: opts.annotation
+              ? {
+                  tool: opts.annotation.tool,
+                  note: opts.annotation.note,
+                  bounds: opts.annotation.bounds,
+                  screenshotBase64: opts.annotation.screenshotBase64,
+                  targetedElements: opts.annotation.targetedElements,
+                }
+              : undefined,
+            byok: byok.apiKey.trim() ? byok : undefined,
+          }),
+        });
+
+        if (res.status === 401) {
+          handleUnauthorized();
+          return null;
+        }
+
+        if (res.status === 409) {
+          const conflictJson = (await res.json().catch(() => null)) as {
+            run?: ActiveAgentRunSnapshot;
+            error?: string;
+          } | null;
+          if (conflictJson?.run) {
+            conflictRunToAttach = conflictJson.run;
+            return null;
+          }
+        }
+
+        if (!res.ok || !res.body) {
+          const errJson = (await res.json().catch(() => null)) as {
+            error?: string;
+            code?: 'MODEL_NOT_CONFIGURED' | 'MODEL_ERROR';
+          } | null;
+          const errCode =
+            errJson?.code === 'MODEL_NOT_CONFIGURED' || res.status === 428
+              ? 'MODEL_NOT_CONFIGURED'
+              : 'MODEL_ERROR';
+          const errMsg = errJson?.error || `请求失败 (HTTP ${res.status})`;
+          appendErrorTurnForProject(freshTarget.id, runStage, pendingUser, errMsg, errCode);
+          notify(errMsg.split('｜')[0]);
+          return null;
+        }
+
+        const outcome = await consumeAgentSseResponse(res, {
+          projectId: freshTarget.id,
+          runStage,
+          pendingUser,
+          baseBeforeRun,
+        });
+        completedProject = outcome.completedProject;
+
+        // If stream closed prematurely (e.g. transient proxy timeout) while server run is still alive, re-attach once
+        if (
+          !outcome.sawTerminalEvent &&
+          outcome.runId &&
+          !userRequestedStopRef.current &&
+          !pageUnloadingRef.current
+        ) {
+          const retryRes = await fetch(
+            `/api/agent/runs/${encodeURIComponent(outcome.runId)}/stream`,
+            { method: 'GET', cache: 'no-store', signal: controller.signal }
+          ).catch(() => null);
+          if (retryRes?.status === 401) {
+            handleUnauthorized();
+            return null;
+          }
+          if (retryRes?.ok && retryRes.body) {
+            const retryOutcome = await consumeAgentSseResponse(retryRes, {
+              projectId: freshTarget.id,
+              runStage,
+              pendingUser,
+              baseBeforeRun,
+              resumed: true,
+            });
+            completedProject = retryOutcome.completedProject;
+          }
+        }
+      } catch (err) {
+        if (pageUnloadingRef.current) {
+          // Page is reloading/closing — server run keeps executing cleanly and will resume on reload
+          return null;
+        }
+        if ((err as Error)?.name === 'AbortError') {
+          if (userRequestedStopRef.current) {
+            notify('已停止当前生成');
+          }
+        } else {
+          const errMsg = `网络连接中断：${err instanceof Error ? err.message : String(err)}｜请检查服务或网络状态后点击重试。`;
+          appendErrorTurnForProject(freshTarget.id, runStage, pendingUser, errMsg);
+          notify(errMsg.split('｜')[0]);
+        }
+      } finally {
+        if (abortControllerRef.current === controller) {
+          abortControllerRef.current = null;
+          activeRunIdRef.current = null;
+          userRequestedStopRef.current = false;
+          streamingTextStoreRef.current?.reset();
+          setStreaming(EMPTY_STREAMING);
+        }
+      }
+
+      if (conflictRunToAttach) {
+        return attachToAgentRun(conflictRunToAttach);
+      }
+      return completedProject;
+    },
+    [
+      appendErrorTurnForProject,
+      attachToAgentRun,
+      byok,
+      canWriteProject,
+      consumeAgentSseResponse,
+      flushPendingLocalChanges,
+      handleUnauthorized,
+      notify,
+    ]
+  );
+
+  // Auto-drain QueuedSendStack scoped strictly by projectId + captured stage right after streaming finishes
+  useEffect(() => {
+    if (streaming.active || queuedItems.length === 0) return;
+    const nextItem = queuedItems[0];
+    setQueuedItems((prev) => prev.filter((q) => q.id !== nextItem.id));
+    const target = projectsRef.current.find((p) => p.id === nextItem.projectId);
+    if (!target) return;
+    void runAgentStream(target, { ...nextItem, stageOverride: nextItem.stage });
+  }, [streaming.active, queuedItems, runAgentStream]);
+
+  // Creating from Hero ALWAYS triggers a tailored stage-appropriate Agent kickoff!
+  const handleCreateFromHero = useCallback(
+    async (input: {
+      prompt: string;
+      stage: StageMode;
+      designSystemSlug: string;
+      designSystemLocked?: boolean;
+      referenceImages?: ReferenceImageAttachment[];
+    }) => {
+      setCreating(true);
+      try {
+        const res = await fetch('/api/projects', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: input.prompt.slice(0, 18),
+            brief: input.prompt,
+            designSystemSlug: input.designSystemSlug,
+            designSystemLocked: input.designSystemLocked === true,
+            stage: input.stage,
+          }),
+        });
+        if (res.status === 401) {
+          handleUnauthorized();
+          return;
+        }
+        const json = (await res.json().catch(() => ({}))) as {
+          project?: ProjectRecord;
+          error?: string;
+        };
+        if (res.ok && json.project) {
+          lastPersistedSketchByProjectRef.current.set(
+            json.project.id,
+            json.project.sketchSceneJson || ''
+          );
+          updateProjectsState((prev) => [json.project!, ...prev]);
+          openProjectTab(json.project.id);
+          notify(`已创建项目「${json.project.name}」`);
+          void runAgentStream(json.project, {
+            prompt: input.prompt,
+            referenceImages: input.referenceImages,
+          });
+        } else {
+          notify(json.error || '创建项目失败');
+        }
+      } finally {
+        setCreating(false);
+      }
+    },
+    [handleUnauthorized, notify, openProjectTab, runAgentStream, updateProjectsState]
+  );
+
+  const handleCreateCanvasComment = useCallback(
+    async (input: {
+      filePath: string;
+      elementId: string;
+      elementLabel: string;
+      selector?: string;
+      htmlHint?: string;
+      xPct: number;
+      yPct: number;
+      anchorRect?: { x: number; y: number; width: number; height: number };
+      body: string;
+      mentionedUserIds?: string[];
+    }) => {
+      const targetId = activeProjectIdRef.current;
+      if (!targetId) return;
+      const res = await fetch(`/api/projects/${encodeURIComponent(targetId)}/comments?compact=1`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...input,
+          ...(collabClientIdRef.current ? { collabClientId: collabClientIdRef.current } : {}),
+        }),
+      });
+      if (res.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+      const json = (await res.json().catch(() => ({}))) as {
+        comments?: ProjectCommentRecord[];
+        project?: ProjectRecord;
+      };
+      const nextComments = json.comments ?? json.project?.comments;
+      if (res.ok && Array.isArray(nextComments)) {
+        updateProjectsState((prev) =>
+          prev.map((p) => (p.id === targetId ? { ...p, comments: nextComments } : p))
+        );
+        notify('已添加评论图钉');
+      }
+    },
+    [handleUnauthorized, notify, updateProjectsState]
+  );
+
+  const handleResolveComment = useCallback(
+    async (commentId: string, resolved: boolean) => {
+      const targetId = activeProjectIdRef.current;
+      if (!targetId) return;
+      if (!canManageComments) {
+        notify('当前角色无权变更批注解决状态');
+        return;
+      }
+      const res = await fetch(`/api/projects/${encodeURIComponent(targetId)}/comments?compact=1`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          commentId,
+          status: resolved ? 'resolved_by_agent' : 'open',
+          ...(collabClientIdRef.current ? { collabClientId: collabClientIdRef.current } : {}),
+        }),
+      });
+      if (res.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+      const json = (await res.json().catch(() => ({}))) as {
+        comments?: ProjectCommentRecord[];
+        project?: ProjectRecord;
+        error?: string;
+      };
+      const nextComments = json.comments ?? json.project?.comments;
+      if (res.ok && Array.isArray(nextComments)) {
+        updateProjectsState((prev) =>
+          prev.map((p) => (p.id === targetId ? { ...p, comments: nextComments } : p))
+        );
+      } else {
+        notify(json.error || '更新批注状态失败');
+      }
+    },
+    [canManageComments, handleUnauthorized, notify, updateProjectsState]
+  );
+
+  const handleDeleteComment = useCallback(
+    async (commentId: string) => {
+      const targetId = activeProjectIdRef.current;
+      if (!targetId) return;
+      const res = await fetch(`/api/projects/${encodeURIComponent(targetId)}/comments?compact=1`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          commentId,
+          delete: true,
+          ...(collabClientIdRef.current ? { collabClientId: collabClientIdRef.current } : {}),
+        }),
+      });
+      if (res.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+      const json = (await res.json().catch(() => ({}))) as {
+        comments?: ProjectCommentRecord[];
+        project?: ProjectRecord;
+        error?: string;
+      };
+      const nextComments = json.comments ?? json.project?.comments;
+      if (res.ok && Array.isArray(nextComments)) {
+        updateProjectsState((prev) =>
+          prev.map((p) => (p.id === targetId ? { ...p, comments: nextComments } : p))
+        );
+        notify('已移除评论图钉');
+      } else {
+        notify(json.error || '删除批注失败');
+      }
+    },
+    [handleUnauthorized, notify, updateProjectsState]
+  );
+
+  const handleDigestComments = useCallback(() => {
+    const proj = activeProjectRef.current;
+    if (!proj) return;
+    if (streamingActiveRef.current) {
+      notify('已有任务正在运行，请等待完成后再消化批注');
+      return;
+    }
+    const open = proj.comments.filter((c) => c.status === 'open');
+    if (open.length === 0) return;
+    if (!isLiveModel) {
+      promptMissingModelConfig('消化批注');
+      return;
+    }
+    const openIds = new Set(open.map((c) => c.id));
+    const summary = open
+      .map((c) => `[${c.filePath} · ${c.elementLabel}] ${c.author}：${c.body}`)
+      .join('；');
+    // Pin comments belong strictly to Stage 3 (Prototype); switch cleanly before executing
+    void mutateAndPersistProject(proj.id, (latest) => ({
+      ...latest,
+      activeStage: 'prototype',
+    })).then(({ ok, project: protoProj }) => {
+      if (!ok || !protoProj) return;
+      const isEnNow = localeRef.current === 'en';
+      // Only mark comments resolved AFTER the Agent stream completes cleanly (never on abort/error)
+      void runAgentStream(protoProj, {
+        stageOverride: 'prototype',
+        displayContent: isEnNow
+          ? `Digest ${open.length} canvas review ${open.length === 1 ? 'comment' : 'comments'}`
+          : `批量消化 ${open.length} 条画布评审批注`,
+        prompt: isEnNow
+          ? `Please digest and address all of the following canvas and guest review comments in batch: ${summary}`
+          : `请批量消化并修复以下画布与访客评审批注：${summary}`,
+      }).then((finalProj) => {
+        if (!finalProj) return;
+        void mutateAndPersistProject(finalProj.id, (latest) => ({
+          ...latest,
+          comments: latest.comments.map((c) =>
+            openIds.has(c.id) ? { ...c, status: 'resolved_by_agent' as const } : c
+          ),
+        }));
+      });
+    });
+  }, [isLiveModel, mutateAndPersistProject, notify, promptMissingModelConfig, runAgentStream]);
+
+  const handleAddScreenFile = useCallback(
+    (
+      title: string,
+      filePath: string,
+      opts?: { generateWithAi?: boolean; extraPromptContext?: string }
+    ) => {
+      const pid = activeProjectIdRef.current;
+      if (!pid) return;
+      if (streamingActiveRef.current) {
+        notify('已有任务正在运行，请等待完成后再新建页面');
+        return;
+      }
+      let isFirstScreen = false;
+      void mutateAndPersistProject(pid, (latest) => {
+        if (latest.files[filePath]) {
+          return { ...latest, activeScreenFilePath: filePath };
+        }
+        isFirstScreen = Object.keys(latest.files).length === 0;
+        const isEnNow = localeRef.current === 'en';
+        const nextScreens = [
+          ...latest.productGraph.screens,
+          {
+            id: `scr-${Date.now()}`,
+            code: String(latest.productGraph.screens.length + 1).padStart(2, '0'),
+            title,
+            route: `/${filePath.replace(/\.html$/i, '')}`,
+            filePath,
+            purpose: isEnNow ? `${title} interactive view` : `${title}交互视图`,
+          },
+        ];
+        const html = buildNewScreenHtml(
+          latest.name,
+          title,
+          filePath,
+          nextScreens,
+          latest.productGraph.brief,
+          localeRef.current
+        );
+        const v1Id = `ver-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+        const v1Record: ArtifactVersionRecord = {
+          id: v1Id,
+          projectId: latest.id,
+          parentVersionId: null,
+          branchName: 'main',
+          stage: 'prototype',
+          kind: 'prototype_html',
+          filePath,
+          label: isEnNow ? `New page (${title})` : `新建页面（${title}）`,
+          content: html,
+          createdAt: new Date().toISOString(),
+          ...optimisticVersionActorFieldsRef.current,
+        };
+        const nextFiles = { ...latest.files, [filePath]: html };
+        const shouldPromoteMulti =
+          Object.keys(nextFiles).length >= 2 &&
+          latest.productGraph.prototypeConfig?.architecture === 'single-spa';
+        return normalizeProjectScreens({
+          ...latest,
+          activeScreenFilePath: filePath,
+          productGraph: {
+            ...latest.productGraph,
+            screens: nextScreens,
+            ...(shouldPromoteMulti
+              ? {
+                  prototypeConfig: {
+                    ...latest.productGraph.prototypeConfig,
+                    architecture: 'multi-page' as const,
+                  },
+                }
+              : {}),
+          },
+          files: nextFiles,
+          versions: [...latest.versions, v1Record],
+          activeVersionByKey: {
+            ...(latest.activeVersionByKey || {}),
+            [getArtifactVersionKey('prototype_html', filePath)]: v1Id,
+          },
+        });
+      }).then(({ ok, project: nextProject }) => {
+        if (!ok) return;
+        notify(
+          opts?.generateWithAi && !streamingActiveRef.current
+            ? `已创建 ${filePath}，正在填充页面内容...`
+            : `已新建空白页 ${filePath}`
+        );
+        if (nextProject && opts?.generateWithAi && !streamingActiveRef.current) {
+          const isEnNow = localeRef.current === 'en';
+          const dsDisplayName = formatDesignSystemFullName(
+            nextProject.productGraph.designSystemSlug,
+            catalogRef.current?.designSystems,
+            localeRef.current
+          );
+          void runAgentStream(nextProject, {
+            stageOverride: 'prototype',
+            syncSource: isFirstScreen ? 'initial' : undefined,
+            displayContent: isEnNow
+              ? `Auto-build new page "${title}" (${filePath})`
+              : `自动填充新建页面「${title}」（${filePath}）`,
+            prompt: isEnNow
+              ? `Please build a complete, interactive HTML screen from scratch for the new page "${title}" (${filePath}) based on the project brief "${nextProject.productGraph.brief}" and the "${dsDisplayName}" design system. Preserve cross-page navigation tabs and include native declarative view states (data-hidesign-state-view="populated|empty|loading|error").${opts.extraPromptContext ? `\n${opts.extraPromptContext}` : ''}`
+              : `请为新建页面「${title}」（${filePath}）结合项目需求「${nextProject.productGraph.brief}」与「${dsDisplayName}」设计规范，从零编写完整、高质感且可交互的 HTML 页面内容，保留与其它页面的导航切换，并包含原生业务态（data-hidesign-state-view="populated|empty|loading|error"）。${opts.extraPromptContext ? `\n${opts.extraPromptContext}` : ''}`,
+          });
+        }
+      });
+    },
+    [mutateAndPersistProject, notify, runAgentStream]
+  );
+
+  const handleRenameScreenFile = useCallback(
+    (oldFilePath: string, nextTitle: string, nextFilePath?: string) => {
+      const pid = activeProjectIdRef.current;
+      if (!pid) return;
+      let errorMsg: string | undefined;
+      let rewrittenLinksCount = 0;
+      let resolvedFp = oldFilePath;
+      void mutateAndPersistProject(pid, (latest) => {
+        const res = rewriteScreenReferencesInProject(latest, oldFilePath, {
+          newTitle: nextTitle,
+          newFilePath: nextFilePath && nextFilePath !== oldFilePath ? nextFilePath : undefined,
+        });
+        if (res.error) {
+          errorMsg = res.error;
+          return latest;
+        }
+        rewrittenLinksCount = res.rewrittenLinksCount;
+        resolvedFp = res.resolvedFilePath;
+        return res.project;
+      }).then(({ ok }) => {
+        if (errorMsg) {
+          notify(errorMsg);
+        } else if (!ok) {
+          return;
+        } else if (resolvedFp !== oldFilePath) {
+          notify(
+            rewrittenLinksCount > 0
+              ? `已重命名为「${nextTitle}」(${resolvedFp})，同步更新 ${rewrittenLinksCount} 处跨页链接`
+              : `已重命名为「${nextTitle}」(${resolvedFp})`
+          );
+        } else {
+          notify(`已更新页面标题为「${nextTitle}」`);
+        }
+      });
+    },
+    [mutateAndPersistProject, notify]
+  );
+
+  const handleDeleteScreenFile = useCallback(
+    (filePath: string) => {
+      const pid = activeProjectIdRef.current;
+      if (!pid) return;
+      let removedComments = 0;
+      let errorMsg: string | undefined;
+      void mutateAndPersistProject(pid, (latest) => {
+        const actor = optimisticVersionActorRef.current;
+        const res = deleteScreenFromProject(latest, filePath, {
+          ...(actor ? { actor } : {}),
+          locale: localeRef.current,
+        });
+        if (!res.deleted) {
+          errorMsg = res.error;
+          return latest;
+        }
+        removedComments = res.removedCommentsCount;
+        return res.project;
+      }).then(({ ok }) => {
+        if (errorMsg) {
+          notify(errorMsg);
+        } else if (!ok) {
+          return;
+        } else {
+          notify(
+            removedComments > 0
+              ? `已删除页面 ${filePath}，并清理 ${removedComments} 条关联批注（可在版本树找回）`
+              : `已删除页面 ${filePath}（可在版本树找回）`
+          );
+        }
+      });
+    },
+    [mutateAndPersistProject, notify]
+  );
+
+  const handleReorderScreens = useCallback(
+    (orderedFilePaths: string[]) => {
+      const pid = activeProjectIdRef.current;
+      if (!pid) return;
+      void mutateAndPersistProject(pid, (latest) =>
+        reorderProjectScreens(latest, orderedFilePaths)
+      );
+    },
+    [mutateAndPersistProject]
+  );
+
+  const handleDuplicateScreenFile = useCallback(
+    (sourceFilePath: string) => {
+      const pid = activeProjectIdRef.current;
+      if (!pid || streamingActiveRef.current) return;
+      let createdPath = '';
+      void mutateAndPersistProject(pid, (latest) => {
+        const sourceHtml = latest.files[sourceFilePath];
+        if (!sourceHtml) return latest;
+        const sourceScreen = latest.productGraph.screens.find((s) => s.filePath === sourceFilePath);
+        const base = sourceFilePath.replace(/\.html$/i, '');
+        let candidate = `${base}-copy.html`;
+        let suffix = 2;
+        while (latest.files[candidate]) {
+          candidate = `${base}-copy-${suffix}.html`;
+          suffix += 1;
+        }
+        createdPath = candidate;
+        const isEnNow = localeRef.current === 'en';
+        const copyTitle = isEnNow
+          ? `${sourceScreen?.title || base} Copy`
+          : `${sourceScreen?.title || base} 副本`;
+        const copySpec = {
+          id: `scr-${Date.now()}`,
+          code: '00',
+          title: copyTitle,
+          route: `/${candidate.replace(/\.html$/i, '')}`,
+          filePath: candidate,
+          purpose: sourceScreen?.purpose || (isEnNow ? `${copyTitle} view` : `${copyTitle}交互视图`),
+        };
+        const sourceIdx = latest.productGraph.screens.findIndex((s) => s.filePath === sourceFilePath);
+        const nextScreens = [...latest.productGraph.screens];
+        nextScreens.splice(sourceIdx >= 0 ? sourceIdx + 1 : nextScreens.length, 0, copySpec);
+        const renumbered = nextScreens.map((s, idx) => ({
+          ...s,
+          code: String(idx + 1).padStart(2, '0'),
+        }));
+        const verId = `ver-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+        const v1: ArtifactVersionRecord = {
+          id: verId,
+          projectId: latest.id,
+          parentVersionId: null,
+          branchName: 'main',
+          stage: 'prototype',
+          kind: 'prototype_html',
+          filePath: candidate,
+          label: isEnNow
+            ? `Duplicated from ${sourceScreen?.title ? `${sourceScreen.title} (${sourceFilePath})` : sourceFilePath}`
+            : `复制自 ${sourceScreen?.title ? `${sourceScreen.title} (${sourceFilePath})` : sourceFilePath}`,
+          content: sourceHtml,
+          createdAt: new Date().toISOString(),
+          ...optimisticVersionActorFieldsRef.current,
+        };
+        const nextFiles = { ...latest.files, [candidate]: sourceHtml };
+        const shouldPromoteMulti =
+          Object.keys(nextFiles).length >= 2 &&
+          latest.productGraph.prototypeConfig?.architecture === 'single-spa';
+        return normalizeProjectScreens({
+          ...latest,
+          activeScreenFilePath: candidate,
+          files: nextFiles,
+          versions: [...latest.versions, v1],
+          activeVersionByKey: {
+            ...(latest.activeVersionByKey || {}),
+            [getArtifactVersionKey('prototype_html', candidate)]: verId,
+          },
+          productGraph: {
+            ...latest.productGraph,
+            screens: renumbered,
+            ...(shouldPromoteMulti
+              ? {
+                  prototypeConfig: {
+                    ...latest.productGraph.prototypeConfig,
+                    architecture: 'multi-page' as const,
+                  },
+                }
+              : {}),
+          },
+        });
+      }).then(({ ok }) => {
+        if (ok && createdPath) notify(`已复制页面为 ${createdPath}`);
+      });
+    },
+    [mutateAndPersistProject, notify]
+  );
+
+  const handleSetEntryScreen = useCallback(
+    (filePath: string) => {
+      const pid = activeProjectIdRef.current;
+      if (!pid) return;
+      void mutateAndPersistProject(pid, (latest) => ({
+        ...latest,
+        productGraph: {
+          ...latest.productGraph,
+          prototypeConfig: {
+            architecture: latest.productGraph.prototypeConfig?.architecture || 'auto',
+            entryFilePath: filePath,
+          },
+        },
+      }));
+      notify(`已将 ${filePath} 设为默认入口页`);
+    },
+    [mutateAndPersistProject, notify]
+  );
+
+  const handleUpdatePrototypeConfig = useCallback(
+    (patch: Partial<PrototypeConfig>) => {
+      const pid = activeProjectIdRef.current;
+      if (!pid) return;
+      let nextArch: PrototypeConfig['architecture'] | undefined;
+      let liveScreenCount = 0;
+      void mutateAndPersistProject(pid, (latest) => {
+        const normalized = normalizeProjectScreens(latest);
+        liveScreenCount = normalized.productGraph.screens.length;
+        const mergedArch = normalizePrototypeArchitecture(
+          patch.architecture ?? normalized.productGraph.prototypeConfig?.architecture
+        );
+        nextArch = mergedArch;
+        const nextEntry =
+          patch.entryFilePath !== undefined
+            ? patch.entryFilePath
+            : normalized.productGraph.prototypeConfig?.entryFilePath;
+        return normalizeProjectScreens({
+          ...normalized,
+          productGraph: {
+            ...normalized.productGraph,
+            prototypeConfig: {
+              architecture: mergedArch,
+              ...(nextEntry ? { entryFilePath: nextEntry } : {}),
+            },
+          },
+        });
+      }).then(({ ok }) => {
+        if (!ok || !patch.architecture || !nextArch) return;
+        if (nextArch === 'single-spa') {
+          notify(
+            liveScreenCount >= 2
+              ? `页面架构已设为单页 SPA（当前仍有 ${liveScreenCount} 页，可在页面面板合并或精简为单页）`
+              : '页面架构策略：单文件 SPA'
+          );
+        } else if (nextArch === 'multi-page') {
+          notify(
+            liveScreenCount === 1
+              ? '页面架构已设为多页面流程（可在页面面板拆分或新建页面）'
+              : '页面架构策略：多页面流程'
+          );
+        } else {
+          notify('页面架构策略：自动（联动草图自适应）');
+        }
+      });
+    },
+    [mutateAndPersistProject, notify]
+  );
+
+  const handleSplitToMultiPage = useCallback(() => {
+    const proj = activeProjectRef.current;
+    if (!proj || streamingActiveRef.current) return;
+    if (!isLiveModel) {
+      promptMissingModelConfig('拆分为多页面');
+      return;
+    }
+    void mutateAndPersistProject(proj.id, (latest) => {
+      const entryFp = resolveEntryScreenFilePath(latest);
+      return {
+        ...latest,
+        productGraph: {
+          ...latest.productGraph,
+          prototypeConfig: {
+            ...(latest.productGraph.prototypeConfig || {}),
+            architecture: 'multi-page',
+            ...(Object.keys(latest.files).length > 0 ? { entryFilePath: entryFp } : {}),
+          },
+        },
+      };
+    }).then(({ ok, project: updatedProj }) => {
+      if (!ok || !updatedProj) return;
+      const isEnNow = localeRef.current === 'en';
+      const entryFp = resolveEntryScreenFilePath(updatedProj);
+      void runAgentStream(updatedProj, {
+        stageOverride: 'prototype',
+        displayContent: isEnNow
+          ? 'Split single-page SPA into multi-page flow'
+          : '将当前单页 SPA 拆分为多页面流程',
+        prompt: isEnNow
+          ? `Please split the current single-file SPA (${entryFp}) into clean, self-contained standalone \`.html\` pages (preserving shared navigation and current design system CSS variables without external shared.css/shared.js), wire cross-page navigation via \`data-nav-target="<file>.html"\`, and create every referenced target page via \`write_html\` in this run.`
+          : `请将当前单文件 SPA（${entryFp}）合理拆分为多个独立的、完全自包含的 \`.html\` 页面（保留统一导航栏与当前设计规范变量，不得引用外部 shared.css/shared.js），使用 \`data-nav-target="<file>.html"\` 完整串联页面跳转，并在同一次执行中通过 \`write_html\` 创建每一个被引用的目标页面。`,
+      });
+    });
+  }, [isLiveModel, mutateAndPersistProject, promptMissingModelConfig, runAgentStream]);
+
+  const handleMergeToSinglePage = useCallback(() => {
+    const proj = activeProjectRef.current;
+    if (!proj || streamingActiveRef.current) return;
+    if (!isLiveModel) {
+      promptMissingModelConfig('合并为单页应用');
+      return;
+    }
+    void mutateAndPersistProject(proj.id, (latest) => {
+      const normalized = normalizeProjectScreens(latest);
+      const entryFp = resolveEntryScreenFilePath(normalized);
+      return {
+        ...normalized,
+        productGraph: {
+          ...normalized.productGraph,
+          prototypeConfig: {
+            ...(normalized.productGraph.prototypeConfig || {}),
+            architecture: 'single-spa',
+            ...(Object.keys(normalized.files).length > 0 ? { entryFilePath: entryFp } : {}),
+          },
+        },
+      };
+    }).then(({ ok, project: updatedProj }) => {
+      if (!ok || !updatedProj) return;
+      const normalized = normalizeProjectScreens(updatedProj);
+      const entryFp = resolveEntryScreenFilePath(normalized);
+      const secondaryScreens = normalized.productGraph.screens.filter(
+        (s) => s.filePath !== entryFp
+      );
+      const isEnNow = localeRef.current === 'en';
+      const secondaryList = secondaryScreens
+        .map((s) => `${s.filePath}${s.title ? (isEnNow ? ` (${s.title})` : `（${s.title}）`) : ''}`)
+        .join(isEnNow ? ', ' : '、');
+      void runAgentStream(normalized, {
+        stageOverride: 'prototype',
+        displayContent: isEnNow
+          ? 'Merge multi-page flow into single-page SPA'
+          : '将当前多页面流程合并为单页 SPA',
+        prompt: isEnNow
+          ? `Please consolidate the current multi-page prototype into a single self-contained interactive SPA in \`${entryFp}\`. Steps: 1) Call \`read_html\` on all existing screens (\`${entryFp}\`${secondaryList ? ` and secondary pages: ${secondaryList}` : ''}) to preserve all content and flows; 2) Integrate sub-views, detail drawers/modals, and navigation tabs into in-page state transitions inside \`${entryFp}\`, removing all cross-page \`data-nav-target="*.html"\` / \`<a href="*.html">\` / \`HiDesignNav.go\` links (zero broken links) while keeping native declarative view states (populated / empty / loading / error) and design system CSS variables; 3) Call \`delete_html\` on every redundant secondary page (${secondaryScreens.map((s) => s.filePath).join(', ') || 'all non-entry pages'}) so only \`${entryFp}\` remains under \`single-spa\` architecture.`
+          : `请将当前多页面原型完整整合为单个自包含可交互 SPA 页面（保留并更新入口页 \`${entryFp}\`）。执行步骤：1）先调用 \`read_html\` 读取所有现有页面（入口页 \`${entryFp}\`${secondaryList ? ` 及次级页面：${secondaryList}` : ''}），完整保留核心信息与交互流程；2）将所有子视图、详情面板、弹窗/抽屉与导航切换整合进 \`${entryFp}\` 的单页内即时状态切换，清除所有指向已删页面的 \`data-nav-target="*.html"\` / \`<a href="*.html">\` / \`HiDesignNav.go\` 跨页跳转（确保零断链），并保留原生声明式视图态（populated / empty / loading / error）与当前设计规范变量；3）对所有多余的次级页面（${secondaryScreens.map((s) => s.filePath).join('、') || '除入口页外的其他页面'}）逐一调用 \`delete_html\` 移除，确保最终仅保留 \`${entryFp}\` 这 1 个页面，并保持页面架构策略为 \`single-spa\`。`,
+      });
+    });
+  }, [isLiveModel, mutateAndPersistProject, promptMissingModelConfig, runAgentStream]);
+
+  const handleCollapseToSinglePage = useCallback(
+    (keepFilePath?: string) => {
+      const pid = activeProjectIdRef.current;
+      if (!pid) return;
+      if (streamingActiveRef.current) {
+        notify('已有任务正在运行，请等待完成后再切换单页');
+        return;
+      }
+      let keptLabel = '';
+      let removedCount = 0;
+      let removedComments = 0;
+      void mutateAndPersistProject(pid, (latest) => {
+        const normalized = normalizeProjectScreens(latest);
+        const actor = optimisticVersionActorRef.current;
+        const isEnCollapse = localeRef.current === 'en';
+        const res = collapseProjectToSingleScreen(normalized, keepFilePath, {
+          ...(actor ? { actor } : {}),
+          locale: localeRef.current,
+        });
+        const keptScreen = res.project.productGraph.screens.find(
+          (s) => s.filePath === res.keptFilePath
+        );
+        const keptTitle =
+          isEnCollapse && keptScreen?.title === '首页' ? 'Home' : keptScreen?.title;
+        keptLabel = keptTitle
+          ? isEnCollapse
+            ? `"${keptTitle}" (${res.keptFilePath})`
+            : `「${keptTitle}」(${res.keptFilePath})`
+          : res.keptFilePath;
+        removedCount = res.removedFilePaths.length;
+        removedComments = res.removedCommentsCount;
+        return res.project;
+      }).then(({ ok }) => {
+        if (!ok) return;
+        if (removedCount > 0) {
+          notify(
+            removedComments > 0
+              ? `已切回单页模式，保留 ${keptLabel}（其余 ${removedCount} 页已备份至版本树，清理 ${removedComments} 条关联批注）`
+              : `已切回单页模式，保留 ${keptLabel}（其余 ${removedCount} 页已备份至版本树，可随时找回）`
+          );
+        } else {
+          notify(`已切为单页模式（${keptLabel || 'index.html'}）`);
+        }
+      });
+    },
+    [mutateAndPersistProject, notify]
+  );
+
+  const handleFillMissingStatesWithAi = useCallback(
+    (missingStates: PrototypeViewState[]) => {
+      const proj = activeProjectRef.current;
+      if (!proj || streamingActiveRef.current) return;
+      if (!isLiveModel) {
+        promptMissingModelConfig('补全视图状态');
+        return;
+      }
+      const isEnNow = localeRef.current === 'en';
+      const targetFp = proj.activeScreenFilePath || 'index.html';
+      const labels: Record<PrototypeViewState, string> = isEnNow
+        ? {
+            populated: 'Populated',
+            empty: 'Empty',
+            loading: 'Loading Skeleton',
+            error: 'Error Recovery',
+          }
+        : {
+            populated: '正常态',
+            empty: '空态',
+            loading: '加载骨架态',
+            error: '异常报错态',
+          };
+      const stateDesc = missingStates
+        .map((s) => `${labels[s]} (data-hidesign-state-view="${s}")`)
+        .join(isEnNow ? ', ' : '、');
+      void runAgentStream(proj, {
+        stageOverride: 'prototype',
+        displayContent: isEnNow
+          ? `Implement native view states for ${targetFp} (${missingStates.map((s) => labels[s]).join(' / ')})`
+          : `为 ${targetFp} 补全原生业务态（${missingStates.map((s) => labels[s]).join(' / ')}）`,
+        prompt: isEnNow
+          ? `Please implement authentic domain-specific declarative view states in ${targetFp}: ${stateDesc}. Keep persistent chrome (<header>/<nav>/<aside>) outside the state containers, wrap normal content inside <main> with data-hidesign-state-view="populated", and add sibling empty / loading / error containers (with domain copy and a data-hidesign-recover="populated" recovery action) strictly adhering to current design system CSS variables via patch_html or write_html.`
+          : `请针对当前页面 ${targetFp} 补全真实贴合业务的声明式视图态：${stateDesc}。要求：保留顶部/侧边导航框架（<header>/<nav>/<aside>）在视图态之外，在 <main> 主内容区内部用 data-hidesign-state-view="populated" 包裹当前正常业务视图，并补充对应的 empty / loading / error 兄弟节点（含贴合业务的中文引导文案与 data-hidesign-recover="populated" 恢复按钮），严格遵循当前设计规范 CSS 变量（使用 patch_html 或 write_html 更新 ${targetFp}）。`,
+      });
+    },
+    [isLiveModel, promptMissingModelConfig, runAgentStream]
+  );
+
+  const handleCreateBrokenLinkScreen = useCallback(
+    (targetFilePath: string, fromFilePath: string, withAi: boolean) => {
+      const titleBase = targetFilePath.replace(/\.html$/i, '');
+      handleAddScreenFile(titleBase, targetFilePath, {
+        generateWithAi: withAi,
+        extraPromptContext:
+          localeRef.current === 'en'
+            ? `This page is linked from ${fromFilePath}; call read_html on ${fromFilePath} first so navigation chrome, visual tokens, and back-links stay consistent.`
+            : `该页面由 ${fromFilePath} 中的跨页链接触发，请先使用 read_html 读取 ${fromFilePath} 以保持统一的导航栏结构、视觉风格和返回链接。`,
+      });
+    },
+    [handleAddScreenFile]
+  );
+
+  const handleConvertBrokenLinksToInPage = useCallback(
+    (fromFilePath: string, missingTargets: string[]) => {
+      const proj = activeProjectRef.current;
+      if (!proj || streamingActiveRef.current) return;
+      if (!isLiveModel) {
+        promptMissingModelConfig('修复页面跳转');
+        return;
+      }
+      const uniqueTargets = Array.from(new Set(missingTargets.filter(Boolean)));
+      if (uniqueTargets.length === 0) return;
+      const isEnNow = localeRef.current === 'en';
+      const targetList = uniqueTargets.join(isEnNow ? ', ' : '、');
+      void runAgentStream(proj, {
+        stageOverride: 'prototype',
+        displayContent: isEnNow
+          ? `Convert broken links in ${fromFilePath} to in-page interactions (${targetList})`
+          : `将 ${fromFilePath} 中的跨页断链改为单页内交互（${targetList}）`,
+        prompt: isEnNow
+          ? `The prototype is configured as a single-file SPA, but \`${fromFilePath}\` still contains links to missing pages: ${targetList}. Read \`${fromFilePath}\` via \`read_html\` and use \`patch_html\` or \`write_html\` to convert those \`data-nav-target="*.html"\` / \`<a href="*.html">\` / \`HiDesignNav.go\` cross-page links into real in-page views, drawers, or modals without creating extra \`.html\` files, ensuring zero broken links under \`single-spa\` architecture.`
+          : `当前原型已设为单文件 SPA 模式，但 \`${fromFilePath}\` 中仍存在指向已移除/未创建页面的跨页链接：${targetList}。请使用 \`read_html\` 读取 \`${fromFilePath}\`，并通过 \`patch_html\` 或 \`write_html\` 将这些 \`data-nav-target="*.html"\` / \`<a href="*.html">\` / \`HiDesignNav.go\` 跨页跳转全部改造为单页内的真实即时交互（页内标签视图、详情抽屉或弹窗），不要创建额外的 \`.html\` 页面，确保零断链且所有按钮真实可点击响应，并保持页面架构策略为 \`single-spa\`。`,
+      });
+    },
+    [isLiveModel, promptMissingModelConfig, runAgentStream]
+  );
+
+  const handleSaveVault = async (cfg: ByokProviderConfig) => {
+    const isLocal = isLocalCliProvider(cfg.provider);
+    const hasSavedCloudKey = Boolean(
+      (vaultStatus.savedModels || []).some((m) => !isLocalCliProvider(m.provider)) ||
+        (vaultStatus.configured &&
+          vaultStatus.provider &&
+          !isLocalCliProvider(vaultStatus.provider))
+    );
+    if (!isLocal && !cfg.apiKey.trim() && !hasSavedCloudKey) {
+      throw new Error('请填写 API Key 后再保存');
+    }
+    const res = await fetch('/api/settings/byok', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(cfg),
+    });
+    if (res.status === 401) {
+      handleUnauthorized();
+      throw new Error('会话已失效，请重新认证后再保存');
+    }
+    const json = (await res.json().catch(() => ({}))) as {
+      vault?: ByokVaultStatus;
+      error?: string;
+      hint?: string;
+    };
+    if (res.ok && json.vault && json.vault.configured) {
+      setVaultStatus(json.vault);
+      setByok({
+        provider: json.vault.provider || cfg.provider,
+        model: json.vault.model || cfg.model,
+        baseUrl: json.vault.baseUrl || '',
+        apiKey: '',
+        visionSupported: json.vault.visionOverride,
+      });
+      const savedProvider = json.vault.provider || cfg.provider;
+      const savedModel = json.vault.model || cfg.model;
+      notify(
+        isLocalCliProvider(savedProvider)
+          ? `已启用本地 CLI：${formatModelDisplayLabel(savedProvider, savedModel)}`
+          : `已保存模型配置：${savedProvider} / ${savedModel}`
+      );
+    } else {
+      const saveErr = new Error(json.error || '配置保存失败') as Error & { hint?: string };
+      if (typeof json.hint === 'string' && json.hint.trim()) {
+        saveErr.hint = json.hint.trim();
+      }
+      throw saveErr;
+    }
+  };
+
+  const handleClearVault = async () => {
+    const res = await fetch('/api/settings/byok', { method: 'DELETE' });
+    if (res.status === 401) {
+      handleUnauthorized();
+      return;
+    }
+    if (!res.ok) {
+      const errJson = (await res.json().catch(() => ({}))) as { error?: string };
+      notify(errJson.error || '清除模型配置失败');
+      return;
+    }
+    setVaultStatus({ configured: false });
+    setByok(DEFAULT_BYOK);
+    notify('已清除模型配置');
+  };
+
+  // Switch cleanly between strictly user-saved models stored in the workspace vault
+  const handleSelectSavedModel = useCallback(
+    async (modelId: string) => {
+      try {
+        const res = await fetch('/api/settings/byok', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ modelId }),
+        });
+        if (res.status === 401) {
+          handleUnauthorized();
+          return;
+        }
+        const json = (await res.json().catch(() => ({}))) as {
+          vault?: ByokVaultStatus;
+          error?: string;
+        };
+        if (res.ok && json.vault && json.vault.configured && json.vault.provider) {
+          setVaultStatus(json.vault);
+          setByok({
+            provider: json.vault.provider,
+            model: json.vault.model || '',
+            baseUrl: json.vault.baseUrl || '',
+            apiKey: '',
+            visionSupported: json.vault.visionOverride,
+          });
+          notify(
+            `已切换模型：${formatModelDisplayLabel(json.vault.provider, json.vault.model)}`
+          );
+        } else {
+          notify(json.error || '切换模型失败');
+        }
+      } catch {
+        notify('切换模型失败，请检查网络连接');
+      }
+    },
+    [handleUnauthorized, notify]
+  );
+
+  const handleDeleteSavedModel = useCallback(
+    async (modelId: string) => {
+      try {
+        const res = await fetch(`/api/settings/byok?modelId=${encodeURIComponent(modelId)}`, {
+          method: 'DELETE',
+        });
+        if (res.status === 401) {
+          handleUnauthorized();
+          return;
+        }
+        const json = (await res.json().catch(() => ({}))) as {
+          vault?: ByokVaultStatus;
+          error?: string;
+        };
+        if (res.ok && json.vault) {
+          setVaultStatus(json.vault);
+          if (json.vault.configured && json.vault.provider) {
+            setByok({
+              provider: json.vault.provider,
+              model: json.vault.model || '',
+              baseUrl: json.vault.baseUrl || '',
+              apiKey: '',
+              visionSupported: json.vault.visionOverride,
+            });
+          } else {
+            setByok(DEFAULT_BYOK);
+          }
+          notify('已移除该模型配置');
+        } else {
+          notify(json.error || '移除模型失败');
+        }
+      } catch {
+        notify('移除模型失败，请检查网络连接');
+      }
+    },
+    [handleUnauthorized, notify]
+  );
+
+  const activeProvider = vaultStatus.provider || byok.provider;
+  const activeModelName = isLiveModel
+    ? formatModelDisplayLabel(activeProvider, vaultStatus.model || byok.model, locale)
+    : '';
+  const activeChromeModelLabel = isLiveModel
+    ? getAiProviderShortTag(activeProvider, locale)
+    : '';
+
+  const openDesignSystemModal = useCallback(
+    (item: DesignSystemCatalogItem, initialTab: DesignSystemModalTab = 'specimen') => {
+      const safeTab: DesignSystemModalTab =
+        initialTab === 'edit' && !canWriteDesignSystem ? 'specimen' : initialTab;
+      setPreviewDsState({ item, initialTab: safeTab });
+    },
+    [canWriteDesignSystem]
+  );
+
+  const handleDuplicateDesignSystem = useCallback(
+    async (source: DesignSystemCatalogItem) => {
+      if (!canWriteDesignSystem) {
+        notify('当前角色无权创建或复制自定义设计规范');
+        return;
+      }
+      if (duplicatingDsRef.current) return;
+      duplicatingDsRef.current = true;
+      try {
+        const res = await fetch('/api/assets', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ cloneFromSlug: source.slug }),
+        });
+        const json = (await res.json().catch(() => null)) as {
+          designSystem?: DesignSystemCatalogItem;
+          catalog?: AssetCatalog;
+          error?: string;
+        } | null;
+        if (res.status === 401) {
+          handleUnauthorized('请先登录或解锁工作空间后再复制或编辑设计规范');
+          return;
+        }
+        if (!res.ok || !json?.designSystem) {
+          notify(json?.error || `复制设计规范失败 (HTTP ${res.status})`);
+          return;
+        }
+        if (json.catalog) {
+          setCatalog(json.catalog);
+        } else {
+          void refreshCatalog();
+        }
+        setPreviewDsState({ item: json.designSystem, initialTab: 'edit' });
+        notify(`已复制为自建规范「${json.designSystem.name}」`);
+      } catch (err) {
+        notify(err instanceof Error ? err.message : '复制设计规范失败');
+      } finally {
+        duplicatingDsRef.current = false;
+      }
+    },
+    [canWriteDesignSystem, handleUnauthorized, notify, refreshCatalog]
+  );
+
+  const applyDesignSystemToActive = useCallback(
+    (slug: string, label?: string) => {
+      if (!activeProjectId) return;
+      if (!canWriteProject) {
+        notify('当前角色为只读权限（查看者），无权更改项目设计规范');
+        return;
+      }
+      void mutateAndPersistProject(activeProjectId, (latest) => ({
+        ...latest,
+        stageSync: prepareStageSyncBeforeDesignSystemMutation(latest),
+        productGraph: {
+          ...latest.productGraph,
+          designSystemSlug: slug,
+          designSystemLocked: true,
+          tweaks: {
+            densityScale: latest.productGraph.tweaks.densityScale,
+            fontMood: 'design-system',
+            darkMode: false,
+            themePolarity: 'auto',
+          },
+        },
+      }));
+      notify(
+        `已应用设计规范：${label || formatDesignSystemFullName(slug, catalog?.designSystems)}`
+      );
+    },
+    [activeProjectId, canWriteProject, catalog?.designSystems, mutateAndPersistProject, notify]
+  );
+
+  // Pure, non-destructive view switch across the 3 stages (NEVER auto-runs AI or overwrites artifacts)
+  const handleChangeStage = useCallback(
+    (nextStage: StageMode) => {
+      if (!activeProjectId) return;
+      if (nextStage === 'sketch') {
+        flushOffstageSketchOpsRef.current?.(activeProjectId);
+      }
+      void mutateAndPersistProject(activeProjectId, (latest) =>
+        latest.activeStage === nextStage ? latest : { ...latest, activeStage: nextStage }
+      );
+    },
+    [activeProjectId, mutateAndPersistProject]
+  );
+
+  // Explicit user-triggered forward / sync: Stage 1 (想法) -> Stage 2 (草图)
+  const handleSyncSketchFromIdea = useCallback(async () => {
+    if (!activeProjectId) return;
+    if (abortControllerRef.current) {
+      notify('已有任务正在运行，请等待完成或先点击停止');
+      return;
+    }
+    if (!isLiveModel) {
+      promptMissingModelConfig('生成或同步草图');
+      return;
+    }
+    flushOffstageSketchOpsRef.current?.(activeProjectId);
+    const { ok, project: latest } = await mutateAndPersistProject(activeProjectId, (curr) => ({
+      ...curr,
+      activeStage: 'sketch',
+    }));
+    if (!ok || !latest) return;
+
+    const isEnNow = localeRef.current === 'en';
+    const wf = evaluateStageWorkflow(latest);
+    const activeTension = latest.productGraph.tensionCards.find(
+      (t) => t.id === latest.productGraph.activeTensionId
+    );
+    const scopeText =
+      wf.currentIdeaSnapshot.scopeLabels.length > 0
+        ? isEnNow
+          ? `, feature modules: "${wf.currentIdeaSnapshot.scopeLabels.join(', ')}"`
+          : `，产品功能：「${wf.currentIdeaSnapshot.scopeLabels.join('、')}」`
+        : '';
+
+    const wfDirective = buildWireframePromptDirective(
+      latest.productGraph.wireframeTemplateSlug,
+      latest.productGraph.wireframeConfig,
+      localeRef.current
+    );
+
+    if (wf.hasSketch) {
+      const changeSummary =
+        wf.sketchIdeaChanges.length > 0
+          ? isEnNow
+            ? wf.sketchIdeaChanges.map((c) => translateUiText(c, 'en')).join(', ')
+            : wf.sketchIdeaChanges.join('、')
+          : isEnNow
+            ? 'product brief'
+            : '产品方案';
+      notify('正在按新想法更新草图...');
+      await runAgentStream(latest, {
+        stageOverride: 'sketch',
+        syncSource: 'idea',
+        displayContent: isEnNow
+          ? `Sync wireframe from updated Brief (${changeSummary})`
+          : `按最新想法（${changeSummary}）同步更新草图`,
+        prompt: isEnNow
+          ? `I updated ${changeSummary} in Stage 1 Brief. Strictly follow the latest product brief${activeTension ? `, primary direction "${activeTension.title}"` : ''}${scopeText}, and update the low-fidelity wireframe on the sketch canvas (${wfDirective}; update the sketch canvas only and do NOT generate HTML; use English labels in the wireframe).`
+          : `我已返回「1 想法」修改了${changeSummary}。请严格依据最新定稿的产品简报${activeTension ? `、主方向「${activeTension.title}」` : ''}${scopeText}，按以下线框配置同步更新草图画布中的低保真线框结构（${wfDirective}；仅更新草图画布，不要生成 HTML）。`,
+      });
+    } else {
+      notify('正在绘制线框草图...');
+      await runAgentStream(latest, {
+        stageOverride: 'sketch',
+        syncSource: 'initial',
+        displayContent: isEnNow
+          ? 'Generate wireframe from Brief'
+          : '按想法方案绘制线框草图',
+        prompt: isEnNow
+          ? `Strictly follow the finalized product brief${activeTension ? `, primary direction "${activeTension.title}"` : ''}${scopeText}, and draw a clear low-fidelity wireframe structure on the sketch canvas (${wfDirective}; update the sketch canvas only and do NOT generate HTML; use English labels in the wireframe).`
+          : `请严格结合已定稿的产品简报${activeTension ? `、主方向「${activeTension.title}」` : ''}${scopeText}，按以下线框配置在草图画布绘制清晰的低保真线框结构（${wfDirective}；仅更新草图画布，不要生成 HTML）。`,
+      });
+    }
+  }, [activeProjectId, isLiveModel, mutateAndPersistProject, notify, promptMissingModelConfig, runAgentStream]);
+
+  const buildPrototypeArchDirective = (
+    proj: ProjectRecord,
+    hasExisting: boolean,
+    syncFrom: 'idea' | 'sketch',
+    loc: UiLocale = 'zh'
+  ): string => {
+    const isEnDir = loc === 'en';
+    const explicitArch = normalizePrototypeArchitecture(
+      proj.productGraph.prototypeConfig?.architecture
+    );
+    const sketchScreens =
+      syncFrom === 'sketch' ? countSketchScreenFrames(proj.sketchSceneJson) : 0;
+    const effectiveArch = resolveEffectivePrototypeArchitecture(
+      proj.productGraph,
+      sketchScreens
+    );
+    const fileCount = Object.keys(proj.files || {}).length;
+    const entryFp = resolveEntryScreenFilePath(proj);
+    if (effectiveArch === 'single-spa') {
+      if (hasExisting && fileCount >= 2) {
+        return explicitArch === 'single-spa'
+          ? isEnDir
+            ? ` (Architecture is set to Single-Page SPA: consolidate screens into in-page transitions inside ${entryFp} and call delete_html on redundant pages with zero broken links)`
+            : `（当前页面架构已设为单文件 SPA，请将各页内容整合进入口页 ${entryFp} 的页内交互切换，并调用 delete_html 清理多余独立页面，确保零断链）`
+          : syncFrom === 'sketch'
+            ? isEnDir
+              ? ` (Wireframe is now single-screen: consolidate screens into in-page transitions inside ${entryFp} and call delete_html on redundant pages with zero broken links)`
+              : `（当前草图已收敛为单屏布局，请将各页内容整合进入口页 ${entryFp} 的页内交互切换，并调用 delete_html 清理多余独立页面，确保零断链）`
+            : '';
+      }
+      return isEnDir
+        ? ' (Organize strictly as a single-file interactive SPA in the entry screen using in-page views/tabs/drawers/modals without extra .html files)'
+        : '（严格按单文件可交互 SPA 组织在入口页内，通过页内视图/标签/抽屉/弹窗切换，不拆分为多余 .html 文件）';
+    }
+    if (effectiveArch === 'multi-page') {
+      if (!hasExisting || explicitArch === 'multi-page') {
+        return isEnDir
+          ? ' (Split into standalone self-contained .html pages linked via data-nav-target)'
+          : '（按多页面流程拆分为多个独立自包含 .html 页面，并使用 data-nav-target 串联完整互跳）';
+      }
+      return '';
+    }
+    return hasExisting
+      ? ''
+      : isEnDir
+        ? ' (Organize naturally as single-page or multi-page based on product complexity)'
+        : '（按产品复杂度自然组织为单页或多页）';
+  };
+
+  // Explicit user-triggered forward / sync: Stage 1 (想法) -> Stage 3 (原型)
+  const handleSyncPrototypeFromIdea = useCallback(async () => {
+    if (!activeProjectId) return;
+    if (abortControllerRef.current) {
+      notify('已有任务正在运行，请等待完成或先点击停止');
+      return;
+    }
+    if (!isLiveModel) {
+      promptMissingModelConfig('生成或同步原型');
+      return;
+    }
+    const { ok, project: latest } = await mutateAndPersistProject(activeProjectId, (curr) => ({
+      ...curr,
+      activeStage: 'prototype',
+    }));
+    if (!ok || !latest) return;
+
+    const isEnNow = localeRef.current === 'en';
+    const wf = evaluateStageWorkflow(latest);
+    const activeTension = latest.productGraph.tensionCards.find(
+      (t) => t.id === latest.productGraph.activeTensionId
+    );
+    const scopeText =
+      wf.currentIdeaSnapshot.scopeLabels.length > 0
+        ? isEnNow
+          ? `, feature modules "${wf.currentIdeaSnapshot.scopeLabels.join(', ')}"`
+          : `、产品功能「${wf.currentIdeaSnapshot.scopeLabels.join('、')}」`
+        : '';
+
+    const dsDisplayName = formatDesignSystemFullName(
+      latest.productGraph.designSystemSlug,
+      catalog?.designSystems,
+      localeRef.current
+    );
+    const archDirective = buildPrototypeArchDirective(
+      latest,
+      wf.hasPrototype,
+      'idea',
+      localeRef.current
+    );
+
+    if (wf.hasPrototype) {
+      const changeSummary =
+        wf.prototypeIdeaChanges.length > 0
+          ? isEnNow
+            ? wf.prototypeIdeaChanges.map((c) => translateUiText(c, 'en')).join(', ')
+            : wf.prototypeIdeaChanges.join('、')
+          : isEnNow
+            ? 'design system & product spec'
+            : '视觉规范与产品方案';
+      notify('正在按新想法更新原型...');
+      await runAgentStream(latest, {
+        stageOverride: 'prototype',
+        syncSource: 'idea',
+        displayContent: isEnNow
+          ? `Sync prototype from updated Brief (${changeSummary})`
+          : `按最新想法（${changeSummary}）同步更新原型`,
+        prompt: isEnNow
+          ? `I updated ${changeSummary} in Stage 1 Brief. Strictly follow the latest product brief${activeTension ? `, primary direction "${activeTension.title}"` : ''}${scopeText}, and the "${dsDisplayName}" design system to update existing prototype screens (${Object.keys(latest.files).join(', ')})${archDirective}, keeping every button and interaction live.`
+          : `我已修改「1 想法」中的${changeSummary}。请严格依据最新的产品简报${activeTension ? `、主方向「${activeTension.title}」` : ''}${scopeText}与「${dsDisplayName}」设计规范，同步更新现有原型页面（当前已有：${Object.keys(latest.files).join('、')}）${archDirective}，保证页面完整可演示且所有按钮真实可交互。`,
+      });
+    } else {
+      notify('正在生成原型...');
+      await runAgentStream(latest, {
+        stageOverride: 'prototype',
+        syncSource: 'idea',
+        displayContent: isEnNow
+          ? 'Skip wireframe and generate interactive prototype from Brief'
+          : '跳过草图，按想法方案直接生成可交互原型',
+        prompt: isEnNow
+          ? `Strictly follow the finalized product brief${activeTension ? `, primary direction "${activeTension.title}"` : ''}${scopeText}, and the "${dsDisplayName}" design system to build a presentation-ready, fully interactive HTML5 prototype${archDirective} with zero dead links.`
+          : `请严格基于已定稿的产品简报${activeTension ? `、主方向「${activeTension.title}」` : ''}${scopeText}与「${dsDisplayName}」设计规范，编写一套可直接对外演示、交互完整、所有按钮均真实可响应的 HTML5 可交互原型${archDirective}，严禁出现空链接或跳转至宿主首页的标签。`,
+      });
+    }
+  }, [activeProjectId, catalog?.designSystems, isLiveModel, mutateAndPersistProject, notify, promptMissingModelConfig, runAgentStream]);
+
+  // Explicit user-triggered forward / sync: Stage 2 (草图) -> Stage 3 (原型)
+  const handleSyncPrototypeFromSketch = useCallback(
+    async (payload?: {
+      pngBase64?: string;
+      elementCount?: number;
+      scene?: ExcalidrawSketchScene;
+    }) => {
+      if (!activeProjectId) return;
+      if (abortControllerRef.current) {
+        notify('已有任务正在运行，请等待完成或先点击停止');
+        return;
+      }
+      if (!isLiveModel) {
+        promptMissingModelConfig('将草图转为原型');
+        return;
+      }
+      const serializedFromCanvas = payload?.scene
+        ? serializeExcalidrawSketchScene(payload.scene)
+        : undefined;
+      const { ok, project: latest } = await mutateAndPersistProject(
+        activeProjectId,
+        (curr) => {
+          const nextSketchJson = serializedFromCanvas ?? curr.sketchSceneJson;
+          const nextSync =
+            serializedFromCanvas && serializedFromCanvas !== curr.sketchSceneJson
+              ? isRawSketchSkeleton(curr.sketchSceneJson) &&
+                areSketchScenesEquivalent(curr.sketchSceneJson, serializedFromCanvas)
+                ? reconcileSketchHydrationSync(curr, serializedFromCanvas)
+                : prepareStageSyncBeforeSketchMutation(curr, serializedFromCanvas)
+              : curr.stageSync;
+          return {
+            ...curr,
+            activeStage: 'prototype',
+            sketchSceneJson: nextSketchJson,
+            stageSync: nextSync,
+          };
+        },
+        serializedFromCanvas ? { forceKeys: ['sketchSceneJson', 'stageSync'] } : undefined
+      );
+      if (!ok || !latest) return;
+
+      const wf = evaluateStageWorkflow(latest);
+      const count = payload?.elementCount ?? wf.sketchElementCount;
+      const activeTension = latest.productGraph.tensionCards.find(
+        (t) => t.id === latest.productGraph.activeTensionId
+      );
+      const syncSource: StageSyncSource = !wf.hasPrototype
+        ? 'initial'
+        : wf.prototypeStaleFromIdea
+          ? 'idea-and-sketch'
+          : 'sketch';
+
+      const isEnNow = localeRef.current === 'en';
+      const dsDisplayName = formatDesignSystemFullName(
+        latest.productGraph.designSystemSlug,
+        catalog?.designSystems,
+        localeRef.current
+      );
+      const archDirective = buildPrototypeArchDirective(
+        latest,
+        wf.hasPrototype,
+        'sketch',
+        localeRef.current
+      );
+
+      if (wf.hasPrototype) {
+        notify('正在按最新草图更新原型...');
+        await runAgentStream(latest, {
+          stageOverride: 'prototype',
+          syncSource,
+          sketchPngBase64: payload?.pngBase64,
+          displayContent: isEnNow
+            ? wf.prototypeStaleFromIdea
+              ? `Sync prototype from latest Brief & wireframe (${count} ${count === 1 ? 'element' : 'elements'})`
+              : `Sync prototype from latest wireframe (${count} ${count === 1 ? 'element' : 'elements'})`
+            : wf.prototypeStaleFromIdea
+              ? `按最新想法与草图（${count} 元素）同步更新原型`
+              : `按最新草图（${count} 元素）同步更新原型`,
+          prompt: isEnNow
+            ? `I updated the Stage 2 wireframe (${count} elements)${wf.prototypeStaleFromIdea ? ` and Stage 1 Brief (${wf.prototypeIdeaChanges.map((c) => translateUiText(c, 'en')).join(', ')})` : ''}. Align existing prototype screens (${Object.keys(latest.files).join(', ')}) with the latest wireframe layout, product brief${activeTension ? `, primary direction "${activeTension.title}"` : ''}, and "${dsDisplayName}" design system${archDirective}, keeping all interactions live.`
+            : `我已修改「2 草图」线框（当前包含 ${count} 个元素）${wf.prototypeStaleFromIdea ? `及「1 想法」（${wf.prototypeIdeaChanges.join('、')}）` : ''}。请对照最新草图结构、产品简报${activeTension ? `、主方向「${activeTension.title}」` : ''}与「${dsDisplayName}」设计规范，同步更新现有原型页面（${Object.keys(latest.files).join('、')}）${archDirective}，确保布局与草图一致且所有交互完整可用。`,
+        });
+      } else {
+        notify('正在按草图生成原型...');
+        await runAgentStream(latest, {
+          stageOverride: 'prototype',
+          syncSource: 'initial',
+          sketchPngBase64: payload?.pngBase64,
+          displayContent: isEnNow
+            ? `Generate interactive prototype from wireframe (${count} ${count === 1 ? 'element' : 'elements'})`
+            : `按草图（${count} 元素）生成可交互原型`,
+          prompt: isEnNow
+            ? `Strictly follow the Excalidraw wireframe structure (${count} elements), product brief${activeTension ? `, primary direction "${activeTension.title}"` : ''}, and "${dsDisplayName}" design system to build a presentation-ready, fully interactive HTML5 prototype${archDirective}.`
+            : `请严格对照包含 ${count} 个元素的 Excalidraw 草图结构，并结合最新产品简报${activeTension ? `、主方向「${activeTension.title}」` : ''}与「${dsDisplayName}」设计规范，构建为一套可直接对外演示、交互完整、所有按钮均真实可响应的 HTML5 可交互原型${archDirective}。`,
+        });
+      }
+    },
+    [activeProjectId, catalog?.designSystems, isLiveModel, mutateAndPersistProject, notify, promptMissingModelConfig, runAgentStream]
+  );
+
+  // Execute a 1-click Chat Handoff Card proposed by the Agent when user requested cross-stage work
+  const handleExecuteStageProposal = useCallback(
+    async (turnId: string, proposal: StageActionProposal) => {
+      if (!activeProjectId) return;
+      if (abortControllerRef.current) {
+        notify('已有任务正在运行，请等待完成或先点击停止');
+        return;
+      }
+      if (!isLiveModel) {
+        promptMissingModelConfig('执行此建议操作');
+        return;
+      }
+      // Flush any dirty sketch strokes before switching stages
+      await flushPendingLocalChanges();
+
+      const { ok, project: updatedProj } = await mutateAndPersistProject(
+        activeProjectId,
+        (curr) => ({
+          ...curr,
+          activeStage: proposal.targetStage,
+          messages: curr.messages.map((m) =>
+            m.id === turnId && m.stageProposal
+              ? { ...m, stageProposal: { ...m.stageProposal, executed: true } }
+              : m
+          ),
+        }),
+        { forceKeys: ['activeStage', 'messages'] }
+      );
+      if (!ok || !updatedProj) return;
+
+      const wf = evaluateStageWorkflow(updatedProj);
+      let resolvedSyncSource = proposal.syncSource;
+      if (!resolvedSyncSource && proposal.actionKind !== 'edit') {
+        if (proposal.targetStage === 'sketch') {
+          resolvedSyncSource = wf.hasSketch ? 'idea' : 'initial';
+        } else if (proposal.targetStage === 'prototype') {
+          resolvedSyncSource = !wf.hasPrototype
+            ? wf.hasSketch && !wf.sketchStaleFromIdea
+              ? 'initial'
+              : 'idea'
+            : wf.prototypeStaleFromSketch && wf.prototypeStaleFromIdea
+              ? 'idea-and-sketch'
+              : wf.prototypeStaleFromSketch
+                ? 'sketch'
+                : 'idea';
+        }
+      }
+
+      notify(`已切至「${STAGE_META[proposal.targetStage].shortTitle}」，正在执行...`);
+      const rawDisplayContent = proposal.displayPrompt || proposal.buttonLabel;
+      await runAgentStream(updatedProj, {
+        stageOverride: proposal.targetStage,
+        syncSource: resolvedSyncSource,
+        displayContent:
+          localeRef.current === 'en'
+            ? translateUiText(rawDisplayContent, 'en')
+            : rawDisplayContent,
+        prompt: proposal.followUpPrompt,
+      });
+    },
+    [
+      activeProjectId,
+      flushPendingLocalChanges,
+      isLiveModel,
+      mutateAndPersistProject,
+      notify,
+      promptMissingModelConfig,
+      runAgentStream,
+    ]
+  );
+
+  const refreshActiveProjectComments = useCallback(
+    async (projectId: string) => {
+      if (abortControllerRef.current) return;
+      try {
+        const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}/comments`, {
+          cache: 'no-store',
+        });
+        if (res.status === 401) {
+          handleUnauthorized();
+          return;
+        }
+        if (!res.ok) return;
+        const json = (await res.json()) as { comments?: ProjectCommentRecord[] };
+        if (Array.isArray(json.comments)) {
+          const freshComments = json.comments;
+          const freshJson = JSON.stringify(freshComments);
+          updateProjectsState((prev) => {
+            let changed = false;
+            const next = prev.map((p) => {
+              if (p.id !== projectId) return p;
+              if (JSON.stringify(p.comments) === freshJson) return p;
+              changed = true;
+              return { ...p, comments: freshComments };
+            });
+            return changed ? next : prev;
+          });
+        }
+      } catch {
+        // ignore transient network failures on background focus sync
+      }
+    },
+    [handleUnauthorized, updateProjectsState]
+  );
+
+  const refreshActiveProject = useCallback(
+    async (projectId: string, opts?: { notifyResult?: boolean; lite?: boolean }) => {
+      if (abortControllerRef.current) {
+        if (!opts?.lite) void ensureProjectVersionsHydrated(projectId);
+        return;
+      }
+      const useLite = Boolean(opts?.lite);
+      const workspaceEpochAtStart = workspaceLoadEpochRef.current;
+      refreshVersionsInFlightRef.current += 1;
+      setRefreshingVersions(true);
+      try {
+        if (canWriteProject) {
+          await flushPendingLocalChanges();
+        }
+        if (
+          abortControllerRef.current ||
+          workspaceLoadEpochRef.current !== workspaceEpochAtStart
+        ) {
+          return;
+        }
+        const seqBefore = projectMutationSeqRef.current.get(projectId) || 0;
+        const prevProj = projectsRef.current.find((p) => p.id === projectId);
+        const prevVerFingerprints = new Map(
+          (prevProj?.versions || []).map((v) => [
+            v.id,
+            `${v.label}|${v.branchName}|${Boolean(v.pinned)}|${v.note || ''}|${v.filePath}`,
+          ])
+        );
+        const meRefreshPromise =
+          authMode === 'accounts'
+            ? fetch('/api/auth/me', { cache: 'no-store' })
+                .then((r) => (r.ok ? r.json() : null))
+                .catch(() => null)
+            : Promise.resolve(null);
+        const [res, meJson] = await Promise.all([
+          fetch(`/api/projects/${encodeURIComponent(projectId)}${useLite ? '?lite=1' : ''}`, {
+            cache: 'no-store',
+          }),
+          meRefreshPromise as Promise<{
+            user?: AuthUser | null;
+            workspaces?: WorkspaceSummary[];
+          } | null>,
+        ]);
+        if (workspaceLoadEpochRef.current !== workspaceEpochAtStart) return;
+        if (meJson) {
+          if (meJson.user !== undefined) setUser(meJson.user);
+          if (Array.isArray(meJson.workspaces)) setWorkspaces(meJson.workspaces);
+        }
+        if (res.status === 401) {
+          handleUnauthorized();
+          return;
+        }
+        if (!res.ok) {
+          if (opts?.notifyResult) {
+            notify(
+              res.status === 404
+                ? '该项目已不存在或您已失去访问权限'
+                : '同步最新快照失败，请稍后重试'
+            );
+          }
+          return;
+        }
+        const json = (await res.json()) as { project?: ProjectRecord };
+        if (
+          !json.project ||
+          abortControllerRef.current ||
+          workspaceLoadEpochRef.current !== workspaceEpochAtStart ||
+          (projectMutationSeqRef.current.get(projectId) || 0) !== seqBefore
+        ) {
+          return;
+        }
+        const fresh = json.project;
+        const currentBeforeMerge = projectsRef.current.find((p) => p.id === projectId);
+        const mergedFreshForHydrationCheck = useLite
+          ? preserveHydratedVersionContents(currentBeforeMerge, fresh)
+          : fresh;
+        const mergedStillHasOmitted =
+          useLite && hasOmittedVersionContent(mergedFreshForHydrationCheck);
+        lastPersistedSketchByProjectRef.current.set(projectId, fresh.sketchSceneJson || '');
+        updateProjectsState((prev) =>
+          prev.map((p) => {
+            if (p.id !== projectId) return p;
+            const keepScreen =
+              p.activeScreenFilePath && p.activeScreenFilePath in (fresh.files || {})
+                ? p.activeScreenFilePath
+                : fresh.activeScreenFilePath;
+            const mergedProj = useLite ? preserveHydratedVersionContents(p, fresh) : fresh;
+            return {
+              ...mergedProj,
+              activeStage: p.activeStage,
+              activeScreenFilePath: keepScreen,
+            };
+          })
+        );
+        if (!useLite || !mergedStillHasOmitted) {
+          hydratedVersionProjectIdsRef.current.add(projectId);
+        } else {
+          hydratedVersionProjectIdsRef.current.delete(projectId);
+          if (versionsOpenRef.current && activeProjectIdRef.current === projectId) {
+            void ensureProjectVersionsHydrated(projectId);
+          }
+        }
+        if (opts?.notifyResult) {
+          const freshVersions = fresh.versions || [];
+          const freshIds = new Set(freshVersions.map((v) => v.id));
+          let addedCount = 0;
+          let updatedCount = 0;
+          for (const v of freshVersions) {
+            const prevFp = prevVerFingerprints.get(v.id);
+            if (prevFp === undefined) {
+              addedCount += 1;
+            } else if (
+              prevFp !==
+              `${v.label}|${v.branchName}|${Boolean(v.pinned)}|${v.note || ''}|${v.filePath}`
+            ) {
+              updatedCount += 1;
+            }
+          }
+          let removedCount = 0;
+          for (const prevId of prevVerFingerprints.keys()) {
+            if (!freshIds.has(prevId)) removedCount += 1;
+          }
+          const parts: string[] = [];
+          if (addedCount > 0) parts.push(`新增 ${addedCount} 个`);
+          if (updatedCount > 0) parts.push(`更新 ${updatedCount} 个`);
+          if (removedCount > 0) parts.push(`移除 ${removedCount} 个`);
+          notify(
+            parts.length > 0
+              ? `已同步团队最新快照（${parts.join('，')}）`
+              : '已是最新版本状态'
+          );
+        }
+      } catch {
+        if (opts?.notifyResult) {
+          notify('网络异常，同步最新快照失败');
+        }
+      } finally {
+        refreshVersionsInFlightRef.current = Math.max(0, refreshVersionsInFlightRef.current - 1);
+        if (refreshVersionsInFlightRef.current === 0) {
+          setRefreshingVersions(false);
+        }
+      }
+    },
+    [authMode, canWriteProject, ensureProjectVersionsHydrated, flushPendingLocalChanges, handleUnauthorized, notify, updateProjectsState]
+  );
+
+  const collabTransportRef = useRef<'ws' | 'sse' | 'connecting' | 'offline'>('offline');
+  const lastFocusCommentRefreshAtRef = useRef(0);
+  const pendingOffstageSketchOpsRef = useRef<{
+    projectId: string;
+    elementsById: Map<string, SketchCrdtElement>;
+    appStateVisual?: Record<string, unknown>;
+  } | null>(null);
+  const offstageSketchFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const flushPendingOffstageSketchOps = useCallback(
+    (onlyProjectId?: string) => {
+      if (offstageSketchFlushTimerRef.current) {
+        clearTimeout(offstageSketchFlushTimerRef.current);
+        offstageSketchFlushTimerRef.current = null;
+      }
+      const pending = pendingOffstageSketchOpsRef.current;
+      if (!pending || (onlyProjectId && pending.projectId !== onlyProjectId)) return;
+      pendingOffstageSketchOpsRef.current = null;
+      if (pending.elementsById.size === 0 && !pending.appStateVisual) return;
+      const patches = Array.from(pending.elementsById.values());
+      canvasAuthoredSketchJsonByProjectRef.current.delete(pending.projectId);
+      updateProjectsState((prev) => {
+        let changed = false;
+        const next = prev.map((p) => {
+          if (p.id !== pending.projectId) return p;
+          const mergedJson = applySketchElementPatchesCrdt(
+            p.sketchSceneJson,
+            patches,
+            pending.appStateVisual
+          ).json;
+          if (mergedJson === p.sketchSceneJson) return p;
+          changed = true;
+          return { ...p, sketchSceneJson: mergedJson };
+        });
+        return changed ? next : prev;
+      });
+    },
+    [updateProjectsState]
+  );
+  flushOffstageSketchOpsRef.current = flushPendingOffstageSketchOps;
+
+  // Flush any buffered off-stage remote sketch deltas immediately when entering Stage 2 or switching projects
+  useEffect(() => {
+    if (stage === 'sketch') {
+      flushPendingOffstageSketchOps(activeProjectId ?? undefined);
+    }
+  }, [stage, activeProjectId, flushPendingOffstageSketchOps]);
+
+  useEffect(() => {
+    return () => {
+      if (offstageSketchFlushTimerRef.current) {
+        clearTimeout(offstageSketchFlushTimerRef.current);
+        offstageSketchFlushTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  // Quietly refresh guest share comments (and full version tree while Version Modal is open) on window focus
+  useEffect(() => {
+    if (activeView !== 'project' || !activeProjectId) return;
+    const onFocus = () => {
+      if (versionsOpen) {
+        void refreshActiveProject(activeProjectId);
+        return;
+      }
+      const now = Date.now();
+      // When live WebSocket already delivers real-time comment_sync, throttle focus polling to 15s
+      if (
+        collabTransportRef.current === 'ws' &&
+        now - lastFocusCommentRefreshAtRef.current < 15_000
+      ) {
+        return;
+      }
+      lastFocusCommentRefreshAtRef.current = now;
+      void refreshActiveProjectComments(activeProjectId);
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [activeView, activeProjectId, versionsOpen, refreshActiveProject, refreshActiveProjectComments]);
+
+  // Real-time multi-user collaboration (WebSocket with seamless SSE+POST fallback):
+  // live cursors, presence avatars, CRDT sketch sync, project/comment sync & instant notifications.
+  const collab = useProjectCollaboration({
+    enabled:
+      activeView === 'project' &&
+      Boolean(activeProject) &&
+      (!user?.workspaceId || activeProject?.workspaceId === user.workspaceId) &&
+      (!authRequired || Boolean(user && !user.isGuest)),
+    workspaceId: user?.workspaceId ?? null,
+    projectId: activeView === 'project' && activeProject ? activeProject.id : null,
+    stage,
+    screenFilePath: activeProject?.activeScreenFilePath,
+    onRemoteSketchOps: (delta) => {
+      const targetId = activeProjectIdRef.current;
+      if (!targetId) return;
+      if (sketchRemoteApplierRef.current) {
+        // Mounted Stage 2 Excalidraw canvas coalesces streaming ops once per animation frame
+        // (and defers until local drag ends so viewport pan/zoom/drags never hitch).
+        sketchRemoteApplierRef.current({ ...delta, batchFrame: true });
+        return;
+      }
+      // User is on Stage 1 or Stage 3 while peers draw on Stage 2:
+      // explicit replaceAll applies immediately; streaming element deltas coalesce into a CvRDT
+      // Map ref and flush lazily after 1.2s (or immediately upon entering Stage 2) so Stage 1/3
+      // NEVER suffer 20Hz React re-renders from teammates drawing on Stage 2!
+      if (delta.replaceAll) {
+        if (pendingOffstageSketchOpsRef.current?.projectId === targetId) {
+          pendingOffstageSketchOpsRef.current = null;
+        }
+        if (offstageSketchFlushTimerRef.current) {
+          clearTimeout(offstageSketchFlushTimerRef.current);
+          offstageSketchFlushTimerRef.current = null;
+        }
+        canvasAuthoredSketchJsonByProjectRef.current.delete(targetId);
+        const incomingDeltaJson = JSON.stringify({
+          type: 'excalidraw',
+          version: 2,
+          source: 'hidesign/sketch',
+          elements: mergeSketchElementsCrdt([], delta.elements),
+          ...(delta.appStateVisual ? { appState: delta.appStateVisual } : {}),
+        });
+        updateProjectsState((prev) =>
+          prev.map((p) =>
+            p.id === targetId ? { ...p, sketchSceneJson: incomingDeltaJson } : p
+          )
+        );
+        return;
+      }
+
+      if (
+        pendingOffstageSketchOpsRef.current &&
+        pendingOffstageSketchOpsRef.current.projectId !== targetId
+      ) {
+        flushPendingOffstageSketchOps();
+      }
+      let bucket = pendingOffstageSketchOpsRef.current;
+      if (!bucket) {
+        bucket = {
+          projectId: targetId,
+          elementsById: new Map<string, SketchCrdtElement>(),
+        };
+        pendingOffstageSketchOpsRef.current = bucket;
+      }
+      for (let i = 0; i < delta.elements.length; i += 1) {
+        const rawEl = delta.elements[i] as SketchCrdtElement | undefined;
+        if (!rawEl || typeof rawEl.id !== 'string' || !rawEl.id) continue;
+        const prevEl = bucket.elementsById.get(rawEl.id);
+        bucket.elementsById.set(
+          rawEl.id,
+          prevEl ? mergeCrdtSketchElementOrSlimPatch(prevEl, rawEl) : rawEl
+        );
+      }
+      if (delta.appStateVisual) {
+        bucket.appStateVisual = {
+          ...(bucket.appStateVisual || {}),
+          ...delta.appStateVisual,
+        };
+      }
+      if (offstageSketchFlushTimerRef.current) {
+        clearTimeout(offstageSketchFlushTimerRef.current);
+      }
+      offstageSketchFlushTimerRef.current = setTimeout(() => {
+        flushPendingOffstageSketchOps(targetId);
+      }, 1200);
+    },
+    onRemoteProjectSync: ({ projectId, project: incomingFullProject, projectPatch, changedKeys }) => {
+      if (abortControllerRef.current) return;
+      if (
+        changedKeys &&
+        changedKeys.length > 0 &&
+        changedKeys.every((k) => k === 'activeStage' || k === 'activeScreenFilePath')
+      ) {
+        return;
+      }
+      const existingBeforeSync = projectsRef.current.find((p) => p.id === projectId);
+      const remoteProj: ProjectRecord | undefined =
+        incomingFullProject ??
+        (projectPatch && existingBeforeSync
+          ? ({ ...existingBeforeSync, ...projectPatch } as ProjectRecord)
+          : undefined);
+      if (!remoteProj) {
+        void refreshActiveProject(projectId);
+        return;
+      }
+      const sketchTouched =
+        !changedKeys ||
+        changedKeys.length === 0 ||
+        changedKeys.includes('sketchSceneJson') ||
+        changedKeys.includes('sketchElementPatches') ||
+        changedKeys.includes('replaceSketchScene');
+      const isSketchOnlySync = Boolean(
+        changedKeys &&
+          changedKeys.length > 0 &&
+          changedKeys.every(
+            (k) =>
+              k === 'sketchSceneJson' ||
+              k === 'sketchElementPatches' ||
+              k === 'sketchAppStateVisual' ||
+              k === 'stageSync'
+          )
+      );
+      const isExplicitSketchReplace = Boolean(
+        changedKeys?.includes('replaceSketchScene') ||
+          (changedKeys?.includes('backupServerBeforeOverwrite') &&
+            changedKeys?.includes('sketchSceneJson'))
+      );
+      if (sketchTouched) {
+        lastPersistedSketchByProjectRef.current.set(projectId, remoteProj.sketchSceneJson || '');
+        if (pendingOffstageSketchOpsRef.current?.projectId === projectId) {
+          if (isExplicitSketchReplace) {
+            pendingOffstageSketchOpsRef.current = null;
+            if (offstageSketchFlushTimerRef.current) {
+              clearTimeout(offstageSketchFlushTimerRef.current);
+              offstageSketchFlushTimerRef.current = null;
+            }
+          } else {
+            flushPendingOffstageSketchOps(projectId);
+          }
+        }
+      }
+      // If user is currently on Stage 2 with a mounted Excalidraw canvas and sketch changed remotely,
+      // reconcile smoothly through `applyRemoteSketchOps` so viewport zoom/pan & active drags are NEVER interrupted!
+      let reconciledMountedSketchJson: string | null = null;
+      let deferredMountedSketchReconcile = false;
+      if (
+        sketchTouched &&
+        activeProjectIdRef.current === projectId &&
+        sketchRemoteApplierRef.current
+      ) {
+        const parsedRemote = parseSketchWorkspaceDocument(remoteProj.sketchSceneJson).scene;
+        const reconciled = sketchRemoteApplierRef.current({
+          elements: (parsedRemote.elements || []) as SketchCrdtDeltaPayload['elements'],
+          ...(parsedRemote.appState
+            ? { appStateVisual: parsedRemote.appState as Record<string, unknown> }
+            : {}),
+          ...(isExplicitSketchReplace ? { replaceAll: true } : {}),
+        });
+        if (!reconciled && !isExplicitSketchReplace) {
+          if (isSketchOnlySync) {
+            // Local user is actively gesturing — deferred flush will reconcile & sync host state cleanly on gesture end
+            return;
+          }
+          // Non-sketch fields (e.g. title/files/comments) still sync, while preserving current
+          // `p.sketchSceneJson` so we never trigger a stale `applyExternalScene` wipeout mid-drag!
+          deferredMountedSketchReconcile = true;
+        } else if (reconciled) {
+          reconciledMountedSketchJson = serializeSketchSceneCached(reconciled);
+          canvasAuthoredSketchJsonByProjectRef.current.set(projectId, reconciledMountedSketchJson);
+        }
+      }
+      const versionsTouched = Boolean(incomingFullProject || (projectPatch && 'versions' in projectPatch));
+      const syncedHasOmittedVersions = versionsTouched
+        ? hasOmittedVersionContent(preserveHydratedVersionContents(existingBeforeSync, remoteProj))
+        : false;
+      updateProjectsState((prev) => {
+        let changed = false;
+        const next = prev.map((p) => {
+          if (p.id !== projectId) return p;
+          const mergedRemote = versionsTouched
+            ? preserveHydratedVersionContents(p, remoteProj)
+            : ({ ...p, ...(projectPatch || {}) } as ProjectRecord);
+          const keepScreen =
+            p.activeScreenFilePath && p.activeScreenFilePath in (mergedRemote.files || {})
+              ? p.activeScreenFilePath
+              : mergedRemote.activeScreenFilePath;
+          const nextSketchJson =
+            !sketchTouched || deferredMountedSketchReconcile
+              ? p.sketchSceneJson
+              : reconciledMountedSketchJson !== null
+                ? reconciledMountedSketchJson
+                : isExplicitSketchReplace
+                  ? remoteProj.sketchSceneJson
+                  : mergeSketchSceneJsonCrdt(p.sketchSceneJson, remoteProj.sketchSceneJson);
+          if (
+            isSketchOnlySync &&
+            nextSketchJson === p.sketchSceneJson &&
+            JSON.stringify(mergedRemote.stageSync ?? null) === JSON.stringify(p.stageSync ?? null)
+          ) {
+            return p;
+          }
+          changed = true;
+          return {
+            ...mergedRemote,
+            sketchSceneJson: nextSketchJson,
+            activeStage: p.activeStage,
+            activeScreenFilePath: keepScreen,
+          };
+        });
+        return changed ? next : prev;
+      });
+      if (syncedHasOmittedVersions) {
+        hydratedVersionProjectIdsRef.current.delete(projectId);
+        if (versionsOpenRef.current && activeProjectIdRef.current === projectId) {
+          void ensureProjectVersionsHydrated(projectId);
+        }
+      }
+    },
+    onRemoteCommentSync: ({ projectId, comments }) => {
+      updateProjectsState((prev) =>
+        prev.map((p) => (p.id === projectId ? { ...p, comments } : p))
+      );
+    },
+    onRemoteProjectDeleted: (deletedId) => {
+      updateProjectsState((prev) => prev.filter((p) => p.id !== deletedId));
+      setQueuedItems((prev) => prev.filter((q) => q.projectId !== deletedId));
+      closeProjectTab(deletedId);
+      notify('该项目已被空间成员删除');
+    },
+    onRealtimeNotification: (notification, unreadCount) => {
+      setIncomingNotification({ notification, unreadCount });
+      notify(notification.title);
+      if (notification.type === 'role_changed' || notification.type === 'member_added') {
+        scheduleSilentAuthRefresh();
+      }
+    },
+    onRoleUpdated: (payload) => {
+      setUser((prev) => {
+        if (!prev || prev.workspaceId !== payload.workspaceId) return prev;
+        return {
+          ...prev,
+          role: payload.role,
+          ...(typeof payload.isWorkspaceOwner === 'boolean'
+            ? { isWorkspaceOwner: payload.isWorkspaceOwner }
+            : {}),
+        };
+      });
+      scheduleSilentAuthRefresh();
+    },
+    onAccessRevoked: (message) => {
+      notify(message || '你的空间权限已变更，正在同步最新状态');
+      void loadWorkspaceData();
+    },
+    onReconnected: (projectId) => {
+      void refreshActiveProject(projectId, { lite: !versionsOpenRef.current });
+    },
+  });
+  collabTransportRef.current = collab.transport;
+  collabClientIdRef.current = collab.clientId;
+
+  // Keep local @mention member directory synced when teammates update their profile name/avatar live
+  useEffect(() => {
+    if (!collab.peers.length) return;
+    setWorkspaceMembers((prev) => {
+      if (prev.length === 0) return prev;
+      let changed = false;
+      const peerByUserId = new Map(collab.peers.map((peer) => [peer.userId, peer] as const));
+      const next = prev.map((member) => {
+        const peer = peerByUserId.get(member.userId);
+        if (!peer) return member;
+        const nextName = peer.userName || member.name;
+        const nextAvatar = peer.avatarUrl;
+        if (member.name !== nextName || member.avatarUrl !== nextAvatar) {
+          changed = true;
+          return { ...member, name: nextName, avatarUrl: nextAvatar };
+        }
+        return member;
+      });
+      return changed ? next : prev;
+    });
+  }, [collab.peers]);
+
+  const handleRealtimeNotificationReceived = useCallback(
+    (notification: NotificationRecord) => {
+      if (notification.type === 'role_changed' || notification.type === 'member_added') {
+        scheduleSilentAuthRefresh();
+      }
+    },
+    [scheduleSilentAuthRefresh]
+  );
+
+  const handleWorkspaceNotificationSync = useCallback(
+    (evt: NotificationWorkspaceSyncEvent) => {
+      if (evt.deletedWorkspaceId) {
+        const currentWsId = user?.workspaceId;
+        if (currentWsId && evt.deletedWorkspaceId === currentWsId) {
+          notify('当前工作空间已变更或已被移除，正在自动切换至可用空间');
+          void loadWorkspaceData();
+          return;
+        }
+        setWorkspaces((prev) => prev.filter((w) => w.id !== evt.deletedWorkspaceId));
+        scheduleSilentAuthRefresh();
+      }
+      if (evt.renamedWorkspaceId && evt.workspaceName) {
+        const nextName = evt.workspaceName;
+        setUser((prev) =>
+          prev && prev.workspaceId === evt.renamedWorkspaceId
+            ? { ...prev, workspaceName: nextName }
+            : prev
+        );
+        setWorkspaces((prev) =>
+          prev.map((w) => (w.id === evt.renamedWorkspaceId ? { ...w, name: nextName } : w))
+        );
+      }
+    },
+    [loadWorkspaceData, notify, scheduleSilentAuthRefresh, user?.workspaceId]
+  );
+
+  const handleNavigateNotification = useCallback(
+    async (ntf: NotificationRecord) => {
+      // Cross-workspace notification: switch workspace first, then jump once projects load
+      if (ntf.workspaceId && user?.workspaceId && ntf.workspaceId !== user.workspaceId) {
+        if (user.authSource === 'proxy') {
+          notify('反向代理 SSO 会话不支持跨空间切换，请通过上游身份网关切换空间');
+          return;
+        }
+        pendingNotificationNavRef.current = ntf;
+        await handleQuickSwitchWorkspace(ntf.workspaceId);
+        return;
+      }
+      if (ntf.projectId) {
+        let targetProj = projectsRef.current.find((p) => p.id === ntf.projectId);
+        if (!targetProj) {
+          // Project may have been created by a teammate after this client initially loaded Home
+          try {
+            const res = await fetch(
+              `/api/projects/${encodeURIComponent(ntf.projectId)}?lite=1`,
+              { cache: 'no-store' }
+            );
+            if (res.status === 401) {
+              handleUnauthorized();
+              return;
+            }
+            if (res.ok) {
+              const json = (await res.json().catch(() => ({}))) as { project?: ProjectRecord };
+              if (json.project) {
+                targetProj = json.project;
+                lastPersistedSketchByProjectRef.current.set(
+                  json.project.id,
+                  json.project.sketchSceneJson || ''
+                );
+                updateProjectsState((prev) =>
+                  prev.some((p) => p.id === json.project!.id) ? prev : [json.project!, ...prev]
+                );
+              }
+            }
+          } catch {
+            // fall through to not-found notice
+          }
+          if (!targetProj) {
+            notify('关联项目已不存在或已被删除');
+            return;
+          }
+        } else {
+          // Refresh stale project/comments BEFORE opening & setting focusCommentId so
+          // ProjectRightWorkspace never drops a newly-posted comment pin on frame 0!
+          const missingScreen = Boolean(
+            ntf.screenFilePath && !(ntf.screenFilePath in (targetProj.files || {}))
+          );
+          const missingComment = Boolean(
+            ntf.commentId && !targetProj.comments.some((c) => c.id === ntf.commentId)
+          );
+          if (missingScreen) {
+            try {
+              const res = await fetch(
+                `/api/projects/${encodeURIComponent(targetProj.id)}?lite=1`,
+                { cache: 'no-store' }
+              );
+              if (res.status === 401) {
+                handleUnauthorized();
+                return;
+              }
+              if (res.status === 404) {
+                notify('关联项目已不存在或已被删除');
+                return;
+              }
+              if (res.ok) {
+                const json = (await res.json().catch(() => ({}))) as { project?: ProjectRecord };
+                if (json.project) {
+                  const merged = preserveHydratedVersionContents(targetProj, json.project);
+                  targetProj = merged;
+                  updateProjectsState((prev) =>
+                    prev.map((p) => (p.id === merged.id ? merged : p))
+                  );
+                }
+              }
+            } catch {
+              // continue with local copy
+            }
+          } else if (missingComment) {
+            try {
+              const res = await fetch(
+                `/api/projects/${encodeURIComponent(targetProj.id)}/comments`,
+                { cache: 'no-store' }
+              );
+              if (res.status === 401) {
+                handleUnauthorized();
+                return;
+              }
+              if (res.status === 404) {
+                notify('关联项目已不存在或已被删除');
+                return;
+              }
+              if (res.ok) {
+                const json = (await res.json().catch(() => ({}))) as {
+                  comments?: ProjectCommentRecord[];
+                };
+                if (Array.isArray(json.comments)) {
+                  const freshComments = json.comments;
+                  targetProj = { ...targetProj, comments: freshComments };
+                  updateProjectsState((prev) =>
+                    prev.map((p) =>
+                      p.id === targetProj!.id ? { ...p, comments: freshComments } : p
+                    )
+                  );
+                }
+              }
+            } catch {
+              // continue with local copy
+            }
+          }
+        }
+        const targetScreen =
+          ntf.screenFilePath && ntf.screenFilePath in (targetProj.files || {})
+            ? ntf.screenFilePath
+            : targetProj.activeScreenFilePath;
+        if (ntf.commentId || ntf.screenFilePath) {
+          updateProjectsState((prev) =>
+            prev.map((p) =>
+              p.id === targetProj!.id
+                ? {
+                    ...p,
+                    activeStage: 'prototype',
+                    activeScreenFilePath: targetScreen,
+                  }
+                : p
+            )
+          );
+        }
+        openProjectTab(targetProj.id);
+        if (ntf.commentId) {
+          if (targetProj.comments.some((c) => c.id === ntf.commentId)) {
+            setFocusCommentId(ntf.commentId);
+          } else {
+            notify('该批注已被删除或不存在');
+          }
+        }
+        return;
+      }
+      if (ntf.type === 'member_added' || ntf.type === 'role_changed') {
+        setAuthModalOpen(true);
+      }
+    },
+    [
+      handleQuickSwitchWorkspace,
+      handleUnauthorized,
+      notify,
+      openProjectTab,
+      updateProjectsState,
+      user?.authSource,
+      user?.workspaceId,
+    ]
+  );
+
+  const activeWorkflow = useMemo(
+    () => (activeProject ? evaluateStageWorkflow(activeProject) : null),
+    [activeProject]
+  );
+  const visibleActiveProject = activeView === 'project' ? activeProject : null;
+  let activeCanvasSyncedSketchJson: string | null = null;
+  if (activeProject) {
+    const trackedCanvasJson = canvasAuthoredSketchJsonByProjectRef.current.get(activeProject.id);
+    if (trackedCanvasJson !== undefined) {
+      if (trackedCanvasJson === (activeProject.sketchSceneJson || '')) {
+        activeCanvasSyncedSketchJson = trackedCanvasJson;
+      } else {
+        canvasAuthoredSketchJsonByProjectRef.current.delete(activeProject.id);
+      }
+    }
+  }
+
+  const effectiveChatByok = useMemo(
+    () => ({
+      ...byok,
+      provider: vaultStatus.provider || byok.provider,
+      model: vaultStatus.model || byok.model,
+      apiKey: isLiveModel ? 'vault-configured' : '',
+    }),
+    [byok, vaultStatus.provider, vaultStatus.model, isLiveModel]
+  );
+
+  const openCritiqueCount = useMemo(
+    () => (activeProject ? activeProject.critiques.filter((c) => !c.resolved).length : 0),
+    [activeProject]
+  );
+
+  const handleClearQuote = useCallback(() => setQuotedContext(null), []);
+  const handleSetQuote = useCallback((q: string) => setQuotedContext(q), []);
+  const handleCollapseChat = useCallback(() => setChatCollapsed(true), []);
+  const handleExpandChat = useCallback(() => setChatCollapsed(false), []);
+  const handleChatExecuteStageProposal = useCallback(
+    (turnId: string, proposal: StageActionProposal) => {
+      void handleExecuteStageProposal(turnId, proposal);
+    },
+    [handleExecuteStageProposal]
+  );
+  const handleChatSelectDesignSystem = useCallback(
+    (slug: string) => {
+      const found = findDesignSystemBySlug(slug, catalog?.designSystems);
+      applyDesignSystemToActive(slug, found?.name);
+    },
+    [catalog?.designSystems, applyDesignSystemToActive]
+  );
+  const handleChatOpenDesignSystemPreview = useCallback(
+    (slug: string) => {
+      const found = findDesignSystemBySlug(slug, catalog?.designSystems);
+      if (found) openDesignSystemModal(found, 'specimen');
+    },
+    [catalog?.designSystems, openDesignSystemModal]
+  );
+  const handleChatOpenDesignSystemEdit = useCallback(
+    (slug: string) => {
+      const found = findDesignSystemBySlug(slug, catalog?.designSystems);
+      if (found) openDesignSystemModal(found, 'edit');
+    },
+    [catalog?.designSystems, openDesignSystemModal]
+  );
+  const handleOpenCreateDesignSystem = useCallback(() => {
+    if (!canWriteDesignSystem) {
+      notify('当前角色为只读权限（查看者），无权新建品牌规范');
+      return;
+    }
+    setCreateDsOpen(true);
+  }, [canWriteDesignSystem, notify]);
+  const handleOpenExtractUrlDesignSystem = useCallback(() => {
+    if (!canWriteDesignSystem) {
+      notify('当前角色为只读权限（查看者），无权从网址提炼设计规范');
+      return;
+    }
+    setExtractUrlDsOpen(true);
+  }, [canWriteDesignSystem, notify]);
+  const handleOpenImportDesignSystem = useCallback(() => {
+    if (!canWriteDesignSystem) {
+      notify('当前角色为只读权限（查看者），无权导入设计规范');
+      return;
+    }
+    setImportDsOpen(true);
+  }, [canWriteDesignSystem, notify]);
+  const handleOpenSubscriptionsModal = useCallback(() => {
+    void refreshDesignSystemSubscriptions();
+    setSubscriptionsModalOpen(true);
+  }, [refreshDesignSystemSubscriptions]);
+  const handleSubscriptionsChanged = useCallback(
+    (nextSubs: DesignSystemSubscriptionRecord[], nextCatalog?: AssetCatalog) => {
+      setDsSubscriptions(nextSubs);
+      if (nextCatalog) {
+        setCatalog(nextCatalog);
+        setTokensBySlug((prev) => {
+          let changed = false;
+          const next = { ...prev };
+          for (const key of Object.keys(next)) {
+            if (key.startsWith('custom-')) {
+              delete next[key];
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+        setPreviewDsState((prev) => {
+          if (!prev) return prev;
+          const refreshed = nextCatalog.designSystems.find((d) => d.slug === prev.item.slug);
+          return refreshed ? { ...prev, item: refreshed } : null;
+        });
+        const validSlugs = new Set(nextCatalog.designSystems.map((d) => d.slug));
+        const activeProj = activeProjectRef.current;
+        if (activeProj) {
+          const curSlug = activeProj.productGraph.designSystemSlug;
+          if (!validSlugs.has(curSlug)) {
+            applyDesignSystemToActive('vercel', 'Vercel');
+          } else {
+            void fetchDesignSystemBundle(curSlug, { forceActive: true });
+          }
+        }
+        if (heroSelectedDs && !validSlugs.has(heroSelectedDs)) {
+          setHeroSelectedDs('claude');
+          setHeroDsLocked(false);
+        }
+      } else {
+        void refreshCatalog();
+      }
+    },
+    [applyDesignSystemToActive, fetchDesignSystemBundle, heroSelectedDs, refreshCatalog]
+  );
+  const handleSyncAllSubscriptions = useCallback(async () => {
+    if (!canWriteDesignSystem) {
+      notify('当前角色为只读权限（查看者），无权同步规范订阅');
+      return;
+    }
+    if (syncingSubscriptions) return;
+    setSyncingSubscriptions(true);
+    try {
+      const res = await fetch('/api/assets/subscriptions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'sync-all' }),
+      });
+      if (res.status === 401) {
+        handleUnauthorized('请先登录或解锁工作空间后再同步订阅');
+        return;
+      }
+      const json = (await res.json().catch(() => null)) as {
+        error?: string;
+        subscriptions?: DesignSystemSubscriptionRecord[];
+        catalog?: AssetCatalog;
+        results?: Array<{ createdCount: number; updatedCount: number; error?: string }>;
+      } | null;
+      if (!res.ok) {
+        notify(json?.error || `同步订阅失败 (HTTP ${res.status})`);
+        return;
+      }
+      if (Array.isArray(json?.subscriptions)) {
+        handleSubscriptionsChanged(json.subscriptions, json.catalog);
+      } else {
+        void refreshDesignSystemSubscriptions();
+        void refreshCatalog();
+      }
+      const results = json?.results || [];
+      const created = results.reduce((acc, r) => acc + (r.createdCount || 0), 0);
+      const updated = results.reduce((acc, r) => acc + (r.updatedCount || 0), 0);
+      const failed = results.filter((r) => r.error).length;
+      if (failed > 0) {
+        notify(`已同步订阅（新增 ${created} · 更新 ${updated} · ${failed} 个源失败）`);
+      } else {
+        notify(`已同步全部订阅（新增 ${created} · 更新 ${updated}）`);
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '同步订阅失败');
+    } finally {
+      setSyncingSubscriptions(false);
+    }
+  }, [
+    canWriteDesignSystem,
+    handleSubscriptionsChanged,
+    handleUnauthorized,
+    notify,
+    refreshCatalog,
+    refreshDesignSystemSubscriptions,
+    syncingSubscriptions,
+  ]);
+  const handleChatRespondGenUI = useCallback(
+    (surfaceId: string, selectedIds: string[]) => {
+      if (!canWriteProject) {
+        notify('当前角色为只读权限（查看者），无权修改项目内容');
+        return;
+      }
+      const proj = activeProjectRef.current;
+      if (!proj) return;
+      const pid = proj.id;
+      const targetSurface = proj.productGraph.genuiSurfaces.find((s) => s.id === surfaceId);
+      const targetStage: StageMode = targetSurface?.stage || stageRef.current;
+      const pickedLabels = (targetSurface?.options || [])
+        .filter((o) => selectedIds.includes(o.id))
+        .map((o) => o.label);
+      void mutateAndPersistProject(pid, (latest) => ({
+        ...latest,
+        stageSync:
+          targetStage === 'idea' ? prepareStageSyncBeforeIdeaMutation(latest) : latest.stageSync,
+        productGraph: {
+          ...latest.productGraph,
+          genuiSurfaces: latest.productGraph.genuiSurfaces.map((s) =>
+            s.id === surfaceId ? { ...s, resolvedValue: selectedIds } : s
+          ),
+        },
+      })).then(({ ok, project: updatedProj }) => {
+        if (ok && updatedProj && isLiveModel && pickedLabels.length > 0 && !streamingActiveRef.current) {
+          const isEnNow = localeRef.current === 'en';
+          const stageName = isEnNow
+            ? translateUiText(STAGE_META[targetStage].label, 'en')
+            : STAGE_META[targetStage].label;
+          const surfaceTitle =
+            targetStage === 'idea'
+              ? sanitizeIdeaFeatureTitle(targetSurface?.title)
+              : targetSurface?.title || (isEnNow ? 'Feature decision' : '功能决策');
+          void runAgentStream(updatedProj, {
+            stageOverride: targetStage,
+            displayContent: isEnNow
+              ? `Confirmed selection: ${pickedLabels.join(', ')}`
+              : `确认决策：${pickedLabels.join('、')}`,
+            prompt: isEnNow
+              ? `I confirmed "${surfaceTitle}" with selected items: ${pickedLabels.join(', ')}. Refine and update the current "${stageName}" artifact accordingly without switching stages.`
+              : `我已确认「${surfaceTitle}」，选定项：${pickedLabels.join('、')}。请仅在当前「${stageName}」阶段内据此细化与更新当前产物，不要自动跳转到其他阶段。`,
+          });
+        }
+      });
+      notify(`已确认 ${selectedIds.length} 项决策`);
+    },
+    [canWriteProject, isLiveModel, mutateAndPersistProject, notify, runAgentStream]
+  );
+  const handleChatSendMessage = useCallback(
+    async (payload: {
+      prompt: string;
+      quotedContext?: string;
+      contextRefs?: ContextChipRef[];
+      images?: ReferenceImageAttachment[];
+    }) => {
+      const proj = activeProjectRef.current;
+      if (!proj) return;
+      await runAgentStream(proj, payload);
+    },
+    [runAgentStream]
+  );
+  const handleChatEnqueueMessage = useCallback(
+    (item: Omit<QueuedChatItem, 'id' | 'projectId'>) => {
+      if (!canWriteProject) {
+        notify('当前角色为只读权限（查看者），无权向 AI 发送修改指令');
+        return;
+      }
+      const proj = activeProjectRef.current;
+      if (!proj) return;
+      setQueuedItems((prev) => [
+        ...prev,
+        {
+          ...item,
+          id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          projectId: proj.id,
+        },
+      ]);
+      notify('已加入队列');
+    },
+    [canWriteProject, notify]
+  );
+  const handleChatRemoveQueuedItem = useCallback((id: string) => {
+    setQueuedItems((prev) => prev.filter((q) => q.id !== id));
+  }, []);
+  const handleChatRetryPrompt = useCallback(
+    (prompt: string, turnStage?: StageMode, syncSource?: StageSyncSource, displayContent?: string) => {
+      const proj = activeProjectRef.current;
+      if (!proj) return;
+      void runAgentStream(proj, {
+        prompt,
+        stageOverride: turnStage,
+        syncSource,
+        displayContent,
+      });
+    },
+    [runAgentStream]
+  );
+  const handleChatSelectSavedModel = useCallback(
+    (modelId: string) => {
+      void handleSelectSavedModel(modelId);
+    },
+    [handleSelectSavedModel]
+  );
+  const handleSketchSceneChange = useCallback(
+    (scene: ExcalidrawSketchScene, meta?: { isInitialSync?: boolean }) => {
+      if (!canWriteProject) return;
+      const targetId = activeProjectRef.current?.id;
+      if (!targetId) return;
+      const serialized = serializeSketchSceneCached(scene);
+      if (!meta?.isInitialSync) {
+        canvasAuthoredSketchJsonByProjectRef.current.set(targetId, serialized);
+        locallyMutatedProjectIdsRef.current.add(targetId);
+        projectMutationSeqRef.current.set(
+          targetId,
+          (projectMutationSeqRef.current.get(targetId) || 0) + 1
+        );
+      }
+      updateProjectsState((prev) => {
+        let changed = false;
+        const next = prev.map((p) => {
+          if (p.id !== targetId) return p;
+          const nextSync = meta?.isInitialSync
+            ? reconcileSketchHydrationSync(p, serialized)
+            : prepareStageSyncBeforeSketchMutation(p, serialized);
+          if (p.sketchSceneJson === serialized && nextSync === p.stageSync) {
+            return p;
+          }
+          changed = true;
+          return { ...p, sketchSceneJson: serialized, stageSync: nextSync };
+        });
+        return changed ? next : prev;
+      });
+    },
+    [canWriteProject, serializeSketchSceneCached, updateProjectsState]
+  );
+  const handleSaveSketch = useCallback(
+    async (
+      scene: ExcalidrawSketchScene,
+      opts?: { auto?: boolean; keepalive?: boolean; replaceAll?: boolean }
+    ) => {
+      if (!canWriteProject) return;
+      const targetId = activeProjectRef.current?.id;
+      if (!targetId) return;
+      const serialized = serializeSketchSceneCached(scene);
+      canvasAuthoredSketchJsonByProjectRef.current.set(targetId, serialized);
+      const { ok } = await mutateAndPersistProject(
+        targetId,
+        (latest) => {
+          if (opts?.auto) {
+            const nextSync = prepareStageSyncBeforeSketchMutation(latest, serialized);
+            if (latest.sketchSceneJson === serialized && nextSync === latest.stageSync) {
+              return latest;
+            }
+            return {
+              ...latest,
+              stageSync: nextSync,
+              sketchSceneJson: serialized,
+            };
+          }
+          const newVerId = `ver-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+          const branchName = resolveActiveBranchName(
+            latest,
+            'excalidraw_scene',
+            'sketch.excalidraw.json',
+            'sketch'
+          );
+          const nextVersions: ArtifactVersionRecord[] = [
+            ...latest.versions,
+            {
+              id: newVerId,
+              projectId: latest.id,
+              parentVersionId: resolveParentVersionId(
+                latest,
+                'excalidraw_scene',
+                'sketch.excalidraw.json'
+              ),
+              branchName,
+              stage: 'sketch',
+              kind: 'excalidraw_scene',
+              filePath: 'sketch.excalidraw.json',
+              label:
+                localeRef.current === 'en'
+                  ? `Wireframe snapshot (${countSemanticSketchElementsFromArray(scene.elements)} elements)`
+                  : `草图快照 (${countSemanticSketchElementsFromArray(scene.elements)} 元素)`,
+              content: serialized,
+              createdAt: new Date().toISOString(),
+              ...optimisticVersionActorFieldsRef.current,
+            },
+          ];
+          return {
+            ...latest,
+            stageSync: prepareStageSyncBeforeSketchMutation(latest, serialized),
+            sketchSceneJson: serialized,
+            versions: nextVersions,
+            activeVersionByKey: {
+              ...(latest.activeVersionByKey || {}),
+              [getArtifactVersionKey('excalidraw_scene', 'sketch.excalidraw.json')]: newVerId,
+            },
+          };
+        },
+        {
+          keepalive: opts?.keepalive,
+          silent: Boolean(opts?.auto),
+          forceKeys: ['sketchSceneJson', 'stageSync'],
+          ...(opts?.replaceAll ? { replaceSketchScene: true } : {}),
+        }
+      );
+      if (ok && !opts?.auto) notify('已保存草图快照');
+    },
+    [
+      canWriteProject,
+      mutateAndPersistProject,
+      notify,
+      serializeSketchSceneCached,
+    ]
+  );
+  const handleSelectScreenFile = useCallback(
+    (filePath: string) => {
+      const targetId = activeProjectRef.current?.id;
+      if (!targetId) return;
+      void mutateAndPersistProject(targetId, (latest) => ({
+        ...latest,
+        activeScreenFilePath: filePath,
+      }));
+    },
+    [mutateAndPersistProject]
+  );
+  const handleUpdateTweaks = useCallback(
+    (patch: Partial<DesignTweaks>) => {
+      const targetId = activeProjectRef.current?.id;
+      if (!targetId) return;
+      void mutateAndPersistProject(targetId, (latest) => ({
+        ...latest,
+        productGraph: {
+          ...latest.productGraph,
+          tweaks: { ...latest.productGraph.tweaks, ...patch },
+        },
+      }));
+    },
+    [mutateAndPersistProject]
+  );
+  const handleQuoteToChat = useCallback(
+    (quote: string) => {
+      setChatCollapsed(false);
+      setMobilePane('chat');
+      setQuotedContext(quote);
+      notify('已引用到对话');
+    },
+    [notify]
+  );
+  const handleToggleCritique = useCallback(() => {
+    setVersionsOpen(false);
+    setCritiqueOpen((v) => !v);
+  }, []);
+  const handleToggleVersions = useCallback(() => {
+    flushSyncLocalDrafts();
+    setCritiqueOpen(false);
+    setVersionsOpen((prev) => {
+      const nextOpen = !prev;
+      const targetId = activeProjectRef.current?.id;
+      if (nextOpen && targetId) {
+        flushOffstageSketchOpsRef.current?.(targetId);
+        void refreshActiveProject(targetId);
+      }
+      return nextOpen;
+    });
+  }, [flushSyncLocalDrafts, refreshActiveProject]);
+  const handleOpenShare = useCallback(() => {
+    setCritiqueOpen(false);
+    setVersionsOpen(false);
+    setShareModalOpen(true);
+    const targetId = activeProjectRef.current?.id;
+    if (targetId) {
+      void refreshActiveProjectComments(targetId);
+    }
+  }, [refreshActiveProjectComments]);
+
+  // Stabilized callbacks for EntryHomeView & ProjectRightWorkspace so React.memo prevents full
+  // workspace / canvas re-renders on unrelated shell state updates (toasts, split-drag, quotes, etc.)
+  const handleCloseRail = useCallback(() => setRailOpen(false), []);
+  const handlePreviewDesignSystemItem = useCallback(
+    (item: DesignSystemCatalogItem) => openDesignSystemModal(item, 'specimen'),
+    [openDesignSystemModal]
+  );
+  const handleEditDesignSystemItem = useCallback(
+    (item: DesignSystemCatalogItem, tab: DesignSystemModalTab = 'edit') =>
+      openDesignSystemModal(item, tab),
+    [openDesignSystemModal]
+  );
+  const handleDuplicateDesignSystemItem = useCallback(
+    (item: DesignSystemCatalogItem) => {
+      void handleDuplicateDesignSystem(item);
+    },
+    [handleDuplicateDesignSystem]
+  );
+
+  const handleSelectTension = useCallback(
+    (tensionId: string) => {
+      if (!canWriteProject) {
+        notify('当前角色为只读权限（查看者），无权修改项目内容');
+        return;
+      }
+      const proj = activeProjectRef.current;
+      if (!proj) return;
+      const card = proj.productGraph.tensionCards.find((t) => t.id === tensionId);
+      if (!card) return;
+      void mutateAndPersistProject(proj.id, (latest) => ({
+        ...latest,
+        stageSync: prepareStageSyncBeforeIdeaMutation(latest),
+        productGraph: {
+          ...latest.productGraph,
+          activeTensionId: tensionId,
+        },
+      }));
+      notify(`已选定主方向「${card.title}」`);
+    },
+    [canWriteProject, mutateAndPersistProject, notify]
+  );
+
+  const handleUpdateTension = useCallback(
+    (tensionId: string, patch: Partial<TensionCard>) => {
+      if (!canWriteProject) {
+        notify('当前角色为只读权限（查看者），无权修改项目内容');
+        return;
+      }
+      const proj = activeProjectRef.current;
+      if (!proj) return;
+      const targetId = proj.id;
+      const existing = proj.productGraph.tensionCards.find((t) => t.id === tensionId);
+      if (!existing) return;
+      void mutateAndPersistProject(targetId, (latest) =>
+        applyTensionCardUpdate(latest, tensionId, patch)
+      );
+      const nextTitle = patch.title?.trim() || existing.title;
+      notify(`已更新方向「${nextTitle}」`);
+    },
+    [canWriteProject, mutateAndPersistProject, notify]
+  );
+
+  const handleShuffleTension = useCallback(
+    async (tensionId: string) => {
+      if (!canWriteProject) {
+        notify('当前角色为只读权限（查看者），无权重新生成方向');
+        return;
+      }
+      const proj = activeProjectRef.current;
+      if (!proj) return;
+      const currShuffle = shufflingTensionRef.current;
+      if ((currShuffle && currShuffle.projectId === proj.id) || streamingActiveRef.current) {
+        return;
+      }
+      if (!isLiveModel) {
+        promptMissingModelConfig('换方向');
+        return;
+      }
+      const targetProjectId = proj.id;
+      const currentCard = proj.productGraph.tensionCards.find((t) => t.id === tensionId);
+      if (!currentCard) return;
+
+      const historyKey = `${targetProjectId}:${tensionId}`;
+      const prevList = shuffledHistoryByCardRef.current[historyKey] || [];
+      const previousTitles = Array.from(
+        new Set([...prevList, currentCard.title].map((t) => t.trim()).filter(Boolean))
+      ).slice(-8);
+      shuffledHistoryByCardRef.current[historyKey] = previousTitles;
+
+      setShufflingTension({ projectId: targetProjectId, tensionId });
+      let handoffJob: TensionShuffleJobSnapshot | null = null;
+      try {
+        await flushPendingLocalChanges();
+        const currByok = byokRef.current;
+        const res = await fetch(
+          `/api/projects/${encodeURIComponent(targetProjectId)}/shuffle-tension?lite=1`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              tensionId,
+              previousTitles,
+              byok: currByok.apiKey.trim() ? currByok : undefined,
+              ...(collabClientIdRef.current ? { collabClientId: collabClientIdRef.current } : {}),
+            }),
+          }
+        );
+        if (res.status === 401) {
+          handleUnauthorized();
+          return;
+        }
+        const json = (await res.json().catch(() => ({}))) as {
+          card?: TensionCard;
+          job?: TensionShuffleJobSnapshot;
+          background?: boolean;
+          error?: string;
+          code?: string;
+        };
+        if (res.status === 409 && json.job && json.job.status === 'running') {
+          handoffJob = json.job;
+          return;
+        }
+        if (res.status === 202 || json.background) {
+          return;
+        }
+        if (res.status === 428 || json.code === 'MODEL_NOT_CONFIGURED') {
+          promptMissingModelConfig('换方向', json.error?.split('｜')[0]);
+          return;
+        }
+        if (!res.ok || !json.card) {
+          if (!pageUnloadingRef.current) {
+            notify(json.error?.split('｜')[0] || `换方向失败 (${res.status})`);
+          }
+          return;
+        }
+        const nextCard = json.card;
+        shuffledHistoryByCardRef.current[historyKey] = Array.from(
+          new Set([...previousTitles, nextCard.title].filter(Boolean))
+        ).slice(-8);
+        updateProjectsState((prev) =>
+          prev.map((p) =>
+            p.id === targetProjectId ? applyTensionCardUpdate(p, tensionId, nextCard) : p
+          )
+        );
+        notify(`已换为新方向「${nextCard.title}」`);
+      } catch (err) {
+        if (!pageUnloadingRef.current) {
+          notify(`换方向失败：${err instanceof Error ? err.message : '网络异常'}`);
+        }
+      } finally {
+        if (handoffJob) {
+          void attachToShuffleJob(handoffJob);
+        } else {
+          setShufflingTension((curr) =>
+            curr && curr.projectId === targetProjectId && curr.tensionId === tensionId
+              ? null
+              : curr
+          );
+        }
+      }
+    },
+    [
+      attachToShuffleJob,
+      canWriteProject,
+      flushPendingLocalChanges,
+      handleUnauthorized,
+      isLiveModel,
+      notify,
+      promptMissingModelConfig,
+      updateProjectsState,
+    ]
+  );
+
+  const handleSelectWireframeTemplate = useCallback(
+    (slug: string) => {
+      if (!canWriteProject) {
+        notify('当前角色为只读权限（查看者），无权修改项目内容');
+        return;
+      }
+      const targetId = activeProjectIdRef.current;
+      if (!targetId) return;
+      void mutateAndPersistProject(targetId, (latest) => {
+        const current = migrateLegacyWireframeSelection(
+          latest.productGraph.wireframeTemplateSlug,
+          latest.productGraph.wireframeConfig
+        );
+        const nextSel = migrateLegacyWireframeSelection(slug, current.config);
+        return {
+          ...latest,
+          productGraph: {
+            ...latest.productGraph,
+            wireframeTemplateSlug: nextSel.styleSlug,
+            ...(current.migratedFromLegacyMobileFlow || nextSel.migratedFromLegacyMobileFlow
+              ? { wireframeConfig: nextSel.config }
+              : {}),
+          },
+        };
+      });
+      const matchedTemplate = catalogRef.current?.templates.find((t) => t.id === slug);
+      notify(`线框样式：${getWireframeStyleSpec(slug, matchedTemplate?.name).label}`);
+    },
+    [canWriteProject, mutateAndPersistProject, notify]
+  );
+
+  const handleChangeWireframeConfig = useCallback(
+    (patch: Partial<WireframeLayoutConfig>) => {
+      if (!canWriteProject) {
+        notify('当前角色为只读权限（查看者），无权修改项目内容');
+        return;
+      }
+      const targetId = activeProjectIdRef.current;
+      if (!targetId) return;
+      void mutateAndPersistProject(targetId, (latest) => {
+        const current = migrateLegacyWireframeSelection(
+          latest.productGraph.wireframeTemplateSlug,
+          latest.productGraph.wireframeConfig
+        );
+        const nextConfig = normalizeWireframeLayoutConfig({ ...current.config, ...patch });
+        return {
+          ...latest,
+          productGraph: {
+            ...latest.productGraph,
+            wireframeTemplateSlug: current.styleSlug,
+            wireframeConfig: nextConfig,
+          },
+        };
+      });
+      if (patch.device) {
+        notify(`线框设备：${formatWireframeDeviceLabel(patch.device)}`);
+      } else if (patch.layout) {
+        notify(`线框布局：${formatWireframeLayoutLabel(patch.layout)}`);
+      }
+    },
+    [canWriteProject, mutateAndPersistProject, notify]
+  );
+
+  const handleGenerateIdeaSpec = useCallback(async () => {
+    const proj = activeProjectRef.current;
+    if (!proj) return;
+    const isEnNow = localeRef.current === 'en';
+    await runAgentStream(proj, {
+      stageOverride: 'idea',
+      displayContent: isEnNow ? 'Structure directions & features' : '梳理产品方向与功能',
+      prompt: isEnNow
+        ? `Based on the project brief "${proj.productGraph.brief}", call update_product_graph to define 3 differentiated product direction cards (each with a clear target audience and core differentiator), and call emit_genui_decision to output 1 complementary feature-module checklist (4–5 concrete modules, multi-choice, ~3 core modules pre-selected, tagged "Core" / "Optional"). Stay in the Brief stage without generating HTML.`
+        : `请基于项目简报「${proj.productGraph.brief}」，使用 update_product_graph 工具梳理 3 个差异化的产品方向卡片（包含明确的目标人群与核心差异），并用 emit_genui_decision 输出 1 组与三个方向正交互补的产品功能模块勾选清单（4–5 个具体模块，优先使用 multi-choice，默认勾选约 3 个核心模块，标签使用「核心」/「可选」）。保持在当前「想法」阶段，无需生成 HTML。`,
+    });
+  }, [runAgentStream]);
+
+  const handleUpdateIdeaScope = useCallback(
+    (surfaceId: string, selectedIds: string[]) => {
+      const targetId = activeProjectIdRef.current;
+      if (!targetId) return;
+      void mutateAndPersistProject(targetId, (latest) => ({
+        ...latest,
+        stageSync: prepareStageSyncBeforeIdeaMutation(latest),
+        productGraph: {
+          ...latest.productGraph,
+          genuiSurfaces: latest.productGraph.genuiSurfaces.map((s) =>
+            s.id === surfaceId ? { ...s, resolvedValue: selectedIds } : s
+          ),
+        },
+      }));
+    },
+    [mutateAndPersistProject]
+  );
+
+  const handleUpdateIdeaScopeOption = useCallback(
+    (
+      surfaceId: string,
+      optionId: string,
+      patch: { label?: string; description?: string; tag?: string }
+    ) => {
+      if (!canWriteProject) {
+        notify('当前角色为只读权限（查看者），无权修改项目内容');
+        return;
+      }
+      const proj = activeProjectRef.current;
+      if (!proj) return;
+      const targetId = proj.id;
+      const existingSurface = proj.productGraph.genuiSurfaces.find((s) => s.id === surfaceId);
+      const existingOpt = existingSurface?.options.find((o) => o.id === optionId);
+      if (!existingOpt) return;
+      void mutateAndPersistProject(targetId, (latest) =>
+        applyScopeOptionUpdate(latest, surfaceId, optionId, patch)
+      );
+      const nextLabel = patch.label?.trim() || existingOpt.label;
+      notify(`已更新模块「${nextLabel}」`);
+    },
+    [canWriteProject, mutateAndPersistProject, notify]
+  );
+
+  const handleAddIdeaScopeOption = useCallback(
+    (
+      surfaceId: string | null,
+      input: { label: string; description?: string; tag?: string }
+    ) => {
+      if (!canWriteProject) {
+        notify('当前角色为只读权限（查看者），无权修改项目内容');
+        return;
+      }
+      const targetId = activeProjectIdRef.current;
+      if (!targetId) return;
+      const label = input.label.trim();
+      if (!label) return;
+      void mutateAndPersistProject(targetId, (latest) => {
+        const added = addScopeOptionToProject(latest, surfaceId, input);
+        return added ? added.project : latest;
+      });
+      notify(`已新增模块「${label}」`);
+    },
+    [canWriteProject, mutateAndPersistProject, notify]
+  );
+
+  const handleDeleteIdeaScopeOption = useCallback(
+    (surfaceId: string, optionId: string) => {
+      if (!canWriteProject) return;
+      const proj = activeProjectRef.current;
+      if (!proj) return;
+      const targetId = proj.id;
+      const existingSurface = proj.productGraph.genuiSurfaces.find((s) => s.id === surfaceId);
+      const existingOpt = existingSurface?.options.find((o) => o.id === optionId);
+      if (!existingSurface || !existingOpt || existingSurface.options.length <= 1) {
+        return;
+      }
+      void mutateAndPersistProject(targetId, (latest) =>
+        removeScopeOptionFromProject(latest, surfaceId, optionId)
+      );
+      notify(`已移除模块「${existingOpt.label}」`);
+    },
+    [canWriteProject, mutateAndPersistProject, notify]
+  );
+
+  const handleRefineIdeaScope = useCallback(
+    (surfaceId: string, selectedIds: string[]) => {
+      if (!canWriteProject) return;
+      const proj = activeProjectRef.current;
+      if (!proj) return;
+      const targetSurface = proj.productGraph.genuiSurfaces.find((s) => s.id === surfaceId);
+      const pickedLabels = (targetSurface?.options || [])
+        .filter((o) => selectedIds.includes(o.id))
+        .map((o) => o.label);
+      void mutateAndPersistProject(proj.id, (latest) => ({
+        ...latest,
+        stageSync: prepareStageSyncBeforeIdeaMutation(latest),
+        productGraph: {
+          ...latest.productGraph,
+          genuiSurfaces: latest.productGraph.genuiSurfaces.map((s) =>
+            s.id === surfaceId ? { ...s, resolvedValue: selectedIds } : s
+          ),
+        },
+      })).then(({ ok, project: updatedProj }) => {
+        if (ok && updatedProj && isLiveModel && pickedLabels.length > 0) {
+          const isEnNow = localeRef.current === 'en';
+          const activeTension = updatedProj.productGraph.tensionCards.find(
+            (t) => t.id === updatedProj.productGraph.activeTensionId
+          );
+          void runAgentStream(updatedProj, {
+            stageOverride: 'idea',
+            displayContent: isEnNow
+              ? `Refine product brief around ${pickedLabels.length} selected ${pickedLabels.length === 1 ? 'module' : 'modules'}`
+              : `按已选功能（${pickedLabels.length} 项）深化产品简报`,
+            prompt: isEnNow
+              ? `Based on my selected primary direction${activeTension ? ` "${activeTension.title}"` : ''} and selected feature modules "${pickedLabels.join(', ')}", call update_product_graph to refine the product brief (preserving my chosen direction and feature modules) while staying in the Brief stage.`
+              : `请基于我当前选定的主方向${activeTension ? `「${activeTension.title}」` : ''}，以及已选产品功能「${pickedLabels.join('、')}」，仅通过 update_product_graph 细化产品简报（请保留我已选的方向与功能模块），继续停留在当前「想法」阶段。`,
+          });
+        }
+      });
+      notify(`正在按已选 ${selectedIds.length} 项功能深化简报...`);
+    },
+    [canWriteProject, isLiveModel, mutateAndPersistProject, notify, runAgentStream]
+  );
+
+  const handleDismissSketchDrift = useCallback(() => {
+    if (!canWriteProject) return;
+    const targetId = activeProjectIdRef.current;
+    if (!targetId) return;
+    void mutateAndPersistProject(targetId, (latest) => ({
+      ...latest,
+      stageSync: dismissSketchDrift(latest),
+    }));
+    notify('已保留当前草图');
+  }, [canWriteProject, mutateAndPersistProject, notify]);
+
+  const handleDismissPrototypeDrift = useCallback(() => {
+    if (!canWriteProject) return;
+    const targetId = activeProjectIdRef.current;
+    if (!targetId) return;
+    void mutateAndPersistProject(targetId, (latest) => ({
+      ...latest,
+      stageSync: dismissPrototypeDrift(latest),
+    }));
+    notify('已保留当前原型');
+  }, [canWriteProject, mutateAndPersistProject, notify]);
+
+  const handleUpdateBrief = useCallback(
+    (nextBrief: string, baseBrief?: string) => {
+      if (!canWriteProject) return;
+      const targetId = activeProjectIdRef.current;
+      if (!targetId) return;
+      void mutateAndPersistProject(
+        targetId,
+        (latest) => ({
+          ...latest,
+          stageSync: prepareStageSyncBeforeIdeaMutation(latest),
+          productGraph: { ...latest.productGraph, brief: nextBrief },
+        }),
+        baseBrief !== undefined ? { explicitBaseBrief: baseBrief } : undefined
+      );
+      notify('已更新产品简报');
+    },
+    [canWriteProject, mutateAndPersistProject, notify]
+  );
+
+  const handleGenerateWireframeSketch = useCallback(async () => {
+    const proj = activeProjectRef.current;
+    if (!proj) return;
+    const latestProj = projectsRef.current.find((p) => p.id === proj.id) || proj;
+    const resolvedWf = resolveWireframeConfig(
+      latestProj.productGraph.wireframeTemplateSlug,
+      latestProj.productGraph.wireframeConfig
+    );
+    const wfSlug = resolvedWf.styleSlug;
+    const wfConfig = {
+      device: resolvedWf.requestedDevice,
+      layout: resolvedWf.requestedLayout,
+    };
+    const isEnNow = localeRef.current === 'en';
+    const matchedTemplate = catalogRef.current?.templates.find((t) => t.id === wfSlug);
+    const styleLabel = getWireframeStyleSpec(wfSlug, matchedTemplate?.name, localeRef.current).label;
+    const rawConfigSuffix = formatWireframeConfigLabel(wfSlug, wfConfig);
+    const configSuffix = isEnNow ? translateUiText(rawConfigSuffix, 'en') : rawConfigSuffix;
+    const wfDirective = buildWireframePromptDirective(wfSlug, wfConfig, localeRef.current);
+    await runAgentStream(latestProj, {
+      stageOverride: 'sketch',
+      syncSource: 'idea',
+      displayContent: isEnNow
+        ? configSuffix
+          ? `Generate low-fidelity wireframe (${styleLabel} · ${configSuffix})`
+          : `Generate low-fidelity wireframe (${styleLabel})`
+        : configSuffix
+          ? `按「${styleLabel} · ${configSuffix}」生成低保真线框草图`
+          : `按「${styleLabel}」生成低保真线框草图`,
+      prompt: isEnNow
+        ? `Strictly follow the latest product brief, primary direction, and finalized feature modules to plan and draw a low-fidelity Excalidraw wireframe for "${latestProj.name}" (${wfDirective}; update the sketch canvas only, do NOT generate HTML, and use English labels in the wireframe).`
+        : `请严格依据最新产品简报、主方向与已定稿产品功能，按以下线框配置为「${latestProj.name}」自由规划并生成低保真 Excalidraw 线框草图（${wfDirective}；仅更新草图画布，不要生成 HTML 页面）。`,
+    });
+  }, [runAgentStream]);
+
+  const handleFixRuntimeError = useCallback(
+    async (filePath: string, errorMessage: string) => {
+      const proj = activeProjectRef.current;
+      if (!proj) return;
+      const isEnNow = localeRef.current === 'en';
+      await runAgentStream(proj, {
+        stageOverride: 'prototype',
+        displayContent: isEnNow
+          ? `Auto-fix runtime error in ${filePath}`
+          : `自动修复 ${filePath} 运行时报错`,
+        prompt: isEnNow
+          ? `Screen ${filePath} threw a runtime script error: "${errorMessage}". Inspect its inline script and null DOM references, fix the issue via patch_html or write_html, and verify all interactive controls run cleanly without errors.`
+          : `页面 ${filePath} 运行时报错：「${errorMessage}」。请立刻排查该页内的脚本逻辑与 DOM 空值引用，使用 patch_html 或 write_html 彻底修复此异常，并确保页面所有按钮和交互均正常运行且零报错。`,
+      });
+    },
+    [runAgentStream]
+  );
+
+  const handleCommitManualEdit = useCallback(
+    (
+      filePath: string,
+      nextHtml: string,
+      summary: string,
+      baseHtml?: string,
+      opts?: { silent?: boolean; projectId?: string; keepalive?: boolean }
+    ) => {
+      if (!canWriteProject) return;
+      const targetId = opts?.projectId || activeProjectIdRef.current;
+      if (!targetId) return;
+      const useKeepalive = Boolean(opts?.keepalive || pageUnloadingRef.current);
+      void mutateAndPersistProject(
+        targetId,
+        (latest) => {
+          const newVerId = `ver-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+          const branchName = resolveActiveBranchName(
+            latest,
+            'prototype_html',
+            filePath,
+            'manual-edit'
+          );
+          const prevVerLen = latest.versions.length;
+          const parentBeforeBackup = resolveParentVersionId(latest, 'prototype_html', filePath);
+          const matchedScreen = latest.productGraph.screens.find((s) => s.filePath === filePath);
+          const rawTargetTitle = matchedScreen?.title?.trim();
+          const backupTargetLabel =
+            localeRef.current === 'en' && rawTargetTitle === '首页'
+              ? 'Home'
+              : rawTargetTitle || filePath;
+          const backedUpVersions = ensureSnapshotBeforeOverwrite(
+            latest,
+            {
+              kind: 'prototype_html',
+              filePath,
+              label:
+                localeRef.current === 'en'
+                  ? `Auto-backup before manual edit (${backupTargetLabel})`
+                  : `手动编辑前自动备份（${backupTargetLabel}）`,
+            },
+            undefined,
+            optimisticVersionActorRef.current
+          );
+          const parentVersionId =
+            backedUpVersions.length > prevVerLen
+              ? backedUpVersions[backedUpVersions.length - 1]?.id ?? parentBeforeBackup
+              : parentBeforeBackup;
+          const nextVersions: ArtifactVersionRecord[] = [
+            ...backedUpVersions,
+            {
+              id: newVerId,
+              projectId: latest.id,
+              parentVersionId,
+              branchName,
+              stage: 'prototype',
+              kind: 'prototype_html',
+              filePath,
+              label: summary,
+              content: nextHtml,
+              createdAt: new Date().toISOString(),
+              ...optimisticVersionActorFieldsRef.current,
+            },
+          ];
+          return normalizeProjectScreens({
+            ...latest,
+            files: { ...latest.files, [filePath]: nextHtml },
+            versions: nextVersions,
+            activeVersionByKey: {
+              ...(latest.activeVersionByKey || {}),
+              [getArtifactVersionKey('prototype_html', filePath)]: newVerId,
+            },
+          });
+        },
+        {
+          keepalive: useKeepalive,
+          backupServerBeforeOverwrite: true,
+          ...(baseHtml !== undefined ? { explicitBaseFiles: { [filePath]: baseHtml } } : {}),
+        }
+      ).then(({ ok }) => {
+        if (ok && (opts?.silent || useKeepalive)) return;
+        if (ok) notify(`已保存：${summary}`);
+      });
+    },
+    [canWriteProject, mutateAndPersistProject, notify]
+  );
+
+  const handleSubmitDrawAnnotation = useCallback(
+    async (submission: DrawAnnotationSubmission) => {
+      const proj = activeProjectRef.current;
+      if (!proj) return;
+      await runAgentStream(proj, {
+        stageOverride: 'prototype',
+        prompt:
+          localeRef.current === 'en'
+            ? `Apply targeted changes to the annotated prototype region: ${submission.note}`
+            : `针对原型圈选区域进行局部修改：${submission.note}`,
+        annotation: submission,
+      });
+    },
+    [runAgentStream]
+  );
+
+  const activeProjectStreaming: StreamingChatState =
+    activeProject && streaming.active && streaming.projectId === activeProject.id
+      ? streaming
+      : EMPTY_STREAMING;
+  const otherBusyProject =
+    streaming.active && streaming.projectId && streaming.projectId !== activeProject?.id
+      ? projects.find((p) => p.id === streaming.projectId) || null
+      : null;
+
+  return (
+    <StudioErrorBoundary>
+        <div className="flex h-screen w-screen flex-col overflow-hidden bg-white">
+          {/* Top Multi-Tab Studio Chrome */}
+          <WorkspaceChrome
+            activeView={activeView}
+            activeProjectId={activeProjectId}
+            openProjectIds={openProjectIds}
+            projects={projects}
+            railOpen={railOpen}
+            isLiveModel={isLiveModel}
+            modelLabel={activeChromeModelLabel}
+            authMode={authMode}
+            authRequired={authRequired}
+            user={user}
+            canWriteProject={canWriteProject}
+            onToggleRail={handleToggleRail}
+            onGoHome={goHomeView}
+            onSelectProjectTab={openProjectTab}
+            onCloseProjectTab={closeProjectTab}
+            onOpenNewProject={handleOpenNewProject}
+            onOpenCommandPalette={handleOpenCommandPalette}
+            onOpenModelSettings={handleOpenModelSettings}
+            onOpenAuth={handleOpenAuthModal}
+            incomingNotification={incomingNotification}
+            onRealtimeNotificationReceived={handleRealtimeNotificationReceived}
+            onWorkspaceNotificationSync={handleWorkspaceNotificationSync}
+            onNavigateNotification={handleNavigateNotification}
+            onUnauthorized={handleUnauthorized}
+          />
+
+          {/* Entry Home View OR Deep-Link Loading Shell OR Split-Pane Project Workspace */}
+          {activeView === 'project' && !activeProject && workspaceLoading ? (
+            <div className="flex flex-1 items-center justify-center bg-[#fafaf9] text-[13px] text-[#666560]">
+              {tx('正在载入项目工作区...', 'Loading project workspace...')}
+            </div>
+          ) : activeView === 'home' || !activeProject ? (
+            <EntryHomeView
+              railOpen={railOpen}
+              onCloseRail={handleCloseRail}
+              section={homeSection}
+              projects={projects}
+              catalog={catalog}
+              tokensBySlug={tokensBySlug}
+              isLiveModel={isLiveModel}
+              modelLabel={activeModelName}
+              creating={creating}
+              selectedDesignSystemSlug={heroSelectedDs}
+              selectedDesignSystemLocked={heroDsLocked}
+              onSelectDesignSystemSlug={handleSelectHeroDs}
+              onChangeSection={setHomeSection}
+              onOpenProject={openProjectTab}
+              onRenameProject={handleRenameProject}
+              onDuplicateProject={handleDuplicateProject}
+              onDeleteProject={handleDeleteProject}
+              onCreateFromHero={handleCreateFromHero}
+              onPreviewDesignSystem={handlePreviewDesignSystemItem}
+              onEditDesignSystem={handleEditDesignSystemItem}
+              onDuplicateDesignSystem={handleDuplicateDesignSystemItem}
+              onOpenCreateDesignSystem={handleOpenCreateDesignSystem}
+              onOpenExtractUrlDesignSystem={handleOpenExtractUrlDesignSystem}
+              onOpenImportDesignSystem={handleOpenImportDesignSystem}
+              onOpenSubscriptionsModal={handleOpenSubscriptionsModal}
+              onSyncAllSubscriptions={handleSyncAllSubscriptions}
+              subscriptions={dsSubscriptions}
+              syncingSubscriptions={syncingSubscriptions}
+              onOpenModelSettings={handleOpenModelSettings}
+              canWriteProject={canWriteProject}
+              canDeleteProject={canDeleteProject}
+              canWriteDesignSystem={canWriteDesignSystem}
+              canManageVault={canManageVault}
+            />
+          ) : (
+            <div className="flex h-[calc(100vh-42px)] w-full min-h-0 flex-col overflow-hidden bg-white md:flex-row">
+              {/* Mobile Single-Pane Switcher (< 768px) so Chat & Canvas never crush each other */}
+              {isMobileViewport && (
+                <div
+                  data-hidesign-top-region="mobile-switcher"
+                  className="flex h-9 shrink-0 items-center justify-between border-b border-black/[0.06] bg-[#f8f8f7] px-2.5"
+                >
+                  <div className="grid grid-cols-2 rounded-[6px] bg-black/[0.06] p-0.5 text-[12px]">
+                    <button
+                      type="button"
+                      onClick={() => setMobilePane('chat')}
+                      className={`inline-flex items-center justify-center gap-1.5 rounded-[5px] px-3 py-0.5 transition ${
+                        mobilePane === 'chat'
+                          ? 'bg-white font-medium text-[#141413] shadow-xs'
+                          : 'text-[#666560]'
+                      }`}
+                    >
+                      <span>{tx('对话', 'Chat')}</span>
+                      {activeProjectStreaming.active && (
+                        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#15803d]" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMobilePane('canvas')}
+                      className={`rounded-[5px] px-3 py-0.5 transition ${
+                        mobilePane === 'canvas'
+                          ? 'bg-white font-medium text-[#141413] shadow-xs'
+                          : 'text-[#666560]'
+                      }`}
+                    >
+                      {tx('画布', 'Canvas')}
+                    </button>
+                  </div>
+                  <span className="max-w-[180px] truncate text-[11.5px] text-[#8e8d87]">
+                    <RawText>{activeProject.name}</RawText>
+                  </span>
+                </div>
+              )}
+
+              {/* Left Resizable Chat Pane (Full-width tab on mobile, resizable split on md+) */}
+              {(isMobileViewport ? mobilePane === 'chat' : !chatCollapsed) && (
+                <>
+                  <div
+                    ref={chatPaneContainerRef}
+                    style={isMobileViewport ? undefined : { width: chatWidth, maxWidth: '38vw' }}
+                    className={
+                      isMobileViewport
+                        ? 'min-h-0 w-full flex-1'
+                        : 'h-full min-w-[260px] shrink-0 min-h-0 lg:min-w-[290px]'
+                    }
+                  >
+                    <ProjectChatPane
+                      project={activeProject}
+                      stage={stage}
+                      workflow={activeWorkflow!}
+                      activeFilePath={activeProject.activeScreenFilePath || 'index.html'}
+                      catalog={catalog}
+                      byok={effectiveChatByok}
+                      vaultProvider={vaultStatus.configured ? vaultStatus.provider : undefined}
+                      savedModels={vaultStatus.savedModels}
+                      activeModelId={vaultStatus.activeModelId}
+                      streaming={activeProjectStreaming}
+                      streamingTextStore={streamingTextStoreRef.current ?? undefined}
+                      globalStreamingActive={streaming.active}
+                      otherProjectBusyName={otherBusyProject?.name}
+                      queuedItems={queuedItems}
+                      quotedContext={quotedContext}
+                      onClearQuote={handleClearQuote}
+                      onSetQuote={handleSetQuote}
+                      onCollapse={handleCollapseChat}
+                      onSwitchStage={handleChangeStage}
+                      onExecuteStageProposal={handleChatExecuteStageProposal}
+                      onSelectDesignSystem={handleChatSelectDesignSystem}
+                      onOpenDesignSystemPreview={handleChatOpenDesignSystemPreview}
+                      onOpenDesignSystemEdit={handleChatOpenDesignSystemEdit}
+                      onOpenCreateDesignSystem={handleOpenCreateDesignSystem}
+                      onOpenExtractUrlDesignSystem={handleOpenExtractUrlDesignSystem}
+                      onRespondGenUI={handleChatRespondGenUI}
+                      onSendMessage={handleChatSendMessage}
+                      onEnqueueMessage={handleChatEnqueueMessage}
+                      onRemoveQueuedItem={handleChatRemoveQueuedItem}
+                      onStopStreaming={handleStopStreaming}
+                      onRetryPrompt={handleChatRetryPrompt}
+                      onSelectSavedModel={handleChatSelectSavedModel}
+                      onOpenModelSettings={handleOpenModelSettings}
+                      canWriteProject={canWriteProject}
+                      canWriteDesignSystem={canWriteDesignSystem}
+                      canManageVault={canManageVault}
+                    />
+                  </div>
+
+                  {/* Resizable Split Handle (desktop / tablet only) */}
+                  {!isMobileViewport && (
+                    <div
+                      onMouseDown={startSplitResize}
+                      className="w-[3px] shrink-0 cursor-col-resize bg-transparent transition hover:bg-black/15"
+                      title={tx('拖拽调整对话栏宽度', 'Drag to resize chat pane')}
+                    />
+                  )}
+                  {resizingSplit && (
+                    <div
+                      aria-hidden="true"
+                      className="fixed inset-0 z-[120] cursor-col-resize select-none"
+                    />
+                  )}
+                </>
+              )}
+
+              {/* Right 3-Stage Workspace */}
+              <div
+                ref={rightPaneRef}
+                className={
+                  isMobileViewport
+                    ? mobilePane === 'canvas'
+                      ? 'min-h-0 min-w-0 w-full flex-1'
+                      : 'hidden'
+                    : 'h-full min-w-0 flex-1'
+                }
+              >
+                <ProjectRightWorkspace
+                  project={activeProject}
+                  stage={stage}
+                  workflow={activeWorkflow!}
+                  chatCollapsed={chatCollapsed}
+                  catalog={catalog}
+                  designMd={designBundle.designMd}
+                  tokensCss={designBundle.tokensCss}
+                  saving={saving}
+                  agentBusy={streaming.active}
+                  agentStage={activeProjectStreaming.active ? activeProjectStreaming.stage : undefined}
+                  agentStatusLabel={
+                    activeProjectStreaming.active
+                      ? [...activeProjectStreaming.toolSteps].reverse().find((s) => s.status === 'running')
+                          ?.label ||
+                        (activeProjectStreaming.hasText || activeProjectStreaming.text
+                          ? 'HiDesign 输出回复中...'
+                          : activeProjectStreaming.hasThinking || activeProjectStreaming.thinking
+                            ? 'HiDesign 整理思路中...'
+                            : 'HiDesign 连接中...')
+                      : undefined
+                  }
+                  onStopAgent={handleStopStreaming}
+                  isLiveModel={isLiveModel}
+                  openCritiqueCount={openCritiqueCount}
+                  onOpenModelSettings={handleOpenModelSettings}
+                  onExpandChat={handleExpandChat}
+                  onChangeStage={handleChangeStage}
+                  onSelectTension={handleSelectTension}
+                  shufflingTensionId={
+                    shufflingTension && shufflingTension.projectId === activeProject.id
+                      ? shufflingTension.tensionId
+                      : null
+                  }
+                  onUpdateTension={handleUpdateTension}
+                  onShuffleTension={handleShuffleTension}
+                  onSelectDesignSystem={handleChatSelectDesignSystem}
+                  onPreviewDesignSystem={handlePreviewDesignSystemItem}
+                  onEditDesignSystem={handleEditDesignSystemItem}
+                  onDuplicateDesignSystem={handleDuplicateDesignSystemItem}
+                  onOpenCreateDesignSystem={handleOpenCreateDesignSystem}
+                  onOpenExtractUrlDesignSystem={handleOpenExtractUrlDesignSystem}
+                  onOpenImportDesignSystem={handleOpenImportDesignSystem}
+                  onSelectWireframeTemplate={handleSelectWireframeTemplate}
+                  onChangeWireframeConfig={handleChangeWireframeConfig}
+                  onGenerateIdeaSpec={handleGenerateIdeaSpec}
+                  onUpdateIdeaScope={handleUpdateIdeaScope}
+                  onUpdateIdeaScopeOption={handleUpdateIdeaScopeOption}
+                  onAddIdeaScopeOption={handleAddIdeaScopeOption}
+                  onDeleteIdeaScopeOption={handleDeleteIdeaScopeOption}
+                  onRefineIdeaScope={handleRefineIdeaScope}
+                  onSyncSketchFromIdea={handleSyncSketchFromIdea}
+                  onSyncPrototypeFromIdea={handleSyncPrototypeFromIdea}
+                  onSyncPrototypeFromSketch={handleSyncPrototypeFromSketch}
+                  onDismissSketchDrift={handleDismissSketchDrift}
+                  onDismissPrototypeDrift={handleDismissPrototypeDrift}
+                  onUpdateBrief={handleUpdateBrief}
+                  onGenerateWireframeSketch={handleGenerateWireframeSketch}
+                  onFixRuntimeError={handleFixRuntimeError}
+                  onSketchSceneChange={handleSketchSceneChange}
+                  onSaveSketch={handleSaveSketch}
+                  onSelectScreenFile={handleSelectScreenFile}
+                  onAddScreenFile={handleAddScreenFile}
+                  onRenameScreenFile={handleRenameScreenFile}
+                  onDeleteScreenFile={handleDeleteScreenFile}
+                  onReorderScreens={handleReorderScreens}
+                  onDuplicateScreenFile={handleDuplicateScreenFile}
+                  onSetEntryScreen={handleSetEntryScreen}
+                  onUpdatePrototypeConfig={handleUpdatePrototypeConfig}
+                  onSplitToMultiPage={handleSplitToMultiPage}
+                  onMergeToSinglePage={handleMergeToSinglePage}
+                  onCollapseToSinglePage={handleCollapseToSinglePage}
+                  onFillMissingStatesWithAi={handleFillMissingStatesWithAi}
+                  onCreateBrokenLinkScreen={handleCreateBrokenLinkScreen}
+                  onConvertBrokenLinksToInPage={handleConvertBrokenLinksToInPage}
+                  viewState={prototypeViewState}
+                  onViewStateChange={setPrototypeViewState}
+                  onViewportChange={handlePrototypeViewportChange}
+                  onUpdateTweaks={handleUpdateTweaks}
+                  onCommitManualEdit={handleCommitManualEdit}
+                  onSubmitDrawAnnotation={handleSubmitDrawAnnotation}
+                  onCreateCanvasComment={handleCreateCanvasComment}
+                  onResolveComment={handleResolveComment}
+                  onDeleteComment={handleDeleteComment}
+                  onQuoteToChat={handleQuoteToChat}
+                  onDigestAllComments={handleDigestComments}
+                  onToggleCritique={handleToggleCritique}
+                  onToggleVersions={handleToggleVersions}
+                  onOpenShare={handleOpenShare}
+                  onRegisterSketchFlush={handleRegisterSketchFlush}
+                  onRegisterSketchRemoteApplier={handleRegisterSketchRemoteApplier}
+                  onRegisterTweaksFlush={handleRegisterTweaksFlush}
+                  onRegisterManualEditFlush={handleRegisterManualEditFlush}
+                  canWriteProject={canWriteProject}
+                  canWriteDesignSystem={canWriteDesignSystem}
+                  canManageComments={canManageComments}
+                  canManageVault={canManageVault}
+                  currentUserId={user?.id}
+                  workspaceMembers={workspaceMembers}
+                  collabPeers={collab.peers}
+                  collabCursorStore={collab.cursorStore}
+                  collabTransport={collab.transport}
+                  onSendCollabCursor={collab.sendCursor}
+                  onSendSketchOps={collab.sendSketchOps}
+                  onRemoteSketchApplied={handleRemoteSketchApplied}
+                  canvasSyncedSketchJson={activeCanvasSyncedSketchJson}
+                  focusCommentId={focusCommentId}
+                  onFocusCommentConsumed={handleFocusCommentConsumed}
+                />
+              </div>
+              <ProjectPrepaintScripts />
+            </div>
+          )}
+
+          {/* Modals & Drawers */}
+          <CommandPaletteModal
+            open={cmdOpen}
+            projects={projects}
+            activeProject={visibleActiveProject}
+            designSystems={catalog?.designSystems || []}
+            onClose={() => setCmdOpen(false)}
+            onOpenProject={openProjectTab}
+            onNewProject={() => goHomeView('home')}
+            onChangeStage={(st) => handleChangeStage(st)}
+            onSelectDesignSystem={(slug) => {
+              const found = findDesignSystemBySlug(slug, catalog?.designSystems);
+              applyDesignSystemToActive(slug, found?.name);
+            }}
+            onOpenDesignSystems={() => goHomeView('design-systems')}
+            onEditDesignSystem={(item) => openDesignSystemModal(item, 'edit')}
+            onOpenExtractUrlDesignSystem={handleOpenExtractUrlDesignSystem}
+            onOpenImportDesignSystem={handleOpenImportDesignSystem}
+            onOpenSubscriptionsModal={handleOpenSubscriptionsModal}
+            onOpenModelSettings={() => setModelModalOpen(true)}
+            onOpenShare={() => {
+              if (visibleActiveProject) {
+                setCritiqueOpen(false);
+                setVersionsOpen(false);
+                setShareModalOpen(true);
+                void refreshActiveProjectComments(visibleActiveProject.id);
+              }
+            }}
+            onToggleCritique={
+              visibleActiveProject
+                ? () => {
+                    setVersionsOpen(false);
+                    setCritiqueOpen((v) => !v);
+                  }
+                : undefined
+            }
+            onToggleVersions={
+              visibleActiveProject
+                ? () => {
+                    flushSyncLocalDrafts();
+                    setCritiqueOpen(false);
+                    setVersionsOpen((prev) => {
+                      const nextOpen = !prev;
+                      if (nextOpen) {
+                        void refreshActiveProject(visibleActiveProject.id);
+                      }
+                      return nextOpen;
+                    });
+                  }
+                : undefined
+            }
+            authMode={authMode}
+            authRequired={authRequired}
+            canWriteProject={canWriteProject}
+            canWriteDesignSystem={canWriteDesignSystem}
+            workspaces={workspaces}
+            onSwitchWorkspace={
+              user?.authSource === 'proxy'
+                ? undefined
+                : (wsId) => {
+                    void handleQuickSwitchWorkspace(wsId);
+                  }
+            }
+            onOpenAuth={handleOpenAuthModal}
+            onSelectScreenFile={
+              visibleActiveProject
+                ? (filePath) => {
+                    void mutateAndPersistProject(visibleActiveProject.id, (latest) => ({
+                      ...latest,
+                      activeScreenFilePath: filePath,
+                    }));
+                  }
+                : undefined
+            }
+            onSetViewState={visibleActiveProject ? setPrototypeViewState : undefined}
+            onSetThemePolarity={
+              visibleActiveProject
+                ? (polarity: ThemePolarity) => {
+                    void mutateAndPersistProject(visibleActiveProject.id, (latest) => ({
+                      ...latest,
+                      productGraph: {
+                        ...latest.productGraph,
+                        tweaks: {
+                          ...latest.productGraph.tweaks,
+                          themePolarity: polarity,
+                          darkMode: polarity === 'dark',
+                        },
+                      },
+                    }));
+                  }
+                : undefined
+            }
+            activeViewState={prototypeViewState}
+            activeThemePolarity={
+              visibleActiveProject
+                ? getTweaksThemePolarity(visibleActiveProject.productGraph.tweaks)
+                : 'auto'
+            }
+          />
+
+          <ModelSettingsModal
+            open={modelModalOpen}
+            config={byok}
+            vaultStatus={vaultStatus}
+            usage={usage}
+            onUsageChange={setUsage}
+            canManageVault={canManageVault}
+            userRoleLabel={getWorkspaceRoleLabel(user?.role, roleCtx, locale)}
+            onSaveVault={handleSaveVault}
+            onSelectSavedModel={handleSelectSavedModel}
+            onDeleteSavedModel={handleDeleteSavedModel}
+            onClearVault={handleClearVault}
+            onRequireAuth={handleOpenAuth}
+            onClose={() => {
+              setModelModalOpen(false);
+              if (vaultStatus.configured) {
+                setByok({
+                  provider: vaultStatus.provider || DEFAULT_BYOK.provider,
+                  model: vaultStatus.model || DEFAULT_BYOK.model,
+                  baseUrl: vaultStatus.baseUrl || '',
+                  apiKey: '',
+                  visionSupported: vaultStatus.visionOverride,
+                });
+              }
+            }}
+          />
+
+          <AuthModal
+            open={authModalOpen}
+            user={user}
+            workspaces={workspaces}
+            membersRefreshSeq={membersRefreshSeq}
+            authMode={authMode}
+            authRequired={authRequired}
+            authCapabilities={authCapabilities}
+            onAuthed={(nextUser) => {
+              setUser(nextUser);
+              resetTokenFetchState();
+              setTokensBySlug({});
+              notify(
+                authMode === 'password'
+                  ? '已解锁工作空间'
+                  : `已登录「${nextUser.workspaceName}」`
+              );
+              void loadWorkspaceData();
+            }}
+            onWorkspaceSync={handleWorkspaceSync}
+            onProfileUpdated={(nextUser) => {
+              setUser(nextUser);
+              setWorkspaceMembers((prev) =>
+                prev.map((m) =>
+                  m.userId === nextUser.id
+                    ? { ...m, name: nextUser.name, avatarUrl: nextUser.avatarUrl }
+                    : m
+                )
+              );
+              notify('个人资料已更新');
+            }}
+            onLogout={async () => {
+              await fetch('/api/auth/logout', { method: 'POST' });
+              clearWorkspaceSessionState({
+                openAuthModal: authRequired,
+                notifyMessage: authMode === 'password' ? '已锁定工作空间' : '已退出登录',
+              });
+              await loadWorkspaceData();
+            }}
+            onAccountDeleted={async () => {
+              clearWorkspaceSessionState({
+                openAuthModal: authRequired,
+                notifyMessage: '账号已永久注销',
+              });
+              await loadWorkspaceData();
+            }}
+            onUnauthorized={handleUnauthorized}
+            onClose={() => {
+              setAuthModalOpen(false);
+              if (authMode === 'accounts' && user && !user.isGuest) {
+                setMembersRefreshSeq((s) => s + 1);
+              }
+            }}
+          />
+
+          <DesignSystemPreviewModal
+            open={Boolean(previewDsState)}
+            item={previewDsState?.item || null}
+            initialTab={previewDsState?.initialTab || 'specimen'}
+            actionLabel={
+              visibleActiveProject
+                ? tx('应用到当前项目', 'Apply to Current Project')
+                : tx('选中此设计规范', 'Select Design System')
+            }
+            canWriteDesignSystem={canWriteDesignSystem}
+            canApply={canWriteProject}
+            onApply={(item) => {
+              if (visibleActiveProject) {
+                applyDesignSystemToActive(item.slug, item.name);
+              } else {
+                handleSelectHeroDs(item.slug);
+                setHomeSection('home');
+                notify(`已选中「${item.name}」`);
+              }
+            }}
+            onUpdated={(updated, nextCatalog, nextBundle) => {
+              if (nextCatalog) {
+                setCatalog(nextCatalog);
+              } else {
+                void refreshCatalog();
+              }
+              setPreviewDsState((curr) => (curr ? { ...curr, item: updated } : null));
+              if (nextBundle) {
+                if (activeDsSlugRef.current === updated.slug) {
+                  bundleFetchSeqRef.current += 1;
+                  setDesignBundle({
+                    designMd: nextBundle.designMd,
+                    tokensCss: nextBundle.tokensCss,
+                  });
+                }
+                const normalizedSlug = updated.slug.trim();
+                if (normalizedSlug) {
+                  setTokensBySlug((prev) =>
+                    Object.prototype.hasOwnProperty.call(prev, normalizedSlug) &&
+                    prev[normalizedSlug] === nextBundle.tokensCss
+                      ? prev
+                      : { ...prev, [normalizedSlug]: nextBundle.tokensCss }
+                  );
+                }
+              } else {
+                void fetchDesignSystemBundle(updated.slug, {
+                  forceActive: activeDsSlugRef.current === updated.slug,
+                });
+              }
+              notify(`已保存自定义规范「${updated.name}」`);
+            }}
+            onDuplicated={(created, nextCatalog) => {
+              if (nextCatalog) {
+                setCatalog(nextCatalog);
+              } else {
+                void refreshCatalog();
+              }
+              setPreviewDsState({ item: created, initialTab: 'edit' });
+              notify(`已复制为自建规范「${created.name}」`);
+            }}
+            onDeleted={(slug, nextCatalog) => {
+              if (nextCatalog) {
+                setCatalog(nextCatalog);
+              } else {
+                void refreshCatalog();
+              }
+              const normalizedSlug = slug.trim();
+              if (normalizedSlug) {
+                setTokensBySlug((prev) =>
+                  Object.prototype.hasOwnProperty.call(prev, normalizedSlug) &&
+                  prev[normalizedSlug] === ''
+                    ? prev
+                    : { ...prev, [normalizedSlug]: '' }
+                );
+              }
+              if (activeProject?.productGraph.designSystemSlug === slug) {
+                applyDesignSystemToActive('vercel', 'Vercel');
+              }
+              if (heroSelectedDs === slug) {
+                setHeroSelectedDs('claude');
+                setHeroDsLocked(false);
+              }
+              notify('已删除自定义设计规范');
+            }}
+            onRequireAuth={handleOpenAuth}
+            onClose={() => setPreviewDsState(null)}
+          />
+
+          <CreateDesignSystemModal
+            open={createDsOpen}
+            byok={byok}
+            onCreated={(item, nextCatalog) => {
+              if (nextCatalog) {
+                setCatalog(nextCatalog);
+              } else {
+                void refreshCatalog();
+              }
+              if (visibleActiveProject) {
+                applyDesignSystemToActive(item.slug, item.name);
+              } else {
+                handleSelectHeroDs(item.slug);
+              }
+              openDesignSystemModal(item, 'specimen');
+              notify(`已生成品牌设计规范「${item.name}」`);
+            }}
+            onRequireAuth={handleOpenAuth}
+            onClose={() => setCreateDsOpen(false)}
+          />
+
+          <ExtractUrlDesignSystemModal
+            open={extractUrlDsOpen}
+            byok={byok}
+            isLiveModel={isLiveModel}
+            applyActionLabel={
+              visibleActiveProject
+                ? tx('保存并应用到当前项目', 'Save & Apply to Project')
+                : tx('保存到规范库', 'Save to Library')
+            }
+            onCreated={(item, nextCatalog) => {
+              if (nextCatalog) {
+                setCatalog(nextCatalog);
+              } else {
+                void refreshCatalog();
+              }
+              if (visibleActiveProject) {
+                applyDesignSystemToActive(item.slug, item.name);
+              } else {
+                handleSelectHeroDs(item.slug);
+              }
+              openDesignSystemModal(item, 'specimen');
+              notify(`已从网址提炼设计规范「${item.name}」`);
+            }}
+            onRequireAuth={handleOpenAuth}
+            onClose={() => setExtractUrlDsOpen(false)}
+          />
+
+          <ImportDesignSystemModal
+            open={importDsOpen}
+            onImported={(items, nextCatalog) => {
+              if (nextCatalog) {
+                setCatalog(nextCatalog);
+              } else {
+                void refreshCatalog();
+              }
+              const first = items[0];
+              if (first) {
+                if (visibleActiveProject) {
+                  applyDesignSystemToActive(first.slug, first.name);
+                } else {
+                  handleSelectHeroDs(first.slug);
+                }
+                if (items.length === 1) {
+                  openDesignSystemModal(first, 'specimen');
+                }
+              }
+              notify(
+                items.length === 1 && first
+                  ? `已导入设计规范「${first.name}」`
+                  : `已批量导入 ${items.length} 套设计规范`
+              );
+            }}
+            onRequireAuth={handleOpenAuth}
+            onClose={() => setImportDsOpen(false)}
+          />
+
+          <DesignSystemSubscriptionsModal
+            open={subscriptionsModalOpen}
+            subscriptions={dsSubscriptions}
+            canWriteDesignSystem={canWriteDesignSystem}
+            onSubscriptionsChanged={(nextSubs, nextCatalog, notice) => {
+              handleSubscriptionsChanged(nextSubs, nextCatalog);
+              if (notice) notify(notice);
+            }}
+            onRequireAuth={handleOpenAuth}
+            onClose={() => setSubscriptionsModalOpen(false)}
+          />
+
+          {activeProject && (
+            <>
+              <ShareHandoffModal
+                open={shareModalOpen}
+                project={activeProject}
+                designSystem={
+                  findDesignSystemBySlug(
+                    activeProject.productGraph.designSystemSlug,
+                    catalog?.designSystems
+                  ) || null
+                }
+                designMd={designBundle.designMd}
+                tokensCss={designBundle.tokensCss}
+                agentBusy={streaming.active}
+                canShareProject={canShareProject}
+                canManageComments={canManageComments}
+                currentUserId={user?.id}
+                onClose={() => setShareModalOpen(false)}
+                onDigestComments={handleDigestComments}
+                onUpdateShareSettings={(input) =>
+                  handleUpdateShareSettings(activeProject.id, input)
+                }
+                onResolveComment={(cid, resolved) => {
+                  void handleResolveComment(cid, resolved);
+                }}
+                onDeleteComment={(cid) => {
+                  void handleDeleteComment(cid);
+                }}
+                onSelectScreenFile={(filePath) => {
+                  void mutateAndPersistProject(activeProject.id, (latest) => ({
+                    ...latest,
+                    activeStage: 'prototype',
+                    activeScreenFilePath: filePath,
+                  }));
+                }}
+              />
+
+              <CritiqueDrawer
+                open={critiqueOpen}
+                critiques={activeProject.critiques}
+                activeStage={stage}
+                hasPrototypeFiles={Object.keys(activeProject.files || {}).length > 0}
+                activeHtml={
+                  activeProject.files[activeProject.activeScreenFilePath] ||
+                  Object.values(activeProject.files || {})[0] ||
+                  ''
+                }
+                activeFilePath={
+                  activeProject.files[activeProject.activeScreenFilePath]
+                    ? activeProject.activeScreenFilePath
+                    : Object.keys(activeProject.files || {})[0] || 'index.html'
+                }
+                files={activeProject.files}
+                screens={activeProject.productGraph.screens}
+                isLiveModel={isLiveModel}
+                agentBusy={streaming.active}
+                canWriteProject={canWriteProject}
+                canManageVault={canManageVault}
+                onSelectScreenFile={(filePath) => {
+                  void mutateAndPersistProject(activeProject.id, (latest) => ({
+                    ...latest,
+                    activeStage: 'prototype',
+                    activeScreenFilePath: filePath,
+                  }));
+                }}
+                onRunReview={() => {
+                  setCritiqueOpen(false);
+                  if (streaming.active) {
+                    notify('已有任务正在运行，请等待完成后再执行设计走查');
+                    return;
+                  }
+                  if (!isLiveModel) {
+                    promptMissingModelConfig('执行设计走查');
+                    return;
+                  }
+                  if (Object.keys(activeProject.files || {}).length === 0) {
+                    notify('请先在「3 原型」生成页面后再执行设计走查');
+                    return;
+                  }
+                  void mutateAndPersistProject(activeProject.id, (latest) => ({
+                    ...latest,
+                    activeStage: 'prototype',
+                  })).then(({ ok, project: protoProj }) => {
+                    if (!ok || !protoProj) return;
+                    const isEnNow = localeRef.current === 'en';
+                    void runAgentStream(protoProj, {
+                      stageOverride: 'prototype',
+                      displayContent: isEnNow
+                        ? 'Run design system & craft critique'
+                        : '执行设计规范与质感走查',
+                      prompt: isEnNow
+                        ? 'Run a thorough design system compliance, visual hierarchy, craft/anti-slop, and usability critique across the prototype screens (include filePath per screen when multi-page, and submit findings via run_design_review).'
+                        : '请对当前原型项目执行全面的设计规范、信息层级、视觉质感、反模板化与可用性走查（如涉及多页请标注对应 filePath，并使用 run_design_review 工具提交审查项）。',
+                    });
+                  });
+                }}
+                onFixAntiSlop={(findings: AntiSlopFinding[], targetFilePath?: string) => {
+                  if (findings.length === 0) return;
+                  setCritiqueOpen(false);
+                  if (streaming.active) {
+                    notify('已有任务正在运行，请等待完成后再修正质感问题');
+                    return;
+                  }
+                  if (!isLiveModel) {
+                    promptMissingModelConfig('修正质感问题');
+                    return;
+                  }
+                  const targetFile =
+                    (targetFilePath && activeProject.files[targetFilePath] ? targetFilePath : undefined) ||
+                    activeProject.activeScreenFilePath ||
+                    'index.html';
+                  const isEnNow = localeRef.current === 'en';
+                  const items = findings
+                    .map((f, idx) =>
+                      isEnNow
+                        ? `${idx + 1}. [${f.severity} ${f.id}] ${translateUiText(f.title, 'en')}: ${translateUiText(f.message, 'en')} (${translateUiText(f.fix, 'en')})`
+                        : `${idx + 1}. [${f.severity} ${f.id}] ${f.title}：${f.message}（${f.fix}）`
+                    )
+                    .join('\n');
+                  void mutateAndPersistProject(activeProject.id, (latest) => ({
+                    ...latest,
+                    activeStage: 'prototype',
+                    activeScreenFilePath: targetFile,
+                  })).then(({ ok, project: protoProj }) => {
+                    if (!ok || !protoProj) return;
+                    void runAgentStream(protoProj, {
+                      stageOverride: 'prototype',
+                      displayContent: isEnNow
+                        ? `Fix ${findings.length} UI craft ${findings.length === 1 ? 'issue' : 'issues'} in ${targetFile}`
+                        : `修正 ${targetFile} 的 ${findings.length} 项界面质感问题`,
+                      prompt: isEnNow
+                        ? `Fix the following UI craft lint findings in ${targetFile} via patch_html or write_html while preserving full interactivity and current design system tokens:\n${items}`
+                        : `请针对页面 ${targetFile} 修复以下界面质感自检命中的问题（使用 patch_html 或 write_html，保留完整交互与当前设计规范）：\n${items}`,
+                    });
+                  });
+                }}
+                onClose={() => setCritiqueOpen(false)}
+                onFixCritique={(item: CritiqueItemRecord) => {
+                  setCritiqueOpen(false);
+                  if (streaming.active) {
+                    notify('已有任务正在运行，请等待完成后再采纳修改');
+                    return;
+                  }
+                  if (!isLiveModel) {
+                    promptMissingModelConfig('采纳修改');
+                    return;
+                  }
+                  if (Object.keys(activeProject.files || {}).length === 0) {
+                    notify('暂无可修改的原型页面');
+                    return;
+                  }
+                  const targetFile =
+                    item.filePath && activeProject.files[item.filePath]
+                      ? item.filePath
+                      : activeProject.activeScreenFilePath;
+                  void mutateAndPersistProject(activeProject.id, (latest) => ({
+                    ...latest,
+                    activeStage: 'prototype',
+                    ...(targetFile && latest.files[targetFile]
+                      ? { activeScreenFilePath: targetFile }
+                      : {}),
+                  })).then(({ ok, project: protoProj }) => {
+                    if (!ok || !protoProj) return;
+                    const isEnNow = localeRef.current === 'en';
+                    void runAgentStream(protoProj, {
+                      stageOverride: 'prototype',
+                      displayContent: isEnNow
+                        ? `Apply critique fix: ${item.title}`
+                        : `采纳审查建议：${item.title}`,
+                      prompt: isEnNow
+                        ? `Apply and fix critique item [id=${item.id}] "${item.title}"${item.filePath ? ` on ${item.filePath}` : ''}: ${item.fixPrompt}. Once fixed, call resolve_critiques with critiqueIds=["${item.id}"].`
+                        : `请采纳并修复${item.filePath ? `页面 ${item.filePath} 的` : ''}设计审查项 [id=${item.id}]「${item.title}」：${item.fixPrompt}。修改完成后请调用 resolve_critiques 标记 critiqueIds=["${item.id}"] 为已处理。`,
+                    }).then((finalProj) => {
+                      if (!finalProj) return;
+                      const alreadyResolved = finalProj.critiques.find((c) => c.id === item.id)?.resolved;
+                      if (!alreadyResolved) {
+                        void mutateAndPersistProject(finalProj.id, (latest) => ({
+                          ...latest,
+                          critiques: latest.critiques.map((c) =>
+                            c.id === item.id ? { ...c, resolved: true } : c
+                          ),
+                        }));
+                      }
+                    });
+                  });
+                }}
+                onFixAllCritiques={(openItems: CritiqueItemRecord[]) => {
+                  if (openItems.length === 0) return;
+                  setCritiqueOpen(false);
+                  if (streaming.active) {
+                    notify('已有任务正在运行，请等待完成后再批量采纳');
+                    return;
+                  }
+                  if (!isLiveModel) {
+                    promptMissingModelConfig('批量采纳审查意见');
+                    return;
+                  }
+                  if (Object.keys(activeProject.files || {}).length === 0) {
+                    notify('暂无可修改的原型页面');
+                    return;
+                  }
+                  const openIds = new Set(openItems.map((c) => c.id));
+                  const digest = openItems
+                    .map((c, idx) => `${idx + 1}. [id=${c.id}] ${c.title}：${c.fixPrompt}`)
+                    .join('\n');
+                  void mutateAndPersistProject(activeProject.id, (latest) => ({
+                    ...latest,
+                    activeStage: 'prototype',
+                  })).then(({ ok, project: protoProj }) => {
+                    if (!ok || !protoProj) return;
+                    const isEnNow = localeRef.current === 'en';
+                    void runAgentStream(protoProj, {
+                      stageOverride: 'prototype',
+                      displayContent: isEnNow
+                        ? `Apply & fix all ${openItems.length} design critique ${openItems.length === 1 ? 'item' : 'items'}`
+                        : `采纳并修复全部 ${openItems.length} 条设计审查意见`,
+                      prompt: isEnNow
+                        ? `Apply and fix all ${openItems.length} design critique items below, then immediately call resolve_critiques(resolveAll=true) once HTML updates are complete:\n${digest}`
+                        : `请采纳并修改以下全部 ${openItems.length} 条设计审查意见，完成 HTML 修复后立即调用 resolve_critiques(resolveAll=true) 同步更新审查清单状态：\n${digest}`,
+                    }).then((finalProj) => {
+                      if (!finalProj) return;
+                      const anyStillOpen = finalProj.critiques.some(
+                        (c) => openIds.has(c.id) && !c.resolved
+                      );
+                      if (anyStillOpen) {
+                        void mutateAndPersistProject(finalProj.id, (latest) => ({
+                          ...latest,
+                          critiques: latest.critiques.map((c) =>
+                            openIds.has(c.id) ? { ...c, resolved: true } : c
+                          ),
+                        }));
+                      }
+                    });
+                  });
+                }}
+                onToggleResolveCritique={(critiqueId, resolved) => {
+                  if (!canWriteProject) return;
+                  void mutateAndPersistProject(activeProject.id, (latest) => ({
+                    ...latest,
+                    critiques: latest.critiques.map((c) =>
+                      c.id === critiqueId ? { ...c, resolved } : c
+                    ),
+                  }));
+                  notify(resolved ? '已标记该审查项为已处理' : '已重新打开该审查项');
+                }}
+                onClearResolvedCritiques={() => {
+                  if (!canWriteProject) return;
+                  void mutateAndPersistProject(activeProject.id, (latest) => ({
+                    ...latest,
+                    critiques: latest.critiques.filter((c) => !c.resolved),
+                  }));
+                  notify('已清空已处理的审查记录');
+                }}
+              />
+
+              <VersionTreeModal
+                open={versionsOpen}
+                projectName={activeProject.name}
+                versions={activeProject.versions}
+                currentFiles={activeProject.files}
+                currentSketchJson={activeProject.sketchSceneJson}
+                screens={activeProject.productGraph.screens}
+                entryFilePath={resolveEntryScreenFilePath(activeProject)}
+                initialViewState={prototypeViewState}
+                initialViewport={prototypeViewportRef.current}
+                activeStage={stage}
+                activeScreenFilePath={
+                  activeProject.activeScreenFilePath || resolveEntryScreenFilePath(activeProject)
+                }
+                activeVersionByKey={activeProject.activeVersionByKey}
+                tokensCss={designBundle.tokensCss}
+                tweaks={activeProject.productGraph.tweaks}
+                agentBusy={streaming.active}
+                canWriteProject={canWriteProject}
+                currentUserId={user?.id}
+                authMode={authMode}
+                onRefreshVersions={() => refreshActiveProject(activeProject.id, { notifyResult: true })}
+                refreshingVersions={refreshingVersions}
+                onClose={() => setVersionsOpen(false)}
+                onFocusLiveArtifact={(target) => {
+                  if (target.stage === 'sketch') {
+                    flushOffstageSketchOpsRef.current?.(activeProject.id);
+                    void mutateAndPersistProject(
+                      activeProject.id,
+                      (latest) =>
+                        latest.activeStage === 'sketch'
+                          ? latest
+                          : { ...latest, activeStage: 'sketch' },
+                      { silent: true }
+                    );
+                  } else {
+                    void mutateAndPersistProject(
+                      activeProject.id,
+                      (latest) =>
+                        latest.activeStage === 'prototype' &&
+                        latest.activeScreenFilePath === target.filePath
+                          ? latest
+                          : {
+                              ...latest,
+                              activeStage: 'prototype',
+                              activeScreenFilePath: target.filePath,
+                            },
+                      { silent: true }
+                    );
+                  }
+                }}
+                onCreateSnapshot={async (input) => {
+                  if (!canWriteProject) {
+                    notify('当前角色为只读权限（查看者），无权创建快照');
+                    return false;
+                  }
+                  if (input.kind === 'prototype_batch') {
+                    const liveCandidates = Array.from(new Set(input.filePaths)).filter((fp) =>
+                      Boolean(activeProject.files[fp]?.trim())
+                    );
+                    if (liveCandidates.length === 0) {
+                      notify('当前画布暂无可保存的原型页面');
+                      return false;
+                    }
+                    let savedCount = liveCandidates.length;
+                    const { ok } = await mutateAndPersistProject(activeProject.id, (latest) => {
+                      const liveTargets = Array.from(new Set(input.filePaths)).filter((fp) =>
+                        Boolean(latest.files[fp]?.trim())
+                      );
+                      if (liveTargets.length === 0) return latest;
+                      savedCount = liveTargets.length;
+                      const now = Date.now();
+                      const nowIso = new Date(now).toISOString();
+                      const groupId =
+                        liveTargets.length >= 2
+                          ? `grp-${now}-${Math.random().toString(36).slice(2, 6)}`
+                          : undefined;
+                      const screenTitleByPath = new Map(
+                        (latest.productGraph.screens || []).map((s) => [s.filePath, s.title])
+                      );
+                      const createdSnaps: ArtifactVersionRecord[] = [];
+                      const nextActive: Record<string, string> = {
+                        ...(latest.activeVersionByKey || {}),
+                      };
+                      liveTargets.forEach((fp, idx) => {
+                        const liveHtml = latest.files[fp] || '';
+                        const newVerId = `ver-${now}-${idx}-${Math.random().toString(36).slice(2, 5)}`;
+                        const branchName = resolveActiveBranchName(
+                          latest,
+                          'prototype_html',
+                          fp,
+                          'main'
+                        );
+                        const pageTitle =
+                          screenTitleByPath.get(fp)?.trim() ||
+                          extractHtmlTitle(liveHtml) ||
+                          fp.replace(/\.html$/i, '');
+                        const snap: ArtifactVersionRecord = {
+                          id: newVerId,
+                          projectId: latest.id,
+                          parentVersionId: resolveParentVersionId(latest, 'prototype_html', fp),
+                          branchName,
+                          stage: 'prototype',
+                          kind: 'prototype_html',
+                          filePath: fp,
+                          label:
+                            liveTargets.length >= 2 ? `${input.label} · ${pageTitle}` : input.label,
+                          content: liveHtml,
+                          createdAt: nowIso,
+                          ...optimisticVersionActorFields,
+                          ...(groupId ? { groupId, groupLabel: input.label } : {}),
+                          ...(input.pinned ? { pinned: true } : {}),
+                          ...(input.note ? { note: input.note } : {}),
+                        };
+                        createdSnaps.push(snap);
+                        nextActive[getArtifactVersionKey('prototype_html', fp)] = newVerId;
+                      });
+                      return {
+                        ...latest,
+                        versions: [...latest.versions, ...createdSnaps],
+                        activeVersionByKey: nextActive,
+                      };
+                    });
+                    if (ok) notify(`已保存全站快照「${input.label}」（共 ${savedCount} 页）`);
+                    return ok;
+                  }
+                  const content =
+                    input.kind === 'excalidraw_scene'
+                      ? activeProject.sketchSceneJson
+                      : activeProject.files[input.filePath] || '';
+                  if (!content || !content.trim()) {
+                    notify('当前画布暂无可保存的内容');
+                    return false;
+                  }
+                  const { ok } = await mutateAndPersistProject(activeProject.id, (latest) => {
+                    const liveContent =
+                      input.kind === 'excalidraw_scene'
+                        ? latest.sketchSceneJson
+                        : latest.files[input.filePath] || '';
+                    if (!liveContent || !liveContent.trim()) return latest;
+                    const newVerId = `ver-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+                    const fallbackBranch =
+                      input.kind === 'excalidraw_scene' ? 'sketch' : 'main';
+                    const branchName = resolveActiveBranchName(
+                      latest,
+                      input.kind,
+                      input.filePath,
+                      fallbackBranch
+                    );
+                    const snap: ArtifactVersionRecord = {
+                      id: newVerId,
+                      projectId: latest.id,
+                      parentVersionId: resolveParentVersionId(latest, input.kind, input.filePath),
+                      branchName,
+                      stage: input.kind === 'excalidraw_scene' ? 'sketch' : 'prototype',
+                      kind: input.kind,
+                      filePath: input.filePath,
+                      label: input.label,
+                      content: liveContent,
+                      createdAt: new Date().toISOString(),
+                      ...optimisticVersionActorFields,
+                      ...(input.pinned ? { pinned: true } : {}),
+                      ...(input.note ? { note: input.note } : {}),
+                    };
+                    return {
+                      ...latest,
+                      versions: [...latest.versions, snap],
+                      activeVersionByKey: {
+                        ...(latest.activeVersionByKey || {}),
+                        [getArtifactVersionKey(input.kind, input.filePath)]: newVerId,
+                      },
+                    };
+                  });
+                  if (ok) notify(`已保存快照「${input.label}」`);
+                  return ok;
+                }}
+                onUpdateVersion={async (versionId, patch) => {
+                  if (!canWriteProject) {
+                    notify('当前角色为只读权限（查看者），无权修改快照信息');
+                    return false;
+                  }
+                  const { ok } = await mutateAndPersistProject(activeProject.id, (latest) => ({
+                    ...latest,
+                    versions: latest.versions.map((v) => {
+                      if (v.id !== versionId) return v;
+                      const nextVer: ArtifactVersionRecord = {
+                        ...v,
+                        ...(patch.label !== undefined ? { label: patch.label } : {}),
+                        ...(patch.branchName !== undefined ? { branchName: patch.branchName } : {}),
+                        ...(patch.pinned !== undefined ? { pinned: patch.pinned } : {}),
+                      };
+                      if ('note' in patch) {
+                        const cleanNote = (patch.note || '').trim();
+                        if (cleanNote) {
+                          nextVer.note = cleanNote;
+                        } else {
+                          delete nextVer.note;
+                        }
+                      }
+                      return nextVer;
+                    }),
+                  }));
+                  if (!ok) return false;
+                  if (patch.pinned !== undefined && patch.label === undefined) {
+                    notify(patch.pinned ? '已标记为里程碑快照' : '已取消里程碑标记');
+                  } else {
+                    notify('已更新快照信息');
+                  }
+                  return true;
+                }}
+                onDeleteVersion={async (versionId) => {
+                  if (!canWriteProject) {
+                    notify('当前角色为只读权限（查看者），无权删除快照');
+                    return false;
+                  }
+                  const { ok } = await mutateAndPersistProject(activeProject.id, (latest) => {
+                    const { versions: nextVersions, activeVersionByKey: nextActive } =
+                      removeVersionWithReparent(latest, versionId);
+                    return {
+                      ...latest,
+                      versions: nextVersions,
+                      activeVersionByKey: nextActive,
+                    };
+                  });
+                  if (ok) notify('已删除快照');
+                  return ok;
+                }}
+                onRestore={async (ver) => {
+                  if (!canWriteProject) {
+                    notify('当前角色为只读权限（查看者），无权恢复版本');
+                    return false;
+                  }
+                  if (ver.contentOmitted) {
+                    void ensureProjectVersionsHydrated(activeProject.id);
+                    notify('正在载入历史版本内容，请稍候重试');
+                    return false;
+                  }
+                  if (streaming.active) {
+                    notify('已有任务正在运行，请等待完成或先点击停止');
+                    return false;
+                  }
+                  let didBackup = false;
+                  let isBranchSwitchOnly = false;
+                  let didReviveDeletedPage = false;
+                  const artifactKey = getArtifactVersionKey(ver.kind, ver.filePath);
+                  const persistPromise =
+                    ver.kind === 'excalidraw_scene'
+                      ? (() => {
+                          const cleanSketch = sanitizeExcalidrawSceneJson(ver.content).json;
+                          const targetRev = computeSketchContentRev(cleanSketch);
+                          return mutateAndPersistProject(
+                            activeProject.id,
+                            (latest) => {
+                              const liveRev = computeSketchContentRev(latest.sketchSceneJson);
+                              const contentUnchanged = Boolean(
+                                liveRev &&
+                                  targetRev &&
+                                  areSketchScenesEquivalent(latest.sketchSceneJson, cleanSketch)
+                              );
+                              const headId =
+                                latest.activeVersionByKey?.[artifactKey] ||
+                                resolveParentVersionId(latest, 'excalidraw_scene', 'sketch.excalidraw.json');
+                              const headVer = headId
+                                ? latest.versions.find((v) => v.id === headId)
+                                : undefined;
+                              isBranchSwitchOnly = Boolean(
+                                contentUnchanged &&
+                                  headVer &&
+                                  headVer.id !== ver.id &&
+                                  headVer.branchName !== ver.branchName &&
+                                  (isCustomVersionBranch(headVer.branchName) ||
+                                    isCustomVersionBranch(ver.branchName))
+                              );
+                              const backedUpVersions = contentUnchanged
+                                ? latest.versions
+                                : ensureSnapshotBeforeOverwrite(
+                                    latest,
+                                    {
+                                      kind: 'excalidraw_scene',
+                                      label: isEn
+                                        ? 'Auto-backup before restoring sketch'
+                                        : '恢复历史草图前自动备份',
+                                    },
+                                    undefined,
+                                    optimisticVersionActor
+                                  );
+                              didBackup = backedUpVersions.length > latest.versions.length;
+                              canvasAuthoredSketchJsonByProjectRef.current.delete(latest.id);
+                              return {
+                                ...latest,
+                                activeStage: 'sketch',
+                                stageSync: contentUnchanged
+                                  ? latest.stageSync
+                                  : prepareStageSyncBeforeSketchMutation(latest, cleanSketch),
+                                sketchSceneJson: contentUnchanged
+                                  ? latest.sketchSceneJson
+                                  : cleanSketch,
+                                versions: backedUpVersions,
+                                activeVersionByKey: {
+                                  ...(latest.activeVersionByKey || {}),
+                                  [artifactKey]: ver.id,
+                                },
+                              };
+                            },
+                            {
+                              backupServerBeforeOverwrite: true,
+                              replaceSketchScene: true,
+                              forceKeys: ['sketchSceneJson'],
+                            }
+                          );
+                        })()
+                      : mutateAndPersistProject(
+                          activeProject.id,
+                          (latest) => {
+                            const liveHtml = latest.files[ver.filePath];
+                            didReviveDeletedPage = !liveHtml || !liveHtml.trim();
+                            const contentUnchanged = Boolean(liveHtml && liveHtml === ver.content);
+                            const headId =
+                              latest.activeVersionByKey?.[artifactKey] ||
+                              resolveParentVersionId(latest, 'prototype_html', ver.filePath);
+                            const headVer = headId
+                              ? latest.versions.find((v) => v.id === headId)
+                              : undefined;
+                            isBranchSwitchOnly = Boolean(
+                              contentUnchanged &&
+                                headVer &&
+                                headVer.id !== ver.id &&
+                                headVer.branchName !== ver.branchName &&
+                                (isCustomVersionBranch(headVer.branchName) ||
+                                  isCustomVersionBranch(ver.branchName))
+                            );
+                            const backedUpVersions = contentUnchanged
+                              ? latest.versions
+                              : ensureSnapshotBeforeOverwrite(
+                                  latest,
+                                  {
+                                    kind: 'prototype_html',
+                                    filePath: ver.filePath,
+                                    label: isEn
+                                      ? `Auto-backup before restoring version (${ver.filePath})`
+                                      : `恢复历史版本前自动备份（${ver.filePath}）`,
+                                  },
+                                  undefined,
+                                  optimisticVersionActor
+                                );
+                            didBackup = backedUpVersions.length > latest.versions.length;
+                            const hasScreenSpec = latest.productGraph.screens.some(
+                              (s) => s.filePath === ver.filePath
+                            );
+                            const nextScreens = hasScreenSpec
+                              ? latest.productGraph.screens
+                              : [
+                                  ...latest.productGraph.screens,
+                                  {
+                                    id: `scr-restored-${Date.now()}`,
+                                    code: String(latest.productGraph.screens.length + 1).padStart(
+                                      2,
+                                      '0'
+                                    ),
+                                    title:
+                                      extractHtmlTitle(ver.content) ||
+                                      ver.filePath.replace(/\.html$/i, ''),
+                                    route: `/${ver.filePath.replace(/\.html$/i, '')}`,
+                                    filePath: ver.filePath,
+                                    purpose: isEn
+                                      ? 'Restored from version snapshot'
+                                      : '从历史快照恢复页面',
+                                  },
+                                ];
+                            const nextFiles = contentUnchanged
+                              ? latest.files
+                              : { ...latest.files, [ver.filePath]: ver.content };
+                            const shouldPromoteMulti =
+                              didReviveDeletedPage &&
+                              Object.keys(nextFiles).length >= 2 &&
+                              latest.productGraph.prototypeConfig?.architecture === 'single-spa';
+                            return normalizeProjectScreens({
+                              ...latest,
+                              activeStage: 'prototype',
+                              activeScreenFilePath: ver.filePath,
+                              files: nextFiles,
+                              productGraph: {
+                                ...latest.productGraph,
+                                screens: nextScreens,
+                                ...(shouldPromoteMulti
+                                  ? {
+                                      prototypeConfig: {
+                                        ...latest.productGraph.prototypeConfig,
+                                        architecture: 'multi-page' as const,
+                                      },
+                                    }
+                                  : {}),
+                              },
+                              versions: backedUpVersions,
+                              activeVersionByKey: {
+                                ...(latest.activeVersionByKey || {}),
+                                [artifactKey]: ver.id,
+                              },
+                            });
+                          },
+                          {
+                            backupServerBeforeOverwrite: true,
+                            restoredFilePaths: [ver.filePath],
+                            forceFileContents: { [ver.filePath]: ver.content },
+                          }
+                        );
+                  const { ok } = await persistPromise;
+                  if (!ok) return false;
+                  setVersionsOpen(false);
+                  if (isBranchSwitchOnly) {
+                    notify(`已切换至分支「${getBranchDisplayLabel(ver.branchName)}」`);
+                  } else if (didReviveDeletedPage) {
+                    notify(`已找回页面「${ver.filePath}」`);
+                  } else if (didBackup) {
+                    notify(`已恢复版本「${ver.label}」（原内容已自动备份）`);
+                  } else {
+                    notify(`已恢复版本「${ver.label}」`);
+                  }
+                  return true;
+                }}
+                onRestoreGroup={async (groupVersions, opts) => {
+                  if (!canWriteProject) {
+                    notify('当前角色为只读权限（查看者），无权恢复版本');
+                    return false;
+                  }
+                  if (streaming.active) {
+                    notify('已有任务正在运行，请等待完成或先点击停止');
+                    return false;
+                  }
+                  const dedupedByFile = new Map<string, ArtifactVersionRecord>();
+                  for (const gv of groupVersions) {
+                    if (gv.kind !== 'excalidraw_scene' && gv.filePath) {
+                      dedupedByFile.set(gv.filePath, gv);
+                    }
+                  }
+                  const targets = Array.from(dedupedByFile.values());
+                  if (targets.length === 0) return false;
+                  if (targets.some((t) => t.contentOmitted)) {
+                    void ensureProjectVersionsHydrated(activeProject.id);
+                    notify('正在载入历史版本内容，请稍候重试');
+                    return false;
+                  }
+
+                  let backedUpCount = 0;
+                  let revivedCount = 0;
+                  const forcedGroupContents: Record<string, string> = {};
+                  for (const t of targets) {
+                    forcedGroupContents[t.filePath] = t.content;
+                  }
+                  const { ok } = await mutateAndPersistProject(
+                    activeProject.id,
+                    (latest) => {
+                      let nextVersions = latest.versions;
+                      const nextFiles = { ...latest.files };
+                      const nextActive: Record<string, string> = {
+                        ...(latest.activeVersionByKey || {}),
+                      };
+                      const nextScreens = [...latest.productGraph.screens];
+                      const now = Date.now();
+
+                      targets.forEach((gv, idx) => {
+                        const liveHtml = latest.files[gv.filePath];
+                        const contentUnchanged = Boolean(liveHtml && liveHtml === gv.content);
+                        if (!liveHtml || !liveHtml.trim()) {
+                          revivedCount += 1;
+                        }
+                        if (!contentUnchanged) {
+                          const updatedVersions = ensureSnapshotBeforeOverwrite(
+                            { ...latest, versions: nextVersions },
+                            {
+                              kind: 'prototype_html',
+                              filePath: gv.filePath,
+                              label: isEn
+                                ? `Auto-backup before restoring batch (${gv.filePath})`
+                                : `恢复整组快照前自动备份（${gv.filePath}）`,
+                            },
+                            undefined,
+                            optimisticVersionActor
+                          );
+                          if (updatedVersions.length > nextVersions.length) {
+                            backedUpCount += 1;
+                          }
+                          nextVersions = updatedVersions;
+                          nextFiles[gv.filePath] = gv.content;
+                        }
+                        nextActive[getArtifactVersionKey('prototype_html', gv.filePath)] = gv.id;
+                        if (!nextScreens.some((s) => s.filePath === gv.filePath)) {
+                          nextScreens.push({
+                            id: `scr-restored-${now}-${idx}`,
+                            code: String(nextScreens.length + 1).padStart(2, '0'),
+                            title:
+                              extractHtmlTitle(gv.content) || gv.filePath.replace(/\.html$/i, ''),
+                            route: `/${gv.filePath.replace(/\.html$/i, '')}`,
+                            filePath: gv.filePath,
+                            purpose: isEn
+                              ? 'Restored from multi-screen snapshot'
+                              : '从多页快照恢复页面',
+                          });
+                        }
+                      });
+
+                      const preferredFp =
+                        opts?.preferredFilePath && nextFiles[opts.preferredFilePath]
+                          ? opts.preferredFilePath
+                          : targets[0].filePath;
+
+                      const shouldPromoteMulti =
+                        Object.keys(nextFiles).length >= 2 &&
+                        latest.productGraph.prototypeConfig?.architecture === 'single-spa';
+
+                      return normalizeProjectScreens({
+                        ...latest,
+                        activeStage: 'prototype',
+                        activeScreenFilePath: preferredFp,
+                        files: nextFiles,
+                        productGraph: {
+                          ...latest.productGraph,
+                          screens: nextScreens,
+                          ...(shouldPromoteMulti
+                            ? {
+                                prototypeConfig: {
+                                  ...latest.productGraph.prototypeConfig,
+                                  architecture: 'multi-page' as const,
+                                },
+                              }
+                            : {}),
+                        },
+                        versions: nextVersions,
+                        activeVersionByKey: nextActive,
+                      });
+                    },
+                    {
+                      backupServerBeforeOverwrite: true,
+                      restoredFilePaths: targets.map((t) => t.filePath),
+                      forceFileContents: forcedGroupContents,
+                    }
+                  );
+                  if (!ok) return false;
+                  setVersionsOpen(false);
+                  const labelPart = opts?.groupLabel ? `「${opts.groupLabel}」` : '';
+                  const details: string[] = [];
+                  if (revivedCount > 0) details.push(`含找回 ${revivedCount} 页`);
+                  if (backedUpCount > 0) details.push(`已自动备份 ${backedUpCount} 页改动`);
+                  notify(
+                    `已恢复整组快照${labelPart}（共 ${targets.length} 页${
+                      details.length > 0 ? `，${details.join('，')}` : ''
+                    }）`
+                  );
+                  return true;
+                }}
+                onFork={async (ver, opts) => {
+                  if (!canWriteProject) {
+                    notify('当前角色为只读权限（查看者），无权创建分支');
+                    return false;
+                  }
+                  if (ver.contentOmitted) {
+                    void ensureProjectVersionsHydrated(activeProject.id);
+                    notify('正在载入历史版本内容，请稍候重试');
+                    return false;
+                  }
+                  const isEnFork = localeRef.current === 'en';
+                  const branchTag =
+                    opts?.branchName?.trim() ||
+                    (isEnFork
+                      ? `Option-${Date.now().toString(36).slice(-3)}`
+                      : `方案-${Date.now().toString(36).slice(-3)}`);
+                  const switchToCanvas = opts?.switchToCanvas ?? true;
+                  const {
+                    note: _omittedParentNote,
+                    groupId: _omittedGroupId,
+                    groupLabel: _omittedGroupLabel,
+                    createdByUserId: _omittedParentCreatorId,
+                    createdByName: _omittedParentCreatorName,
+                    createdByRole: _omittedParentCreatorRole,
+                    ...baseVer
+                  } = ver;
+                  const forkedVer: ArtifactVersionRecord = {
+                    ...baseVer,
+                    id: `ver-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+                    parentVersionId: ver.id,
+                    branchName: branchTag,
+                    label:
+                      opts?.label?.trim() ||
+                      (isEnFork
+                        ? `${localizeSystemVersionLabel(ver.label, 'en')} (${branchTag})`
+                        : `${ver.label}（${branchTag}）`),
+                    pinned: false,
+                    createdAt: new Date().toISOString(),
+                    ...optimisticVersionActorFields,
+                  };
+                  const { ok } = await mutateAndPersistProject(
+                    activeProject.id,
+                    (latest) => {
+                      if (!switchToCanvas) {
+                        const artifactKey = getArtifactVersionKey(ver.kind, ver.filePath);
+                        const hasLiveTarget =
+                          ver.kind === 'excalidraw_scene' ||
+                          Boolean(latest.files[ver.filePath]?.trim());
+                        const existingHead = hasLiveTarget
+                          ? latest.activeVersionByKey?.[artifactKey] ||
+                            resolveParentVersionId(latest, ver.kind, ver.filePath)
+                          : undefined;
+                        return {
+                          ...latest,
+                          versions: [...latest.versions, forkedVer],
+                          ...(hasLiveTarget &&
+                          existingHead &&
+                          !latest.activeVersionByKey?.[artifactKey]
+                            ? {
+                                activeVersionByKey: {
+                                  ...(latest.activeVersionByKey || {}),
+                                  [artifactKey]: existingHead,
+                                },
+                              }
+                            : {}),
+                        };
+                      }
+                      if (ver.kind === 'excalidraw_scene') {
+                        const cleanSketch = sanitizeExcalidrawSceneJson(ver.content).json;
+                        const liveRev = computeSketchContentRev(latest.sketchSceneJson);
+                        const targetRev = computeSketchContentRev(cleanSketch);
+                        const contentUnchanged = Boolean(
+                          liveRev &&
+                            targetRev &&
+                            areSketchScenesEquivalent(latest.sketchSceneJson, cleanSketch)
+                        );
+                        const backedUp = contentUnchanged
+                          ? latest.versions
+                          : ensureSnapshotBeforeOverwrite(
+                              latest,
+                              {
+                                kind: 'excalidraw_scene',
+                                label: isEnFork
+                                  ? 'Auto-backup before branching (Sketch)'
+                                  : '创建分支前自动备份（草图）',
+                              },
+                              undefined,
+                              optimisticVersionActor
+                            );
+                        canvasAuthoredSketchJsonByProjectRef.current.delete(latest.id);
+                        return {
+                          ...latest,
+                          activeStage: 'sketch',
+                          stageSync: contentUnchanged
+                            ? latest.stageSync
+                            : prepareStageSyncBeforeSketchMutation(latest, cleanSketch),
+                          sketchSceneJson: contentUnchanged ? latest.sketchSceneJson : cleanSketch,
+                          versions: [...backedUp, forkedVer],
+                          activeVersionByKey: {
+                            ...(latest.activeVersionByKey || {}),
+                            [getArtifactVersionKey(
+                              'excalidraw_scene',
+                              'sketch.excalidraw.json'
+                            )]: forkedVer.id,
+                          },
+                        };
+                      }
+                      const liveHtml = latest.files[ver.filePath];
+                      const contentUnchanged = Boolean(liveHtml && liveHtml === ver.content);
+                      const backedUp = contentUnchanged
+                        ? latest.versions
+                        : ensureSnapshotBeforeOverwrite(
+                            latest,
+                            {
+                              kind: 'prototype_html',
+                              filePath: ver.filePath,
+                              label: isEnFork
+                                ? `Auto-backup before branching (${ver.filePath})`
+                                : `创建分支前自动备份（${ver.filePath}）`,
+                            },
+                            undefined,
+                            optimisticVersionActor
+                          );
+                      const hasScreenSpec = latest.productGraph.screens.some(
+                        (s) => s.filePath === ver.filePath
+                      );
+                      const nextScreens = hasScreenSpec
+                        ? latest.productGraph.screens
+                        : [
+                            ...latest.productGraph.screens,
+                            {
+                              id: `scr-fork-${Date.now()}`,
+                              code: String(latest.productGraph.screens.length + 1).padStart(2, '0'),
+                              title:
+                                extractHtmlTitle(ver.content) ||
+                                ver.filePath.replace(/\.html$/i, ''),
+                              route: `/${ver.filePath.replace(/\.html$/i, '')}`,
+                              filePath: ver.filePath,
+                              purpose: isEnFork
+                                ? 'Restored from branch snapshot'
+                                : '从分支快照恢复页面',
+                            },
+                          ];
+                      return normalizeProjectScreens({
+                        ...latest,
+                        activeStage: 'prototype',
+                        activeScreenFilePath: ver.filePath,
+                        files: contentUnchanged
+                          ? latest.files
+                          : { ...latest.files, [ver.filePath]: ver.content },
+                        productGraph: { ...latest.productGraph, screens: nextScreens },
+                        versions: [...backedUp, forkedVer],
+                        activeVersionByKey: {
+                          ...(latest.activeVersionByKey || {}),
+                          [getArtifactVersionKey('prototype_html', ver.filePath)]: forkedVer.id,
+                        },
+                      });
+                    },
+                    {
+                      backupServerBeforeOverwrite: switchToCanvas,
+                      ...(switchToCanvas && ver.kind === 'excalidraw_scene'
+                        ? {
+                            replaceSketchScene: true,
+                            forceKeys: ['sketchSceneJson'] as Array<keyof ProjectRecord>,
+                          }
+                        : switchToCanvas && ver.kind !== 'excalidraw_scene'
+                          ? {
+                              restoredFilePaths: [ver.filePath],
+                              forceFileContents: { [ver.filePath]: ver.content },
+                            }
+                          : {}),
+                    }
+                  );
+                  if (ok) {
+                    notify(
+                      switchToCanvas
+                        ? `已创建并切换至分支「${branchTag}」`
+                        : `已保存分支快照「${branchTag}」`
+                    );
+                  }
+                  return ok;
+                }}
+              />
+            </>
+          )}
+
+          {toast && (
+            <div
+              role="status"
+              aria-live="polite"
+              style={
+                toastLayout
+                  ? {
+                      left: `${toastLayout.left}px`,
+                      width: `${toastLayout.width}px`,
+                      bottom: `${toastLayout.bottom}px`,
+                    }
+                  : undefined
+              }
+              className={`pointer-events-none fixed z-[60] flex justify-center px-3 ${
+                toastLayout
+                  ? ''
+                  : activeView === 'project' &&
+                      activeProject &&
+                      (stage === 'idea' || stage === 'sketch')
+                    ? 'inset-x-0 bottom-24'
+                    : 'inset-x-0 bottom-5'
+              }`}
+            >
+              <div
+                ref={toastPillRef}
+                style={toastLayout ? { maxWidth: `${toastLayout.maxWidth}px` } : undefined}
+                className="min-w-0 max-w-[min(460px,calc(100vw-24px))] rounded-[9px] bg-[#141413]/95 px-3.5 py-2 text-center text-[12px] leading-snug text-white whitespace-normal break-words [overflow-wrap:anywhere] shadow-[0_10px_28px_rgba(20,20,19,0.22)] ring-1 ring-white/10 backdrop-blur-sm"
+              >
+                {isEn ? translateUiText(toast.message, 'en') : toast.message}
+              </div>
+            </div>
+          )}
+        </div>
+    </StudioErrorBoundary>
+  );
+};
+
+const PROJECT_PREPAINT_HTML = {
+  __html: `${CHAT_PREPAINT_SCROLL_SCRIPT}\n${SKETCH_PREVIEW_PREPAINT_SCRIPT}`,
+};
+
+const ProjectPrepaintScripts = React.memo(function ProjectPrepaintScripts() {
+  return <script dangerouslySetInnerHTML={PROJECT_PREPAINT_HTML} />;
+});

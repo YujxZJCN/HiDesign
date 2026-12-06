@@ -1,0 +1,576 @@
+import type { DesignTweaks, PrototypeViewState, ThemePolarity } from './index';
+import {
+  computeContrastOnColor,
+  computeContrastRatio,
+  isDarkHexColor,
+  isValidCssColorInput,
+  normalizeToHex6,
+  parseTokensCssVars,
+  sanitizeCssColor,
+} from './designSystemTokens';
+
+export const PROTOTYPE_VIEW_STATES: readonly PrototypeViewState[] = [
+  'populated',
+  'empty',
+  'loading',
+  'error',
+] as const;
+
+export const THEME_POLARITIES: readonly ThemePolarity[] = ['auto', 'light', 'dark'] as const;
+
+/**
+ * Exhaustive list of CSS custom properties managed by the unified tweaks + theme polarity engine.
+ * Consumed by both host preview sync and iframe runtime (`inject.ts`) so clearing/resetting
+ * overrides restores Design System defaults cleanly with zero stale vars.
+ */
+export const MANAGED_PREVIEW_TOKEN_KEYS: readonly string[] = [
+  '--bg',
+  '--surface',
+  '--surface-warm',
+  '--surface-subtle',
+  '--fg',
+  '--fg-2',
+  '--ink',
+  '--muted',
+  '--meta',
+  '--border',
+  '--border-soft',
+  '--elev-ring',
+  '--elev-raised',
+  '--focus-ring',
+  '--accent',
+  '--accent-on',
+  '--accent-hover',
+  '--accent-active',
+  '--radius',
+  '--radius-sm',
+  '--radius-md',
+  '--radius-lg',
+  '--pad-scale',
+  '--font-body',
+  '--font-display',
+] as const;
+
+export function normalizePrototypeViewState(raw?: string | null): PrototypeViewState {
+  if (raw === 'empty' || raw === 'loading' || raw === 'error' || raw === 'populated') {
+    return raw;
+  }
+  return 'populated';
+}
+
+export function normalizeThemePolarity(
+  raw?: string | null,
+  fallbackDarkMode?: boolean
+): ThemePolarity {
+  if (raw === 'auto' || raw === 'light' || raw === 'dark') {
+    return raw;
+  }
+  return fallbackDarkMode ? 'dark' : 'auto';
+}
+
+export function getTweaksThemePolarity(tweaks?: Partial<DesignTweaks> | null): ThemePolarity {
+  if (!tweaks) return 'auto';
+  if (
+    tweaks.themePolarity === 'auto' ||
+    tweaks.themePolarity === 'light' ||
+    tweaks.themePolarity === 'dark'
+  ) {
+    return tweaks.themePolarity;
+  }
+  return tweaks.darkMode ? 'dark' : 'auto';
+}
+
+export function withThemePolarity(tweaks: DesignTweaks, polarity: ThemePolarity): DesignTweaks {
+  return {
+    ...tweaks,
+    themePolarity: polarity,
+    darkMode: polarity === 'dark',
+  };
+}
+
+function resolveCssVarFromMap(
+  rawValue: string | undefined,
+  vars: Record<string, string>,
+  depth = 0
+): string | undefined {
+  if (!rawValue) return undefined;
+  const trimmed = rawValue.trim();
+  if (depth > 4 || !trimmed.includes('var(')) return trimmed;
+  const match = trimmed.match(/^var\(\s*(--[a-z0-9-]+)\s*(?:,\s*([^)]+))?\)$/i);
+  if (!match) return trimmed;
+  const target = vars[match[1].toLowerCase()];
+  if (target) return resolveCssVarFromMap(target, vars, depth + 1);
+  return match[2]?.trim();
+}
+
+/**
+ * Extracts CSS custom properties from explicit dark-mode selector blocks inside a Design System's
+ * `tokens.css` (e.g. `[data-theme="dark"], [data-mode="dark"] { ... }` in Cloudflare Kumo).
+ */
+export function parseNativeDarkRuleVars(tokensCss: string | undefined): Record<string, string> {
+  if (!tokensCss) return {};
+  const out: Record<string, string> = {};
+  const stripped = tokensCss.replace(/\/\*[\s\S]*?\*\//g, '');
+  const re =
+    /(?:^|[}\s])([^\{\}]*(?:\[data-(?:theme|mode)\s*=\s*["']?dark["']?\]|\.dark\b)[^\{\}]*)\{([^}]*)\}/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(stripped)) !== null) {
+    const body = m[2];
+    const declRe = /(--[a-z0-9-]+)\s*:\s*([^;]+)(?:;|$)/gi;
+    let d: RegExpExecArray | null;
+    while ((d = declRe.exec(body)) !== null) {
+      const k = d[1].toLowerCase();
+      const v = d[2].trim();
+      if (v) out[k] = v;
+    }
+  }
+  return out;
+}
+
+export function isDesignSystemNativeDark(tokensCss?: string | null): boolean {
+  if (!tokensCss) return false;
+  const vars = parseTokensCssVars(tokensCss);
+  const bgRaw = resolveCssVarFromMap(vars['--bg'] || vars['--surface'], vars);
+  if (!bgRaw) return false;
+  return isDarkHexColor(bgRaw);
+}
+
+export interface EffectiveThemePolarityInfo {
+  /** Requested user polarity setting: auto | light | dark */
+  polarity: ThemePolarity;
+  /** Whether the active Design System's native `:root` canvas is dark */
+  dsIsNativeDark: boolean;
+  /** Effective rendered polarity: light | dark */
+  effectivePolarity: 'light' | 'dark';
+  /** True when user explicitly forced light or dark (emits explicit override CSS) */
+  isOverridingPolarity: boolean;
+}
+
+export function resolveEffectiveThemePolarity(
+  tweaks?: Partial<DesignTweaks> | null,
+  tokensCss?: string | null,
+  overridePolarity?: ThemePolarity
+): EffectiveThemePolarityInfo {
+  const polarity = overridePolarity ?? getTweaksThemePolarity(tweaks);
+  const dsIsNativeDark = isDesignSystemNativeDark(tokensCss);
+  const effectivePolarity: 'light' | 'dark' =
+    polarity === 'auto' ? (dsIsNativeDark ? 'dark' : 'light') : polarity;
+  return {
+    polarity,
+    dsIsNativeDark,
+    effectivePolarity,
+    isOverridingPolarity: polarity === 'light' || polarity === 'dark',
+  };
+}
+
+function hex6ToRgb(hex6: string): [number, number, number] {
+  const h = hex6.replace('#', '');
+  return [
+    parseInt(h.slice(0, 2), 16),
+    parseInt(h.slice(2, 4), 16),
+    parseInt(h.slice(4, 6), 16),
+  ];
+}
+
+function rgbToHex6(r: number, g: number, b: number): string {
+  const clamp = (n: number) => Math.max(0, Math.min(255, Math.round(n)));
+  return `#${clamp(r).toString(16).padStart(2, '0')}${clamp(g).toString(16).padStart(2, '0')}${clamp(b).toString(16).padStart(2, '0')}`;
+}
+
+function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
+  const rn = r / 255;
+  const gn = g / 255;
+  const bn = b / 255;
+  const max = Math.max(rn, gn, bn);
+  const min = Math.min(rn, gn, bn);
+  const l = (max + min) / 2;
+  if (max === min) return [0, 0, l];
+  const d = max - min;
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h = 0;
+  if (max === rn) h = (gn - bn) / d + (gn < bn ? 6 : 0);
+  else if (max === gn) h = (bn - rn) / d + 2;
+  else h = (rn - gn) / d + 4;
+  return [h * 60, s, l];
+}
+
+function hslToHex6(hDeg: number, sFrac: number, lFrac: number): string {
+  const h = (((hDeg % 360) + 360) % 360) / 360;
+  const s = Math.max(0, Math.min(1, sFrac));
+  const l = Math.max(0, Math.min(1, lFrac));
+  if (s === 0) {
+    const v = Math.round(l * 255);
+    return rgbToHex6(v, v, v);
+  }
+  const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+  const p = 2 * l - q;
+  const hue2rgb = (t: number) => {
+    let tt = t;
+    if (tt < 0) tt += 1;
+    if (tt > 1) tt -= 1;
+    if (tt < 1 / 6) return p + (q - p) * 6 * tt;
+    if (tt < 1 / 2) return q;
+    if (tt < 2 / 3) return p + (q - p) * (2 / 3 - tt) * 6;
+    return p;
+  };
+  return rgbToHex6(
+    hue2rgb(h + 1 / 3) * 255,
+    hue2rgb(h) * 255,
+    hue2rgb(h - 1 / 3) * 255
+  );
+}
+
+/**
+ * Ensures an accent color remains legible on dark surfaces (WCAG >= 4.5:1) by lifting dark
+ * accents (e.g. charcoal #181715 or deep navy) while preserving brand hue.
+ */
+export function adaptAccentForPolarity(
+  rawAccent: string,
+  targetPolarity: 'light' | 'dark',
+  canvasBg: string
+): { accent: string; accentOn: '#111111' | '#ffffff'; adjusted: boolean } {
+  const safeAccent = isValidCssColorInput(rawAccent) ? rawAccent.trim() : '';
+  if (!safeAccent) {
+    const fallback = targetPolarity === 'dark' ? '#60a5fa' : '#2563eb';
+    return { accent: fallback, accentOn: computeContrastOnColor(fallback), adjusted: false };
+  }
+  const ratio = computeContrastRatio(safeAccent, canvasBg);
+  const minRatio = targetPolarity === 'dark' ? 4.2 : 3.4;
+  if (ratio !== null && ratio >= minRatio) {
+    return {
+      accent: safeAccent,
+      accentOn: computeContrastOnColor(safeAccent),
+      adjusted: false,
+    };
+  }
+
+  const hex6 = normalizeToHex6(safeAccent, targetPolarity === 'dark' ? '#60a5fa' : '#2563eb');
+  const [r, g, b] = hex6ToRgb(hex6);
+  const [h, s, l] = rgbToHsl(r, g, b);
+
+  // Near-achromatic accent (e.g. near-black brand ink used as accent) flips cleanly across polarity
+  if (s < 0.1) {
+    const flipped = targetPolarity === 'dark' ? '#f2f2f4' : '#18181b';
+    return {
+      accent: flipped,
+      accentOn: computeContrastOnColor(flipped),
+      adjusted: true,
+    };
+  }
+
+  if (targetPolarity === 'dark') {
+    let nextL = Math.max(l, 0.56);
+    const nextS = Math.min(0.92, Math.max(s, 0.52));
+    let candidate = hslToHex6(h, nextS, nextL);
+    for (let step = 0; step < 12; step += 1) {
+      const rNow = computeContrastRatio(candidate, canvasBg);
+      if (rNow !== null && rNow >= 4.5) break;
+      nextL = Math.min(0.86, nextL + 0.04);
+      candidate = hslToHex6(h, nextS, nextL);
+    }
+    return {
+      accent: candidate,
+      accentOn: computeContrastOnColor(candidate),
+      adjusted: true,
+    };
+  }
+
+  // Light polarity: darken overly neon/bright accents (e.g. ClickHouse #faff69, Spotify/Shopify neon)
+  let nextL = Math.min(l, 0.44);
+  const nextS = Math.min(0.9, Math.max(s * 0.92, 0.48));
+  let candidate = hslToHex6(h, nextS, nextL);
+  for (let step = 0; step < 12; step += 1) {
+    const rNow = computeContrastRatio(candidate, canvasBg);
+    if (rNow !== null && rNow >= 4.5) break;
+    nextL = Math.max(0.22, nextL - 0.04);
+    candidate = hslToHex6(h, nextS, nextL);
+  }
+  return {
+    accent: candidate,
+    accentOn: computeContrastOnColor(candidate),
+    adjusted: true,
+  };
+}
+
+function buildDarkPolarityTokens(
+  dsVars: Record<string, string>,
+  nativeDarkVars: Record<string, string>,
+  dsIsNativeDark: boolean
+): Record<string, string> {
+  const hasNativeDarkBlock = Object.keys(nativeDarkVars).length >= 3;
+  const pick = (key: string, fallback: string): string => {
+    if (hasNativeDarkBlock && nativeDarkVars[key]) {
+      return resolveCssVarFromMap(nativeDarkVars[key], { ...dsVars, ...nativeDarkVars }) || fallback;
+    }
+    if (dsIsNativeDark && dsVars[key]) {
+      return resolveCssVarFromMap(dsVars[key], dsVars) || fallback;
+    }
+    return fallback;
+  };
+
+  // Detect warm neutral light themes (e.g. Claude / Editorial / Cursor / Brutalism) to keep subtle warmth in dark mode
+  const rawBg = resolveCssVarFromMap(dsVars['--bg'], dsVars);
+  let isWarmLight = false;
+  if (!dsIsNativeDark && rawBg && isValidCssColorInput(rawBg)) {
+    const [r, g, b] = hex6ToRgb(normalizeToHex6(rawBg, '#ffffff'));
+    if (r - b >= 8 && g >= b) isWarmLight = true;
+  }
+
+  const bg = pick('--bg', isWarmLight ? '#161513' : '#121316');
+  const surface = pick('--surface', isWarmLight ? '#1e1d1a' : '#1a1b20');
+  const surfaceWarm = pick('--surface-warm', isWarmLight ? '#262420' : '#21232a');
+  const surfaceSubtle = pick(
+    '--surface-subtle',
+    hasNativeDarkBlock && nativeDarkVars['--surface-warm']
+      ? surfaceWarm
+      : isWarmLight
+        ? '#23211d'
+        : '#1f2127'
+  );
+  const fg = pick('--fg', isWarmLight ? '#f4f3ef' : '#f4f4f6');
+  const fg2 = pick('--fg-2', isWarmLight ? '#d8d6cf' : '#d4d6dc');
+  const muted = pick('--muted', isWarmLight ? '#a6a39a' : '#9ca3af');
+  const meta = pick('--meta', isWarmLight ? '#8c8980' : '#7d8594');
+  const border = pick('--border', 'rgba(255, 255, 255, 0.14)');
+  const borderSoft = pick('--border-soft', 'rgba(255, 255, 255, 0.08)');
+  const elevRing = pick('--elev-ring', `0 0 0 1px ${border}`);
+  const elevRaised = pick(
+    '--elev-raised',
+    '0 1px 2px rgba(0, 0, 0, 0.36), 0 8px 24px rgba(0, 0, 0, 0.42)'
+  );
+
+  return {
+    '--bg': bg,
+    '--surface': surface,
+    '--surface-warm': surfaceWarm,
+    '--surface-subtle': surfaceSubtle,
+    '--fg': fg,
+    '--fg-2': fg2,
+    '--ink': fg,
+    '--muted': muted,
+    '--meta': meta,
+    '--border': border,
+    '--border-soft': borderSoft,
+    '--elev-ring': elevRing,
+    '--elev-raised': elevRaised,
+  };
+}
+
+function buildLightPolarityTokens(
+  dsVars: Record<string, string>,
+  dsIsNativeDark: boolean
+): Record<string, string> {
+  const pick = (key: string, fallback: string): string => {
+    if (!dsIsNativeDark && dsVars[key]) {
+      return resolveCssVarFromMap(dsVars[key], dsVars) || fallback;
+    }
+    return fallback;
+  };
+
+  const bg = pick('--bg', '#ffffff');
+  const surface = pick('--surface', '#f7f7f8');
+  const surfaceWarm = pick('--surface-warm', '#f1f1f4');
+  const surfaceSubtle = pick('--surface-subtle', '#eceef2');
+  const fg = pick('--fg', '#141518');
+  const fg2 = pick('--fg-2', '#2c2f36');
+  const muted = pick('--muted', '#636874');
+  const meta = pick('--meta', '#7c8290');
+  const border = pick('--border', 'rgba(20, 21, 24, 0.12)');
+  const borderSoft = pick('--border-soft', 'rgba(20, 21, 24, 0.06)');
+  const elevRing = pick('--elev-ring', `0 0 0 1px ${border}`);
+  const elevRaised = pick(
+    '--elev-raised',
+    '0 1px 2px rgba(15, 23, 42, 0.05), 0 8px 24px rgba(15, 23, 42, 0.07)'
+  );
+
+  return {
+    '--bg': bg,
+    '--surface': surface,
+    '--surface-warm': surfaceWarm,
+    '--surface-subtle': surfaceSubtle,
+    '--fg': fg,
+    '--fg-2': fg2,
+    '--ink': fg,
+    '--muted': muted,
+    '--meta': meta,
+    '--border': border,
+    '--border-soft': borderSoft,
+    '--elev-ring': elevRing,
+    '--elev-raised': elevRaised,
+  };
+}
+
+/**
+ * Single source of truth computing explicit CSS custom property overrides for Tweaks + Theme Polarity.
+ * Returns `{}` when tweaks are untouched defaults and polarity is `auto`.
+ */
+export function buildExplicitTweaksVars(
+  tweaks: DesignTweaks | undefined | null,
+  tokensCss?: string | null,
+  overridePolarity?: ThemePolarity
+): Record<string, string> {
+  const safeTweaks: DesignTweaks = tweaks || {
+    densityScale: 1,
+    fontMood: 'design-system',
+    darkMode: false,
+  };
+  const info = resolveEffectiveThemePolarity(safeTweaks, tokensCss, overridePolarity);
+  const dsVars = tokensCss ? parseTokensCssVars(tokensCss) : {};
+  const nativeDarkVars = tokensCss ? parseNativeDarkRuleVars(tokensCss) : {};
+  const vars: Record<string, string> = {};
+
+  if (info.isOverridingPolarity) {
+    const palette =
+      info.effectivePolarity === 'dark'
+        ? buildDarkPolarityTokens(dsVars, nativeDarkVars, info.dsIsNativeDark)
+        : buildLightPolarityTokens(dsVars, info.dsIsNativeDark);
+    Object.assign(vars, palette);
+  }
+
+  // Accent: explicit user accentColor OR polarity contrast adaptation of DS accent
+  const explicitAccent = safeTweaks.accentColor?.trim();
+  const dsAccentRaw = resolveCssVarFromMap(
+    (info.effectivePolarity === 'dark' && nativeDarkVars['--accent']) || dsVars['--accent'],
+    { ...dsVars, ...(info.effectivePolarity === 'dark' ? nativeDarkVars : {}) }
+  );
+
+  if (explicitAccent) {
+    const safeColor = sanitizeCssColor(explicitAccent, '#2563eb');
+    const canvasBg =
+      vars['--bg'] ||
+      resolveCssVarFromMap(dsVars['--bg'], dsVars) ||
+      (info.effectivePolarity === 'dark' ? '#121316' : '#ffffff');
+    const adapted = info.isOverridingPolarity
+      ? adaptAccentForPolarity(safeColor, info.effectivePolarity, canvasBg)
+      : { accent: safeColor, accentOn: computeContrastOnColor(safeColor), adjusted: false };
+    vars['--accent'] = adapted.accent;
+    vars['--accent-on'] = adapted.accentOn;
+    vars['--accent-hover'] = `color-mix(in srgb, ${adapted.accent}, ${
+      info.effectivePolarity === 'dark' ? 'white 12%' : 'black 10%'
+    })`;
+    vars['--accent-active'] = `color-mix(in srgb, ${adapted.accent}, ${
+      info.effectivePolarity === 'dark' ? 'white 20%' : 'black 16%'
+    })`;
+    vars['--focus-ring'] = `0 0 0 2px color-mix(in srgb, ${adapted.accent}, transparent 55%)`;
+  } else if (info.isOverridingPolarity) {
+    const canvasBg = vars['--bg'] || (info.effectivePolarity === 'dark' ? '#121316' : '#ffffff');
+    const hasNativeDarkBlock = Object.keys(nativeDarkVars).length >= 3;
+    const nativeDarkFocusRing =
+      info.effectivePolarity === 'dark' && hasNativeDarkBlock && nativeDarkVars['--focus-ring']
+        ? resolveCssVarFromMap(nativeDarkVars['--focus-ring'], { ...dsVars, ...nativeDarkVars })
+        : null;
+    if (dsAccentRaw && isValidCssColorInput(dsAccentRaw)) {
+      const adapted = adaptAccentForPolarity(dsAccentRaw, info.effectivePolarity, canvasBg);
+      if (adapted.adjusted || info.effectivePolarity === 'dark' || info.dsIsNativeDark) {
+        vars['--accent'] = adapted.accent;
+        vars['--accent-on'] = adapted.accentOn;
+        vars['--accent-hover'] = `color-mix(in srgb, ${adapted.accent}, ${
+          info.effectivePolarity === 'dark' ? 'white 12%' : 'black 10%'
+        })`;
+        vars['--accent-active'] = `color-mix(in srgb, ${adapted.accent}, ${
+          info.effectivePolarity === 'dark' ? 'white 20%' : 'black 16%'
+        })`;
+      }
+      vars['--focus-ring'] =
+        nativeDarkFocusRing || `0 0 0 2px color-mix(in srgb, ${adapted.accent}, transparent 55%)`;
+    } else if (nativeDarkFocusRing) {
+      vars['--focus-ring'] = nativeDarkFocusRing;
+    } else {
+      vars['--focus-ring'] =
+        info.effectivePolarity === 'dark'
+          ? '0 0 0 2px rgba(244, 244, 246, 0.35)'
+          : '0 0 0 2px rgba(20, 21, 24, 0.25)';
+    }
+  }
+
+  if (typeof safeTweaks.radiusPx === 'number' && Number.isFinite(safeTweaks.radiusPx)) {
+    const r = Math.max(0, Math.min(32, Math.round(safeTweaks.radiusPx)));
+    vars['--radius'] = `${r}px`;
+    vars['--radius-sm'] = `${Math.max(0, r - 2)}px`;
+    vars['--radius-md'] = `${r}px`;
+    vars['--radius-lg'] = `${r + 4}px`;
+  }
+
+  if (typeof safeTweaks.densityScale === 'number' && safeTweaks.densityScale !== 1) {
+    vars['--pad-scale'] = String(safeTweaks.densityScale);
+  }
+
+  if (safeTweaks.fontMood && safeTweaks.fontMood !== 'design-system') {
+    const fontStack =
+      safeTweaks.fontMood === 'editorial'
+        ? '"Noto Serif SC", "Songti SC", Georgia, serif'
+        : safeTweaks.fontMood === 'mono'
+          ? 'ui-monospace, "SFMono-Regular", Menlo, "PingFang SC", monospace'
+          : '"PingFang SC", "Hiragino Sans GB", "Noto Sans SC", -apple-system, BlinkMacSystemFont, sans-serif';
+    vars['--font-body'] = fontStack;
+    vars['--font-display'] = fontStack;
+  }
+
+  return vars;
+}
+
+/**
+ * Serializes explicit Tweaks + Theme Polarity overrides into a CSS string for injection into
+ * `<style id="hidesign-user-tweaks">`. Returns `''` when tweaks are untouched defaults and
+ * polarity is `auto` (so Design System + prototype `<style>` stay 100% unmodified).
+ */
+export function buildExplicitTweaksCss(
+  tweaks: DesignTweaks | undefined | null,
+  tokensCss?: string | null,
+  overridePolarity?: ThemePolarity
+): string {
+  const vars = buildExplicitTweaksVars(tweaks, tokensCss, overridePolarity);
+  const info = resolveEffectiveThemePolarity(tweaks, tokensCss, overridePolarity);
+  const entries = Object.entries(vars);
+  if (entries.length === 0 && !info.isOverridingPolarity) {
+    return '';
+  }
+
+  const decls = entries.map(([k, v]) => `${k}:${v}`).join(';');
+  const colorScheme = info.isOverridingPolarity
+    ? `;color-scheme:${info.effectivePolarity}`
+    : '';
+  const rootRule = `:root{${decls}${colorScheme};}`;
+
+  if (!info.isOverridingPolarity) {
+    return rootRule;
+  }
+
+  // Ensure body & root inherit overridden canvas/ink even if prototype relied on browser default bg
+  return `${rootRule}html,body{color-scheme:${info.effectivePolarity};}`;
+}
+
+export interface HtmlThemeAttributeSync {
+  dataTheme: 'light' | 'dark' | null;
+  dataMode: 'light' | 'dark' | null;
+  hasDarkClass: boolean;
+  colorScheme: 'light' | 'dark' | null;
+  effectivePolarity: 'light' | 'dark';
+  isOverridingPolarity: boolean;
+}
+
+export function getHtmlThemeAttributes(
+  tweaks?: Partial<DesignTweaks> | null,
+  tokensCss?: string | null,
+  overridePolarity?: ThemePolarity
+): HtmlThemeAttributeSync {
+  const info = resolveEffectiveThemePolarity(tweaks, tokensCss, overridePolarity);
+  if (!info.isOverridingPolarity) {
+    return {
+      dataTheme: null,
+      dataMode: null,
+      hasDarkClass: info.dsIsNativeDark,
+      colorScheme: null,
+      effectivePolarity: info.effectivePolarity,
+      isOverridingPolarity: false,
+    };
+  }
+  return {
+    dataTheme: info.effectivePolarity,
+    dataMode: info.effectivePolarity,
+    hasDarkClass: info.effectivePolarity === 'dark',
+    colorScheme: info.effectivePolarity,
+    effectivePolarity: info.effectivePolarity,
+    isOverridingPolarity: true,
+  };
+}

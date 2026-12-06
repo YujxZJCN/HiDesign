@@ -1,0 +1,3380 @@
+import type {
+  ArtifactVersionRecord,
+  CritiqueItemRecord,
+  GenUIDecisionSurface,
+  ProductGraph,
+  ProjectCommentRecord,
+  ProjectRecord,
+  PrototypeConfig,
+  ScreenSpec,
+  StageMode,
+  VersionActorInfo,
+  WorkspaceRole,
+} from './index';
+import type { UiLocale } from './i18n';
+import { normalizeProjectWireframeCompat } from './wireframeConfig';
+import {
+  normalizeProjectScreens,
+  normalizePrototypeArchitecture,
+  normalizeScreenFilePath,
+  rewriteHtmlScreenLinks,
+} from './prototypeScreens';
+import { sanitizeExcalidrawSceneJson } from './sketchSanitizer';
+import {
+  applySketchElementPatchesCrdt,
+  areJsonValuesDeepEqual,
+  mergeProductGraphThreeWay,
+  mergeSketchSceneJsonCrdtWithMeta,
+  threeWayMergeText,
+  type SketchElementFieldPatch,
+} from './collabCrdt';
+import {
+  areRawSketchScenesEquivalent,
+  computeLegacySketchContentRev,
+  computeSketchContentRev,
+  countSemanticSketchElements,
+  countSemanticSketchElementsFromArray,
+  extractLiveSketchElements,
+  isRawSketchSkeleton,
+} from './sketchSemantic';
+
+export {
+  computeLegacySketchContentRev,
+  computeSketchContentRev,
+  countSemanticSketchElements,
+  countSemanticSketchElementsFromArray,
+  extractLiveSketchElements,
+  isRawSketchSkeleton,
+};
+
+/**
+ * Counts logical/semantic sketch elements AFTER stripping legacy synthetic metadata stamps,
+ * ensuring 100% numeric parity between Stage 2, Workspace header, Chat pills, Home thumbnails,
+ * Version Tree cards, and Version Visual Stage.
+ */
+export function countSanitizedSemanticSketchElements(
+  sketchSceneJson: string | null | undefined
+): number {
+  if (!sketchSceneJson) return 0;
+  const cleaned = sanitizeExcalidrawSceneJson(sketchSceneJson).json;
+  return countSemanticSketchElements(cleaned);
+}
+
+const SKETCH_AUXILIARY_PANEL_RE =
+  /(?:^|[\s·:：/|-])(?:spec|specs|annotation|annotations|redline|legend)(?:$|[\s·:：/|-])|标注说明|规格说明|交互说明|说明面板|注释面板|图例说明|便签/i;
+
+const SKETCH_STICKY_NOTE_FILLS = new Set([
+  '#fff19a',
+  '#ffd9d2',
+  '#fef08a',
+  '#fde68a',
+  '#fff3bf',
+  '#ffec99',
+]);
+
+const SKETCH_SCREEN_FRAMES_CACHE_MAX = 48;
+const sketchScreenFramesCache = new Map<string, number>();
+
+/**
+ * Counts top-level product screen frames in an Excalidraw sketch scene (excluding paired
+ * `标注说明 SPEC` annotation panels and sticky-note callouts) so Stage 3 (Prototype)
+ * and workspace UI can adapt single-page vs multi-page architecture consistently.
+ */
+export function countSketchScreenFrames(sketchSceneJson: string | null | undefined): number {
+  if (!sketchSceneJson) return 0;
+  const cached = sketchScreenFramesCache.get(sketchSceneJson);
+  if (cached !== undefined) {
+    sketchScreenFramesCache.delete(sketchSceneJson);
+    sketchScreenFramesCache.set(sketchSceneJson, cached);
+    return cached;
+  }
+  const cacheResult = (n: number): number => {
+    if (sketchScreenFramesCache.size >= SKETCH_SCREEN_FRAMES_CACHE_MAX) {
+      const oldest = sketchScreenFramesCache.keys().next().value;
+      if (oldest !== undefined) sketchScreenFramesCache.delete(oldest);
+    }
+    sketchScreenFramesCache.set(sketchSceneJson, n);
+    return n;
+  };
+  const sanitizedJson = sanitizeExcalidrawSceneJson(sketchSceneJson).json;
+  const live = extractLiveSketchElements(sanitizedJson);
+  if (live.length === 0) return cacheResult(0);
+
+  const boundTextByContainer = new Map<string, string>();
+  const standaloneTexts: Array<{ x: number; y: number; text: string }> = [];
+  for (const el of live) {
+    if (String(el.type || '').toLowerCase() !== 'text') continue;
+    const rawTxt = typeof el.originalText === 'string' ? el.originalText : el.text;
+    const cleaned = typeof rawTxt === 'string' ? rawTxt.replace(/\s+/g, ' ').trim() : '';
+    if (!cleaned) continue;
+    if (el.containerId) {
+      const prev = boundTextByContainer.get(el.containerId);
+      boundTextByContainer.set(el.containerId, prev ? `${prev} / ${cleaned}` : cleaned);
+    } else {
+      standaloneTexts.push({
+        x: Math.round(Number(el.x) || 0),
+        y: Math.round(Number(el.y) || 0),
+        text: cleaned,
+      });
+    }
+  }
+
+  const rects: Array<{
+    idx: number;
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    label: string;
+    bg: string;
+  }> = [];
+
+  live.forEach((el, idx) => {
+    const type = String(el.type || '').toLowerCase();
+    if (type !== 'rectangle' && type !== 'frame') return;
+    const rawX = Number(el.x) || 0;
+    const rawY = Number(el.y) || 0;
+    const rawW = Number(el.width) || 0;
+    const rawH = Number(el.height) || 0;
+    const x = Math.round(rawW < 0 ? rawX + rawW : rawX);
+    const y = Math.round(rawH < 0 ? rawY + rawH : rawY);
+    const w = Math.round(Math.abs(rawW));
+    const h = Math.round(Math.abs(rawH));
+    if (w >= 220 && h >= 260) {
+      const frameName =
+        typeof (el as Record<string, unknown>).name === 'string'
+          ? String((el as Record<string, unknown>).name)
+          : '';
+      const label = (
+        (el.id ? boundTextByContainer.get(el.id) : undefined) ||
+        frameName ||
+        (typeof el.label === 'string' ? el.label : el.label?.text) ||
+        (typeof el.originalText === 'string' ? el.originalText : undefined) ||
+        (typeof el.text === 'string' ? el.text : '') ||
+        ''
+      )
+        .replace(/\s+/g, ' ')
+        .trim();
+      const bg =
+        typeof (el as Record<string, unknown>).backgroundColor === 'string'
+          ? String((el as Record<string, unknown>).backgroundColor).trim().toLowerCase()
+          : '';
+      rects.push({ idx, x, y, w, h, label, bg });
+    }
+  });
+
+  const topLevel = rects.filter(
+    (frame) =>
+      !rects.some(
+        (other) =>
+          other.idx !== frame.idx &&
+          other.w * other.h > frame.w * frame.h &&
+          frame.x >= other.x - 4 &&
+          frame.y >= other.y - 4 &&
+          frame.x + frame.w <= other.x + other.w + 4 &&
+          frame.y + frame.h <= other.y + other.h + 4
+      )
+  );
+
+  const productScreens = topLevel.filter((frame) => {
+    if (SKETCH_STICKY_NOTE_FILLS.has(frame.bg)) return false;
+    if (frame.label && SKETCH_AUXILIARY_PANEL_RE.test(frame.label)) return false;
+    const headerText = standaloneTexts
+      .filter(
+        (t) =>
+          t.x >= frame.x - 12 &&
+          t.x <= frame.x + frame.w + 12 &&
+          t.y >= frame.y - 24 &&
+          t.y <= frame.y + 72
+      )
+      .map((t) => t.text)
+      .join(' ');
+    if (headerText && SKETCH_AUXILIARY_PANEL_RE.test(headerText)) return false;
+    return true;
+  });
+
+  return cacheResult(productScreens.slice(0, 8).length);
+}
+
+/**
+ * Sanitization-aware, hydration-tolerant semantic equivalence check for two Excalidraw scenes.
+ * Absorbs Excalidraw 0.18.1's deterministic 0.5-1px arrow insets, sub-pixel float drift,
+ * centered/right text anchor conversion, and bound-text container height auto-grow while
+ * strictly detecting any genuine edit.
+ */
+export function areSketchScenesEquivalent(
+  beforeJson: string | null | undefined,
+  afterJson: string | null | undefined
+): boolean {
+  const cleanA = sanitizeExcalidrawSceneJson(beforeJson).json;
+  const cleanB = sanitizeExcalidrawSceneJson(afterJson).json;
+  return areRawSketchScenesEquivalent(cleanA, cleanB);
+}
+
+export interface IdeaSyncSnapshot {
+  briefHash: string;
+  activeTensionId: string;
+  activeTensionTitle: string;
+  scopeKey: string;
+  scopeLabels: string[];
+  designSystemSlug: string;
+}
+
+export interface StageSyncState {
+  /** Fingerprint of Idea spec (brief + activeDirection + scope) when Sketch was last synced */
+  sketchSyncedIdeaRev?: string;
+  sketchBaseline?: IdeaSyncSnapshot;
+  sketchSyncedAt?: string;
+
+  /** Fingerprint of Idea spec when Prototype was last synced */
+  prototypeSyncedIdeaRev?: string;
+  /** Fingerprint of Sketch semantic elements when Prototype was last synced ('' when skipped/empty) */
+  prototypeSyncedSketchRev?: string;
+  prototypeBaseline?: IdeaSyncSnapshot;
+  prototypeSyncedAt?: string;
+
+  /** Explicit user dismissal keys so "保持当前 / 暂不更新" sticks until the next real upstream edit */
+  dismissedSketchIdeaRev?: string;
+  dismissedPrototypeDriftKey?: string;
+}
+
+export type StageSyncSource = 'initial' | 'idea' | 'sketch' | 'idea-and-sketch';
+
+export type StageSyncStatus = 'empty' | 'synced' | 'stale';
+
+export interface StageMetaInfo {
+  id: StageMode;
+  step: '1' | '2' | '3';
+  label: string;
+  shortTitle: string;
+  scopeSummary: string;
+  aiBoundaryHint: string;
+}
+
+export const STAGE_META: Record<StageMode, StageMetaInfo> = {
+  idea: {
+    id: 'idea',
+    step: '1',
+    label: '想法',
+    shortTitle: '1 想法',
+    scopeSummary: '定义简报、产品方向、产品功能与视觉规范',
+    aiBoundaryHint: '仅更新简报、产品方向、产品功能与视觉规范，不会自动跳转或改动草图与原型',
+  },
+  sketch: {
+    id: 'sketch',
+    step: '2',
+    label: '草图',
+    shortTitle: '2 草图',
+    scopeSummary: '编排低保真线框布局与页面流程',
+    aiBoundaryHint: '仅绘制或调整线框草图，不会自动跳转或覆盖已有原型',
+  },
+  prototype: {
+    id: 'prototype',
+    step: '3',
+    label: '原型',
+    shortTitle: '3 原型',
+    scopeSummary: '构建高保真可交互多页 HTML 网页',
+    aiBoundaryHint: '仅修改或新增可交互 HTML 页面，不影响上游想法与草图',
+  },
+};
+
+export function fnv1aHash(input: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+export interface EffectiveIdeaScope {
+  surface: GenUIDecisionSurface | null;
+  selectedIds: string[];
+  selectedLabels: string[];
+  scopeKey: string;
+}
+
+export function getEffectiveIdeaScope(productGraph: ProductGraph): EffectiveIdeaScope {
+  const surface =
+    (productGraph.genuiSurfaces || []).find((s) => (s.stage || 'idea') === 'idea') || null;
+  if (!surface) {
+    return { surface: null, selectedIds: [], selectedLabels: [], scopeKey: '' };
+  }
+  const selectedIds =
+    surface.resolvedValue && surface.resolvedValue.length > 0
+      ? surface.resolvedValue
+      : surface.defaultSelected && surface.defaultSelected.length > 0
+        ? surface.defaultSelected
+        : surface.options[0]
+          ? [surface.options[0].id]
+          : [];
+  const selectedSet = new Set(selectedIds);
+  const pickedOptions = surface.options.filter((o) => selectedSet.has(o.id));
+  const selectedLabels = pickedOptions.map((o) => o.label);
+  const canonicalKey = pickedOptions
+    .map((o) => `${o.id}:${o.label.trim()}`)
+    .sort()
+    .join('|');
+  return {
+    surface,
+    selectedIds,
+    selectedLabels,
+    scopeKey: canonicalKey ? fnv1aHash(`${surface.title.trim()}::${canonicalKey}`) : '',
+  };
+}
+
+export function captureIdeaSnapshot(productGraph: ProductGraph): IdeaSyncSnapshot {
+  const activeTension = (productGraph.tensionCards || []).find(
+    (t) => t.id === productGraph.activeTensionId
+  );
+  const scope = getEffectiveIdeaScope(productGraph);
+  return {
+    briefHash: fnv1aHash((productGraph.brief || '').trim()),
+    activeTensionId: productGraph.activeTensionId || '',
+    activeTensionTitle: activeTension?.title || '',
+    scopeKey: scope.scopeKey,
+    scopeLabels: scope.selectedLabels,
+    designSystemSlug: productGraph.designSystemSlug || '',
+  };
+}
+
+/**
+ * Deterministic fingerprint of substantive Idea decisions (Brief + Selected Product Direction + Product Features).
+ * Deliberately excludes `designSystemSlug` and `tweaks` because CSS design tokens hot-swap live in Prototype
+ * and do not invalidate low-fidelity Sketch layouts.
+ */
+export function computeIdeaContentRev(productGraph: ProductGraph): string {
+  const activeTension = (productGraph.tensionCards || []).find(
+    (t) => t.id === productGraph.activeTensionId
+  );
+  const scope = getEffectiveIdeaScope(productGraph);
+  const payload = JSON.stringify({
+    brief: (productGraph.brief || '').trim(),
+    activeTensionId: productGraph.activeTensionId || '',
+    tensionTitle: activeTension?.title?.trim() || '',
+    tensionTagline: activeTension?.tagline?.trim() || '',
+    tensionDiff: activeTension?.differentiator?.trim() || '',
+    scopeKey: scope.scopeKey,
+  });
+  return fnv1aHash(payload);
+}
+
+export function diffIdeaChanges(
+  baseline: IdeaSyncSnapshot | undefined,
+  current: IdeaSyncSnapshot
+): string[] {
+  if (!baseline) return ['产品方案'];
+  const changes: string[] = [];
+  if (baseline.briefHash !== current.briefHash) changes.push('产品简报');
+  if (
+    baseline.activeTensionId !== current.activeTensionId ||
+    baseline.activeTensionTitle !== current.activeTensionTitle
+  ) {
+    changes.push('主方向');
+  }
+  if (baseline.scopeKey !== current.scopeKey) changes.push('产品功能');
+  return changes.length > 0 ? changes : ['产品方案'];
+}
+
+export interface StageWorkflowSummary {
+  currentIdeaRev: string;
+  currentSketchRev: string;
+  currentIdeaSnapshot: IdeaSyncSnapshot;
+  sketchElementCount: number;
+  prototypeScreenCount: number;
+  ideaReady: boolean;
+  hasSketch: boolean;
+  hasPrototype: boolean;
+
+  stageStatus: Record<StageMode, StageSyncStatus>;
+
+  sketchStaleFromIdea: boolean;
+  sketchIdeaChanges: string[];
+  sketchDriftDismissed: boolean;
+  showSketchSyncBanner: boolean;
+
+  prototypeStaleFromIdea: boolean;
+  prototypeIdeaChanges: string[];
+  prototypeStaleFromSketch: boolean;
+  prototypeDesignSystemChanged: boolean;
+  prototypeDriftKey: string;
+  prototypeDriftDismissed: boolean;
+  showPrototypeSyncBanner: boolean;
+
+  ideaHasUnsyncedDownstream: boolean;
+  ideaUnsyncedTargets: ('sketch' | 'prototype')[];
+  ideaUnsyncedChanges: string[];
+}
+
+export function evaluateStageWorkflow(project: ProjectRecord): StageWorkflowSummary {
+  const currentIdeaRev = computeIdeaContentRev(project.productGraph);
+  const currentIdeaSnapshot = captureIdeaSnapshot(project.productGraph);
+  const cleanSketchJson = sanitizeExcalidrawSceneJson(project.sketchSceneJson).json;
+  const currentSketchRev = computeSketchContentRev(cleanSketchJson);
+  const sketchElementCount = countSemanticSketchElements(cleanSketchJson);
+  const prototypeScreenCount = Object.keys(project.files || {}).length;
+
+  const ideaReady = (project.productGraph.tensionCards || []).length > 0;
+  const hasSketch = sketchElementCount > 0 && currentSketchRev.length > 0;
+  const hasPrototype = prototypeScreenCount > 0;
+  const sync = project.stageSync;
+
+  // Sketch is stale only when Sketch exists, has a recorded Idea baseline, and Idea content rev changed
+  const sketchStaleFromIdea =
+    hasSketch && Boolean(sync?.sketchSyncedIdeaRev) && sync!.sketchSyncedIdeaRev !== currentIdeaRev;
+  const sketchIdeaChanges = sketchStaleFromIdea
+    ? diffIdeaChanges(sync?.sketchBaseline, currentIdeaSnapshot)
+    : [];
+  const sketchDriftDismissed =
+    sketchStaleFromIdea && sync?.dismissedSketchIdeaRev === currentIdeaRev;
+  const showSketchSyncBanner = sketchStaleFromIdea && !sketchDriftDismissed;
+
+  // Prototype drift from Idea
+  const prototypeStaleFromIdea =
+    hasPrototype &&
+    Boolean(sync?.prototypeSyncedIdeaRev) &&
+    sync!.prototypeSyncedIdeaRev !== currentIdeaRev;
+  const prototypeIdeaChanges = prototypeStaleFromIdea
+    ? diffIdeaChanges(sync?.prototypeBaseline, currentIdeaSnapshot)
+    : [];
+
+  // Prototype drift from Sketch (only when Sketch currently has content AND differs from recorded baseline)
+  let prototypeStaleFromSketch =
+    hasPrototype &&
+    hasSketch &&
+    sync?.prototypeSyncedSketchRev !== undefined &&
+    sync.prototypeSyncedSketchRev !== currentSketchRev;
+
+  // Absorb BOTH:
+  // 1) Legacy v1 persisted `prototypeSyncedSketchRev` (computed prior to canonical anchor/polyline rev)
+  // 2) Historical raw-skeleton vs hydrated drift when a saved snapshot matches `prototypeSyncedSketchRev`
+  //    (in either current or legacy v1 rev format) and is semantically equivalent to the live sketch.
+  let legacySketchRev: string | undefined;
+  if (prototypeStaleFromSketch && sync?.prototypeSyncedSketchRev) {
+    legacySketchRev = computeLegacySketchContentRev(cleanSketchJson);
+    const rawLegacyRev =
+      cleanSketchJson !== (project.sketchSceneJson || '')
+        ? computeLegacySketchContentRev(project.sketchSceneJson)
+        : legacySketchRev;
+    if (
+      sync.prototypeSyncedSketchRev === legacySketchRev ||
+      sync.prototypeSyncedSketchRev === rawLegacyRev
+    ) {
+      prototypeStaleFromSketch = false;
+    } else {
+      const syncedVer = (project.versions || []).find((v) => {
+        if (v.kind !== 'excalidraw_scene' || !v.content) return false;
+        const cleanVer = sanitizeExcalidrawSceneJson(v.content).json;
+        return (
+          computeSketchContentRev(cleanVer) === sync.prototypeSyncedSketchRev ||
+          computeLegacySketchContentRev(cleanVer) === sync.prototypeSyncedSketchRev ||
+          computeLegacySketchContentRev(v.content) === sync.prototypeSyncedSketchRev
+        );
+      });
+      if (syncedVer && areSketchScenesEquivalent(syncedVer.content, cleanSketchJson)) {
+        prototypeStaleFromSketch = false;
+      }
+    }
+  }
+
+  const prototypeDesignSystemChanged =
+    hasPrototype &&
+    Boolean(sync?.prototypeBaseline?.designSystemSlug) &&
+    sync!.prototypeBaseline!.designSystemSlug !== currentIdeaSnapshot.designSystemSlug;
+
+  const prototypeDriftKey = `${prototypeStaleFromIdea ? currentIdeaRev : '-'}::${
+    prototypeStaleFromSketch ? currentSketchRev : '-'
+  }`;
+  const legacyDriftKey =
+    prototypeStaleFromSketch && legacySketchRev
+      ? `${prototypeStaleFromIdea ? currentIdeaRev : '-'}::${legacySketchRev}`
+      : undefined;
+  const prototypeDriftDismissed =
+    (prototypeStaleFromIdea || prototypeStaleFromSketch) &&
+    (sync?.dismissedPrototypeDriftKey === prototypeDriftKey ||
+      (legacyDriftKey !== undefined && sync?.dismissedPrototypeDriftKey === legacyDriftKey));
+  const showPrototypeSyncBanner =
+    (prototypeStaleFromIdea || prototypeStaleFromSketch) && !prototypeDriftDismissed;
+
+  const stageStatus: Record<StageMode, StageSyncStatus> = {
+    idea: ideaReady ? 'synced' : 'empty',
+    sketch: !hasSketch ? 'empty' : showSketchSyncBanner ? 'stale' : 'synced',
+    prototype: !hasPrototype ? 'empty' : showPrototypeSyncBanner ? 'stale' : 'synced',
+  };
+
+  const ideaUnsyncedTargets: ('sketch' | 'prototype')[] = [];
+  if (showSketchSyncBanner) ideaUnsyncedTargets.push('sketch');
+  if (prototypeStaleFromIdea && !prototypeDriftDismissed) ideaUnsyncedTargets.push('prototype');
+
+  const combinedChanges = new Set<string>([...sketchIdeaChanges, ...prototypeIdeaChanges]);
+
+  return {
+    currentIdeaRev,
+    currentSketchRev,
+    currentIdeaSnapshot,
+    sketchElementCount,
+    prototypeScreenCount,
+    ideaReady,
+    hasSketch,
+    hasPrototype,
+    stageStatus,
+    sketchStaleFromIdea,
+    sketchIdeaChanges,
+    sketchDriftDismissed,
+    showSketchSyncBanner,
+    prototypeStaleFromIdea,
+    prototypeIdeaChanges,
+    prototypeStaleFromSketch,
+    prototypeDesignSystemChanged,
+    prototypeDriftKey,
+    prototypeDriftDismissed,
+    showPrototypeSyncBanner,
+    ideaHasUnsyncedDownstream: ideaUnsyncedTargets.length > 0,
+    ideaUnsyncedTargets,
+    ideaUnsyncedChanges: Array.from(combinedChanges),
+  };
+}
+
+/**
+ * Call BEFORE mutating Idea fields (brief / activeTension / scope).
+ * Lazily backfills baseline revisions for legacy projects that already have Sketch or Prototype
+ * artifacts without `stageSync`, so editing Idea immediately & accurately detects downstream drift
+ * without producing false alarms when merely opening existing projects.
+ */
+export function prepareStageSyncBeforeIdeaMutation(
+  project: ProjectRecord
+): StageSyncState | undefined {
+  const hasSketch = computeSketchContentRev(project.sketchSceneJson).length > 0;
+  const hasPrototype = Object.keys(project.files || {}).length > 0;
+  if (!hasSketch && !hasPrototype) {
+    return project.stageSync;
+  }
+
+  const oldIdeaRev = computeIdeaContentRev(project.productGraph);
+  const oldSnapshot = captureIdeaSnapshot(project.productGraph);
+  const next: StageSyncState = { ...(project.stageSync || {}) };
+
+  if (hasSketch && !next.sketchSyncedIdeaRev) {
+    next.sketchSyncedIdeaRev = oldIdeaRev;
+    next.sketchBaseline = oldSnapshot;
+  }
+  if (hasPrototype && !next.prototypeSyncedIdeaRev) {
+    next.prototypeSyncedIdeaRev = oldIdeaRev;
+    next.prototypeBaseline = oldSnapshot;
+    if (next.prototypeSyncedSketchRev === undefined) {
+      next.prototypeSyncedSketchRev = computeSketchContentRev(project.sketchSceneJson);
+    }
+  }
+  return next;
+}
+
+/**
+ * Call BEFORE changing `designSystemSlug`.
+ * Lazily backfills `prototypeBaseline` on legacy projects so switching design system tokens
+ * surfaces the soft "按新规范重绘原型" option consistently without marking Idea/Sketch stale.
+ */
+export function prepareStageSyncBeforeDesignSystemMutation(
+  project: ProjectRecord
+): StageSyncState | undefined {
+  const hasPrototype = Object.keys(project.files || {}).length > 0;
+  if (!hasPrototype) return project.stageSync;
+  if (project.stageSync?.prototypeBaseline?.designSystemSlug) {
+    return project.stageSync;
+  }
+  const next: StageSyncState = { ...(project.stageSync || {}) };
+  const oldSnapshot = captureIdeaSnapshot(project.productGraph);
+  next.prototypeBaseline = {
+    ...(next.prototypeBaseline || oldSnapshot),
+    designSystemSlug: project.productGraph.designSystemSlug || '',
+  };
+  if (!next.prototypeSyncedIdeaRev) {
+    next.prototypeSyncedIdeaRev = computeIdeaContentRev(project.productGraph);
+  }
+  if (next.prototypeSyncedSketchRev === undefined) {
+    next.prototypeSyncedSketchRev = computeSketchContentRev(project.sketchSceneJson);
+  }
+  return next;
+}
+
+/**
+ * Call BEFORE mutating Sketch content (`sketchSceneJson`).
+ * Lazily backfills `prototypeSyncedSketchRev` for existing prototypes and stamps `sketchSyncedIdeaRev`
+ * when the user begins hand-drawing on a previously empty Sketch canvas.
+ */
+export function prepareStageSyncBeforeSketchMutation(
+  project: ProjectRecord,
+  incomingSketchJson?: string
+): StageSyncState | undefined {
+  const oldSketchRev = computeSketchContentRev(project.sketchSceneJson);
+  const hasPrototype = Object.keys(project.files || {}).length > 0;
+  const incomingHasContent =
+    incomingSketchJson !== undefined
+      ? computeSketchContentRev(incomingSketchJson).length > 0
+      : true;
+
+  const next: StageSyncState = { ...(project.stageSync || {}) };
+  let touched = false;
+
+  if (hasPrototype && next.prototypeSyncedSketchRev === undefined) {
+    next.prototypeSyncedSketchRev = oldSketchRev;
+    if (!next.prototypeSyncedIdeaRev) {
+      next.prototypeSyncedIdeaRev = computeIdeaContentRev(project.productGraph);
+      next.prototypeBaseline = captureIdeaSnapshot(project.productGraph);
+    }
+    touched = true;
+  }
+
+  // First hand-drawn sketch created directly on an empty canvas adopts current Idea as its baseline
+  if (!oldSketchRev && incomingHasContent && !next.sketchSyncedIdeaRev) {
+    next.sketchSyncedIdeaRev = computeIdeaContentRev(project.productGraph);
+    next.sketchBaseline = captureIdeaSnapshot(project.productGraph);
+    next.sketchSyncedAt = new Date().toISOString();
+    touched = true;
+  }
+
+  return touched ? next : project.stageSync;
+}
+
+/**
+ * Call when Excalidraw performs initial hydration (`convertToExcalidrawElements`) of an unhydrated
+ * AI wireframe skeleton WITHOUT any user edit.
+ * Excalidraw auto-grows shape heights to fit wrapped CJK text, which changes box dimensions.
+ * If Prototype was synced (or dismissed) against the raw skeleton's rev, seamlessly re-key the
+ * baseline to the hydrated rev so merely opening Stage 2 never creates false drift.
+ */
+export function reconcileSketchHydrationSync(
+  project: ProjectRecord,
+  hydratedSketchJson: string
+): StageSyncState | undefined {
+  if (!project.stageSync) return project.stageSync;
+  if (!isRawSketchSkeleton(project.sketchSceneJson)) return project.stageSync;
+
+  const oldRev = computeSketchContentRev(project.sketchSceneJson);
+  const oldLegacyRev = computeLegacySketchContentRev(project.sketchSceneJson);
+  const newRev = computeSketchContentRev(hydratedSketchJson);
+  if (!oldRev || !newRev) return project.stageSync;
+
+  const next: StageSyncState = { ...project.stageSync };
+  let touched = false;
+
+  if (
+    (next.prototypeSyncedSketchRev === oldRev ||
+      (oldLegacyRev && next.prototypeSyncedSketchRev === oldLegacyRev)) &&
+    next.prototypeSyncedSketchRev !== newRev
+  ) {
+    next.prototypeSyncedSketchRev = newRev;
+    touched = true;
+  }
+  if (next.dismissedPrototypeDriftKey) {
+    if (oldRev !== newRev && next.dismissedPrototypeDriftKey.endsWith(`::${oldRev}`)) {
+      next.dismissedPrototypeDriftKey =
+        next.dismissedPrototypeDriftKey.slice(0, -oldRev.length) + newRev;
+      touched = true;
+    } else if (
+      oldLegacyRev &&
+      oldLegacyRev !== newRev &&
+      next.dismissedPrototypeDriftKey.endsWith(`::${oldLegacyRev}`)
+    ) {
+      next.dismissedPrototypeDriftKey =
+        next.dismissedPrototypeDriftKey.slice(0, -oldLegacyRev.length) + newRev;
+      touched = true;
+    }
+  }
+
+  return touched ? next : project.stageSync;
+}
+
+export function markSketchSyncedWithIdea(
+  project: ProjectRecord,
+  nowIso = new Date().toISOString()
+): StageSyncState {
+  const currentIdeaRev = computeIdeaContentRev(project.productGraph);
+  const currentSnapshot = captureIdeaSnapshot(project.productGraph);
+  return {
+    ...(project.stageSync || {}),
+    sketchSyncedIdeaRev: currentIdeaRev,
+    sketchBaseline: currentSnapshot,
+    sketchSyncedAt: nowIso,
+    dismissedSketchIdeaRev: undefined,
+  };
+}
+
+export function markPrototypeSynced(
+  project: ProjectRecord,
+  nowIso = new Date().toISOString()
+): StageSyncState {
+  const currentIdeaRev = computeIdeaContentRev(project.productGraph);
+  const currentSnapshot = captureIdeaSnapshot(project.productGraph);
+  const currentSketchRev = computeSketchContentRev(project.sketchSceneJson);
+  return {
+    ...(project.stageSync || {}),
+    prototypeSyncedIdeaRev: currentIdeaRev,
+    prototypeSyncedSketchRev: currentSketchRev,
+    prototypeBaseline: currentSnapshot,
+    prototypeSyncedAt: nowIso,
+    dismissedPrototypeDriftKey: undefined,
+  };
+}
+
+export function dismissSketchDrift(project: ProjectRecord): StageSyncState {
+  const currentIdeaRev = computeIdeaContentRev(project.productGraph);
+  return {
+    ...(project.stageSync || {}),
+    dismissedSketchIdeaRev: currentIdeaRev,
+  };
+}
+
+export function dismissPrototypeDrift(project: ProjectRecord): StageSyncState {
+  const workflow = evaluateStageWorkflow(project);
+  return {
+    ...(project.stageSync || {}),
+    dismissedPrototypeDriftKey: workflow.prototypeDriftKey,
+  };
+}
+
+export const RESERVED_AUTO_BRANCHES: ReadonlySet<string> = new Set([
+  'main',
+  'sketch',
+  'manual-edit',
+  'backup',
+]);
+
+/**
+ * Returns `true` strictly for designer-created custom scheme/fork branches
+ * (excluding built-in auto-branches `main`, `sketch`, `manual-edit`, and `backup`).
+ */
+export function isCustomVersionBranch(branchName?: string | null): boolean {
+  const trimmed = (branchName || '').trim();
+  return Boolean(trimmed && !RESERVED_AUTO_BRANCHES.has(trimmed));
+}
+
+/**
+ * Returns `true` when at least one snapshot in `versions` belongs to a user-created custom branch.
+ */
+export function hasCustomVersionBranches(
+  versions: ReadonlyArray<Pick<ArtifactVersionRecord, 'branchName'>>
+): boolean {
+  for (const v of versions || []) {
+    if (isCustomVersionBranch(v?.branchName)) return true;
+  }
+  return false;
+}
+
+/**
+ * Lists deduplicated user-created custom branch names in appearance order.
+ */
+export function listCustomVersionBranches(
+  versions: ReadonlyArray<Pick<ArtifactVersionRecord, 'branchName'>>
+): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const v of versions || []) {
+    const trimmed = (v?.branchName || '').trim();
+    if (trimmed && !RESERVED_AUTO_BRANCHES.has(trimmed) && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      out.push(trimmed);
+    }
+  }
+  return out;
+}
+
+export function getArtifactVersionKey(
+  kind: ArtifactVersionRecord['kind'],
+  filePath: string
+): string {
+  return kind === 'excalidraw_scene' ? 'sketch' : filePath || 'index.html';
+}
+
+/**
+ * Resolves the true parent version ID for a new snapshot of `(kind, filePath)`.
+ * Prefers `project.activeVersionByKey[key]` (so edits after restoring/forking attach to the exact
+ * checked-out node), then falls back to the latest saved version of the same artifact key, or `null`
+ * so brand-new pages/sketches start cleanly without cross-artifact ancestry or branch leakage.
+ */
+export function resolveParentVersionId(
+  project: Pick<ProjectRecord, 'versions' | 'activeVersionByKey'>,
+  kind: ArtifactVersionRecord['kind'],
+  filePath: string
+): string | null {
+  const versions = project.versions || [];
+  if (versions.length === 0) return null;
+  const key = getArtifactVersionKey(kind, filePath);
+  const activeId = project.activeVersionByKey?.[key];
+  if (activeId) {
+    const activeVer = versions.find((v) => v.id === activeId);
+    if (activeVer && getArtifactVersionKey(activeVer.kind, activeVer.filePath) === key) {
+      return activeId;
+    }
+  }
+  for (let i = versions.length - 1; i >= 0; i -= 1) {
+    const v = versions[i];
+    if (getArtifactVersionKey(v.kind, v.filePath) === key) {
+      return v.id;
+    }
+  }
+  return null;
+}
+
+/**
+ * If the current checked-out baseline version belongs to a user-created fork/branch of the same
+ * artifact, continue extending that branch instead of snapping back to `main` / `sketch` / `manual-edit`.
+ */
+export function resolveActiveBranchName(
+  project: Pick<ProjectRecord, 'versions' | 'activeVersionByKey'>,
+  kind: ArtifactVersionRecord['kind'],
+  filePath: string,
+  fallbackBranch: string
+): string {
+  const key = getArtifactVersionKey(kind, filePath);
+  const parentId = resolveParentVersionId(project, kind, filePath);
+  if (!parentId) return fallbackBranch;
+  const parent = (project.versions || []).find((v) => v.id === parentId);
+  const trimmedBranch = parent?.branchName?.trim();
+  if (
+    parent &&
+    getArtifactVersionKey(parent.kind, parent.filePath) === key &&
+    trimmedBranch &&
+    !RESERVED_AUTO_BRANCHES.has(trimmedBranch)
+  ) {
+    return trimmedBranch;
+  }
+  return fallbackBranch;
+}
+
+/**
+ * Returns the active user-created custom branch name for the current workspace stage/screen,
+ * or `null` when checked out on a built-in trunk branch (`main`, `sketch`, `manual-edit`, `backup`)
+ * or when in the `idea` stage.
+ */
+export function getActiveCustomBranchName(
+  project: Pick<ProjectRecord, 'versions' | 'activeVersionByKey'>,
+  stage: StageMode,
+  activeFilePath: string
+): string | null {
+  if (stage === 'idea') return null;
+  const isSketch = stage === 'sketch';
+  const fallback = isSketch ? 'sketch' : 'main';
+  const resolved = resolveActiveBranchName(
+    project,
+    isSketch ? 'excalidraw_scene' : 'prototype_html',
+    isSketch ? 'sketch.excalidraw.json' : activeFilePath || 'index.html',
+    fallback
+  );
+  return RESERVED_AUTO_BRANCHES.has(resolved) ? null : resolved;
+}
+
+/**
+ * Deletes a snapshot cleanly while reparenting any direct child versions to the deleted node's parent,
+ * so the version DAG stays connected without creating dangling orphan branches.
+ */
+export function removeVersionWithReparent(
+  project: Pick<ProjectRecord, 'versions' | 'activeVersionByKey'>,
+  versionId: string
+): {
+  versions: ArtifactVersionRecord[];
+  activeVersionByKey: Record<string, string> | undefined;
+} {
+  const list = project.versions || [];
+  const target = list.find((v) => v.id === versionId);
+  if (!target) {
+    return { versions: list, activeVersionByKey: project.activeVersionByKey };
+  }
+  const reparentTo = target.parentVersionId ?? null;
+  const nextVersions = list
+    .filter((v) => v.id !== versionId)
+    .map((v) =>
+      v.parentVersionId === versionId ? { ...v, parentVersionId: reparentTo } : v
+    );
+
+  let nextActiveMap = project.activeVersionByKey
+    ? { ...project.activeVersionByKey }
+    : undefined;
+  if (nextActiveMap) {
+    for (const [k, vid] of Object.entries(nextActiveMap)) {
+      if (vid === versionId) {
+        if (reparentTo && nextVersions.some((v) => v.id === reparentTo)) {
+          nextActiveMap[k] = reparentTo;
+        } else {
+          delete nextActiveMap[k];
+        }
+      }
+    }
+  }
+  return { versions: nextVersions, activeVersionByKey: nextActiveMap };
+}
+
+function stampVersionActor(
+  ver: ArtifactVersionRecord,
+  actor: VersionActorInfo
+): ArtifactVersionRecord {
+  const cleanName = (actor.userName || '').trim().slice(0, 80);
+  const next: ArtifactVersionRecord = { ...ver };
+  if (actor.userId?.trim()) {
+    next.createdByUserId = actor.userId.trim();
+  } else {
+    delete next.createdByUserId;
+  }
+  if (cleanName) {
+    next.createdByName = cleanName;
+  } else {
+    delete next.createdByName;
+  }
+  if (actor.role) {
+    next.createdByRole = actor.role;
+  } else {
+    delete next.createdByRole;
+  }
+  return next;
+}
+
+function stripVersionActor(ver: ArtifactVersionRecord): ArtifactVersionRecord {
+  if (
+    ver.createdByUserId === undefined &&
+    ver.createdByName === undefined &&
+    ver.createdByRole === undefined
+  ) {
+    return ver;
+  }
+  const next: ArtifactVersionRecord = { ...ver };
+  delete next.createdByUserId;
+  delete next.createdByName;
+  delete next.createdByRole;
+  return next;
+}
+
+/**
+ * Automatically snapshots an existing non-empty Sketch or Prototype screen into `versions`
+ * right before an AI overwrite or version restore if its current content differs from the most
+ * recent saved version of that artifact. Guarantees lossless rollback.
+ */
+export function ensureSnapshotBeforeOverwrite(
+  project: ProjectRecord,
+  target:
+    | { kind: 'excalidraw_scene'; label?: string }
+    | { kind: 'prototype_html'; filePath: string; label?: string },
+  nowIso = new Date().toISOString(),
+  actor?: VersionActorInfo,
+  locale: 'zh' | 'en' = 'zh'
+): ArtifactVersionRecord[] {
+  const versions = [...(project.versions || [])];
+  if (target.kind === 'excalidraw_scene') {
+    const rev = computeSketchContentRev(project.sketchSceneJson);
+    if (!rev) return versions;
+    const activeSketchId = resolveParentVersionId(
+      project,
+      'excalidraw_scene',
+      'sketch.excalidraw.json'
+    );
+    const activeSketchVer = activeSketchId
+      ? versions.find((v) => v.id === activeSketchId)
+      : undefined;
+    const latestSketchVer = [...versions]
+      .reverse()
+      .find((v) => v.kind === 'excalidraw_scene');
+    if (
+      (activeSketchVer && areSketchScenesEquivalent(activeSketchVer.content, project.sketchSceneJson)) ||
+      (latestSketchVer && areSketchScenesEquivalent(latestSketchVer.content, project.sketchSceneJson))
+    ) {
+      return versions;
+    }
+    const count = countSanitizedSemanticSketchElements(project.sketchSceneJson);
+    const backupVer: ArtifactVersionRecord = {
+      id: `ver-bak-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      projectId: project.id,
+      parentVersionId: activeSketchId,
+      branchName: 'backup',
+      stage: 'sketch',
+      kind: 'excalidraw_scene',
+      filePath: 'sketch.excalidraw.json',
+      label:
+        target.label ||
+        (locale === 'en'
+          ? `Auto-backup before overwrite (Sketch · ${count} ${count === 1 ? 'element' : 'elements'})`
+          : `覆盖前自动备份（草图 · ${count} 元素）`),
+      content: project.sketchSceneJson,
+      createdAt: nowIso,
+    };
+    versions.push(actor ? stampVersionActor(backupVer, actor) : backupVer);
+    return versions;
+  }
+
+  const existingHtml = (project.files || {})[target.filePath];
+  if (!existingHtml || !existingHtml.trim()) return versions;
+  const activeFileId = resolveParentVersionId(project, 'prototype_html', target.filePath);
+  const activeFileVer = activeFileId ? versions.find((v) => v.id === activeFileId) : undefined;
+  const latestFileVer = [...versions]
+    .reverse()
+    .find((v) => v.kind === 'prototype_html' && v.filePath === target.filePath);
+  if (
+    (activeFileVer && activeFileVer.content === existingHtml) ||
+    (latestFileVer && latestFileVer.content === existingHtml)
+  ) {
+    return versions;
+  }
+  const backupVer: ArtifactVersionRecord = {
+    id: `ver-bak-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+    projectId: project.id,
+    parentVersionId: activeFileId,
+    branchName: 'backup',
+    stage: 'prototype',
+    kind: 'prototype_html',
+    filePath: target.filePath,
+    label:
+      target.label ||
+      (locale === 'en'
+        ? `Auto-backup before overwrite (${target.filePath})`
+        : `覆盖前自动备份（${target.filePath}）`),
+    content: existingHtml,
+    createdAt: nowIso,
+  };
+  versions.push(actor ? stampVersionActor(backupVer, actor) : backupVer);
+  return versions;
+}
+
+export interface VersionMetadataPatch {
+  label?: string;
+  branchName?: string;
+  pinned?: boolean;
+  note?: string | null;
+  filePath?: string;
+  groupId?: string | null;
+  groupLabel?: string | null;
+}
+
+export type ProjectPatchPayload = Partial<ProjectRecord> & {
+  /** Explicit version IDs removed by the client so deletes persist without clobbering concurrent server versions */
+  deletedVersionIds?: string[];
+  /** Explicit version IDs newly added by the client (prevents resurrecting versions deleted by teammates) */
+  addedVersionIds?: string[];
+  /** Explicit version IDs whose metadata was intentionally modified by the client (prevents clobbering teammate edits) */
+  updatedVersionIds?: string[];
+  /** Per-version field-level metadata diffs so orthogonal concurrent edits & reparenting never clobber teammates */
+  versionMetadataPatches?: Record<string, VersionMetadataPatch>;
+  /** Version IDs known to the client before computing this patch (accurately separates concurrent server versions) */
+  knownVersionIds?: string[];
+  /** Active-version map keys explicitly changed by the client (preserves concurrent teammate checkouts on other artifacts) */
+  changedActiveVersionKeys?: string[];
+  /** Prototype file paths added or modified by the client (preserves concurrently added/edited teammate screens) */
+  updatedFilePaths?: string[];
+  /** Prototype file paths explicitly deleted by the client (prevents wiping concurrently added teammate screens) */
+  deletedFilePaths?: string[];
+  /** When true (version restore/fork-to-canvas/manual-edit), atomically auto-backups any unarchived live server state before overwriting */
+  backupServerBeforeOverwrite?: boolean;
+  /** Optional explicit prototype file paths targeted by a restore/fork so concurrently added teammate screens are never wiped */
+  restoredFilePaths?: string[];
+  /** When true (explicit Clear Canvas / Version Restore), replace sketchSceneJson verbatim instead of CRDT element-merging */
+  replaceSketchScene?: boolean;
+  /** Compact per-element CRDT field patches used by keepalive unload saves to stay under Chrome's 64 KiB keepalive cap */
+  sketchElementPatches?: SketchElementFieldPatch[];
+  /** Optional visual appState diff accompanying `sketchElementPatches` */
+  sketchAppStateVisual?: Record<string, unknown>;
+  /** Per-file base contents the client started editing from, enabling 3-way line-level merge on concurrent edits to the same page */
+  baseFiles?: Record<string, string>;
+  /** Base ProductGraph snapshot the client started editing from, enabling field-level 3-way merge in Stage 1 */
+  baseProductGraph?: Partial<ProductGraph>;
+  /** Optional real-time collaboration client identifier used to echo/dedup live room broadcasts */
+  collabClientId?: string;
+};
+
+export interface ApplyProjectPatchMergeSummary {
+  mergedFiles: string[];
+  conflictFiles: string[];
+  sketchCrdtMerged: boolean;
+  /** True when 3-way ProductGraph merge combined concurrent server edits with incoming Stage 1 edits */
+  productGraphMerged?: boolean;
+}
+
+export interface ApplyProjectPatchOptions {
+  /** Server-authenticated actor stamped authoritatively on newly created versions (multi-account mode) */
+  actor?: VersionActorInfo;
+  /** When true, strips any client-supplied createdBy* fields on newly created versions (non-accounts mode) */
+  stripNewVersionActor?: boolean;
+  /** Optional UI locale so server-side auto-backup snapshots match the active workspace language */
+  locale?: 'zh' | 'en';
+  /** Optional callback receiving 3-way / CRDT merge outcome metadata */
+  onMergeSummary?: (summary: ApplyProjectPatchMergeSummary) => void;
+}
+
+const VALID_VERSION_KINDS = new Set<ArtifactVersionRecord['kind']>([
+  'excalidraw_scene',
+  'prototype_html',
+]);
+const VALID_STAGE_MODES = new Set<StageMode>(['idea', 'sketch', 'prototype']);
+const VALID_WORKSPACE_ROLES = new Set<WorkspaceRole>(['owner', 'admin', 'editor', 'viewer']);
+
+function sanitizeVersionFilePath(
+  kind: ArtifactVersionRecord['kind'],
+  rawFilePath: unknown,
+  fallback = 'index.html'
+): string {
+  if (kind === 'excalidraw_scene') return 'sketch.excalidraw.json';
+  const normalized =
+    typeof rawFilePath === 'string' ? normalizeScreenFilePath(rawFilePath) : null;
+  return normalized || fallback;
+}
+
+function sanitizeNewVersionRecord(
+  v: ArtifactVersionRecord,
+  opts?: {
+    forceProjectId?: string;
+    actorForNew?: VersionActorInfo;
+    stripActorForNew?: boolean;
+  }
+): ArtifactVersionRecord | null {
+  const cleanId = typeof v.id === 'string' ? v.id.trim().slice(0, 120) : '';
+  if (!cleanId) return null;
+  const kind: ArtifactVersionRecord['kind'] = VALID_VERSION_KINDS.has(v.kind)
+    ? v.kind
+    : 'prototype_html';
+  const stage: StageMode = VALID_STAGE_MODES.has(v.stage)
+    ? v.stage
+    : kind === 'excalidraw_scene'
+      ? 'sketch'
+      : 'prototype';
+  const filePath = sanitizeVersionFilePath(kind, v.filePath);
+  const rawParent =
+    typeof v.parentVersionId === 'string' ? v.parentVersionId.trim().slice(0, 120) : '';
+  const parentVersionId = rawParent && rawParent !== cleanId ? rawParent : null;
+  const cleanLabel =
+    typeof v.label === 'string' && v.label.trim()
+      ? v.label.trim().slice(0, 160)
+      : '未命名快照';
+  const cleanBranch =
+    typeof v.branchName === 'string' && v.branchName.trim()
+      ? v.branchName.trim().slice(0, 64)
+      : kind === 'excalidraw_scene'
+        ? 'sketch'
+        : 'main';
+  const rawCreatedAt = typeof v.createdAt === 'string' ? v.createdAt.trim() : '';
+  const createdAt =
+    rawCreatedAt && Number.isFinite(Date.parse(rawCreatedAt))
+      ? rawCreatedAt
+      : new Date().toISOString();
+  const projectId =
+    opts?.forceProjectId ||
+    (typeof v.projectId === 'string' && v.projectId.trim() ? v.projectId.trim().slice(0, 120) : '');
+
+  let nextNew: ArtifactVersionRecord = {
+    id: cleanId,
+    projectId,
+    parentVersionId,
+    branchName: cleanBranch,
+    stage,
+    kind,
+    filePath,
+    label: cleanLabel,
+    content: typeof v.content === 'string' ? v.content : '',
+    createdAt,
+  };
+  if (v.pinned === true) {
+    nextNew.pinned = true;
+  }
+  if (typeof v.note === 'string' && v.note.trim()) {
+    nextNew.note = v.note.trim().slice(0, 500);
+  }
+  if (typeof v.groupId === 'string' && v.groupId.trim()) {
+    nextNew.groupId = v.groupId.trim().slice(0, 120);
+  }
+  if (typeof v.groupLabel === 'string' && v.groupLabel.trim()) {
+    nextNew.groupLabel = v.groupLabel.trim().slice(0, 120);
+  }
+
+  if (opts?.actorForNew) {
+    nextNew = stampVersionActor(nextNew, opts.actorForNew);
+  } else if (!opts?.stripActorForNew) {
+    if (typeof v.createdByUserId === 'string' && v.createdByUserId.trim()) {
+      nextNew.createdByUserId = v.createdByUserId.trim().slice(0, 120);
+    }
+    if (typeof v.createdByName === 'string' && v.createdByName.trim()) {
+      nextNew.createdByName = v.createdByName.trim().slice(0, 80);
+    }
+    if (v.createdByRole && VALID_WORKSPACE_ROLES.has(v.createdByRole)) {
+      nextNew.createdByRole = v.createdByRole;
+    }
+  }
+  return nextNew;
+}
+
+function applyVersionMetadataFieldPatch(
+  existing: ArtifactVersionRecord,
+  mp: VersionMetadataPatch
+): ArtifactVersionRecord {
+  const nextMerged: ArtifactVersionRecord = { ...existing };
+  if ('label' in mp && typeof mp.label === 'string' && mp.label.trim()) {
+    nextMerged.label = mp.label.trim().slice(0, 160);
+  }
+  if ('branchName' in mp && typeof mp.branchName === 'string' && mp.branchName.trim()) {
+    nextMerged.branchName = mp.branchName.trim().slice(0, 64);
+  }
+  if ('pinned' in mp && mp.pinned !== undefined) {
+    nextMerged.pinned = Boolean(mp.pinned);
+  }
+  if ('note' in mp) {
+    if (typeof mp.note === 'string' && mp.note.trim()) {
+      nextMerged.note = mp.note.trim().slice(0, 500);
+    } else {
+      delete nextMerged.note;
+    }
+  }
+  if ('filePath' in mp && existing.kind !== 'excalidraw_scene' && typeof mp.filePath === 'string') {
+    const cleanFp = sanitizeVersionFilePath(existing.kind, mp.filePath, existing.filePath);
+    if (cleanFp) nextMerged.filePath = cleanFp;
+  }
+  if ('groupId' in mp) {
+    if (typeof mp.groupId === 'string' && mp.groupId.trim()) {
+      nextMerged.groupId = mp.groupId.trim().slice(0, 120);
+    } else {
+      delete nextMerged.groupId;
+    }
+  }
+  if ('groupLabel' in mp) {
+    if (typeof mp.groupLabel === 'string' && mp.groupLabel.trim()) {
+      nextMerged.groupLabel = mp.groupLabel.trim().slice(0, 120);
+    } else {
+      delete nextMerged.groupLabel;
+    }
+  }
+  return nextMerged;
+}
+
+function mergeVersionsDedup(
+  base: ArtifactVersionRecord[],
+  incoming: ArtifactVersionRecord[],
+  opts?: {
+    allowMetadataUpdate?: boolean;
+    deletedIds?: Set<string>;
+    allowedAddedIds?: Set<string>;
+    allowedUpdatedIds?: Set<string>;
+    metadataPatches?: Record<string, VersionMetadataPatch>;
+    syncFilePathForIds?: Set<string>;
+    forceProjectId?: string;
+    actorForNew?: VersionActorInfo;
+    stripActorForNew?: boolean;
+  }
+): ArtifactVersionRecord[] {
+  const deleted = opts?.deletedIds;
+  const allowedAddedIds = opts?.allowedAddedIds;
+  const allowedUpdatedIds = opts?.allowedUpdatedIds;
+  const metadataPatches = opts?.metadataPatches;
+  const syncFilePathForIds = opts?.syncFilePathForIds;
+  const indexById = new Map<string, number>();
+  const merged: ArtifactVersionRecord[] = [];
+  for (const v of base) {
+    if (deleted && deleted.has(v.id)) continue;
+    indexById.set(v.id, merged.length);
+    merged.push(v);
+  }
+  const appliedMetaIds = new Set<string>();
+  for (const rawVer of incoming) {
+    if (!rawVer || typeof rawVer !== 'object' || typeof rawVer.id !== 'string' || !rawVer.id.trim()) {
+      continue;
+    }
+    const v = rawVer;
+    const cleanId = v.id.trim().slice(0, 120);
+    if (deleted && deleted.has(cleanId)) continue;
+    const existingIdx = indexById.get(cleanId);
+    if (existingIdx === undefined) {
+      if (v.contentOmitted) {
+        continue;
+      }
+      if (allowedAddedIds && !allowedAddedIds.has(cleanId)) {
+        continue;
+      }
+      const nextNew = sanitizeNewVersionRecord(v, {
+        forceProjectId: opts?.forceProjectId,
+        actorForNew: opts?.actorForNew,
+        stripActorForNew: opts?.stripActorForNew,
+      });
+      if (!nextNew) continue;
+      indexById.set(nextNew.id, merged.length);
+      merged.push(nextNew);
+    } else if (opts?.allowMetadataUpdate) {
+      if (allowedUpdatedIds && !allowedUpdatedIds.has(cleanId)) {
+        continue;
+      }
+      const existing = merged[existingIdx];
+      const fieldPatch = metadataPatches?.[cleanId];
+      if (fieldPatch && typeof fieldPatch === 'object') {
+        merged[existingIdx] = applyVersionMetadataFieldPatch(existing, fieldPatch);
+        appliedMetaIds.add(cleanId);
+      } else {
+        // Legacy caller fallback (without per-field versionMetadataPatches): never overwrite parentVersionId, content, createdAt, projectId, or creator!
+        const nextLabel =
+          typeof v.label === 'string' && v.label.trim()
+            ? v.label.trim().slice(0, 160)
+            : existing.label;
+        const nextBranch =
+          typeof v.branchName === 'string' && v.branchName.trim()
+            ? v.branchName.trim().slice(0, 64)
+            : existing.branchName;
+        const nextFilePath =
+          existing.kind === 'excalidraw_scene'
+            ? existing.filePath
+            : typeof v.filePath === 'string' && v.filePath.trim()
+              ? sanitizeVersionFilePath(existing.kind, v.filePath, existing.filePath)
+              : existing.filePath;
+        const nextMerged: ArtifactVersionRecord = {
+          ...existing,
+          filePath: nextFilePath,
+          label: nextLabel,
+          branchName: nextBranch,
+          pinned: v.pinned !== undefined ? Boolean(v.pinned) : existing.pinned,
+        };
+        if (typeof v.groupId === 'string' && v.groupId.trim()) {
+          nextMerged.groupId = v.groupId.trim().slice(0, 120);
+        }
+        if (typeof v.groupLabel === 'string' && v.groupLabel.trim()) {
+          nextMerged.groupLabel = v.groupLabel.trim().slice(0, 120);
+        }
+        if (typeof v.note === 'string' && v.note.trim()) {
+          nextMerged.note = v.note.trim().slice(0, 500);
+        } else {
+          delete nextMerged.note;
+        }
+        merged[existingIdx] = nextMerged;
+        appliedMetaIds.add(cleanId);
+      }
+    } else {
+      const existing = merged[existingIdx];
+      const needsContentHydration = Boolean(
+        existing.contentOmitted && !v.contentOmitted && typeof v.content === 'string' && v.content.length > 0
+      );
+      const needsGroupFill = Boolean(v.groupId && !existing.groupId);
+      const needsFilePathSync = Boolean(
+        syncFilePathForIds?.has(cleanId) &&
+          v.kind === 'prototype_html' &&
+          v.filePath &&
+          v.filePath !== existing.filePath
+      );
+      if (needsContentHydration || needsGroupFill || needsFilePathSync) {
+        const nextRec: ArtifactVersionRecord = {
+          ...existing,
+          ...(needsContentHydration ? { content: v.content } : {}),
+          ...(needsFilePathSync
+            ? { filePath: sanitizeVersionFilePath(existing.kind, v.filePath, existing.filePath) }
+            : {}),
+          ...(needsGroupFill && typeof v.groupId === 'string'
+            ? {
+                groupId: v.groupId.trim().slice(0, 120),
+                ...(typeof v.groupLabel === 'string' && v.groupLabel.trim()
+                  ? { groupLabel: v.groupLabel.trim().slice(0, 120) }
+                  : {}),
+              }
+            : {}),
+        };
+        if (needsContentHydration) {
+          delete nextRec.contentOmitted;
+          delete nextRec.contentBytes;
+        }
+        merged[existingIdx] = nextRec;
+      }
+    }
+  }
+  // Apply any field-level metadata patches sent without repeating the full version object
+  if (opts?.allowMetadataUpdate && metadataPatches) {
+    for (const [vid, fieldPatch] of Object.entries(metadataPatches)) {
+      if (appliedMetaIds.has(vid)) continue;
+      if (deleted && deleted.has(vid)) continue;
+      if (allowedUpdatedIds && !allowedUpdatedIds.has(vid)) continue;
+      const existingIdx = indexById.get(vid);
+      if (existingIdx === undefined || !fieldPatch || typeof fieldPatch !== 'object') continue;
+      merged[existingIdx] = applyVersionMetadataFieldPatch(merged[existingIdx], fieldPatch);
+    }
+  }
+  return merged;
+}
+
+function mergeMessagesDedup<
+  T extends { id: string; stageProposal?: { executed?: boolean } },
+>(base: T[], incoming: T[]): T[] {
+  const indexById = new Map<string, number>();
+  const merged = base.map((m, idx) => {
+    indexById.set(m.id, idx);
+    return m;
+  });
+  for (const m of incoming) {
+    const existingIdx = indexById.get(m.id);
+    if (existingIdx === undefined) {
+      indexById.set(m.id, merged.length);
+      merged.push(m);
+    } else if (m.stageProposal?.executed && merged[existingIdx]?.stageProposal && !merged[existingIdx].stageProposal?.executed) {
+      merged[existingIdx] = {
+        ...merged[existingIdx],
+        stageProposal: { ...merged[existingIdx].stageProposal, executed: true },
+      };
+    }
+  }
+  return merged;
+}
+
+function jsonEq(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+/**
+ * Computes a minimal field-level diff patch between `prev` and `next` so client PUT requests
+ * ONLY transmit the fields that actually changed (e.g. `{ activeStage: 'idea' }`), preventing
+ * mid-stream or just-finished server Agent outputs (`files`, `messages`, `versions`) from ever
+ * being overwritten by a stale client snapshot.
+ */
+export function computeProjectPatch(
+  prev: ProjectRecord,
+  next: ProjectRecord
+): ProjectPatchPayload {
+  const patch: ProjectPatchPayload = {};
+  const keys: Array<keyof ProjectRecord> = [
+    'name',
+    'slug',
+    'activeStage',
+    'productGraph',
+    'sketchSceneJson',
+    'activeScreenFilePath',
+    'files',
+    'versions',
+    'activeVersionByKey',
+    'comments',
+    'critiques',
+    'messages',
+    'stageSync',
+    'shareSlug',
+    'shareEnabled',
+  ];
+  for (const key of keys) {
+    if (!jsonEq(prev[key], next[key])) {
+      (patch as Record<string, unknown>)[key] = next[key];
+    }
+  }
+  if ('files' in patch) {
+    const prevFiles = prev.files || {};
+    const nextFiles = next.files || {};
+    const updatedFilePaths: string[] = [];
+    const deltaFiles: Record<string, string> = {};
+    const baseFiles: Record<string, string> = {};
+    for (const [fp, content] of Object.entries(nextFiles)) {
+      if (prevFiles[fp] !== content) {
+        updatedFilePaths.push(fp);
+        deltaFiles[fp] = content;
+        if (typeof prevFiles[fp] === 'string') {
+          baseFiles[fp] = prevFiles[fp];
+        }
+      }
+    }
+    const deletedFilePaths = Object.keys(prevFiles).filter((fp) => !(fp in nextFiles));
+    patch.files = deltaFiles;
+    patch.updatedFilePaths = updatedFilePaths;
+    if (Object.keys(baseFiles).length > 0) {
+      patch.baseFiles = baseFiles;
+    }
+    if (deletedFilePaths.length > 0) {
+      patch.deletedFilePaths = deletedFilePaths;
+    }
+  }
+  if ('productGraph' in patch && prev.productGraph) {
+    patch.baseProductGraph = prev.productGraph;
+  }
+  const prevVersions = prev.versions || [];
+  const nextVersions = next.versions || [];
+  if (patch.versions) {
+    const prevById = new Map(prevVersions.map((v) => [v.id, v]));
+    const nextIds = new Set(nextVersions.map((v) => v.id));
+    const added = nextVersions.filter((v) => !prevById.has(v.id));
+    const updated: ArtifactVersionRecord[] = [];
+    const metadataPatches: Record<string, VersionMetadataPatch> = {};
+    for (const v of nextVersions) {
+      const oldVer = prevById.get(v.id);
+      if (!oldVer) continue;
+      // Only diff legitimate mutable metadata fields — never `parentVersionId` (server handles reparenting
+      // on `deletedVersionIds` so deleting a parent NEVER clobbers teammates' concurrent edits on children)
+      // and never immutable fields (`content`, `createdAt`, `createdBy*`, `projectId`).
+      const mp: VersionMetadataPatch = {};
+      let hasMetaDiff = false;
+      if (v.label !== oldVer.label) {
+        mp.label = v.label;
+        hasMetaDiff = true;
+      }
+      if (v.branchName !== oldVer.branchName) {
+        mp.branchName = v.branchName;
+        hasMetaDiff = true;
+      }
+      if (Boolean(v.pinned) !== Boolean(oldVer.pinned)) {
+        mp.pinned = Boolean(v.pinned);
+        hasMetaDiff = true;
+      }
+      const prevNote = (oldVer.note || '').trim();
+      const nextNote = (v.note || '').trim();
+      if (nextNote !== prevNote) {
+        mp.note = nextNote ? nextNote : null;
+        hasMetaDiff = true;
+      }
+      if (v.filePath !== oldVer.filePath) {
+        mp.filePath = v.filePath;
+        hasMetaDiff = true;
+      }
+      if ((v.groupId || '') !== (oldVer.groupId || '')) {
+        mp.groupId = v.groupId?.trim() ? v.groupId.trim() : null;
+        hasMetaDiff = true;
+      }
+      if ((v.groupLabel || '') !== (oldVer.groupLabel || '')) {
+        mp.groupLabel = v.groupLabel?.trim() ? v.groupLabel.trim() : null;
+        hasMetaDiff = true;
+      }
+      if (hasMetaDiff) {
+        updated.push(v);
+        metadataPatches[v.id] = mp;
+      }
+    }
+    const deleted = prevVersions.filter((v) => !nextIds.has(v.id)).map((v) => v.id);
+    // Transmit ONLY modified + added snapshots (never re-send untouched teammate versions or stale deleted ones)
+    patch.versions = [...updated, ...added];
+    patch.addedVersionIds = added.map((v) => v.id);
+    patch.updatedVersionIds = updated.map((v) => v.id);
+    if (Object.keys(metadataPatches).length > 0) {
+      patch.versionMetadataPatches = metadataPatches;
+    }
+    patch.knownVersionIds = prevVersions.map((v) => v.id);
+    if (deleted.length > 0) {
+      patch.deletedVersionIds = deleted;
+    }
+  }
+  if ('activeVersionByKey' in patch) {
+    const prevMap = prev.activeVersionByKey || {};
+    const nextMap = next.activeVersionByKey || {};
+    const allKeys = new Set([...Object.keys(prevMap), ...Object.keys(nextMap)]);
+    const changedKeys: string[] = [];
+    for (const k of allKeys) {
+      if (prevMap[k] !== nextMap[k]) changedKeys.push(k);
+    }
+    if (changedKeys.length > 0) {
+      patch.changedActiveVersionKeys = changedKeys;
+    }
+    if (!patch.knownVersionIds) {
+      patch.knownVersionIds = prevVersions.map((v) => v.id);
+    }
+  }
+  return patch;
+}
+
+function resolveSurvivingAncestor(
+  startParentId: string | null,
+  lookupById: Map<string, ArtifactVersionRecord>,
+  survivingIds: Set<string>
+): string | null {
+  let curr = startParentId;
+  const visited = new Set<string>();
+  while (curr && !visited.has(curr)) {
+    visited.add(curr);
+    if (survivingIds.has(curr)) return curr;
+    curr = lookupById.get(curr)?.parentVersionId ?? null;
+  }
+  return null;
+}
+
+/**
+ * Safely applies a partial client PUT patch onto the freshest persisted ProjectRecord on disk.
+ * Preserves server-appended versions/messages and concurrent teammate edits/deletes/screens,
+ * enforces server-side version author attribution when `options.actor` is supplied, and
+ * auto-backups unarchived live server canvas content before overwrite/delete.
+ */
+export function applyProjectPatch(
+  existing: ProjectRecord,
+  patch: ProjectPatchPayload,
+  options?: ApplyProjectPatchOptions
+): ProjectRecord {
+  const normalizedExisting = normalizeProjectWireframeCompat(existing);
+  const {
+    deletedVersionIds,
+    addedVersionIds,
+    updatedVersionIds,
+    versionMetadataPatches,
+    knownVersionIds,
+    changedActiveVersionKeys,
+    updatedFilePaths,
+    deletedFilePaths,
+    backupServerBeforeOverwrite,
+    restoredFilePaths,
+    replaceSketchScene,
+    sketchElementPatches,
+    sketchAppStateVisual,
+    baseFiles,
+    baseProductGraph,
+    collabClientId: _ignoreCollabClientId,
+    ...recordPatch
+  } = patch;
+  const mergeSummary: ApplyProjectPatchMergeSummary = {
+    mergedFiles: [],
+    conflictFiles: [],
+    sketchCrdtMerged: false,
+  };
+  const concurrentConflictBackups: Array<{ filePath: string; serverHtml: string }> = [];
+  const restoredFileSet =
+    Array.isArray(restoredFilePaths) && restoredFilePaths.length > 0
+      ? new Set(
+          restoredFilePaths.filter((fp): fp is string => typeof fp === 'string' && fp.trim().length > 0)
+        )
+      : undefined;
+  const hasExplicitFileDelta =
+    Array.isArray(updatedFilePaths) || Array.isArray(deletedFilePaths);
+  const updatedFileSet = Array.isArray(updatedFilePaths)
+    ? new Set(
+        updatedFilePaths.filter((fp): fp is string => typeof fp === 'string' && fp.trim().length > 0)
+      )
+    : undefined;
+  const deletedFileSet =
+    Array.isArray(deletedFilePaths) && deletedFilePaths.length > 0
+      ? new Set(
+          deletedFilePaths.filter((fp): fp is string => typeof fp === 'string' && fp.trim().length > 0)
+        )
+      : undefined;
+
+  const cleanBaseFiles =
+    baseFiles && typeof baseFiles === 'object' && !Array.isArray(baseFiles)
+      ? baseFiles
+      : undefined;
+
+  let effectiveRecordPatch = { ...recordPatch };
+
+  // CRDT element-level merge for Sketch scenes unless caller explicitly requests full replacement (Clear / Version Restore)
+  if (
+    typeof recordPatch.sketchSceneJson === 'string' &&
+    !replaceSketchScene &&
+    !backupServerBeforeOverwrite &&
+    typeof normalizedExisting.sketchSceneJson === 'string' &&
+    normalizedExisting.sketchSceneJson.trim().length > 0
+  ) {
+    const crdtResult = mergeSketchSceneJsonCrdtWithMeta(
+      normalizedExisting.sketchSceneJson,
+      recordPatch.sketchSceneJson
+    );
+    effectiveRecordPatch.sketchSceneJson = crdtResult.json;
+    mergeSummary.sketchCrdtMerged = crdtResult.mergedFromExisting;
+  } else if (
+    typeof recordPatch.sketchSceneJson !== 'string' &&
+    Array.isArray(sketchElementPatches) &&
+    sketchElementPatches.length > 0
+  ) {
+    const crdtResult = applySketchElementPatchesCrdt(
+      normalizedExisting.sketchSceneJson,
+      sketchElementPatches,
+      sketchAppStateVisual
+    );
+    effectiveRecordPatch.sketchSceneJson = crdtResult.json;
+    mergeSummary.sketchCrdtMerged = crdtResult.mergedFromExisting;
+  } else if (typeof recordPatch.sketchSceneJson === 'string') {
+    effectiveRecordPatch.sketchSceneJson = sanitizeExcalidrawSceneJson(
+      recordPatch.sketchSceneJson
+    ).json;
+  }
+
+  // Three-way field-level merge for Stage 1 ProductGraph when baseProductGraph is supplied,
+  // plus defensive field-level merging/sanitization so partial API PUT patches can never wipe
+  // required arrays/objects (`genuiSurfaces`, `tensionCards`, `screens`, `tweaks`) to `undefined`.
+  if (
+    !restoredFileSet &&
+    effectiveRecordPatch.productGraph &&
+    typeof effectiveRecordPatch.productGraph === 'object' &&
+    !Array.isArray(effectiveRecordPatch.productGraph)
+  ) {
+    const incomingGraph = effectiveRecordPatch.productGraph as Partial<ProductGraph>;
+    const existingGraph = normalizedExisting.productGraph;
+    const sanitizedIncoming: ProductGraph = {
+      ...existingGraph,
+      ...incomingGraph,
+      brief: typeof incomingGraph.brief === 'string' ? incomingGraph.brief : existingGraph.brief,
+      activeTensionId:
+        typeof incomingGraph.activeTensionId === 'string'
+          ? incomingGraph.activeTensionId
+          : existingGraph.activeTensionId,
+      tensionCards: Array.isArray(incomingGraph.tensionCards)
+        ? incomingGraph.tensionCards
+        : existingGraph.tensionCards || [],
+      genuiSurfaces: Array.isArray(incomingGraph.genuiSurfaces)
+        ? incomingGraph.genuiSurfaces
+        : existingGraph.genuiSurfaces || [],
+      designSystemSlug:
+        typeof incomingGraph.designSystemSlug === 'string' && incomingGraph.designSystemSlug.trim()
+          ? incomingGraph.designSystemSlug
+          : existingGraph.designSystemSlug,
+      wireframeTemplateSlug:
+        typeof incomingGraph.wireframeTemplateSlug === 'string' &&
+        incomingGraph.wireframeTemplateSlug.trim()
+          ? incomingGraph.wireframeTemplateSlug
+          : existingGraph.wireframeTemplateSlug,
+      prototypeTemplateSlug:
+        typeof incomingGraph.prototypeTemplateSlug === 'string' &&
+        incomingGraph.prototypeTemplateSlug.trim()
+          ? incomingGraph.prototypeTemplateSlug
+          : existingGraph.prototypeTemplateSlug,
+      tweaks:
+        incomingGraph.tweaks &&
+        typeof incomingGraph.tweaks === 'object' &&
+        !Array.isArray(incomingGraph.tweaks)
+          ? { ...existingGraph.tweaks, ...incomingGraph.tweaks }
+          : existingGraph.tweaks,
+      screens: Array.isArray(incomingGraph.screens)
+        ? incomingGraph.screens
+        : existingGraph.screens || [],
+    };
+    if (
+      baseProductGraph &&
+      typeof baseProductGraph === 'object' &&
+      !Array.isArray(baseProductGraph)
+    ) {
+      const mergedGraph = mergeProductGraphThreeWay(
+        baseProductGraph,
+        existingGraph,
+        sanitizedIncoming
+      );
+      effectiveRecordPatch.productGraph = mergedGraph;
+      if (
+        mergedGraph !== sanitizedIncoming &&
+        !areJsonValuesDeepEqual(mergedGraph, sanitizedIncoming) &&
+        JSON.stringify(mergedGraph) !== JSON.stringify(sanitizedIncoming)
+      ) {
+        mergeSummary.productGraphMerged = true;
+      }
+    } else {
+      effectiveRecordPatch.productGraph = sanitizedIncoming;
+    }
+  } else if ('productGraph' in effectiveRecordPatch && !restoredFileSet) {
+    // Reject non-object productGraph values cleanly instead of corrupting the record
+    delete effectiveRecordPatch.productGraph;
+  }
+
+  if (restoredFileSet && recordPatch.files && typeof recordPatch.files === 'object') {
+    const mergedRestoreFiles: Record<string, string> = { ...(normalizedExisting.files || {}) };
+    for (const fp of restoredFileSet) {
+      if (typeof recordPatch.files[fp] === 'string') {
+        mergedRestoreFiles[fp] = recordPatch.files[fp];
+      }
+    }
+    let mergedRestoreGraph = normalizedExisting.productGraph;
+    if (recordPatch.productGraph) {
+      const existingScreens = normalizedExisting.productGraph.screens || [];
+      const existingPaths = new Set(existingScreens.map((s) => s.filePath));
+      const addedRevivedScreens = (recordPatch.productGraph.screens || []).filter(
+        (s) => restoredFileSet.has(s.filePath) && !existingPaths.has(s.filePath)
+      );
+      const nextScreens =
+        addedRevivedScreens.length > 0
+          ? [...existingScreens, ...addedRevivedScreens]
+          : existingScreens;
+      const shouldPromoteMulti =
+        Object.keys(mergedRestoreFiles).length >= 2 &&
+        normalizedExisting.productGraph.prototypeConfig?.architecture === 'single-spa' &&
+        recordPatch.productGraph.prototypeConfig?.architecture === 'multi-page';
+      mergedRestoreGraph = {
+        ...normalizedExisting.productGraph,
+        screens: nextScreens,
+        ...(shouldPromoteMulti
+          ? {
+              prototypeConfig: {
+                ...normalizedExisting.productGraph.prototypeConfig,
+                architecture: 'multi-page' as const,
+              },
+            }
+          : {}),
+      };
+    }
+    effectiveRecordPatch = {
+      ...effectiveRecordPatch,
+      files: mergedRestoreFiles,
+      productGraph: mergedRestoreGraph,
+    };
+  } else if (hasExplicitFileDelta && recordPatch.files && typeof recordPatch.files === 'object') {
+    const mergedDeltaFiles: Record<string, string> = { ...(normalizedExisting.files || {}) };
+    for (const fp of updatedFileSet || []) {
+      const incomingHtml = recordPatch.files[fp];
+      if (typeof incomingHtml !== 'string') continue;
+      const serverHtml = normalizedExisting.files?.[fp];
+      const baseHtml = cleanBaseFiles?.[fp];
+      if (
+        typeof baseHtml === 'string' &&
+        typeof serverHtml === 'string' &&
+        serverHtml !== baseHtml &&
+        incomingHtml !== serverHtml
+      ) {
+        const res = threeWayMergeText(baseHtml, serverHtml, incomingHtml);
+        mergedDeltaFiles[fp] = res.merged;
+        if (res.hasConflict) {
+          mergeSummary.conflictFiles.push(fp);
+          concurrentConflictBackups.push({ filePath: fp, serverHtml });
+        } else if (res.combinedBothSides) {
+          mergeSummary.mergedFiles.push(fp);
+        }
+      } else {
+        mergedDeltaFiles[fp] = incomingHtml;
+      }
+    }
+    for (const fp of deletedFileSet || []) {
+      delete mergedDeltaFiles[fp];
+    }
+    let mergedDeltaGraph = effectiveRecordPatch.productGraph;
+    if (mergedDeltaGraph) {
+      const incomingScreens = mergedDeltaGraph.screens || [];
+      const incomingPaths = new Set(incomingScreens.map((s) => s.filePath));
+      // Preserve ScreenSpecs of concurrently added teammate pages that survived in `mergedDeltaFiles`
+      const concurrentServerScreens = (normalizedExisting.productGraph.screens || []).filter(
+        (s) =>
+          s.filePath in mergedDeltaFiles &&
+          !deletedFileSet?.has(s.filePath) &&
+          !incomingPaths.has(s.filePath)
+      );
+      if (concurrentServerScreens.length > 0) {
+        mergedDeltaGraph = {
+          ...mergedDeltaGraph,
+          screens: [...incomingScreens, ...concurrentServerScreens],
+        };
+      }
+    }
+    effectiveRecordPatch = {
+      ...effectiveRecordPatch,
+      files: mergedDeltaFiles,
+      ...(mergedDeltaGraph ? { productGraph: mergedDeltaGraph } : {}),
+    };
+  } else if (
+    !hasExplicitFileDelta &&
+    cleanBaseFiles &&
+    recordPatch.files &&
+    typeof recordPatch.files === 'object'
+  ) {
+    const mergedFullFiles: Record<string, string> = { ...recordPatch.files };
+    for (const [fp, incomingHtml] of Object.entries(recordPatch.files)) {
+      if (typeof incomingHtml !== 'string') continue;
+      const serverHtml = normalizedExisting.files?.[fp];
+      const baseHtml = cleanBaseFiles[fp];
+      if (
+        typeof baseHtml === 'string' &&
+        typeof serverHtml === 'string' &&
+        serverHtml !== baseHtml &&
+        incomingHtml !== serverHtml
+      ) {
+        const res = threeWayMergeText(baseHtml, serverHtml, incomingHtml);
+        mergedFullFiles[fp] = res.merged;
+        if (res.hasConflict) {
+          mergeSummary.conflictFiles.push(fp);
+          concurrentConflictBackups.push({ filePath: fp, serverHtml });
+        } else if (res.combinedBothSides) {
+          mergeSummary.mergedFiles.push(fp);
+        }
+      }
+    }
+    effectiveRecordPatch = {
+      ...effectiveRecordPatch,
+      files: mergedFullFiles,
+    };
+  }
+
+  const next: ProjectRecord = normalizeProjectWireframeCompat({
+    ...normalizedExisting,
+    ...effectiveRecordPatch,
+    id: normalizedExisting.id,
+    workspaceId: normalizedExisting.workspaceId,
+  });
+  const deletedSet =
+    Array.isArray(deletedVersionIds) && deletedVersionIds.length > 0
+      ? new Set(deletedVersionIds.filter((id): id is string => typeof id === 'string' && id.length > 0))
+      : undefined;
+  const hasExplicitDelta =
+    Array.isArray(addedVersionIds) ||
+    Array.isArray(updatedVersionIds) ||
+    Array.isArray(knownVersionIds) ||
+    Boolean(versionMetadataPatches && typeof versionMetadataPatches === 'object');
+  const addedSet = Array.isArray(addedVersionIds)
+    ? new Set(addedVersionIds.filter((id): id is string => typeof id === 'string' && id.length > 0))
+    : undefined;
+  const updatedSet = Array.isArray(updatedVersionIds)
+    ? new Set(updatedVersionIds.filter((id): id is string => typeof id === 'string' && id.length > 0))
+    : undefined;
+  const cleanMetaPatches =
+    versionMetadataPatches && typeof versionMetadataPatches === 'object' && !Array.isArray(versionMetadataPatches)
+      ? versionMetadataPatches
+      : undefined;
+  const knownSet = Array.isArray(knownVersionIds)
+    ? new Set(knownVersionIds.filter((id): id is string => typeof id === 'string' && id.length > 0))
+    : undefined;
+  const changedActiveKeySet = Array.isArray(changedActiveVersionKeys)
+    ? new Set(
+        changedActiveVersionKeys.filter((k): k is string => typeof k === 'string' && k.length > 0)
+      )
+    : undefined;
+
+  const existingVersions = normalizedExisting.versions || [];
+  const existingById = new Map(existingVersions.map((v) => [v.id, v]));
+  const incomingVersions = Array.isArray(recordPatch.versions) ? recordPatch.versions : [];
+
+  // Detect screen file renames (`oldFp -> newFp`) so concurrently created teammate versions on `oldFp` migrate cleanly
+  const detectedScreenRenames = new Map<string, string>();
+  if (deletedFileSet && updatedFileSet && cleanMetaPatches) {
+    for (const [vid, mp] of Object.entries(cleanMetaPatches)) {
+      if (!mp || typeof mp.filePath !== 'string') continue;
+      const oldVer = existingById.get(vid);
+      if (
+        oldVer &&
+        oldVer.kind !== 'excalidraw_scene' &&
+        oldVer.filePath !== mp.filePath &&
+        deletedFileSet.has(oldVer.filePath) &&
+        updatedFileSet.has(mp.filePath)
+      ) {
+        const cleanTarget = sanitizeVersionFilePath(oldVer.kind, mp.filePath, oldVer.filePath);
+        if (cleanTarget && cleanTarget !== oldVer.filePath) {
+          detectedScreenRenames.set(oldVer.filePath, cleanTarget);
+        }
+      }
+    }
+  }
+
+  if (Array.isArray(recordPatch.versions) || deletedSet || cleanMetaPatches) {
+    let merged = mergeVersionsDedup(existingVersions, incomingVersions, {
+      allowMetadataUpdate: true,
+      deletedIds: deletedSet,
+      allowedAddedIds: hasExplicitDelta ? addedSet ?? new Set<string>() : undefined,
+      allowedUpdatedIds: hasExplicitDelta
+        ? updatedSet ??
+          (cleanMetaPatches ? new Set(Object.keys(cleanMetaPatches)) : new Set<string>())
+        : undefined,
+      metadataPatches: cleanMetaPatches,
+      forceProjectId: normalizedExisting.id,
+      actorForNew: options?.actor,
+      stripActorForNew: options?.stripNewVersionActor,
+    });
+    if (detectedScreenRenames.size > 0) {
+      merged = merged.map((v) => {
+        if (v.kind === 'excalidraw_scene') return v;
+        const renamedTo = detectedScreenRenames.get(v.filePath);
+        return renamedTo ? { ...v, filePath: renamedTo } : v;
+      });
+    }
+    const survivingIds = new Set(merged.map((v) => v.id));
+    const preExistingSurviving = merged.filter((v) => existingById.has(v.id));
+    merged = merged.map((v) => {
+      if (v.parentVersionId && deletedSet?.has(v.parentVersionId)) {
+        return {
+          ...v,
+          parentVersionId: resolveSurvivingAncestor(v.parentVersionId, existingById, survivingIds),
+        };
+      }
+      if (
+        !existingById.has(v.id) &&
+        v.parentVersionId &&
+        !survivingIds.has(v.parentVersionId)
+      ) {
+        const fromExisting = resolveSurvivingAncestor(v.parentVersionId, existingById, survivingIds);
+        const fallbackParent =
+          fromExisting ??
+          resolveParentVersionId(
+            {
+              versions: preExistingSurviving,
+              activeVersionByKey: normalizedExisting.activeVersionByKey,
+            },
+            v.kind,
+            v.filePath
+          );
+        return {
+          ...v,
+          parentVersionId: fallbackParent && fallbackParent !== v.id ? fallbackParent : null,
+        };
+      }
+      return v;
+    });
+    next.versions = merged;
+  } else {
+    next.versions = existingVersions;
+  }
+
+  // Concurrent delete safety net: if a client deletes a screen that a teammate edited on the server
+  // without archiving yet, auto-backup the server's unarchived live HTML before removal.
+  if (deletedFileSet && deletedFileSet.size > 0) {
+    let safeDelVersions = next.versions || [];
+    for (const delFp of deletedFileSet) {
+      if (detectedScreenRenames.has(delFp)) continue;
+      const serverHtml = normalizedExisting.files?.[delFp];
+      if (typeof serverHtml !== 'string' || !serverHtml.trim()) continue;
+      const alreadyArchived = safeDelVersions.some(
+        (v) => v.kind === 'prototype_html' && v.filePath === delFp && v.content === serverHtml
+      );
+      if (!alreadyArchived) {
+        safeDelVersions = ensureSnapshotBeforeOverwrite(
+          { ...normalizedExisting, versions: safeDelVersions },
+          {
+            kind: 'prototype_html',
+            filePath: delFp,
+            label:
+              options?.locale === 'en'
+                ? `Auto-backup before screen delete (${delFp} · concurrent edit)`
+                : `删除页面前自动备份（${delFp} · 并发改动）`,
+          },
+          undefined,
+          options?.actor
+        );
+      }
+    }
+    next.versions = safeDelVersions;
+  }
+
+  // Sync newly added prototype_html snapshot content to the 3-way merged HTML when disjoint
+  // concurrent teammate edits were automatically merged on the server.
+  if (mergeSummary.mergedFiles.length > 0 && addedSet && addedSet.size > 0 && next.files) {
+    const mergedFileSet = new Set(mergeSummary.mergedFiles);
+    next.versions = (next.versions || []).map((v) => {
+      if (
+        v.kind === 'prototype_html' &&
+        addedSet.has(v.id) &&
+        mergedFileSet.has(v.filePath) &&
+        typeof next.files[v.filePath] === 'string'
+      ) {
+        return { ...v, content: next.files[v.filePath] };
+      }
+      return v;
+    });
+  }
+
+  // Concurrent 3-way HTML merge conflict safety net: if two users edited the EXACT same lines
+  // of a page concurrently, automatically archive the superseded server HTML into Version History
+  // so ZERO work is ever silently lost!
+  if (concurrentConflictBackups.length > 0) {
+    let safeConflictVersions = next.versions || [];
+    for (const item of concurrentConflictBackups) {
+      if (!item.serverHtml.trim()) continue;
+      const alreadyArchived = safeConflictVersions.some(
+        (v) =>
+          v.kind === 'prototype_html' &&
+          v.filePath === item.filePath &&
+          v.content === item.serverHtml
+      );
+      if (!alreadyArchived) {
+        safeConflictVersions = ensureSnapshotBeforeOverwrite(
+          { ...normalizedExisting, versions: safeConflictVersions },
+          {
+            kind: 'prototype_html',
+            filePath: item.filePath,
+            label:
+              options?.locale === 'en'
+                ? `Concurrent edit backup (${item.filePath})`
+                : `并发编辑自动备份（${item.filePath}）`,
+          },
+          undefined,
+          options?.actor
+        );
+      }
+    }
+    next.versions = safeConflictVersions;
+  }
+
+  // Atomic concurrent-edit safety net: when restoring/checking out/manual-editing,
+  // auto-archive any unarchived live server canvas state that differs from the incoming target.
+  if (backupServerBeforeOverwrite) {
+    let safeVersions = next.versions || [];
+    if (
+      typeof recordPatch.sketchSceneJson === 'string' &&
+      computeSketchContentRev(normalizedExisting.sketchSceneJson).length > 0 &&
+      !areSketchScenesEquivalent(normalizedExisting.sketchSceneJson, recordPatch.sketchSceneJson)
+    ) {
+      const alreadyArchived = safeVersions.some(
+        (v) =>
+          v.kind === 'excalidraw_scene' &&
+          areSketchScenesEquivalent(v.content, normalizedExisting.sketchSceneJson)
+      );
+      if (!alreadyArchived) {
+        safeVersions = ensureSnapshotBeforeOverwrite(
+          { ...normalizedExisting, versions: safeVersions },
+          {
+            kind: 'excalidraw_scene',
+            label:
+              options?.locale === 'en'
+                ? 'Auto-backup before restore (Sketch · concurrent edit)'
+                : '恢复前自动备份（草图 · 并发改动）',
+          },
+          undefined,
+          options?.actor
+        );
+      }
+    }
+    if (effectiveRecordPatch.files && typeof effectiveRecordPatch.files === 'object') {
+      const targetFilesToGuard = restoredFileSet || updatedFileSet;
+      for (const [fp, serverHtml] of Object.entries(normalizedExisting.files || {})) {
+        if (targetFilesToGuard && !targetFilesToGuard.has(fp)) continue;
+        if (typeof serverHtml !== 'string' || !serverHtml.trim()) continue;
+        if (effectiveRecordPatch.files[fp] === serverHtml) continue;
+        const alreadyArchived = safeVersions.some(
+          (v) => v.kind === 'prototype_html' && v.filePath === fp && v.content === serverHtml
+        );
+        if (!alreadyArchived) {
+          safeVersions = ensureSnapshotBeforeOverwrite(
+            { ...normalizedExisting, versions: safeVersions },
+            {
+              kind: 'prototype_html',
+              filePath: fp,
+              label:
+                options?.locale === 'en'
+                  ? `Auto-backup before overwrite (${fp} · concurrent edit)`
+                  : `覆盖前自动备份（${fp} · 并发改动）`,
+            },
+            undefined,
+            options?.actor
+          );
+        }
+      }
+    }
+    next.versions = safeVersions;
+  }
+
+  // Merge activeVersionByKey safely so concurrent teammate/Agent updates for other artifacts survive,
+  // while client checkouts/restores, screen renames, and deleted version IDs are faithfully applied.
+  if (
+    recordPatch.activeVersionByKey ||
+    changedActiveKeySet ||
+    deletedSet ||
+    detectedScreenRenames.size > 0
+  ) {
+    const survivingIds = new Set((next.versions || []).map((v) => v.id));
+    const mergedActive: Record<string, string> = {};
+
+    if (changedActiveKeySet) {
+      // Delta-aware merge: preserve server heads for all keys the client did NOT change
+      for (const [k, vid] of Object.entries(normalizedExisting.activeVersionByKey || {})) {
+        const mappedKey = detectedScreenRenames.get(k) || k;
+        if (survivingIds.has(vid)) {
+          mergedActive[mappedKey] = vid;
+        } else if (deletedSet?.has(vid)) {
+          const rep = resolveSurvivingAncestor(vid, existingById, survivingIds);
+          if (rep) mergedActive[mappedKey] = rep;
+        }
+      }
+      for (const k of changedActiveKeySet) {
+        const targetVid = recordPatch.activeVersionByKey?.[k];
+        if (targetVid && survivingIds.has(targetVid)) {
+          // If this key is the target of a screen rename and the server had a newer concurrent head
+          // unknown to the client, preserve the newer concurrent head instead of reverting it.
+          const serverHead = mergedActive[k];
+          const serverHasNewerConcurrentHead = Boolean(
+            detectedScreenRenames.size > 0 &&
+              serverHead &&
+              knownSet &&
+              !knownSet.has(serverHead) &&
+              !addedSet?.has(serverHead)
+          );
+          if (!serverHasNewerConcurrentHead) {
+            mergedActive[k] = targetVid;
+          }
+        } else if (targetVid && deletedSet?.has(targetVid)) {
+          const rep = resolveSurvivingAncestor(targetVid, existingById, survivingIds);
+          if (rep) mergedActive[k] = rep;
+          else delete mergedActive[k];
+        } else {
+          delete mergedActive[k];
+        }
+      }
+    } else {
+      const patchVersionIds = new Set(incomingVersions.map((v) => v.id));
+      const sourceMap = recordPatch.activeVersionByKey || normalizedExisting.activeVersionByKey || {};
+      for (const [k, vid] of Object.entries(sourceMap)) {
+        const mappedKey = detectedScreenRenames.get(k) || k;
+        if (survivingIds.has(vid)) {
+          mergedActive[mappedKey] = vid;
+        } else if (deletedSet?.has(vid)) {
+          const rep = resolveSurvivingAncestor(vid, existingById, survivingIds);
+          if (rep) mergedActive[mappedKey] = rep;
+        }
+      }
+
+      if (recordPatch.activeVersionByKey && normalizedExisting.activeVersionByKey) {
+        for (const [k, serverVid] of Object.entries(normalizedExisting.activeVersionByKey)) {
+          const mappedKey = detectedScreenRenames.get(k) || k;
+          const isConcurrentServerVersion = knownSet
+            ? !knownSet.has(serverVid) &&
+              !addedSet?.has(serverVid) &&
+              !deletedSet?.has(serverVid) &&
+              survivingIds.has(serverVid)
+            : Boolean(recordPatch.versions) &&
+              !patchVersionIds.has(serverVid) &&
+              !deletedSet?.has(serverVid) &&
+              survivingIds.has(serverVid);
+          if (!isConcurrentServerVersion) continue;
+          const clientVid = mergedActive[mappedKey];
+          const clientCreatedNewForSameKey = Boolean(clientVid && !existingById.has(clientVid));
+          if (!clientCreatedNewForSameKey) {
+            mergedActive[mappedKey] = serverVid;
+          }
+        }
+      }
+    }
+
+    next.activeVersionByKey = Object.keys(mergedActive).length > 0 ? mergedActive : undefined;
+  }
+
+  // If the client explicitly deleted screen files in effectiveRecordPatch.files, prune their stale keys from
+  // activeVersionByKey even when JSON serialization omitted `activeVersionByKey: undefined`.
+  if (effectiveRecordPatch.files && next.activeVersionByKey) {
+    const pruned: Record<string, string> = {};
+    let prunedAny = false;
+    for (const [k, vid] of Object.entries(next.activeVersionByKey)) {
+      const wasRemovedFile =
+        k !== 'sketch' &&
+        k in (normalizedExisting.files || {}) &&
+        !(k in effectiveRecordPatch.files);
+      if (wasRemovedFile) {
+        prunedAny = true;
+        continue;
+      }
+      pruned[k] = vid;
+    }
+    if (prunedAny) {
+      next.activeVersionByKey = Object.keys(pruned).length > 0 ? pruned : undefined;
+    }
+  }
+
+  if (recordPatch.messages) {
+    next.messages = mergeMessagesDedup(existing.messages || [], recordPatch.messages);
+  }
+  options?.onMergeSummary?.(mergeSummary);
+  return normalizeProjectScreens(next);
+}
+
+function mergeStageSyncStates(
+  latest: StageSyncState | undefined,
+  fromRun: StageSyncState | undefined,
+  runStage: StageMode,
+  baseFromRun?: StageSyncState
+): StageSyncState | undefined {
+  if (!latest && !fromRun) return undefined;
+  const base: StageSyncState = { ...(latest || {}) };
+  if (!fromRun) return base;
+  if (baseFromRun && jsonEq(fromRun, baseFromRun)) {
+    return latest;
+  }
+
+  if (runStage === 'idea') {
+    // Only preserve backfilled baselines if latest lacked them
+    if (!base.sketchSyncedIdeaRev && fromRun.sketchSyncedIdeaRev) {
+      base.sketchSyncedIdeaRev = fromRun.sketchSyncedIdeaRev;
+      base.sketchBaseline = fromRun.sketchBaseline;
+    }
+    if (!base.prototypeSyncedIdeaRev && fromRun.prototypeSyncedIdeaRev) {
+      base.prototypeSyncedIdeaRev = fromRun.prototypeSyncedIdeaRev;
+      base.prototypeBaseline = fromRun.prototypeBaseline;
+    }
+    if (base.prototypeSyncedSketchRev === undefined && fromRun.prototypeSyncedSketchRev !== undefined) {
+      base.prototypeSyncedSketchRev = fromRun.prototypeSyncedSketchRev;
+    }
+    return base;
+  }
+
+  if (runStage === 'sketch') {
+    const sketchSyncChanged =
+      !baseFromRun ||
+      fromRun.sketchSyncedIdeaRev !== baseFromRun.sketchSyncedIdeaRev ||
+      fromRun.sketchSyncedAt !== baseFromRun.sketchSyncedAt ||
+      fromRun.dismissedSketchIdeaRev !== baseFromRun.dismissedSketchIdeaRev;
+    if (sketchSyncChanged && fromRun.sketchSyncedIdeaRev) {
+      base.sketchSyncedIdeaRev = fromRun.sketchSyncedIdeaRev;
+      base.sketchBaseline = fromRun.sketchBaseline;
+      base.sketchSyncedAt = fromRun.sketchSyncedAt;
+      base.dismissedSketchIdeaRev = fromRun.dismissedSketchIdeaRev;
+    }
+    if (base.prototypeSyncedSketchRev === undefined && fromRun.prototypeSyncedSketchRev !== undefined) {
+      base.prototypeSyncedSketchRev = fromRun.prototypeSyncedSketchRev;
+    }
+    if (!base.prototypeSyncedIdeaRev && fromRun.prototypeSyncedIdeaRev) {
+      base.prototypeSyncedIdeaRev = fromRun.prototypeSyncedIdeaRev;
+      base.prototypeBaseline = fromRun.prototypeBaseline;
+    }
+    return base;
+  }
+
+  // prototype stage
+  const protoSyncChanged =
+    !baseFromRun ||
+    fromRun.prototypeSyncedIdeaRev !== baseFromRun.prototypeSyncedIdeaRev ||
+    fromRun.prototypeSyncedSketchRev !== baseFromRun.prototypeSyncedSketchRev ||
+    fromRun.prototypeSyncedAt !== baseFromRun.prototypeSyncedAt ||
+    fromRun.dismissedPrototypeDriftKey !== baseFromRun.dismissedPrototypeDriftKey;
+  if (protoSyncChanged && fromRun.prototypeSyncedIdeaRev) {
+    base.prototypeSyncedIdeaRev = fromRun.prototypeSyncedIdeaRev;
+    base.prototypeBaseline = fromRun.prototypeBaseline;
+    base.prototypeSyncedSketchRev = fromRun.prototypeSyncedSketchRev;
+    base.prototypeSyncedAt = fromRun.prototypeSyncedAt;
+    base.dismissedPrototypeDriftKey = fromRun.dismissedPrototypeDriftKey;
+  }
+  return base;
+}
+
+function mergeCritiquesForPrototype(
+  latest: CritiqueItemRecord[],
+  fromRun: CritiqueItemRecord[],
+  baseBeforeRun?: CritiqueItemRecord[]
+): CritiqueItemRecord[] {
+  if (!baseBeforeRun) {
+    return mergeMessagesDedup(fromRun, latest);
+  }
+  const baseById = new Map(baseBeforeRun.map((c) => [c.id, c]));
+  const runById = new Map(fromRun.map((c) => [c.id, c]));
+  const latestById = new Map(latest.map((c) => [c.id, c]));
+
+  // Detect brand-new critiques authored during this run
+  const newFromRun = fromRun.filter((c) => !baseById.has(c.id) && !latestById.has(c.id));
+  // Detect old open critiques intentionally replaced by a fresh full review
+  const removedByRun = new Set(
+    baseBeforeRun.filter((c) => !runById.has(c.id)).map((c) => c.id)
+  );
+
+  const updatedLatest: CritiqueItemRecord[] = [];
+  for (const item of latest) {
+    if (removedByRun.has(item.id)) {
+      continue;
+    }
+    const baseItem = baseById.get(item.id);
+    const runItem = runById.get(item.id);
+    if (baseItem && runItem && runItem.resolved !== baseItem.resolved) {
+      updatedLatest.push({ ...item, resolved: runItem.resolved });
+    } else {
+      updatedLatest.push(item);
+    }
+  }
+
+  return [...newFromRun, ...updatedLatest];
+}
+
+function mergeCommentsForPrototype(
+  latest: ProjectCommentRecord[],
+  fromRun: ProjectCommentRecord[],
+  baseBeforeRun?: ProjectCommentRecord[]
+): ProjectCommentRecord[] {
+  if (!baseBeforeRun) {
+    return latest;
+  }
+  const baseById = new Map(baseBeforeRun.map((c) => [c.id, c]));
+  const runById = new Map(fromRun.map((c) => [c.id, c]));
+  return latest.map((item) => {
+    const baseItem = baseById.get(item.id);
+    const runItem = runById.get(item.id);
+    if (baseItem && runItem && runItem.status !== baseItem.status) {
+      return { ...item, status: runItem.status };
+    }
+    return item;
+  });
+}
+
+/**
+ * Safely merges a completed stage-scoped Agent run into the latest persisted ProjectRecord so
+ * mid-stream user edits (stage switches, renames, comments, sketch edits, design system tweaks,
+ * screen deletes/edits, or same-stage edits during text-only Q&A) are NEVER silently clobbered.
+ *
+ * When `baseBeforeRun` is supplied, ONLY fields/files actually modified by the Agent relative to
+ * `baseBeforeRun` are overlaid onto `latestBeforeSave`.
+ */
+export function mergeAgentResultIntoLatestProject(
+  latestBeforeSave: ProjectRecord | null | undefined,
+  agentResult: ProjectRecord,
+  runStage: StageMode,
+  baseBeforeRun?: ProjectRecord,
+  options?: { actor?: VersionActorInfo; locale?: UiLocale }
+): ProjectRecord {
+  if (!latestBeforeSave) {
+    const normalizedOnly = normalizeProjectScreens(normalizeProjectWireframeCompat(agentResult));
+    if (!options?.actor) return normalizedOnly;
+    const baseIds = new Set((baseBeforeRun?.versions || []).map((v) => v.id));
+    return {
+      ...normalizedOnly,
+      versions: (normalizedOnly.versions || []).map((v) =>
+        baseBeforeRun && baseIds.has(v.id) ? v : stampVersionActor(v, options.actor!)
+      ),
+    };
+  }
+  const latestNormalized = normalizeProjectWireframeCompat(latestBeforeSave);
+  const normalizedRunResult = normalizeProjectWireframeCompat(agentResult);
+  latestBeforeSave = latestNormalized;
+  agentResult = normalizedRunResult;
+
+  const mergedMessages = mergeMessagesDedup(latestBeforeSave.messages || [], agentResult.messages || []);
+  const mergedVersions = baseBeforeRun
+    ? (() => {
+        const baseVersions = baseBeforeRun.versions || [];
+        const baseIds = new Set(baseVersions.map((v) => v.id));
+        const baseById = new Map(baseVersions.map((v) => [v.id, v]));
+        const latestVersions = latestBeforeSave.versions || [];
+        const latestIds = new Set(latestVersions.map((v) => v.id));
+        const newFromRun = (agentResult.versions || []).filter((v) => !baseIds.has(v.id));
+        const runCreatedIds = new Set(newFromRun.map((v) => v.id));
+        const newlyGroupedExisting = (agentResult.versions || []).filter(
+          (v) =>
+            baseIds.has(v.id) &&
+            latestIds.has(v.id) &&
+            Boolean(v.groupId) &&
+            !baseById.get(v.id)?.groupId
+        );
+        const survivingIds = new Set([
+          ...latestVersions.map((v) => v.id),
+          ...newFromRun.map((v) => v.id),
+        ]);
+        const reparentedNew = newFromRun.map((v) => {
+          if (v.parentVersionId && !survivingIds.has(v.parentVersionId) && baseById.has(v.parentVersionId)) {
+            return {
+              ...v,
+              parentVersionId: resolveSurvivingAncestor(v.parentVersionId, baseById, survivingIds),
+            };
+          }
+          return v;
+        });
+        return mergeVersionsDedup(latestVersions, [...reparentedNew, ...newlyGroupedExisting], {
+          syncFilePathForIds: runCreatedIds,
+          forceProjectId: latestBeforeSave.id,
+          actorForNew: options?.actor,
+        });
+      })()
+    : mergeVersionsDedup(latestBeforeSave.versions || [], agentResult.versions || [], {
+        forceProjectId: latestBeforeSave.id,
+        actorForNew: options?.actor,
+      });
+  const mergedActiveVersionByKey = (() => {
+    const latestMap = latestBeforeSave.activeVersionByKey;
+    const runMap = agentResult.activeVersionByKey;
+    if (!latestMap && !runMap) return undefined;
+    const baseMap = baseBeforeRun?.activeVersionByKey || {};
+    const out: Record<string, string> = { ...(latestMap || {}) };
+    if (runMap) {
+      for (const [k, v] of Object.entries(runMap)) {
+        if (!baseBeforeRun || v !== baseMap[k]) {
+          out[k] = v;
+        }
+      }
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
+  })();
+  const mergedStageSync = mergeStageSyncStates(
+    latestBeforeSave.stageSync,
+    agentResult.stageSync,
+    runStage,
+    baseBeforeRun?.stageSync
+  );
+
+  if (runStage === 'idea') {
+    const nameChanged = Boolean(baseBeforeRun && agentResult.name !== baseBeforeRun.name);
+    const designSystemChanged = Boolean(
+      baseBeforeRun &&
+        agentResult.productGraph.designSystemSlug !== baseBeforeRun.productGraph.designSystemSlug
+    );
+    const designSystemLockedChanged = Boolean(
+      baseBeforeRun &&
+        Boolean(agentResult.productGraph.designSystemLocked) !==
+          Boolean(baseBeforeRun.productGraph.designSystemLocked)
+    );
+    const tweaksChanged = Boolean(
+      baseBeforeRun &&
+        !jsonEq(agentResult.productGraph.tweaks, baseBeforeRun.productGraph.tweaks)
+    );
+    const briefChanged =
+      !baseBeforeRun || agentResult.productGraph.brief !== baseBeforeRun.productGraph.brief;
+    const tensionsChanged =
+      !baseBeforeRun ||
+      !jsonEq(agentResult.productGraph.tensionCards, baseBeforeRun.productGraph.tensionCards);
+    const activeTensionChanged =
+      !baseBeforeRun ||
+      agentResult.productGraph.activeTensionId !== baseBeforeRun.productGraph.activeTensionId;
+
+    const ideaSurfacesFromRun = (agentResult.productGraph.genuiSurfaces || []).filter(
+      (s) => (s.stage || 'idea') === 'idea'
+    );
+    const ideaSurfacesFromBase = (baseBeforeRun?.productGraph.genuiSurfaces || []).filter(
+      (s) => (s.stage || 'idea') === 'idea'
+    );
+    const ideaSurfacesChanged =
+      !baseBeforeRun || !jsonEq(ideaSurfacesFromRun, ideaSurfacesFromBase);
+
+    const latestIdeaSurfaces = (latestBeforeSave.productGraph.genuiSurfaces || []).filter(
+      (s) => (s.stage || 'idea') === 'idea'
+    );
+    const otherStageSurfacesFromLatest = (latestBeforeSave.productGraph.genuiSurfaces || []).filter(
+      (s) => (s.stage || 'idea') !== 'idea'
+    );
+
+    return {
+      ...latestBeforeSave,
+      name: nameChanged ? agentResult.name : latestBeforeSave.name,
+      productGraph: {
+        ...latestBeforeSave.productGraph,
+        designSystemSlug: designSystemChanged
+          ? agentResult.productGraph.designSystemSlug
+          : latestBeforeSave.productGraph.designSystemSlug,
+        ...(designSystemChanged || designSystemLockedChanged
+          ? agentResult.productGraph.designSystemLocked !== undefined
+            ? { designSystemLocked: agentResult.productGraph.designSystemLocked }
+            : {}
+          : latestBeforeSave.productGraph.designSystemLocked !== undefined
+            ? { designSystemLocked: latestBeforeSave.productGraph.designSystemLocked }
+            : {}),
+        tweaks: tweaksChanged
+          ? agentResult.productGraph.tweaks
+          : latestBeforeSave.productGraph.tweaks,
+        brief: briefChanged ? agentResult.productGraph.brief : latestBeforeSave.productGraph.brief,
+        tensionCards: tensionsChanged
+          ? agentResult.productGraph.tensionCards
+          : latestBeforeSave.productGraph.tensionCards,
+        activeTensionId: activeTensionChanged
+          ? agentResult.productGraph.activeTensionId
+          : latestBeforeSave.productGraph.activeTensionId,
+        genuiSurfaces: [
+          ...(ideaSurfacesChanged ? ideaSurfacesFromRun : latestIdeaSurfaces),
+          ...otherStageSurfacesFromLatest,
+        ],
+      },
+      messages: mergedMessages,
+      versions: mergedVersions,
+      ...(mergedActiveVersionByKey ? { activeVersionByKey: mergedActiveVersionByKey } : {}),
+      stageSync: mergedStageSync,
+    };
+  }
+
+  if (runStage === 'sketch') {
+    const sketchChanged =
+      !baseBeforeRun || agentResult.sketchSceneJson !== baseBeforeRun.sketchSceneJson;
+    let sketchMergedVersions = mergedVersions;
+    if (
+      sketchChanged &&
+      baseBeforeRun &&
+      computeSketchContentRev(latestBeforeSave.sketchSceneJson).length > 0 &&
+      !areSketchScenesEquivalent(latestBeforeSave.sketchSceneJson, baseBeforeRun.sketchSceneJson) &&
+      !areSketchScenesEquivalent(latestBeforeSave.sketchSceneJson, agentResult.sketchSceneJson)
+    ) {
+      const alreadyArchived = sketchMergedVersions.some(
+        (v) =>
+          v.kind === 'excalidraw_scene' &&
+          areSketchScenesEquivalent(v.content, latestBeforeSave.sketchSceneJson)
+      );
+      if (!alreadyArchived) {
+        sketchMergedVersions = ensureSnapshotBeforeOverwrite(
+          { ...latestBeforeSave, versions: sketchMergedVersions },
+          {
+            kind: 'excalidraw_scene',
+            label:
+              options?.locale === 'en'
+                ? 'Auto-backup before AI overwrite (Sketch · concurrent edit)'
+                : 'AI 覆盖前自动备份（草图 · 并发改动）',
+          },
+          undefined,
+          options?.actor,
+          options?.locale
+        );
+      }
+    }
+    const sketchSurfacesFromRun = (agentResult.productGraph.genuiSurfaces || []).filter(
+      (s) => s.stage === 'sketch'
+    );
+    const sketchSurfacesFromBase = (baseBeforeRun?.productGraph.genuiSurfaces || []).filter(
+      (s) => s.stage === 'sketch'
+    );
+    const sketchSurfacesChanged =
+      !baseBeforeRun || !jsonEq(sketchSurfacesFromRun, sketchSurfacesFromBase);
+    const latestSketchSurfaces = (latestBeforeSave.productGraph.genuiSurfaces || []).filter(
+      (s) => s.stage === 'sketch'
+    );
+    const otherStageSurfacesFromLatest = (latestBeforeSave.productGraph.genuiSurfaces || []).filter(
+      (s) => s.stage !== 'sketch'
+    );
+    return {
+      ...latestBeforeSave,
+      sketchSceneJson: sketchChanged
+        ? agentResult.sketchSceneJson
+        : latestBeforeSave.sketchSceneJson,
+      productGraph: {
+        ...latestBeforeSave.productGraph,
+        genuiSurfaces: [
+          ...(sketchSurfacesChanged ? sketchSurfacesFromRun : latestSketchSurfaces),
+          ...otherStageSurfacesFromLatest,
+        ],
+      },
+      messages: mergedMessages,
+      versions: sketchMergedVersions,
+      ...(mergedActiveVersionByKey ? { activeVersionByKey: mergedActiveVersionByKey } : {}),
+      stageSync: mergedStageSync,
+    };
+  }
+
+  // prototype stage
+  const protoSurfacesFromRun = (agentResult.productGraph.genuiSurfaces || []).filter(
+    (s) => s.stage === 'prototype'
+  );
+  const protoSurfacesFromBase = (baseBeforeRun?.productGraph.genuiSurfaces || []).filter(
+    (s) => s.stage === 'prototype'
+  );
+  const protoSurfacesChanged =
+    !baseBeforeRun || !jsonEq(protoSurfacesFromRun, protoSurfacesFromBase);
+  const latestProtoSurfaces = (latestBeforeSave.productGraph.genuiSurfaces || []).filter(
+    (s) => s.stage === 'prototype'
+  );
+  const otherStageSurfacesFromLatest = (latestBeforeSave.productGraph.genuiSurfaces || []).filter(
+    (s) => s.stage !== 'prototype'
+  );
+  const mergedCritiques = mergeCritiquesForPrototype(
+    latestBeforeSave.critiques || [],
+    agentResult.critiques || [],
+    baseBeforeRun?.critiques
+  );
+  const mergedComments = mergeCommentsForPrototype(
+    latestBeforeSave.comments || [],
+    agentResult.comments || [],
+    baseBeforeRun?.comments
+  );
+
+  // Only overlay files actually written, patched, renamed, or deleted during this Agent run so
+  // mid-stream manual edits or deletions of other files are NEVER overwritten or resurrected.
+  let mergedFiles: Record<string, string>;
+  let anyFileMutated = false;
+  const agentDeletedFiles = new Set<string>();
+  const agentRenamedMap = new Map<string, string>(); // oldFilePath -> newFilePath
+
+  if (baseBeforeRun) {
+    mergedFiles = { ...(latestBeforeSave.files || {}) };
+    const baseFiles = baseBeforeRun.files || {};
+    const runFiles = agentResult.files || {};
+    const latestFiles = latestBeforeSave.files || {};
+
+    // Detect explicit Agent screen renames by matching ScreenSpec.id across base -> run
+    const baseScreenById = new Map(
+      (baseBeforeRun.productGraph.screens || []).map((s) => [s.id, s])
+    );
+    for (const runScr of agentResult.productGraph.screens || []) {
+      const baseScr = baseScreenById.get(runScr.id);
+      if (
+        baseScr &&
+        baseScr.filePath !== runScr.filePath &&
+        !(baseScr.filePath in runFiles) &&
+        runScr.filePath in runFiles
+      ) {
+        agentRenamedMap.set(baseScr.filePath, runScr.filePath);
+      }
+    }
+
+    // Apply Agent writes / patches
+    for (const [fp, content] of Object.entries(runFiles)) {
+      if (content !== baseFiles[fp]) {
+        mergedFiles[fp] = content;
+        anyFileMutated = true;
+      }
+    }
+
+    // Reconcile Agent renames against concurrent user edits on the old file path
+    for (const [oldFp, newFp] of Array.from(agentRenamedMap.entries())) {
+      const userConcurrentlyModified =
+        oldFp in latestFiles && latestFiles[oldFp] !== baseFiles[oldFp];
+      if (!userConcurrentlyModified) continue;
+      const expectedPureRenamed =
+        oldFp in baseFiles
+          ? rewriteHtmlScreenLinks(baseFiles[oldFp], oldFp, newFp).html
+          : null;
+      if (expectedPureRenamed !== null && runFiles[newFp] === expectedPureRenamed) {
+        // Pure rename by Agent + concurrent edit by user: carry user's edited HTML to newFp cleanly
+        mergedFiles[newFp] = rewriteHtmlScreenLinks(latestFiles[oldFp], oldFp, newFp).html;
+        delete mergedFiles[oldFp];
+        agentDeletedFiles.add(oldFp);
+        anyFileMutated = true;
+      } else {
+        // True content conflict: keep both oldFp (user edits) and newFp (Agent rewrite) intact,
+        // and detach oldFp from agentRenamedMap so oldFp keeps its ScreenSpec/comments/versions.
+        agentRenamedMap.delete(oldFp);
+      }
+    }
+
+    // Apply Agent deletions / old paths of renames when user did NOT concurrently edit that file
+    for (const fp of Object.keys(baseFiles)) {
+      if (!(fp in runFiles)) {
+        const userConcurrentlyModified = fp in latestFiles && latestFiles[fp] !== baseFiles[fp];
+        if (!userConcurrentlyModified && fp in mergedFiles) {
+          delete mergedFiles[fp];
+          agentDeletedFiles.add(fp);
+          anyFileMutated = true;
+        }
+      }
+    }
+  } else {
+    mergedFiles = { ...(latestBeforeSave.files || {}), ...(agentResult.files || {}) };
+    anyFileMutated = Object.keys(agentResult.files || {}).length > 0;
+  }
+
+  // Merge screen metadata: preserve latest user edits/deletes, apply Agent renames/title updates/
+  // deletions/new screens, and adopt Agent screen reordering when user did not concurrently reorder.
+  const baseScreens = baseBeforeRun?.productGraph.screens || [];
+  const baseScreenByPath = new Map(baseScreens.map((s) => [s.filePath, s]));
+  const runScreens = agentResult.productGraph.screens || [];
+  const runScreenByPath = new Map(runScreens.map((s) => [s.filePath, s]));
+
+  let mergedScreens: ScreenSpec[] = [];
+  const existingScreenPaths = new Set<string>();
+  for (const latestScr of latestBeforeSave.productGraph.screens || []) {
+    const renamedTo = agentRenamedMap.get(latestScr.filePath);
+    if (renamedTo && renamedTo in mergedFiles) {
+      const runRenamed = runScreenByPath.get(renamedTo);
+      if (runRenamed && !existingScreenPaths.has(renamedTo)) {
+        existingScreenPaths.add(renamedTo);
+        const baseOld = baseScreenByPath.get(latestScr.filePath);
+        const userEditedTitle = baseOld && latestScr.title !== baseOld.title;
+        mergedScreens.push({
+          ...runRenamed,
+          title: userEditedTitle ? latestScr.title : runRenamed.title,
+        });
+      }
+      continue;
+    }
+    if (agentDeletedFiles.has(latestScr.filePath) || !(latestScr.filePath in mergedFiles)) {
+      continue;
+    }
+    existingScreenPaths.add(latestScr.filePath);
+    const baseScr = baseScreenByPath.get(latestScr.filePath);
+    const runScr = runScreenByPath.get(latestScr.filePath);
+    if (baseScr && runScr) {
+      const agentChangedTitle = runScr.title !== baseScr.title;
+      const userChangedTitle = latestScr.title !== baseScr.title;
+      const agentChangedPurpose = runScr.purpose !== baseScr.purpose;
+      const userChangedPurpose = latestScr.purpose !== baseScr.purpose;
+      mergedScreens.push({
+        ...latestScr,
+        title: agentChangedTitle && !userChangedTitle ? runScr.title : latestScr.title,
+        purpose: agentChangedPurpose && !userChangedPurpose ? runScr.purpose : latestScr.purpose,
+      });
+    } else {
+      mergedScreens.push(latestScr);
+    }
+  }
+
+  for (const scr of runScreens) {
+    if (scr.filePath in mergedFiles && !existingScreenPaths.has(scr.filePath)) {
+      existingScreenPaths.add(scr.filePath);
+      mergedScreens.push(scr);
+    }
+  }
+
+  // Propagate Agent screen reordering when Agent changed order relative to base and user did not
+  if (baseBeforeRun && mergedScreens.length > 1) {
+    const mapBasePath = (fp: string) => agentRenamedMap.get(fp) || fp;
+    const mergedSet = new Set(mergedScreens.map((s) => s.filePath));
+    const baseSharedOrder = baseScreens
+      .map((s) => mapBasePath(s.filePath))
+      .filter((fp) => mergedSet.has(fp));
+    const runSharedOrder = runScreens
+      .map((s) => s.filePath)
+      .filter((fp) => mergedSet.has(fp));
+    const latestSharedOrder = mergedScreens
+      .map((s) => s.filePath)
+      .filter((fp) => baseSharedOrder.includes(fp));
+
+    const runOrderChanged = !jsonEq(runSharedOrder.filter((fp) => baseSharedOrder.includes(fp)), baseSharedOrder);
+    const userOrderChanged = !jsonEq(latestSharedOrder, baseSharedOrder);
+    if (runOrderChanged && !userOrderChanged) {
+      const byPath = new Map(mergedScreens.map((s) => [s.filePath, s]));
+      const ordered: ScreenSpec[] = [];
+      const seenOrd = new Set<string>();
+      for (const fp of runSharedOrder) {
+        const s = byPath.get(fp);
+        if (s && !seenOrd.has(fp)) {
+          seenOrd.add(fp);
+          ordered.push(s);
+        }
+      }
+      for (const s of mergedScreens) {
+        if (!seenOrd.has(s.filePath)) {
+          seenOrd.add(s.filePath);
+          ordered.push(s);
+        }
+      }
+      mergedScreens = ordered.map((s, idx) => ({
+        ...s,
+        code: String(idx + 1).padStart(2, '0'),
+      }));
+    }
+  }
+
+  // Migrate/cleanup comments, critiques, versions, and activeVersionByKey for Agent renames/deletes
+  let finalComments = mergedComments;
+  let finalCritiques = mergedCritiques;
+  let finalVersions = mergedVersions;
+  let finalActiveVersionByKey = mergedActiveVersionByKey
+    ? { ...mergedActiveVersionByKey }
+    : undefined;
+
+  // Concurrent-edit safety net: if a teammate edited a screen on the server (unarchived) while the Agent
+  // was rewriting that same screen, auto-backup the teammate's live HTML before overwriting it.
+  if (baseBeforeRun) {
+    const baseFiles = baseBeforeRun.files || {};
+    const latestFiles = latestBeforeSave.files || {};
+    for (const [fp, nextHtml] of Object.entries(mergedFiles)) {
+      const latestHtml = latestFiles[fp];
+      if (typeof latestHtml !== 'string' || !latestHtml.trim()) continue;
+      if (latestHtml === nextHtml || latestHtml === baseFiles[fp]) continue;
+      const alreadyArchived = finalVersions.some(
+        (v) => v.kind === 'prototype_html' && v.filePath === fp && v.content === latestHtml
+      );
+      if (!alreadyArchived) {
+        finalVersions = ensureSnapshotBeforeOverwrite(
+          { ...latestBeforeSave, versions: finalVersions },
+          {
+            kind: 'prototype_html',
+            filePath: fp,
+            label:
+              options?.locale === 'en'
+                ? `Auto-backup before AI overwrite (${fp} · concurrent edit)`
+                : `AI 覆盖前自动备份（${fp} · 并发改动）`,
+          },
+          undefined,
+          options?.actor,
+          options?.locale
+        );
+      }
+    }
+  }
+
+  if (agentRenamedMap.size > 0 || agentDeletedFiles.size > 0) {
+    finalComments = finalComments
+      .filter((c) => !agentDeletedFiles.has(c.filePath) || agentRenamedMap.has(c.filePath))
+      .map((c) => {
+        const renamedTo = agentRenamedMap.get(c.filePath);
+        return renamedTo ? { ...c, filePath: renamedTo } : c;
+      });
+    finalCritiques = finalCritiques
+      .filter((c) => !c.filePath || !agentDeletedFiles.has(c.filePath) || agentRenamedMap.has(c.filePath))
+      .map((c) => {
+        const renamedTo = c.filePath ? agentRenamedMap.get(c.filePath) : undefined;
+        return renamedTo ? { ...c, filePath: renamedTo } : c;
+      });
+    if (agentRenamedMap.size > 0) {
+      finalVersions = finalVersions.map((v) => {
+        if (v.kind !== 'prototype_html') return v;
+        const renamedTo = agentRenamedMap.get(v.filePath);
+        return renamedTo ? { ...v, filePath: renamedTo } : v;
+      });
+    }
+    if (finalActiveVersionByKey) {
+      for (const [oldFp, newFp] of agentRenamedMap.entries()) {
+        if (oldFp in finalActiveVersionByKey) {
+          if (!(newFp in finalActiveVersionByKey)) {
+            finalActiveVersionByKey[newFp] = finalActiveVersionByKey[oldFp];
+          }
+          delete finalActiveVersionByKey[oldFp];
+        }
+      }
+      for (const delFp of agentDeletedFiles) {
+        if (!agentRenamedMap.has(delFp)) {
+          delete finalActiveVersionByKey[delFp];
+        }
+      }
+      if (Object.keys(finalActiveVersionByKey).length === 0) {
+        finalActiveVersionByKey = undefined;
+      }
+    }
+  }
+
+  // Merge prototypeConfig field-by-field so concurrent architecture & entryFilePath updates never clobber each other
+  let mergedPrototypeConfig: PrototypeConfig | undefined = latestBeforeSave.productGraph.prototypeConfig;
+  if (baseBeforeRun) {
+    const baseCfg = baseBeforeRun.productGraph.prototypeConfig;
+    const runCfg = agentResult.productGraph.prototypeConfig;
+    const latestCfg = latestBeforeSave.productGraph.prototypeConfig;
+
+    const normBaseArch = normalizePrototypeArchitecture(baseCfg?.architecture);
+    const normRunArch = normalizePrototypeArchitecture(runCfg?.architecture);
+    const normLatestArch = normalizePrototypeArchitecture(latestCfg?.architecture);
+    const agentChangedArch = normRunArch !== normBaseArch;
+    const userChangedArch = normLatestArch !== normBaseArch;
+    const mergedArch = agentChangedArch && !userChangedArch ? normRunArch : normLatestArch;
+
+    const baseEntry = baseCfg?.entryFilePath;
+    const runEntry = runCfg?.entryFilePath;
+    const latestEntry = latestCfg?.entryFilePath;
+    let mergedEntry = runEntry !== baseEntry && latestEntry === baseEntry ? runEntry : latestEntry;
+    if (mergedEntry && agentRenamedMap.has(mergedEntry)) {
+      mergedEntry = agentRenamedMap.get(mergedEntry);
+    }
+
+    const hasAnyConfig = Boolean(latestCfg || runCfg);
+    if (hasAnyConfig || mergedArch !== 'auto' || mergedEntry !== undefined) {
+      mergedPrototypeConfig = {
+        architecture: mergedArch,
+        ...(mergedEntry ? { entryFilePath: mergedEntry } : {}),
+      };
+    } else {
+      mergedPrototypeConfig = undefined;
+    }
+  } else if (agentResult.productGraph.prototypeConfig) {
+    mergedPrototypeConfig = agentResult.productGraph.prototypeConfig;
+  }
+
+  const nextActiveScreen =
+    anyFileMutated &&
+    agentResult.activeScreenFilePath &&
+    agentResult.activeScreenFilePath in mergedFiles
+      ? agentResult.activeScreenFilePath
+      : latestBeforeSave.activeScreenFilePath in mergedFiles
+        ? latestBeforeSave.activeScreenFilePath
+        : Object.keys(mergedFiles)[0] || latestBeforeSave.activeScreenFilePath;
+
+  const nextProductGraph: ProductGraph = {
+    ...latestBeforeSave.productGraph,
+    screens: mergedScreens,
+    genuiSurfaces: [
+      ...(protoSurfacesChanged ? protoSurfacesFromRun : latestProtoSurfaces),
+      ...otherStageSurfacesFromLatest,
+    ],
+  };
+  if (mergedPrototypeConfig) {
+    nextProductGraph.prototypeConfig = mergedPrototypeConfig;
+  } else {
+    delete nextProductGraph.prototypeConfig;
+  }
+
+  return normalizeProjectScreens({
+    ...latestBeforeSave,
+    files: mergedFiles,
+    activeScreenFilePath: nextActiveScreen,
+    productGraph: nextProductGraph,
+    critiques: finalCritiques,
+    comments: finalComments,
+    messages: mergedMessages,
+    versions: finalVersions,
+    activeVersionByKey: finalActiveVersionByKey,
+    stageSync: mergedStageSync,
+  });
+}
+
+/**
+ * Updates a single product direction card (`TensionCard`) in-place without touching
+ * sibling cards, preserving card `id` and slot order. Only triggers downstream
+ * Sketch/Prototype drift tracking (`prepareStageSyncBeforeIdeaMutation`) when the
+ * mutated card is the currently active direction (`activeTensionId === tensionId`).
+ */
+export function applyTensionCardUpdate(
+  project: ProjectRecord,
+  tensionId: string,
+  patch: Partial<Omit<ProductGraph['tensionCards'][number], 'id'>>
+): ProjectRecord {
+  const existing = (project.productGraph.tensionCards || []).find((c) => c.id === tensionId);
+  if (!existing) return project;
+
+  const clean = (val: string | undefined, fallback: string, allowEmpty = true): string => {
+    if (typeof val !== 'string') return fallback;
+    const trimmed = val.trim();
+    if (!allowEmpty && !trimmed) return fallback;
+    return trimmed;
+  };
+
+  const nextCard = {
+    ...existing,
+    id: existing.id,
+    title: clean(patch.title, existing.title, false),
+    tagline: clean(patch.tagline, existing.tagline, true),
+    persona: clean(patch.persona, existing.persona, true),
+    differentiator: clean(patch.differentiator, existing.differentiator, true),
+    accentHint: clean(patch.accentHint, existing.accentHint, false),
+    recommendedDesignSystem: clean(
+      patch.recommendedDesignSystem,
+      existing.recommendedDesignSystem,
+      true
+    ),
+  };
+
+  const unchanged =
+    nextCard.title === existing.title &&
+    nextCard.tagline === existing.tagline &&
+    nextCard.persona === existing.persona &&
+    nextCard.differentiator === existing.differentiator &&
+    nextCard.accentHint === existing.accentHint &&
+    nextCard.recommendedDesignSystem === existing.recommendedDesignSystem;
+
+  if (unchanged) return project;
+
+  const isEditingActive = project.productGraph.activeTensionId === tensionId;
+  return {
+    ...project,
+    ...(isEditingActive ? { stageSync: prepareStageSyncBeforeIdeaMutation(project) } : {}),
+    productGraph: {
+      ...project.productGraph,
+      tensionCards: project.productGraph.tensionCards.map((c) =>
+        c.id === tensionId ? nextCard : c
+      ),
+    },
+  };
+}
+
+function getEffectiveSurfaceSelectedIds(surface: GenUIDecisionSurface): string[] {
+  if (surface.resolvedValue && surface.resolvedValue.length > 0) {
+    return surface.resolvedValue;
+  }
+  if (surface.defaultSelected && surface.defaultSelected.length > 0) {
+    return surface.defaultSelected;
+  }
+  return surface.options[0] ? [surface.options[0].id] : [];
+}
+
+/**
+ * Updates a single scope option block (`GenUIDecisionOption`) in-place inside a surface,
+ * preserving its `id`, order, and sibling options. Triggers `prepareStageSyncBeforeIdeaMutation`
+ * only when the surface belongs to Stage 1 (`idea`) and the edited option is currently selected.
+ */
+export function applyScopeOptionUpdate(
+  project: ProjectRecord,
+  surfaceId: string,
+  optionId: string,
+  patch: { label?: string; description?: string; tag?: string }
+): ProjectRecord {
+  const surface = (project.productGraph.genuiSurfaces || []).find((s) => s.id === surfaceId);
+  if (!surface) return project;
+  const existing = surface.options.find((o) => o.id === optionId);
+  if (!existing) return project;
+
+  const nextLabel =
+    typeof patch.label === 'string' && patch.label.trim().length > 0
+      ? patch.label.trim().slice(0, 60)
+      : existing.label;
+  const nextDescription =
+    patch.description !== undefined
+      ? patch.description.trim().slice(0, 200) || undefined
+      : existing.description;
+  const nextTag =
+    patch.tag !== undefined ? patch.tag.trim().slice(0, 24) || undefined : existing.tag;
+
+  const unchanged =
+    nextLabel === existing.label &&
+    (nextDescription || '') === (existing.description || '') &&
+    (nextTag || '') === (existing.tag || '');
+  if (unchanged) return project;
+
+  const nextOption = {
+    ...existing,
+    id: existing.id,
+    label: nextLabel,
+    ...(nextDescription ? { description: nextDescription } : {}),
+    ...(nextTag ? { tag: nextTag } : {}),
+  };
+  if (!nextDescription) delete nextOption.description;
+  if (!nextTag) delete nextOption.tag;
+
+  const isIdeaSurface = (surface.stage || 'idea') === 'idea';
+  const isSelected = getEffectiveSurfaceSelectedIds(surface).includes(optionId);
+
+  return {
+    ...project,
+    ...(isIdeaSurface && isSelected
+      ? { stageSync: prepareStageSyncBeforeIdeaMutation(project) }
+      : {}),
+    productGraph: {
+      ...project.productGraph,
+      genuiSurfaces: project.productGraph.genuiSurfaces.map((s) =>
+        s.id === surfaceId
+          ? {
+              ...s,
+              options: s.options.map((o) => (o.id === optionId ? nextOption : o)),
+            }
+          : s
+      ),
+    },
+  };
+}
+
+/**
+ * Appends a manually added scope module block to an Idea surface (or creates a default
+ * `产品功能` surface when none exists yet). In `multi-choice` mode, newly added blocks
+ * are selected by default while preserving any previously active `defaultSelected` items.
+ */
+export function addScopeOptionToProject(
+  project: ProjectRecord,
+  surfaceId: string | null,
+  input: {
+    id?: string;
+    label: string;
+    description?: string;
+    tag?: string;
+    selectByDefault?: boolean;
+  }
+): {
+  project: ProjectRecord;
+  option: GenUIDecisionSurface['options'][number];
+  surfaceId: string;
+} | null {
+  const label = (input.label || '').trim().slice(0, 60);
+  if (!label) return null;
+
+  const description = input.description?.trim().slice(0, 200) || undefined;
+  const tag = input.tag?.trim().slice(0, 24) || undefined;
+
+  const surfaces = project.productGraph.genuiSurfaces || [];
+  const existingSurface =
+    (surfaceId ? surfaces.find((s) => s.id === surfaceId) : undefined) ||
+    surfaces.find((s) => (s.stage || 'idea') === 'idea') ||
+    null;
+
+  const existingIds = new Set((existingSurface?.options || []).map((o) => o.id));
+  let optionId = (input.id || '').trim();
+  if (!optionId || existingIds.has(optionId)) {
+    let suffix = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    while (existingIds.has(`opt-custom-${suffix}`)) {
+      suffix = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+    }
+    optionId = `opt-custom-${suffix}`;
+  }
+
+  const newOption: GenUIDecisionSurface['options'][number] = {
+    id: optionId,
+    label,
+    ...(description ? { description } : {}),
+    ...(tag ? { tag } : {}),
+  };
+
+  if (!existingSurface) {
+    const newSurfaceId = surfaceId || 'scope-v1';
+    const newSurface: GenUIDecisionSurface = {
+      id: newSurfaceId,
+      stage: 'idea',
+      kind: 'multi-choice',
+      title: '产品功能',
+      options: [newOption],
+      defaultSelected: [newOption.id],
+      resolvedValue: [newOption.id],
+    };
+    const nextProject: ProjectRecord = {
+      ...project,
+      stageSync: prepareStageSyncBeforeIdeaMutation(project),
+      productGraph: {
+        ...project.productGraph,
+        genuiSurfaces: [newSurface, ...surfaces],
+      },
+    };
+    return { project: nextProject, option: newOption, surfaceId: newSurfaceId };
+  }
+
+  const isMulti = existingSurface.kind === 'multi-choice';
+  const shouldSelect =
+    input.selectByDefault !== false && (isMulti || existingSurface.options.length === 0);
+  const currentSelected = getEffectiveSurfaceSelectedIds(existingSurface);
+  const nextSelected = shouldSelect
+    ? Array.from(new Set([...currentSelected, newOption.id]))
+    : currentSelected;
+
+  const isIdeaSurface = (existingSurface.stage || 'idea') === 'idea';
+  const nextProject: ProjectRecord = {
+    ...project,
+    ...(isIdeaSurface && shouldSelect
+      ? { stageSync: prepareStageSyncBeforeIdeaMutation(project) }
+      : {}),
+    productGraph: {
+      ...project.productGraph,
+      genuiSurfaces: surfaces.map((s) =>
+        s.id === existingSurface.id
+          ? {
+              ...s,
+              options: [...s.options, newOption],
+              ...(shouldSelect ? { resolvedValue: nextSelected } : {}),
+            }
+          : s
+      ),
+    },
+  };
+
+  return { project: nextProject, option: newOption, surfaceId: existingSurface.id };
+}
+
+/**
+ * Removes a scope option block from a surface when at least one sibling option remains,
+ * keeping `resolvedValue` / `defaultSelected` valid.
+ */
+export function removeScopeOptionFromProject(
+  project: ProjectRecord,
+  surfaceId: string,
+  optionId: string
+): ProjectRecord {
+  const surfaces = project.productGraph.genuiSurfaces || [];
+  const surface = surfaces.find((s) => s.id === surfaceId);
+  if (!surface || surface.options.length <= 1) return project;
+  if (!surface.options.some((o) => o.id === optionId)) return project;
+
+  const remainingOptions = surface.options.filter((o) => o.id !== optionId);
+  const wasSelected = getEffectiveSurfaceSelectedIds(surface).includes(optionId);
+  const nextResolved = surface.resolvedValue
+    ? surface.resolvedValue.filter((id) => id !== optionId)
+    : undefined;
+  const repairedResolved =
+    nextResolved !== undefined
+      ? nextResolved.length > 0
+        ? nextResolved
+        : [remainingOptions[0].id]
+      : undefined;
+  const nextDefault = surface.defaultSelected
+    ? surface.defaultSelected.filter((id) => id !== optionId)
+    : undefined;
+  const repairedDefault =
+    nextDefault !== undefined
+      ? nextDefault.length > 0
+        ? nextDefault
+        : [remainingOptions[0].id]
+      : undefined;
+
+  const isIdeaSurface = (surface.stage || 'idea') === 'idea';
+
+  return {
+    ...project,
+    ...(isIdeaSurface && wasSelected
+      ? { stageSync: prepareStageSyncBeforeIdeaMutation(project) }
+      : {}),
+    productGraph: {
+      ...project.productGraph,
+      genuiSurfaces: surfaces.map((s) =>
+        s.id === surfaceId
+          ? {
+              ...s,
+              options: remainingOptions,
+              ...(repairedResolved !== undefined ? { resolvedValue: repairedResolved } : {}),
+              ...(repairedDefault !== undefined ? { defaultSelected: repairedDefault } : {}),
+            }
+          : s
+      ),
+    },
+  };
+}
+
+/**
+ * Returns true if any version record on the project has its historical content omitted
+ * (e.g., returned from a `?lite=1` list payload or lightweight SSR bootstrap).
+ */
+export function hasOmittedVersionContent(project: ProjectRecord | null | undefined): boolean {
+  if (!project || !Array.isArray(project.versions) || project.versions.length === 0) return false;
+  return project.versions.some((v) => Boolean(v.contentOmitted));
+}
+
+/**
+ * Produces a lightweight projection of a project that strips bulky historical
+ * `versions[].content` (often 90%+ of multi-version payload size) while preserving:
+ * - Full version metadata (`id`, `parentVersionId`, `branchName`, `label`, `filePath`, `kind`, etc.)
+ * - `contentOmitted: true` and `contentBytes: v.content.length` so UI shows real byte sizes
+ *   and safely disables restore/fork/diff until full hydration completes
+ * - Full `content` for:
+ *   1) Each artifact key's latest version
+ *   2) Every version referenced in `project.activeVersionByKey`
+ *   3) Any `excalidraw_scene` version matching `project.stageSync?.prototypeSyncedSketchRev`
+ *      when it differs from current sketch rev (so `evaluateStageWorkflow` never triggers
+ *      false-positive stale-drift banners prior to hydration).
+ */
+const stripHistoricalVersionCache = new WeakMap<
+  ProjectRecord,
+  {
+    versions: ArtifactVersionRecord[];
+    versionsLen: number;
+    lastVersionId: string | undefined;
+    sketchSceneJson: string;
+    syncedSketchRev: string | undefined;
+    activeVersionByKey: Record<string, string> | undefined;
+    name: string;
+    updatedAt: string;
+    shareEnabled: boolean | undefined;
+    shareSlug: string;
+    activeStage: StageMode;
+    activeScreenFilePath: string;
+    files: Record<string, string>;
+    productGraph: ProductGraph;
+    comments: ProjectCommentRecord[];
+    messages: ProjectRecord['messages'];
+    critiques: ProjectRecord['critiques'];
+    result: ProjectRecord;
+  }
+>();
+
+export function stripHistoricalVersionContent(project: ProjectRecord): ProjectRecord {
+  const versions = project.versions;
+  if (!Array.isArray(versions) || versions.length <= 1) return project;
+  const syncedSketchRev = project.stageSync?.prototypeSyncedSketchRev;
+  const lastVersionId = versions[versions.length - 1]?.id;
+  const cached = stripHistoricalVersionCache.get(project);
+  if (
+    cached &&
+    cached.versions === versions &&
+    cached.versionsLen === versions.length &&
+    cached.lastVersionId === lastVersionId &&
+    cached.sketchSceneJson === project.sketchSceneJson &&
+    cached.syncedSketchRev === syncedSketchRev &&
+    cached.activeVersionByKey === project.activeVersionByKey &&
+    cached.name === project.name &&
+    cached.updatedAt === project.updatedAt &&
+    cached.shareEnabled === project.shareEnabled &&
+    cached.shareSlug === project.shareSlug &&
+    cached.activeStage === project.activeStage &&
+    cached.activeScreenFilePath === project.activeScreenFilePath &&
+    cached.files === project.files &&
+    cached.productGraph === project.productGraph &&
+    cached.comments === project.comments &&
+    cached.messages === project.messages &&
+    cached.critiques === project.critiques
+  ) {
+    return cached.result;
+  }
+  const retainedIds = new Set<string>();
+  const latestByKey = new Map<string, string>();
+  for (const v of versions) {
+    latestByKey.set(getArtifactVersionKey(v.kind, v.filePath), v.id);
+  }
+  for (const id of latestByKey.values()) {
+    retainedIds.add(id);
+  }
+  if (project.activeVersionByKey) {
+    for (const id of Object.values(project.activeVersionByKey)) {
+      if (id) retainedIds.add(id);
+    }
+  }
+  if (syncedSketchRev) {
+    const cleanSketch = sanitizeExcalidrawSceneJson(project.sketchSceneJson).json;
+    const currentRev = computeSketchContentRev(cleanSketch);
+    if (syncedSketchRev !== currentRev) {
+      for (const v of versions) {
+        if (retainedIds.has(v.id)) continue;
+        if (v.kind !== 'excalidraw_scene' || !v.content) continue;
+        const cleanVer = sanitizeExcalidrawSceneJson(v.content).json;
+        if (
+          computeSketchContentRev(cleanVer) === syncedSketchRev ||
+          computeLegacySketchContentRev(cleanVer) === syncedSketchRev ||
+          computeLegacySketchContentRev(v.content) === syncedSketchRev
+        ) {
+          retainedIds.add(v.id);
+          break;
+        }
+      }
+    }
+  }
+
+  let changed = false;
+  const nextVersions = versions.map((v) => {
+    if (retainedIds.has(v.id)) return v;
+    if (v.contentOmitted && v.content === '') return v;
+    changed = true;
+    return {
+      ...v,
+      content: '',
+      contentOmitted: true,
+      contentBytes:
+        typeof v.contentBytes === 'number' && v.contentBytes > 0
+          ? v.contentBytes
+          : v.content.length,
+    };
+  });
+  const result = changed
+    ? {
+        ...project,
+        versions: nextVersions,
+      }
+    : project;
+  stripHistoricalVersionCache.set(project, {
+    versions,
+    versionsLen: versions.length,
+    lastVersionId,
+    sketchSceneJson: project.sketchSceneJson,
+    syncedSketchRev,
+    activeVersionByKey: project.activeVersionByKey,
+    name: project.name,
+    updatedAt: project.updatedAt,
+    shareEnabled: project.shareEnabled,
+    shareSlug: project.shareSlug,
+    activeStage: project.activeStage,
+    activeScreenFilePath: project.activeScreenFilePath,
+    files: project.files,
+    productGraph: project.productGraph,
+    comments: project.comments,
+    messages: project.messages,
+    critiques: project.critiques,
+    result,
+  });
+  return result;
+}

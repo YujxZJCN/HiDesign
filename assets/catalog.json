@@ -1,0 +1,886 @@
+{
+  "extractedAt": "2026-11-24T10:00:41.170Z",
+  "upstream": "nexu-io/open-design@0.27.3",
+  "license": "Apache-2.0",
+  "designSystems": [
+    {
+      "id": "claude",
+      "slug": "claude",
+      "name": "Claude (Anthropic)",
+      "category": "AI 与开发",
+      "description": "Anthropic's AI assistant. Warm terracotta accent, clean editorial layout.",
+      "swatch": {
+        "accent": "#c96442",
+        "bg": "#f5f4ed",
+        "ink": "#141413"
+      },
+      "files": [
+        "DESIGN.md",
+        "components.html",
+        "manifest.json",
+        "tokens.css"
+      ],
+      "hasComponentsHtml": true,
+      "tags": [
+        "暖纸感",
+        "人文衬线",
+        "陶土橙",
+        "AI 助手"
+      ]
+    },
+    {
+      "id": "vercel",
+      "slug": "vercel",
+      "name": "Vercel",
+      "category": "AI 与开发",
+      "description": "Frontend deployment. Black and white precision, Geist font.",
+      "swatch": {
+        "accent": "#0070f3",
+        "bg": "#ffffff",
+        "ink": "#171717"
+      },
+      "files": [
+        "DESIGN.md",
+        "components.html",
+        "manifest.json",
+        "tokens.css"
+      ],
+      "hasComponentsHtml": true,
+      "tags": [
+        "黑白极简",
+        "工程精度",
+        "开发平台"
+      ]
+    },
+    {
+      "id": "spotify",
+      "slug": "spotify",
+      "name": "Spotify",
+      "category": "消费与内容",
+      "description": "Music streaming. Vibrant green on dark, bold type, album-art-driven.",
+      "swatch": {
+        "accent": "#1ed760",
+        "bg": "#121212",
+        "ink": "#ffffff"
+      },
+      "files": [
+        "DESIGN.md",
+        "components.html",
+        "manifest.json",
+        "tokens.css"
+      ],
+      "hasComponentsHtml": true,
+      "tags": [
+        "深色沉浸",
+        "音乐流媒体",
+        "荧光绿"
+      ]
+    },
+    {
+      "id": "stripe",
+      "slug": "stripe",
+      "name": "Stripe",
+      "category": "金融与商业",
+      "description": "Payment infrastructure. Signature purple gradients, weight-300 elegance.",
+      "swatch": {
+        "accent": "#533afd",
+        "bg": "#ffffff",
+        "ink": "#061b31"
+      },
+      "files": [
+        "DESIGN.md",
+        "components.html",
+        "manifest.json",
+        "tokens.css"
+      ],
+      "hasComponentsHtml": true,
+      "tags": [
+        "支付金融",
+        "克制蓝紫",
+        "轻字重"
+      ]
+    },
+    {
+      "id": "raycast",
+      "slug": "raycast",
+      "name": "Raycast",
+      "category": "AI 与开发",
+      "description": "Productivity launcher. Sleek dark chrome, vibrant gradient accents.",
+      "swatch": {
+        "accent": "#FF6363",
+        "bg": "#07080a",
+        "ink": "#f9f9f9"
+      },
+      "files": [
+        "DESIGN.md",
+        "components.html",
+        "manifest.json",
+        "tokens.css"
+      ],
+      "hasComponentsHtml": true,
+      "tags": [
+        "深色桌面",
+        "效率启动器",
+        "珊瑚红"
+      ]
+    },
+    {
+      "id": "apple",
+      "slug": "apple",
+      "name": "Apple",
+      "category": "消费与内容",
+      "description": "Consumer electronics. Premium white space, SF Pro, cinematic imagery.",
+      "swatch": {
+        "accent": "#0071e3",
+        "bg": "#ffffff",
+        "ink": "#1d1d1f"
+      },
+      "files": [
+        "DESIGN.md",
+        "components.html",
+        "manifest.json",
+        "tokens.css"
+      ],
+      "hasComponentsHtml": true,
+      "tags": [
+        "大留白",
+        "消费硬件",
+        "SF 体系"
+      ]
+    },
+    {
+      "id": "framer",
+      "slug": "framer",
+      "name": "Framer",
+      "category": "设计与出版",
+      "description": "Website builder. Bold black and blue, motion-first, design-forward.",
+      "swatch": {
+        "accent": "#0099ff",
+        "bg": "#000000",
+        "ink": "#ffffff"
+      },
+      "files": [
+        "DESIGN.md",
+        "components.html",
+        "manifest.json",
+        "tokens.css"
+      ],
+      "hasComponentsHtml": true,
+      "tags": [
+        "纯黑高对比",
+        "建站动效",
+        "亮蓝强调"
+      ]
+    },
+    {
+      "id": "notion",
+      "slug": "notion",
+      "name": "Notion",
+      "category": "效率与企业",
+      "description": "All-in-one workspace. Warm minimalism, serif headings, soft surfaces.",
+      "swatch": {
+        "accent": "#0075de",
+        "bg": "#ffffff",
+        "ink": "#31302e"
+      },
+      "files": [
+        "DESIGN.md",
+        "components.html",
+        "manifest.json",
+        "tokens.css"
+      ],
+      "hasComponentsHtml": true,
+      "tags": [
+        "温润文档",
+        "知识库",
+        "轻量协作"
+      ]
+    },
+    {
+      "id": "supabase",
+      "slug": "supabase",
+      "name": "Supabase",
+      "category": "AI 与开发",
+      "description": "Open-source Firebase alternative. Dark emerald theme, code-first.",
+      "swatch": {
+        "accent": "#3ecf8e",
+        "bg": "#171717",
+        "ink": "#2e2e2e"
+      },
+      "files": [
+        "DESIGN.md",
+        "components.html",
+        "manifest.json",
+        "tokens.css"
+      ],
+      "hasComponentsHtml": true,
+      "tags": [
+        "暗夜翡翠",
+        "后端数据",
+        "开发者"
+      ]
+    },
+    {
+      "id": "github",
+      "slug": "github",
+      "name": "GitHub",
+      "category": "AI 与开发",
+      "description": "Code-forward platform. Functional density, blue-on-white precision, Primer foundations.",
+      "swatch": {
+        "accent": "#0969da",
+        "bg": "#ffffff",
+        "ink": "#1f2328"
+      },
+      "files": [
+        "DESIGN.md",
+        "components.html",
+        "manifest.json",
+        "tokens.css"
+      ],
+      "hasComponentsHtml": true,
+      "tags": [
+        "信息高密度",
+        "代码协作",
+        "清晰蓝"
+      ]
+    },
+    {
+      "id": "editorial",
+      "slug": "editorial",
+      "name": "Editorial",
+      "category": "设计与出版",
+      "description": "Magazine-inspired editorial layout with refined serif typography, structured grids, and elegant reading experiences.",
+      "swatch": {
+        "accent": "#9a5a2f",
+        "bg": "#fbf7f0",
+        "ink": "#1f1a16"
+      },
+      "files": [
+        "DESIGN.md",
+        "components.html",
+        "manifest.json",
+        "tokens.css"
+      ],
+      "hasComponentsHtml": true,
+      "tags": [
+        "暖纸杂志",
+        "衬线排版",
+        "长文阅读"
+      ]
+    },
+    {
+      "id": "discord",
+      "slug": "discord",
+      "name": "Discord",
+      "category": "效率与企业",
+      "description": "Voice / chat platform. Deep blurple, dark-first surfaces, playful accent moments.",
+      "swatch": {
+        "accent": "#5865f2",
+        "bg": "#313338",
+        "ink": "#dbdee1"
+      },
+      "files": [
+        "DESIGN.md",
+        "components.html",
+        "manifest.json",
+        "tokens.css"
+      ],
+      "hasComponentsHtml": true,
+      "tags": [
+        "深灰社区",
+        "即时语音",
+        "靛紫强调"
+      ]
+    },
+    {
+      "id": "airbnb",
+      "slug": "airbnb",
+      "name": "Airbnb",
+      "category": "金融与商业",
+      "description": "Travel marketplace. Warm coral accent, photography-driven, rounded UI.",
+      "swatch": {
+        "accent": "#ff385c",
+        "bg": "#ffffff",
+        "ink": "#222222"
+      },
+      "files": [
+        "DESIGN.md",
+        "components.html",
+        "manifest.json",
+        "tokens.css"
+      ],
+      "hasComponentsHtml": true,
+      "tags": [
+        "圆润亲和",
+        "珊瑚红",
+        "图文交易"
+      ]
+    },
+    {
+      "id": "bento",
+      "slug": "bento",
+      "name": "Bento",
+      "category": "极简与结构",
+      "description": "Modular grid layout with card-like blocks, clear hierarchy, soft spacing, and subtle visual contrast for organized, scannable interfaces.",
+      "swatch": {
+        "accent": "#2563eb",
+        "bg": "#f5f8ff",
+        "ink": "#101828"
+      },
+      "files": [
+        "DESIGN.md",
+        "components.html",
+        "manifest.json",
+        "tokens.css"
+      ],
+      "hasComponentsHtml": true,
+      "tags": [
+        "便当盒网格",
+        "卡片模块",
+        "清冷浅蓝"
+      ]
+    },
+    {
+      "id": "shopify",
+      "slug": "shopify",
+      "name": "Shopify",
+      "category": "金融与商业",
+      "description": "E-commerce platform. Dark-first cinematic, neon green accent, ultra-light type.",
+      "swatch": {
+        "accent": "#36F4A4",
+        "bg": "#000000",
+        "ink": "#ffffff"
+      },
+      "files": [
+        "DESIGN.md",
+        "components.html",
+        "manifest.json",
+        "tokens.css"
+      ],
+      "hasComponentsHtml": true,
+      "tags": [
+        "深色电影感",
+        "电商平台",
+        "霓虹薄荷"
+      ]
+    },
+    {
+      "id": "openai",
+      "slug": "openai",
+      "name": "OpenAI",
+      "category": "AI 与开发",
+      "description": "Calm, near-monochrome system anchored in deep teal-black with generous white space and editorial typography.",
+      "swatch": {
+        "accent": "#10a37f",
+        "bg": "#ffffff",
+        "ink": "#0d0d0d"
+      },
+      "files": [
+        "DESIGN.md",
+        "components.html",
+        "manifest.json",
+        "tokens.css"
+      ],
+      "hasComponentsHtml": true,
+      "tags": [
+        "克制黑白",
+        "大留白",
+        "AI 研究"
+      ]
+    },
+    {
+      "id": "figma",
+      "slug": "figma",
+      "name": "Figma",
+      "category": "设计与出版",
+      "description": "Collaborative design tool. Vibrant multi-color, playful yet professional.",
+      "swatch": {
+        "accent": "#000000",
+        "bg": "#ffffff",
+        "ink": "#000000"
+      },
+      "files": [
+        "DESIGN.md",
+        "components.html",
+        "manifest.json",
+        "tokens.css"
+      ],
+      "hasComponentsHtml": true,
+      "tags": [
+        "协同设计",
+        "画布工具",
+        "黑白多点缀"
+      ]
+    },
+    {
+      "id": "clickhouse",
+      "slug": "clickhouse",
+      "name": "ClickHouse",
+      "category": "AI 与开发",
+      "description": "Fast analytics database. Yellow-accented, technical documentation style.",
+      "swatch": {
+        "accent": "#faff69",
+        "bg": "#000000",
+        "ink": "#ffffff"
+      },
+      "files": [
+        "DESIGN.md",
+        "components.html",
+        "manifest.json",
+        "tokens.css"
+      ],
+      "hasComponentsHtml": true,
+      "tags": [
+        "极客暗黑",
+        "亮黄高光",
+        "数据文档"
+      ]
+    },
+    {
+      "id": "duolingo",
+      "slug": "duolingo",
+      "name": "Duolingo",
+      "category": "消费与内容",
+      "description": "Language-learning platform. Bright owl green, chunky shadows, gamified joy.",
+      "swatch": {
+        "accent": "#58cc02",
+        "bg": "#ffffff",
+        "ink": "#3c3c3c"
+      },
+      "files": [
+        "DESIGN.md",
+        "components.html",
+        "manifest.json",
+        "tokens.css"
+      ],
+      "hasComponentsHtml": true,
+      "tags": [
+        "游戏化学习",
+        "明快翠绿",
+        "立体圆润"
+      ]
+    },
+    {
+      "id": "brutalism",
+      "slug": "brutalism",
+      "name": "Brutalism",
+      "category": "质感与先锋",
+      "description": "Raw, anti-design aesthetic inspired by concrete architecture with unadorned elements, jarring layouts, and functional minimalism.",
+      "swatch": {
+        "accent": "#ffef5a",
+        "bg": "#f5f1e8",
+        "ink": "#000000"
+      },
+      "files": [
+        "DESIGN.md",
+        "components.html",
+        "manifest.json",
+        "tokens.css"
+      ],
+      "hasComponentsHtml": true,
+      "tags": [
+        "新粗野主义",
+        "硬朗黑框",
+        "高饱和黄"
+      ]
+    },
+    {
+      "id": "cursor",
+      "slug": "cursor",
+      "name": "Cursor",
+      "category": "AI 与开发",
+      "description": "AI-first code editor. Sleek dark interface, gradient accents.",
+      "swatch": {
+        "accent": "#f54e00",
+        "bg": "#f2f1ed",
+        "ink": "#26251e"
+      },
+      "files": [
+        "DESIGN.md",
+        "components.html",
+        "manifest.json",
+        "tokens.css"
+      ],
+      "hasComponentsHtml": true,
+      "tags": [
+        "暖灰纸面",
+        "代码编辑",
+        "炽橙强调"
+      ]
+    },
+    {
+      "id": "coinbase",
+      "slug": "coinbase",
+      "name": "Coinbase",
+      "category": "金融与商业",
+      "description": "Crypto exchange. Clean blue identity, trust-focused, institutional feel.",
+      "swatch": {
+        "accent": "#0052ff",
+        "bg": "#ffffff",
+        "ink": "#0a0b0d"
+      },
+      "files": [
+        "DESIGN.md",
+        "components.html",
+        "manifest.json",
+        "tokens.css"
+      ],
+      "hasComponentsHtml": true,
+      "tags": [
+        "机构信任",
+        "纯净蓝白",
+        "数字资产"
+      ]
+    },
+    {
+      "id": "slack",
+      "slug": "slack",
+      "name": "Slack",
+      "category": "效率与企业",
+      "description": "Workplace communication platform. Aubergine-primary, multi-accent logo palette, light surfaces with dark sidebar, warm and approachable.",
+      "swatch": {
+        "accent": "#4A154B",
+        "bg": "#FFFFFF",
+        "ink": "#1D1C1D"
+      },
+      "files": [
+        "DESIGN.md",
+        "components.html",
+        "manifest.json",
+        "tokens.css"
+      ],
+      "hasComponentsHtml": true,
+      "tags": [
+        "团队沟通",
+        "茄紫品牌",
+        "亲和办公"
+      ]
+    },
+    {
+      "id": "minimal",
+      "slug": "minimal",
+      "name": "Minimal",
+      "category": "极简与结构",
+      "description": "Stripped-back design emphasizing whitespace, clean typography, and restrained color for maximum clarity and focus.",
+      "swatch": {
+        "accent": "#111111",
+        "bg": "#ffffff",
+        "ink": "#111111"
+      },
+      "files": [
+        "DESIGN.md",
+        "components.html",
+        "manifest.json",
+        "tokens.css"
+      ],
+      "hasComponentsHtml": true,
+      "tags": [
+        "极致留白",
+        "无装饰",
+        "黑白克制"
+      ]
+    },
+    {
+      "id": "clean",
+      "slug": "clean",
+      "name": "Clean",
+      "category": "极简与结构",
+      "description": "Simplicity-focused design with ample whitespace, legible typography, and a limited color palette to reduce visual clutter.",
+      "swatch": {
+        "accent": "#111111",
+        "bg": "#ffffff",
+        "ink": "#111111"
+      },
+      "files": [
+        "DESIGN.md",
+        "components.html",
+        "manifest.json",
+        "tokens.css"
+      ],
+      "hasComponentsHtml": true,
+      "tags": [
+        "清爽阅读",
+        "低噪界面",
+        "通用基础"
+      ]
+    },
+    {
+      "id": "glassmorphism",
+      "slug": "glassmorphism",
+      "name": "Glassmorphism",
+      "category": "质感与先锋",
+      "description": "Frosted glass effect with translucent layers, subtle blur, and luminous borders for depth and modern elegance.",
+      "swatch": {
+        "accent": "#4f8cff",
+        "bg": "#eef6ff",
+        "ink": "#102033"
+      },
+      "files": [
+        "DESIGN.md",
+        "components.html",
+        "manifest.json",
+        "tokens.css"
+      ],
+      "hasComponentsHtml": true,
+      "tags": [
+        "毛玻璃",
+        "半透层次",
+        "冰蓝光感"
+      ]
+    },
+    {
+      "id": "arc",
+      "slug": "arc",
+      "name": "Arc Browser",
+      "category": "效率与企业",
+      "description": "The browser that browses for you. Translucent surfaces, gradient warmth, sidebar-first layout.",
+      "swatch": {
+        "accent": "#ff5f5f",
+        "bg": "#fdf3ec",
+        "ink": "#1a1a1f"
+      },
+      "files": [
+        "DESIGN.md",
+        "components.html",
+        "manifest.json",
+        "tokens.css"
+      ],
+      "hasComponentsHtml": true,
+      "tags": [
+        "暖橘渐变",
+        "侧栏优先",
+        "现代浏览器"
+      ]
+    },
+    {
+      "id": "airtable",
+      "slug": "airtable",
+      "name": "Airtable",
+      "category": "效率与企业",
+      "description": "Spreadsheet-database hybrid. Colorful, friendly, structured data aesthetic.",
+      "swatch": {
+        "accent": "#1b61c9",
+        "bg": "#ffffff",
+        "ink": "#181d26"
+      },
+      "files": [
+        "DESIGN.md",
+        "components.html",
+        "manifest.json",
+        "tokens.css"
+      ],
+      "hasComponentsHtml": true,
+      "tags": [
+        "多维表格",
+        "结构化数据",
+        "明快蓝"
+      ]
+    },
+    {
+      "id": "cal",
+      "slug": "cal",
+      "name": "Cal.com",
+      "category": "效率与企业",
+      "description": "Open-source scheduling. Clean neutral UI, developer-oriented simplicity.",
+      "swatch": {
+        "accent": "#0099ff",
+        "bg": "#ffffff",
+        "ink": "#242424"
+      },
+      "files": [
+        "DESIGN.md",
+        "components.html",
+        "manifest.json",
+        "tokens.css"
+      ],
+      "hasComponentsHtml": true,
+      "tags": [
+        "日程预约",
+        "中性极简",
+        "开源工具"
+      ]
+    },
+    {
+      "id": "cohere",
+      "slug": "cohere",
+      "name": "Cohere",
+      "category": "AI 与开发",
+      "description": "Enterprise AI platform. Vibrant gradients, data-rich dashboard aesthetic.",
+      "swatch": {
+        "accent": "#1863dc",
+        "bg": "#ffffff",
+        "ink": "#000000"
+      },
+      "files": [
+        "DESIGN.md",
+        "components.html",
+        "manifest.json",
+        "tokens.css"
+      ],
+      "hasComponentsHtml": true,
+      "tags": [
+        "企业 AI",
+        "数据仪表盘",
+        "深蓝强调"
+      ]
+    },
+    {
+      "id": "cloudflare-kumo",
+      "slug": "cloudflare-kumo",
+      "name": "Cloudflare Kumo UI",
+      "category": "AI 与开发",
+      "description": "Cloudflare's component system for modern web apps, with semantic light and dark tokens, compact typography, layered neutral surfaces, accessible controls, and chart-ready color guidance.",
+      "swatch": {
+        "accent": "#ffffff",
+        "bg": "#ffffff",
+        "ink": "#18181B"
+      },
+      "files": [
+        "DESIGN.md",
+        "components.html",
+        "manifest.json",
+        "tokens.css"
+      ],
+      "hasComponentsHtml": true,
+      "tags": [
+        "语义双极",
+        "紧凑工程",
+        "控制台"
+      ]
+    },
+    {
+      "id": "ant",
+      "slug": "ant",
+      "name": "Ant",
+      "category": "效率与企业",
+      "description": "Structured, enterprise-focused design system emphasizing clarity, consistency, and efficiency for data-dense web applications.",
+      "swatch": {
+        "accent": "#d32029",
+        "bg": "#ffffff",
+        "ink": "#1f1f1f"
+      },
+      "files": [
+        "DESIGN.md",
+        "components.html",
+        "manifest.json",
+        "tokens.css"
+      ],
+      "hasComponentsHtml": true,
+      "tags": [
+        "企业级中后台",
+        "高密度表单",
+        "规范严谨"
+      ]
+    },
+    {
+      "id": "atelier-zero",
+      "slug": "atelier-zero",
+      "name": "Atelier Zero",
+      "category": "设计与出版",
+      "description": "A magazine-grade, collage-driven visual system: warm paper canvas, surreal plaster-and-architecture imagery, oversized display type, hairline rules, Roman-numeral section markers, and tiny editorial annotations.",
+      "swatch": {
+        "accent": "#111111",
+        "bg": "#ffffff",
+        "ink": "#111111"
+      },
+      "files": [
+        "DESIGN.md",
+        "components.html",
+        "manifest.json",
+        "tokens.css"
+      ],
+      "hasComponentsHtml": true,
+      "tags": [
+        "画册拼贴",
+        "大标题衬线",
+        "工作室"
+      ]
+    },
+    {
+      "id": "claymorphism",
+      "slug": "claymorphism",
+      "name": "Claymorphism",
+      "category": "质感与先锋",
+      "description": "Soft, rounded 3D-like shapes mimicking malleable clay with playful, puffy elements and colorful surfaces.",
+      "swatch": {
+        "accent": "#b46a46",
+        "bg": "#f7eee6",
+        "ink": "#2b211c"
+      },
+      "files": [
+        "DESIGN.md",
+        "components.html",
+        "manifest.json",
+        "tokens.css"
+      ],
+      "hasComponentsHtml": true,
+      "tags": [
+        "黏土拟物",
+        "软糯立体",
+        "暖杏陶色"
+      ]
+    },
+    {
+      "id": "elevenlabs",
+      "slug": "elevenlabs",
+      "name": "ElevenLabs",
+      "category": "AI 与开发",
+      "description": "AI voice platform. Dark cinematic UI, audio-waveform aesthetics.",
+      "swatch": {
+        "accent": "#000000",
+        "bg": "#ffffff",
+        "ink": "#000000"
+      },
+      "files": [
+        "DESIGN.md",
+        "components.html",
+        "manifest.json",
+        "tokens.css"
+      ],
+      "hasComponentsHtml": true,
+      "tags": [
+        "语音 AI",
+        "声波美学",
+        "纯粹黑白"
+      ]
+    }
+  ],
+  "templates": [
+    {
+      "id": "wireframe-sketch",
+      "name": "Wireframe Sketch",
+      "stage": "sketch",
+      "fileCount": 1
+    },
+    {
+      "id": "wireframe-greybox",
+      "name": "Wireframe Greybox",
+      "stage": "sketch",
+      "fileCount": 1
+    },
+    {
+      "id": "wireframe-annotated",
+      "name": "Wireframe Annotated",
+      "stage": "sketch",
+      "fileCount": 1
+    },
+    {
+      "id": "web-prototype",
+      "name": "Web Prototype",
+      "stage": "prototype",
+      "fileCount": 1
+    }
+  ],
+  "skills": [
+    {
+      "id": "frontend-design",
+      "stage": "prototype",
+      "fileCount": 2
+    },
+    {
+      "id": "impeccable-design-polish",
+      "stage": "prototype",
+      "fileCount": 1
+    }
+  ]
+}

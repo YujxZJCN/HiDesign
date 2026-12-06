@@ -1,0 +1,3186 @@
+'use client';
+
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Activity,
+  AlertCircle,
+  Archive,
+  Check,
+  ChevronDown,
+  Code2,
+  Copy,
+  Download,
+  ExternalLink,
+  FileCode2,
+  Globe,
+  KeyRound,
+  Layers,
+  Loader2,
+  Lock,
+  MessageSquareWarning,
+  Printer,
+  RefreshCw,
+  RotateCcw,
+  ShieldCheck,
+  Terminal,
+  Trash2,
+  User,
+  X,
+} from 'lucide-react';
+import {
+  formatCollaboratorDisplayName,
+  formatModelDisplayLabel,
+  getAiProviderLabel,
+  getAiProviderShortTag,
+  isLocalCliProvider,
+  lintProjectAntiSlop,
+  lintPrototypeAntiSlop,
+  LOCAL_CLI_DEFAULT_MODEL,
+  normalizeProjectScreens,
+  resolveEntryScreenFilePath,
+  type AiProviderId,
+  type AntiSlopFinding,
+  type AuthCapabilities,
+  type AuthMode,
+  type AuthUser,
+  type ByokConnectivityTestResult,
+  type ByokProviderConfig,
+  type ByokVaultStatus,
+  type CritiqueItemRecord,
+  type DesignSystemCatalogItem,
+  type LocalCliProviderId,
+  type LocalRuntimesResponse,
+  type ProjectAntiSlopFinding,
+  type ProjectRecord,
+  type SavedModelProfile,
+  type ScreenSpec,
+  type UsageSummaryRecord,
+  type WorkspaceSummary,
+} from '@hidesign/shared';
+import { buildReactTailwindComponent, buildStandaloneInlinedHtml } from '../lib/exporters';
+import {
+  formatDesignSystemCompactLabel,
+  formatDesignSystemDocLabel,
+} from '../lib/designSystemDisplay';
+import {
+  AccountWorkspacePanel,
+  type WorkspaceStateSyncPayload,
+} from './od/AccountWorkspacePanel';
+import { CommentBodyWithMentions } from './od/MentionTextarea';
+import { InfoTip } from './od/InfoTip';
+import { HiDesignMark } from './od/HiDesignMark';
+import { StudioSelect } from './od/StudioSelect';
+import { LanguageSwitcher } from './od/LanguageSwitcher';
+import { RawText, useI18n } from '../lib/i18n';
+
+export const ModelSettingsModal: React.FC<{
+  open: boolean;
+  config: ByokProviderConfig;
+  vaultStatus: ByokVaultStatus;
+  usage: UsageSummaryRecord | null;
+  onUsageChange?: (usage: UsageSummaryRecord) => void;
+  canManageVault?: boolean;
+  userRoleLabel?: string;
+  onSaveVault: (cfg: ByokProviderConfig) => Promise<void>;
+  onSelectSavedModel?: (modelId: string) => Promise<void>;
+  onDeleteSavedModel?: (modelId: string) => Promise<void>;
+  onClearVault: () => Promise<void>;
+  onRequireAuth?: () => void;
+  onClose: () => void;
+}> = ({
+  open,
+  config,
+  vaultStatus,
+  usage,
+  onUsageChange,
+  canManageVault = true,
+  userRoleLabel,
+  onSaveVault,
+  onSelectSavedModel,
+  onDeleteSavedModel,
+  onClearVault,
+  onRequireAuth,
+  onClose,
+}) => {
+  const { locale, isEn, t, tx, localizeNode } = useI18n();
+  const [draft, setDraft] = useState<ByokProviderConfig>(config);
+  const [liveUsage, setLiveUsage] = useState<UsageSummaryRecord | null>(usage);
+  const onUsageChangeRef = useRef(onUsageChange);
+  onUsageChangeRef.current = onUsageChange;
+  const onRequireAuthRef = useRef(onRequireAuth);
+  onRequireAuthRef.current = onRequireAuth;
+  const usageFetchAbortRef = useRef<AbortController | null>(null);
+  const usageSeqRef = useRef(0);
+  const [authTab, setAuthTab] = useState<'cloud' | 'local'>(
+    isLocalCliProvider(config.provider) ? 'local' : 'cloud'
+  );
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [saveHint, setSaveHint] = useState<string | null>(null);
+  const [testing, setTesting] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [testResult, setTestResult] = useState<ByokConnectivityTestResult | null>(null);
+  const [localRuntimes, setLocalRuntimes] = useState<LocalRuntimesResponse | null>(null);
+  const [detectingLocal, setDetectingLocal] = useState(false);
+  const testAbortRef = useRef<AbortController | null>(null);
+  const testSeqRef = useRef(0);
+
+  const cancelPendingTest = () => {
+    testSeqRef.current += 1;
+    if (testAbortRef.current) {
+      testAbortRef.current.abort();
+      testAbortRef.current = null;
+    }
+    setTesting(false);
+  };
+
+  const savedModels: SavedModelProfile[] = useMemo(
+    () => vaultStatus.savedModels || [],
+    [vaultStatus.savedModels]
+  );
+
+  const fetchLocalRuntimes = async (forceRefresh = false, signal?: AbortSignal) => {
+    setDetectingLocal(true);
+    try {
+      const res = await fetch(
+        forceRefresh ? '/api/settings/local-runtimes?refresh=1' : '/api/settings/local-runtimes',
+        { cache: 'no-store', signal }
+      );
+      if (res.status === 401) {
+        onRequireAuth?.();
+        return;
+      }
+      if (res.ok) {
+        const json = (await res.json()) as LocalRuntimesResponse;
+        setLocalRuntimes(json);
+      }
+    } catch {
+      // ignore aborted or transient detection failures
+    } finally {
+      if (!signal?.aborted) {
+        setDetectingLocal(false);
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    const effectiveProvider = config.provider || vaultStatus.provider || 'openrouter';
+    const isLocal = isLocalCliProvider(effectiveProvider);
+    const sameVaultProvider = Boolean(
+      vaultStatus.configured && vaultStatus.provider === effectiveProvider
+    );
+    const matchingSaved = savedModels.find(
+      (m) => m.provider === effectiveProvider && (!config.model || m.model === config.model)
+    );
+    setAuthTab(isLocal ? 'local' : 'cloud');
+    setDraft({
+      provider: effectiveProvider,
+      model:
+        config.model?.trim() ||
+        (sameVaultProvider ? vaultStatus.model?.trim() : '') ||
+        matchingSaved?.model ||
+        (isLocal ? LOCAL_CLI_DEFAULT_MODEL : ''),
+      baseUrl: isLocal
+        ? ''
+        : sameVaultProvider
+          ? config.baseUrl ?? vaultStatus.baseUrl ?? ''
+          : matchingSaved
+            ? config.baseUrl ?? matchingSaved.baseUrl ?? ''
+            : config.baseUrl ?? '',
+      apiKey: isLocal ? '' : config.apiKey || '',
+      visionSupported: sameVaultProvider
+        ? typeof config.visionSupported === 'boolean'
+          ? config.visionSupported
+          : vaultStatus.visionOverride
+        : matchingSaved
+          ? typeof config.visionSupported === 'boolean'
+            ? config.visionSupported
+            : matchingSaved.visionOverride
+          : config.visionSupported,
+    });
+    cancelPendingTest();
+    setConfirmClear(false);
+    setSaveError(null);
+    setSaveHint(null);
+    setTestResult(null);
+    return () => {
+      testSeqRef.current += 1;
+      if (testAbortRef.current) {
+        testAbortRef.current.abort();
+        testAbortRef.current = null;
+      }
+    };
+  }, [config, vaultStatus, savedModels, open]);
+
+  useEffect(() => {
+    setLiveUsage(usage);
+  }, [usage]);
+
+  useEffect(() => {
+    if (!open) return;
+    usageFetchAbortRef.current?.abort();
+    const controller = new AbortController();
+    usageFetchAbortRef.current = controller;
+    const seq = ++usageSeqRef.current;
+    fetch('/api/auth/me', { cache: 'no-store', signal: controller.signal })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j: { user?: unknown; authRequired?: boolean; usage?: UsageSummaryRecord } | null) => {
+        if (controller.signal.aborted || seq !== usageSeqRef.current || !j) return;
+        if (j.authRequired && !j.user) {
+          setLiveUsage(null);
+          onRequireAuthRef.current?.();
+          return;
+        }
+        if (j.usage) {
+          setLiveUsage(j.usage);
+          onUsageChangeRef.current?.(j.usage);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      controller.abort();
+      if (usageFetchAbortRef.current === controller) {
+        usageFetchAbortRef.current = null;
+      }
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (!open || !canManageVault) return;
+    const controller = new AbortController();
+    void fetchLocalRuntimes(false, controller.signal);
+    return () => controller.abort();
+  }, [open, canManageVault]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  // Placeholder hints ONLY — never auto-filled into draft.model so unadded presets never appear as real models.
+  const modelPlaceholders: Record<AiProviderId, string> = {
+    openrouter: '例如：anthropic/claude-sonnet-4',
+    anthropic: '例如：claude-sonnet-4-20250514',
+    google: '例如：gemini-2.5-flash',
+    openai: '例如：gpt-4o 或自定义模型名称',
+    deepseek: '例如：deepseek-chat 或自定义模型名称',
+    'local-codex': '留空使用 Codex CLI 默认模型，或输入具体模型名',
+    'local-claude': '留空使用 Claude Code 默认模型，或输入 sonnet / opus',
+  };
+
+  const baseUrlPlaceholders: Record<string, string> = {
+    openrouter: 'https://openrouter.ai/api/v1',
+    openai: 'https://api.openai.com/v1',
+    anthropic: 'https://api.anthropic.com/v1',
+    google: 'https://generativelanguage.googleapis.com/v1beta',
+    deepseek: 'https://api.deepseek.com/v1',
+  };
+
+  const clearFeedback = (opts?: { keepOkTest?: boolean }) => {
+    cancelPendingTest();
+    setSaveError(null);
+    setSaveHint(null);
+    setTestResult((prev) => (opts?.keepOkTest && prev?.ok ? prev : null));
+  };
+
+  const isLocalDraft = isLocalCliProvider(draft.provider);
+  const localPolicyDisabled = Boolean(isLocalDraft && localRuntimes && !localRuntimes.enabled);
+  const selectedLocalRuntime = isLocalDraft
+    ? localRuntimes?.runtimes.find((r) => r.provider === draft.provider)
+    : undefined;
+  const anyLocalAuthenticated = Boolean(
+    localRuntimes?.enabled && localRuntimes.runtimes.some((r) => r.authenticated)
+  );
+
+  const matchedProviderSaved = savedModels.find((m) => m.provider === draft.provider);
+  const hasSavedCloudKey = Boolean(
+    savedModels.some((m) => !isLocalCliProvider(m.provider)) ||
+      (vaultStatus.configured &&
+        vaultStatus.provider &&
+        !isLocalCliProvider(vaultStatus.provider))
+  );
+  const canReuseProviderKey = Boolean(
+    !isLocalDraft &&
+      ((vaultStatus.configured && draft.provider === vaultStatus.provider) || matchedProviderSaved)
+  );
+
+  const switchToMode = (nextTab: 'cloud' | 'local') => {
+    if (nextTab === authTab) return;
+    setAuthTab(nextTab);
+    clearFeedback();
+
+    if (nextTab === 'local') {
+      const savedLocal = savedModels.find((m) => isLocalCliProvider(m.provider));
+      const authedRuntime = localRuntimes?.runtimes.find((r) => r.authenticated);
+      const nextProvider: LocalCliProviderId =
+        (isLocalCliProvider(vaultStatus.provider) ? vaultStatus.provider : undefined) ||
+        (savedLocal && isLocalCliProvider(savedLocal.provider) ? savedLocal.provider : undefined) ||
+        authedRuntime?.provider ||
+        'local-codex';
+      const matchingLocal = savedModels.find((m) => m.provider === nextProvider);
+      setDraft({
+        provider: nextProvider,
+        model: matchingLocal?.model || LOCAL_CLI_DEFAULT_MODEL,
+        baseUrl: '',
+        apiKey: '',
+        visionSupported: matchingLocal?.visionOverride,
+      });
+    } else {
+      const savedCloud = savedModels.find((m) => !isLocalCliProvider(m.provider));
+      const nextProvider: AiProviderId =
+        (vaultStatus.provider && !isLocalCliProvider(vaultStatus.provider)
+          ? vaultStatus.provider
+          : undefined) ||
+        savedCloud?.provider ||
+        'openrouter';
+      const matchingCloud = savedModels.find((m) => m.provider === nextProvider);
+      setDraft({
+        provider: nextProvider,
+        model: matchingCloud?.model || '',
+        baseUrl: matchingCloud?.baseUrl || '',
+        apiKey: '',
+        visionSupported: matchingCloud?.visionOverride,
+      });
+    }
+  };
+
+  const handleSave = async () => {
+    clearFeedback({ keepOkTest: true });
+    if (!canManageVault) {
+      setSaveError('仅空间所有者或管理员可修改模型配置');
+      return;
+    }
+    if (localPolicyDisabled) {
+      setSaveError(localRuntimes?.disabledReason || '当前环境已禁用本地 CLI 接入');
+      return;
+    }
+    const normalizedModel = isLocalDraft
+      ? draft.model.trim() || LOCAL_CLI_DEFAULT_MODEL
+      : draft.model.trim();
+    if (!normalizedModel) {
+      setSaveError('请填写模型名称后再保存');
+      return;
+    }
+    if (!isLocalDraft && !draft.apiKey.trim() && !hasSavedCloudKey) {
+      setSaveError('请填写 API Key 后再保存');
+      return;
+    }
+    setSaving(true);
+    try {
+      await onSaveVault({
+        ...draft,
+        model: normalizedModel,
+        apiKey: isLocalDraft ? '' : draft.apiKey,
+        baseUrl: isLocalDraft ? undefined : draft.baseUrl,
+      });
+      onClose();
+    } catch (err) {
+      setTestResult((prev) => (prev?.ok ? prev : null));
+      setSaveError(err instanceof Error ? err.message : '保存配置失败');
+      const hint = (err as { hint?: unknown } | null)?.hint;
+      setSaveHint(typeof hint === 'string' && hint.trim() ? hint.trim() : null);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleTestConnectivity = async () => {
+    clearFeedback();
+    if (!canManageVault) {
+      setSaveError('仅空间所有者或管理员可测试模型连通性');
+      return;
+    }
+    if (localPolicyDisabled) {
+      setSaveError(localRuntimes?.disabledReason || '当前环境已禁用本地 CLI 接入');
+      return;
+    }
+    const normalizedModel = isLocalDraft
+      ? draft.model.trim() || LOCAL_CLI_DEFAULT_MODEL
+      : draft.model.trim();
+    if (!normalizedModel) {
+      setSaveError('请先填写模型名称后再测试连通性');
+      return;
+    }
+    const controller = new AbortController();
+    testAbortRef.current = controller;
+    const seq = ++testSeqRef.current;
+    setTesting(true);
+    try {
+      const res = await fetch('/api/settings/byok/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          ...draft,
+          model: normalizedModel,
+          apiKey: isLocalDraft ? '' : draft.apiKey,
+          baseUrl: isLocalDraft ? undefined : draft.baseUrl,
+        }),
+      });
+      if (seq !== testSeqRef.current || controller.signal.aborted) {
+        return;
+      }
+      if (res.status === 401) {
+        onRequireAuth?.();
+        return;
+      }
+      const json = (await res.json().catch(() => ({}))) as {
+        result?: ByokConnectivityTestResult;
+        usage?: UsageSummaryRecord;
+        error?: string;
+        hint?: string;
+      };
+      if (seq !== testSeqRef.current || controller.signal.aborted) {
+        return;
+      }
+      if (json.usage) {
+        usageSeqRef.current += 1;
+        usageFetchAbortRef.current?.abort();
+        usageFetchAbortRef.current = null;
+        setLiveUsage(json.usage);
+        onUsageChangeRef.current?.(json.usage);
+      }
+      if (json.result) {
+        setTestResult(json.result);
+        // Auto-sync real probed multimodal capability so saving persists ground-truth result
+        if (json.result.ok && json.result.visionSource === 'probed') {
+          setDraft((prev) => ({
+            ...prev,
+            visionSupported: json.result!.visionSupported,
+          }));
+        }
+      } else if (!res.ok) {
+        setTestResult({
+          ok: false,
+          provider: draft.provider,
+          model: normalizedModel,
+          visionSupported: false,
+          error: json.error || `测试失败 (HTTP ${res.status})`,
+          hint: typeof json.hint === 'string' && json.hint.trim() ? json.hint.trim() : undefined,
+        });
+      }
+    } catch (err) {
+      if (seq !== testSeqRef.current || controller.signal.aborted) {
+        return;
+      }
+      setTestResult({
+        ok: false,
+        provider: draft.provider,
+        model: normalizedModel,
+        visionSupported: false,
+        error: err instanceof Error ? err.message : '测试请求失败',
+      });
+    } finally {
+      if (testAbortRef.current === controller) {
+        testAbortRef.current = null;
+      }
+      if (seq === testSeqRef.current) {
+        setTesting(false);
+      }
+    }
+  };
+
+  const vaultIsLocal = isLocalCliProvider(vaultStatus.provider);
+
+  return localizeNode(
+    <div
+      className="fixed inset-0 z-50 grid place-items-center bg-black/35 p-4"
+      onClick={onClose}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="模型配置"
+        onClick={(e) => e.stopPropagation()}
+        className="thin-scroll max-h-[90vh] w-full max-w-[520px] overflow-y-auto rounded-[10px] border border-black/[0.12] bg-white p-4 shadow-[0_18px_48px_rgba(24,23,21,0.16)] sm:p-5"
+      >
+        <div className="flex items-center justify-between border-b border-black/[0.06] pb-3">
+          <div className="flex items-center gap-1.5 text-[13.5px] font-medium text-[#181715]">
+            {authTab === 'local' ? (
+              <Terminal className="h-4 w-4 text-[#57554e]" />
+            ) : (
+              <KeyRound className="h-4 w-4 text-[#57554e]" />
+            )}
+            <span>模型配置</span>
+            <InfoTip
+              align="start"
+              label="密钥安全与本地 CLI 说明"
+              content="云端 API Key 通过 AES-256-GCM 加密托管在服务端工作区；本地 CLI 模式直接复用宿主机已登录的 Codex / Claude Code 会话，不存储密钥。"
+            />
+          </div>
+          <button onClick={onClose} className="rounded p-1 text-[#8a8880] hover:bg-black/[0.04]">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {!canManageVault && (
+          <div
+            data-vault-readonly-notice="true"
+            className="mt-3 flex items-start gap-2 rounded-[8px] border border-amber-200 bg-amber-50/75 px-3 py-2 text-[11.5px] leading-relaxed text-amber-950"
+          >
+            <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700" />
+            <span>
+              当前角色为「{t(userRoleLabel || '协作成员')}」，仅空间所有者或管理员可新增、切换或清除工作区模型与密钥配置。
+            </span>
+          </div>
+        )}
+
+        {vaultStatus.configured && (
+          <div className="mt-3 flex items-center justify-between rounded-[8px] border border-black/[0.08] bg-[#faf9f6] px-3 py-2 text-[11.5px]">
+            <div className="flex flex-wrap items-center gap-1.5 text-[#181715]">
+              {vaultIsLocal ? (
+                <Terminal className="h-3.5 w-3.5 text-[#15803d]" />
+              ) : (
+                <ShieldCheck className="h-3.5 w-3.5 text-[#15803d]" />
+              )}
+              <span>
+                {vaultIsLocal && vaultStatus.provider
+                  ? `本地接入：${getAiProviderLabel(vaultStatus.provider, locale)}`
+                  : `已加密托管：${vaultStatus.provider}`}
+              </span>
+              {vaultIsLocal ? (
+                <span className="font-mono text-[#68665f]">
+                  {vaultStatus.model === LOCAL_CLI_DEFAULT_MODEL
+                    ? tx('CLI 默认', 'CLI default')
+                    : <RawText>{vaultStatus.model}</RawText>}
+                </span>
+              ) : (
+                <span className="font-mono text-[#68665f]"><RawText>{vaultStatus.keyPreview}</RawText></span>
+              )}
+              <span className="rounded bg-black/[0.06] px-1.5 py-0.5 text-[10px] text-[#57554e]">
+                {vaultStatus.visionSupported === false ? '纯文本' : '支持多模态识图'}
+              </span>
+            </div>
+            {canManageVault && (!confirmClear ? (
+              <button
+                type="button"
+                onClick={() => setConfirmClear(true)}
+                className="shrink-0 text-[11px] text-[#8a8880] hover:text-red-600"
+              >
+                {savedModels.length > 1 ? '清除全部' : vaultIsLocal ? '清除配置' : '清除密钥'}
+              </button>
+            ) : (
+              <div className="flex shrink-0 items-center gap-1 text-[11px]">
+                <span className="text-red-700">确认？</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmClear(false);
+                    clearFeedback();
+                    void onClearVault();
+                  }}
+                  className="rounded bg-red-600 px-1.5 py-0.5 text-[10.5px] font-medium text-white hover:bg-red-700"
+                >
+                  清除
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmClear(false)}
+                  className="rounded px-1 py-0.5 text-[10.5px] text-[#68665f] hover:bg-black/[0.05]"
+                >
+                  取消
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {liveUsage && (
+          <div className="mt-2.5 flex items-center justify-between rounded-[8px] border border-black/[0.06] bg-[#faf9f6] px-3 py-1.5 text-[11px] text-[#68665f]">
+            <span>
+              {liveUsage.dailyRunLimit != null &&
+              Number.isFinite(liveUsage.dailyRunLimit) &&
+              liveUsage.dailyRunLimit > 0
+                ? `今日运行次数：${liveUsage.agentRuns} / ${liveUsage.dailyRunLimit}`
+                : `今日运行：${liveUsage.agentRuns} 次`}
+            </span>
+            <span className="font-mono">≈ {liveUsage.estimatedTokens} tokens</span>
+          </div>
+        )}
+
+        {savedModels.length > 0 && (
+          <div className="mt-3 space-y-1.5">
+            <div className="flex items-center justify-between text-[11px] text-[#8a8880]">
+              <span>已添加的模型 ({savedModels.length})</span>
+              {canManageVault && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDraft((prev) => ({
+                      ...prev,
+                      model: '',
+                      apiKey: '',
+                      visionSupported: undefined,
+                    }));
+                    clearFeedback();
+                  }}
+                  className="text-[11px] text-[#57554e] hover:text-[#181715]"
+                >
+                  + 新增模型
+                </button>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {savedModels.map((m) => {
+                const isActive = m.id === vaultStatus.activeModelId;
+                const mIsLocal = isLocalCliProvider(m.provider);
+                return (
+                  <div
+                    key={m.id}
+                    className={`inline-flex max-w-full items-center gap-1 rounded-[7px] border px-2 py-1 text-[11.5px] transition ${
+                      isActive
+                        ? 'border-[#181715] bg-[#181715] text-white'
+                        : 'border-black/[0.1] bg-[#faf9f6] text-[#181715] hover:border-black/[0.25]'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      disabled={!canManageVault}
+                      onClick={() => {
+                        if (!canManageVault) return;
+                        setAuthTab(mIsLocal ? 'local' : 'cloud');
+                        setDraft({
+                          provider: m.provider,
+                          model: m.model,
+                          baseUrl: mIsLocal ? '' : m.baseUrl || '',
+                          apiKey: '',
+                          visionSupported: m.visionOverride,
+                        });
+                        clearFeedback();
+                        if (!isActive && onSelectSavedModel) {
+                          void onSelectSavedModel(m.id);
+                        }
+                      }}
+                      className="flex min-w-0 items-center gap-1.5 text-left disabled:cursor-default"
+                    >
+                      <span className="max-w-[150px] truncate font-mono text-[11px]">
+                        {mIsLocal && m.model === LOCAL_CLI_DEFAULT_MODEL
+                          ? tx('默认模型', 'Default model')
+                          : <RawText>{formatModelDisplayLabel(m.provider, m.model, locale)}</RawText>}
+                      </span>
+                      <span className="shrink-0 text-[10px] opacity-65">
+                        {getAiProviderShortTag(m.provider, locale)}
+                      </span>
+                    </button>
+                    {canManageVault && onDeleteSavedModel && savedModels.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          clearFeedback();
+                          void onDeleteSavedModel(m.id);
+                        }}
+                        className={`ml-0.5 rounded p-0.5 transition ${
+                          isActive
+                            ? 'text-white/70 hover:bg-white/15 hover:text-white'
+                            : 'text-[#8a8880] hover:bg-black/[0.06] hover:text-red-600'
+                        }`}
+                        title={`移除 ${m.model}`}
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Access Mode Toggle & Editable Form: Owner / Admin only */}
+        {canManageVault && (
+          <>
+        <div className="mt-3.5 grid grid-cols-2 rounded-[7px] bg-[#f4f3ef] p-0.5 text-[12px]">
+          <button
+            type="button"
+            data-model-mode-tab="cloud"
+            onClick={() => switchToMode('cloud')}
+            className={`rounded-[5px] py-1.5 transition ${
+              authTab === 'cloud'
+                ? 'bg-white font-medium text-[#181715] shadow-xs'
+                : 'text-[#68665f] hover:text-[#181715]'
+            }`}
+          >
+            云端 API
+          </button>
+          <button
+            type="button"
+            data-model-mode-tab="local"
+            onClick={() => switchToMode('local')}
+            className={`inline-flex items-center justify-center gap-1.5 rounded-[5px] py-1.5 transition ${
+              authTab === 'local'
+                ? 'bg-white font-medium text-[#181715] shadow-xs'
+                : 'text-[#68665f] hover:text-[#181715]'
+            }`}
+          >
+            <span>本地 CLI</span>
+            {anyLocalAuthenticated && (
+              <span className="h-1.5 w-1.5 rounded-full bg-[#15803d]" aria-hidden="true" />
+            )}
+          </button>
+        </div>
+
+        <div className="mt-3.5 space-y-3 text-[12px]">
+          {authTab === 'local' ? (
+            <>
+              <div>
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-medium text-[#181715]">本机运行时（Codex / Claude）</span>
+                    <InfoTip
+                      size="xs"
+                      align="start"
+                      label="本地 CLI 工作机制"
+                      content="通过本机受控的隔离临时目录与单次 MCP 工具通道调用已登录的 Codex CLI 或 Claude Code，无需填写 API Key。"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    disabled={detectingLocal}
+                    onClick={() => void fetchLocalRuntimes(true)}
+                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[#68665f] hover:bg-black/[0.04] hover:text-[#181715] disabled:opacity-50"
+                  >
+                    <RefreshCw className={`h-3 w-3 ${detectingLocal ? 'animate-spin' : ''}`} />
+                    <span>{detectingLocal ? '检测中...' : '重新检测'}</span>
+                  </button>
+                </div>
+
+                {localPolicyDisabled && (
+                  <div className="mt-2 flex items-start gap-1.5 rounded-[8px] border border-amber-200 bg-amber-50/75 px-3 py-2 text-[11.5px] leading-relaxed text-amber-900">
+                    <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700" />
+                    <span>{t(localRuntimes?.disabledReason || '')}</span>
+                  </div>
+                )}
+
+                <div className="mt-2 grid grid-cols-2 gap-2">
+                  {(['local-codex', 'local-claude'] as const).map((cliProvider) => {
+                    const rt = localRuntimes?.runtimes.find((r) => r.provider === cliProvider);
+                    const selected = draft.provider === cliProvider;
+                    const title = cliProvider === 'local-codex' ? 'Codex CLI' : 'Claude Code';
+                    const statusDotClass = !rt
+                      ? 'bg-[#b5b3ab]'
+                      : rt.authenticated
+                        ? 'bg-[#15803d]'
+                        : rt.installed
+                          ? 'bg-amber-500'
+                          : 'bg-[#b5b3ab]';
+                    const statusLabel = !rt
+                      ? detectingLocal
+                        ? '检测中...'
+                        : '待检测'
+                      : !rt.enabled
+                        ? '已禁用'
+                        : rt.authenticated
+                          ? '已登录'
+                          : rt.installed
+                            ? '未登录'
+                            : '未安装';
+
+                    return (
+                      <button
+                        key={cliProvider}
+                        type="button"
+                        data-local-cli-option={cliProvider}
+                        onClick={() => {
+                          const savedForCli = savedModels.find((m) => m.provider === cliProvider);
+                          setDraft({
+                            provider: cliProvider,
+                            model: savedForCli?.model || LOCAL_CLI_DEFAULT_MODEL,
+                            baseUrl: '',
+                            apiKey: '',
+                            visionSupported: savedForCli?.visionOverride,
+                          });
+                          clearFeedback();
+                        }}
+                        className={`flex flex-col items-start rounded-[8px] border p-2.5 text-left transition ${
+                          selected
+                            ? 'border-[#181715] bg-[#faf9f6] ring-1 ring-[#181715]'
+                            : 'border-black/[0.1] bg-white hover:border-black/[0.25]'
+                        }`}
+                      >
+                        <div className="flex w-full items-center justify-between gap-1">
+                          <span className="font-medium text-[#181715]">{title}</span>
+                          {rt?.version && (
+                            <span className="font-mono text-[10px] text-[#8a8880]">
+                              v{rt.version}
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-[#57554e]">
+                          <span className={`h-1.5 w-1.5 rounded-full ${statusDotClass}`} />
+                          <span>{statusLabel}</span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {selectedLocalRuntime && selectedLocalRuntime.enabled && (
+                  <div
+                    className={`mt-2 rounded-[7px] border px-2.5 py-2 text-[11px] leading-relaxed ${
+                      selectedLocalRuntime.authenticated
+                        ? 'border-emerald-200/80 bg-emerald-50/50 text-emerald-950'
+                        : 'border-amber-200 bg-amber-50/70 text-amber-950'
+                    }`}
+                  >
+                    {selectedLocalRuntime.authenticated ? (
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate">
+                          {t(selectedLocalRuntime.authDetail || '本地授权就绪')}
+                        </span>
+                        {selectedLocalRuntime.defaultModel && (
+                          <span className="shrink-0 font-mono text-[10.5px] opacity-75">
+                            {isEn ? `Default ${selectedLocalRuntime.defaultModel}` : `默认 ${selectedLocalRuntime.defaultModel}`}
+                          </span>
+                        )}
+                      </div>
+                    ) : (
+                      <div>{t(selectedLocalRuntime.loginHint || '')}</div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <label className="block">
+                <span className="font-medium text-[#181715]">模型名称（可选）</span>
+                <input
+                  value={draft.model === LOCAL_CLI_DEFAULT_MODEL ? '' : draft.model}
+                  onChange={(e) => {
+                    setDraft({
+                      ...draft,
+                      model: e.target.value,
+                      visionSupported: undefined,
+                    });
+                    clearFeedback();
+                  }}
+                  placeholder={
+                    selectedLocalRuntime?.defaultModel
+                      ? `留空使用 CLI 默认（${selectedLocalRuntime.defaultModel}）`
+                      : modelPlaceholders[draft.provider]
+                  }
+                  className="mt-1 w-full rounded-[7px] border border-black/[0.1] bg-[#faf9f6] px-3 py-2 font-mono text-[11.5px] outline-none focus:border-black/[0.3] focus:bg-white"
+                />
+              </label>
+
+              {selectedLocalRuntime?.suggestedModels &&
+                selectedLocalRuntime.suggestedModels.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDraft((prev) => ({
+                          ...prev,
+                          model: LOCAL_CLI_DEFAULT_MODEL,
+                          visionSupported: undefined,
+                        }));
+                        clearFeedback();
+                      }}
+                      className={`rounded-[6px] border px-2 py-0.5 text-[10.5px] transition ${
+                        !draft.model.trim() || draft.model === LOCAL_CLI_DEFAULT_MODEL
+                          ? 'border-[#181715] bg-[#181715] text-white'
+                          : 'border-black/[0.1] bg-[#faf9f6] text-[#57554e] hover:border-black/[0.25]'
+                      }`}
+                    >
+                      CLI 默认
+                    </button>
+                    {selectedLocalRuntime.suggestedModels.map((modelOpt) => {
+                      const active = draft.model.trim() === modelOpt;
+                      return (
+                        <button
+                          key={modelOpt}
+                          type="button"
+                          onClick={() => {
+                            setDraft((prev) => ({
+                              ...prev,
+                              model: modelOpt,
+                              visionSupported: undefined,
+                            }));
+                            clearFeedback();
+                          }}
+                          className={`rounded-[6px] border px-2 py-0.5 font-mono text-[10.5px] transition ${
+                            active
+                              ? 'border-[#181715] bg-[#181715] text-white'
+                              : 'border-black/[0.1] bg-[#faf9f6] text-[#57554e] hover:border-black/[0.25]'
+                          }`}
+                        >
+                          {modelOpt}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+            </>
+          ) : (
+            <>
+              <label className="block">
+                <span className="font-medium text-[#181715]">供应商</span>
+                <StudioSelect
+                  size="md"
+                  wrapperClassName="mt-1 w-full"
+                  value={isLocalDraft ? 'openrouter' : draft.provider}
+                  onChange={(e) => {
+                    const p = e.target.value as AiProviderId;
+                    const savedForProvider = savedModels.find((m) => m.provider === p);
+                    const matchesVault = Boolean(
+                      vaultStatus.configured && vaultStatus.provider === p
+                    );
+                    setDraft({
+                      ...draft,
+                      provider: p,
+                      model:
+                        matchesVault && vaultStatus.model
+                          ? vaultStatus.model
+                          : savedForProvider
+                            ? savedForProvider.model
+                            : '',
+                      baseUrl: matchesVault
+                        ? vaultStatus.baseUrl || ''
+                        : savedForProvider
+                          ? savedForProvider.baseUrl || ''
+                          : '',
+                      visionSupported: matchesVault
+                        ? vaultStatus.visionOverride
+                        : savedForProvider
+                          ? savedForProvider.visionOverride
+                          : undefined,
+                    });
+                    clearFeedback();
+                  }}
+                  className="rounded-[7px] border border-black/[0.1] bg-[#faf9f6] px-3 py-2 transition focus-within:border-black/[0.3] focus-within:bg-white"
+                >
+                  <option value="openrouter">OpenRouter</option>
+                  <option value="anthropic">Anthropic</option>
+                  <option value="google">Google AI Studio</option>
+                  <option value="openai">OpenAI</option>
+                  <option value="deepseek">DeepSeek</option>
+                </StudioSelect>
+              </label>
+
+              <label className="block">
+                <span className="font-medium text-[#181715]">模型名称</span>
+                <input
+                  value={draft.model}
+                  onChange={(e) => {
+                    setDraft({ ...draft, model: e.target.value, visionSupported: undefined });
+                    clearFeedback();
+                  }}
+                  placeholder={modelPlaceholders[draft.provider]}
+                  className="mt-1 w-full rounded-[7px] border border-black/[0.1] bg-[#faf9f6] px-3 py-2 font-mono text-[11.5px] outline-none focus:border-black/[0.3] focus:bg-white"
+                />
+              </label>
+
+              <div className="block">
+                <div className="flex items-center gap-1.5">
+                  <label htmlFor="hidesign-byok-apikey" className="font-medium text-[#181715]">
+                    API Key
+                  </label>
+                  {hasSavedCloudKey && (
+                    <InfoTip
+                      size="xs"
+                      align="start"
+                      label="API Key 说明"
+                      content={
+                        canReuseProviderKey
+                          ? '留空将沿用当前已加密托管的密钥。'
+                          : '切换供应商需填写对应密钥；若使用中转服务，填写下方自定义 Base URL 即可复用密钥。'
+                      }
+                    />
+                  )}
+                </div>
+                <input
+                  id="hidesign-byok-apikey"
+                  type="password"
+                  value={draft.apiKey}
+                  onChange={(e) => {
+                    setDraft({ ...draft, apiKey: e.target.value });
+                    clearFeedback();
+                  }}
+                  placeholder={
+                    canReuseProviderKey
+                      ? matchedProviderSaved?.keyPreview || vaultStatus.keyPreview
+                      : 'sk-... / AIza...'
+                  }
+                  className="mt-1 w-full rounded-[7px] border border-black/[0.1] bg-[#faf9f6] px-3 py-2 font-mono text-[11.5px] outline-none focus:border-black/[0.3] focus:bg-white"
+                />
+              </div>
+
+              <label className="block">
+                <span className="font-medium text-[#181715]">自定义 Base URL（可选）</span>
+                <input
+                  value={draft.baseUrl || ''}
+                  onChange={(e) => {
+                    setDraft({ ...draft, baseUrl: e.target.value });
+                    clearFeedback();
+                  }}
+                  placeholder={baseUrlPlaceholders[draft.provider] || 'https://openrouter.ai/api/v1'}
+                  className="mt-1 w-full rounded-[7px] border border-black/[0.1] bg-[#faf9f6] px-3 py-2 font-mono text-[11.5px] outline-none focus:border-black/[0.3] focus:bg-white"
+                />
+              </label>
+            </>
+          )}
+
+          <div>
+            <div className="flex items-center gap-1.5">
+              <span className="font-medium text-[#181715]">多模态识图</span>
+              <InfoTip
+                size="xs"
+                align="start"
+                label="多模态识图说明"
+                content="默认自动判断；点击下方「测试连通性」时会发送测试图以实测是否支持识图。"
+              />
+            </div>
+            <div className="mt-1 grid grid-cols-3 gap-1.5">
+              {(
+                [
+                  { id: 'auto', label: '自动判断', val: undefined },
+                  { id: 'yes', label: '支持图片', val: true },
+                  { id: 'no', label: '仅纯文本', val: false },
+                ] as const
+              ).map((opt) => {
+                const active = draft.visionSupported === opt.val;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => {
+                      setDraft({ ...draft, visionSupported: opt.val });
+                      clearFeedback({ keepOkTest: true });
+                    }}
+                    className={`rounded-[7px] border px-2 py-1.5 text-[11.5px] transition ${
+                      active
+                        ? 'border-[#181715] bg-[#181715] font-medium text-white'
+                        : 'border-black/[0.1] bg-[#faf9f6] text-[#57554e] hover:border-black/[0.25] hover:text-[#181715]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+          </>
+        )}
+
+        {saveError && (
+          <div className="mt-3 rounded-[8px] border border-red-200 bg-red-50/80 px-3 py-2 text-[11.5px] leading-relaxed text-red-900">
+            <div className="flex items-start gap-1.5 font-medium">
+              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-600" />
+              <span>{t(saveError)}</span>
+            </div>
+            {saveHint && <p className="mt-1 text-[11px] opacity-85">{t(saveHint)}</p>}
+          </div>
+        )}
+
+        {testResult && (testResult.ok || !saveError) && (
+          <div
+            className={`mt-3 rounded-[8px] border px-3 py-2 text-[11.5px] leading-relaxed ${
+              testResult.ok
+                ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
+                : 'border-red-200 bg-red-50/80 text-red-900'
+            }`}
+          >
+            {testResult.ok ? (
+              <div className="flex items-center gap-1.5 font-medium">
+                <Check className="h-3.5 w-3.5 shrink-0 text-emerald-700" />
+                <span>
+                  连接成功 · {testResult.latencyMs}ms ·{' '}
+                  {testResult.visionSource === 'probed'
+                    ? testResult.visionSupported
+                      ? '实测支持多模态识图'
+                      : '实测为纯文本模型（识图将自动降级）'
+                    : testResult.visionSupported
+                      ? '支持多模态识图'
+                      : '纯文本模型（识图将自动降级）'}
+                </span>
+              </div>
+            ) : (
+              <div>
+                <div className="flex items-start gap-1.5 font-medium">
+                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-600" />
+                  <span>{t(testResult.error || '')}</span>
+                </div>
+                {testResult.hint && <p className="mt-1 text-[11px] opacity-85">{t(testResult.hint)}</p>}
+              </div>
+            )}
+          </div>
+        )}
+
+        <div className="mt-5 flex flex-wrap items-center justify-between gap-2 sm:flex-nowrap">
+          {canManageVault ? (
+            <button
+              type="button"
+              disabled={
+                testing ||
+                saving ||
+                localPolicyDisabled ||
+                (!isLocalDraft && !draft.apiKey.trim() && !hasSavedCloudKey)
+              }
+              onClick={() => void handleTestConnectivity()}
+              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[7px] border border-black/[0.12] px-2.5 py-1.5 text-[12px] text-[#181715] hover:bg-[#f4f3ef] disabled:opacity-40 sm:px-3"
+            >
+              {testing ? (
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+              ) : (
+                <Activity className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span>{testing ? '检测连通与识图...' : '测试连通性'}</span>
+            </button>
+          ) : (
+            <span />
+          )}
+
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+            <button
+              onClick={onClose}
+              className="shrink-0 whitespace-nowrap rounded-[7px] border border-black/[0.1] px-3 py-1.5 text-[12px] text-[#57554e] hover:bg-[#f4f3ef] sm:px-3.5"
+            >
+              {canManageVault ? '取消' : '关闭'}
+            </button>
+            {canManageVault && (
+              <button
+                disabled={saving || localPolicyDisabled}
+                onClick={() => void handleSave()}
+                className="shrink-0 whitespace-nowrap rounded-[7px] bg-[#181715] px-3 py-1.5 text-[12px] font-medium text-white hover:bg-[#2e2c29] disabled:opacity-40 sm:px-4"
+              >
+                {saving ? (
+                  '保存中...'
+                ) : isEn ? (
+                  <>
+                    <span className="sm:hidden">Save</span>
+                    <span className="hidden sm:inline">Save Configuration</span>
+                  </>
+                ) : (
+                  '保存配置'
+                )}
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const DEFAULT_AUTH_CAPABILITIES: AuthCapabilities = {
+  mode: 'none',
+  authRequired: false,
+  passwordConfigured: false,
+  allowSignup: false,
+  inviteRequired: false,
+  sharedWorkspace: false,
+  proxyHeaderEnabled: false,
+};
+
+export const AuthModal: React.FC<{
+  open: boolean;
+  user: AuthUser | null;
+  workspaces?: WorkspaceSummary[];
+  membersRefreshSeq?: number;
+  authMode?: AuthMode;
+  authRequired: boolean;
+  authCapabilities?: AuthCapabilities;
+  onAuthed: (user: AuthUser) => void;
+  onWorkspaceSync?: (payload: WorkspaceStateSyncPayload) => void;
+  onProfileUpdated?: (user: AuthUser) => void;
+  onLogout: () => Promise<void>;
+  onAccountDeleted?: () => Promise<void>;
+  onUnauthorized?: () => void;
+  onClose: () => void;
+}> = ({
+  open,
+  user,
+  workspaces = [],
+  membersRefreshSeq = 0,
+  authMode,
+  authRequired,
+  authCapabilities,
+  onAuthed,
+  onWorkspaceSync,
+  onProfileUpdated,
+  onLogout,
+  onAccountDeleted,
+  onUnauthorized,
+  onClose,
+}) => {
+  const { isEn, t, localizeNode } = useI18n();
+  const caps = authCapabilities || {
+    ...DEFAULT_AUTH_CAPABILITIES,
+    mode: authMode || (authRequired ? 'accounts' : 'none'),
+    authRequired,
+  };
+  const effectiveMode: AuthMode = authMode || caps.mode;
+  const canRegister =
+    effectiveMode === 'accounts' &&
+    (caps.allowSignup ||
+      caps.inviteRequired ||
+      Boolean(caps.isFirstUserBootstrap) ||
+      Boolean(caps.workspaceInviteAvailable));
+  const showInviteInput =
+    caps.inviteRequired || Boolean(caps.workspaceInviteAvailable);
+  const inviteInputRequired =
+    caps.inviteRequired ||
+    (!caps.allowSignup && !caps.isFirstUserBootstrap && Boolean(caps.workspaceInviteAvailable));
+
+  const [mode, setMode] = useState<'login' | 'register' | 'forgot' | 'reset'>(() =>
+    caps.isFirstUserBootstrap && canRegister ? 'register' : 'login'
+  );
+  const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [inviteCode, setInviteCode] = useState('');
+  const [resetToken, setResetToken] = useState('');
+  const [confirmResetPassword, setConfirmResetPassword] = useState('');
+  const [infoNotice, setInfoNotice] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const isSignedIn = Boolean(user && !user.isGuest);
+
+  useEffect(() => {
+    if (!open) return;
+    setErr(null);
+    setInfoNotice(null);
+    setPassword('');
+    setConfirmResetPassword('');
+    if (effectiveMode === 'accounts') {
+      if (!canRegister) {
+        setMode('login');
+      } else if (caps.isFirstUserBootstrap && !isSignedIn) {
+        setMode('register');
+      } else if (!isSignedIn) {
+        setMode('login');
+      }
+    }
+  }, [open, effectiveMode, canRegister, caps.isFirstUserBootstrap, isSignedIn]);
+
+  useEffect(() => {
+    if (!open || (authRequired && !isSignedIn)) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [open, authRequired, isSignedIn, onClose]);
+
+  if (!open) return null;
+
+  const canDismiss = !authRequired || isSignedIn;
+
+  const handleLogoutClick = async () => {
+    setErr(null);
+    setBusy(true);
+    try {
+      await onLogout();
+      setPassword('');
+      setInviteCode('');
+      // CRITICAL: Under required auth (`password` or `accounts`), keep modal open so user lands directly on unlock/login!
+      if (!authRequired) {
+        onClose();
+      }
+    } catch (e2) {
+      setErr(e2 instanceof Error ? e2.message : '退出失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErr(null);
+    setBusy(true);
+    try {
+      if (effectiveMode === 'password') {
+        const res = await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ password }),
+        });
+        const json = (await res.json().catch(() => ({}))) as { user?: AuthUser; error?: string };
+        if (!res.ok || !json.user) {
+          setErr(json.error || '访问密码不正确');
+          return;
+        }
+        onAuthed(json.user);
+        setPassword('');
+        onClose();
+        return;
+      }
+
+      if (mode === 'forgot') {
+        const res = await fetch('/api/auth/forgot-password', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email }),
+        });
+        const json = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          message?: string;
+          error?: string;
+        };
+        if (!res.ok || !json.ok) {
+          setErr(json.error || '发送重置邮件失败');
+          return;
+        }
+        setInfoNotice(
+          json.message || '如果该邮箱已注册，我们已发送密码重置邮件，请在 30 分钟内查收。'
+        );
+        return;
+      }
+
+      if (mode === 'reset') {
+        if (password !== confirmResetPassword) {
+          setErr('两次输入的新密码不一致');
+          return;
+        }
+        const res = await fetch('/api/auth/reset-password', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token: resetToken.trim(), newPassword: password }),
+        });
+        const json = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          message?: string;
+          error?: string;
+        };
+        if (!res.ok || !json.ok) {
+          setErr(json.error || '重置密码失败');
+          return;
+        }
+        setResetToken('');
+        setPassword('');
+        setConfirmResetPassword('');
+        setMode('login');
+        setInfoNotice(json.message || '密码已成功重置，请使用新密码登录。');
+        return;
+      }
+
+      const isRegister = mode === 'register' && canRegister;
+      const endpoint = isRegister ? '/api/auth/register' : '/api/auth/login';
+      const trimmedInvite = inviteCode.trim();
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(
+          isRegister
+            ? { name, email, password, ...(trimmedInvite ? { inviteCode: trimmedInvite } : {}) }
+            : { email, password }
+        ),
+      });
+      const json = (await res.json().catch(() => ({}))) as { user?: AuthUser; error?: string };
+      if (!res.ok || !json.user) {
+        setErr(json.error || '认证失败');
+        return;
+      }
+      onAuthed(json.user);
+      setPassword('');
+      setInviteCode('');
+      onClose();
+    } catch (e2) {
+      setErr(e2 instanceof Error ? e2.message : String(e2));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const modalTitle =
+    effectiveMode === 'password'
+      ? isSignedIn
+        ? '访问密码保护'
+        : '解锁 HiDesign'
+      : isSignedIn
+        ? '账户与空间管理'
+        : mode === 'forgot'
+          ? '找回登录密码'
+          : mode === 'reset'
+            ? '设置新密码'
+            : mode === 'register' && canRegister
+              ? '注册工作区账号'
+              : '登录 HiDesign';
+
+  const wideAccountHub = Boolean(
+    effectiveMode === 'accounts' && isSignedIn && user && user.authSource !== 'proxy'
+  );
+
+  return localizeNode(
+    <div
+      className="fixed inset-0 z-50 grid place-items-center bg-black/35 p-4"
+      onClick={() => {
+        if (canDismiss) onClose();
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={modalTitle}
+        data-hidesign-auth-mode={effectiveMode}
+        onClick={(e) => e.stopPropagation()}
+        className={`thin-scroll max-h-[90vh] w-full overflow-y-auto rounded-[10px] border border-black/[0.12] bg-white p-5 shadow-[0_18px_48px_rgba(24,23,21,0.16)] ${
+          wideAccountHub ? 'max-w-xl' : 'max-w-sm'
+        }`}
+      >
+        <div className="flex items-center justify-between gap-2 border-b border-black/[0.06] pb-3">
+          <div className="flex min-w-0 items-center gap-2 text-[13.5px] font-medium text-[#181715]">
+            {!isSignedIn ? (
+              <HiDesignMark size={20} />
+            ) : effectiveMode === 'password' ? (
+              <Lock className="h-4 w-4 shrink-0 text-[#57554e]" />
+            ) : (
+              <User className="h-4 w-4 shrink-0 text-[#57554e]" />
+            )}
+            <span className="truncate">{modalTitle}</span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <LanguageSwitcher variant="surface" />
+            {canDismiss && (
+              <button
+                type="button"
+                onClick={onClose}
+                className="rounded p-1 text-[#8a8880] hover:bg-black/[0.04]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {effectiveMode === 'password' ? (
+          isSignedIn ? (
+            <div className="mt-4 space-y-4 text-[12.5px]">
+              <div className="rounded-[9px] border border-black/[0.08] bg-[#faf9f6] p-3.5">
+                <div className="flex items-center gap-1.5 font-medium text-[#181715]">
+                  <ShieldCheck className="h-3.5 w-3.5 text-[#15803d]" />
+                  <span>工作空间已解锁</span>
+                </div>
+                <p className="mt-1 text-[11.5px] leading-relaxed text-[#68665f]">
+                  当前实例处于单密码自托管保护模式，锁定后需重新输入访问密码才能访问项目与密钥保险箱。
+                </p>
+              </div>
+              {err && <div className="text-[11.5px] text-red-600">{t(err)}</div>}
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleLogoutClick()}
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-[7px] border border-black/[0.12] py-2 text-[12px] font-medium text-[#3d3c37] hover:bg-[#f4f3ef] disabled:opacity-40"
+              >
+                <Lock className="h-3.5 w-3.5" /> {busy ? '锁定中...' : '立即锁定工作空间'}
+              </button>
+            </div>
+          ) : (
+            <form onSubmit={handleSubmit} className="mt-4 space-y-3 text-[12px]">
+              {!caps.passwordConfigured && (
+                <div className="rounded-[8px] border border-amber-200 bg-amber-50/80 px-3 py-2 text-[11.5px] leading-relaxed text-amber-900">
+                  {isEn ? (
+                    <>
+                      Password protection is enabled on the server, but{' '}
+                      <code className="font-mono">HIDESIGN_ACCESS_PASSWORD</code> is not configured.
+                    </>
+                  ) : (
+                    <>
+                      服务端已开启访问密码模式，但尚未配置 <code className="font-mono">HIDESIGN_ACCESS_PASSWORD</code> 环境变量。
+                    </>
+                  )}
+                </div>
+              )}
+              <label className="block">
+                <span className="font-medium text-[#181715]">访问密码</span>
+                <input
+                  type="password"
+                  autoFocus
+                  required
+                  value={password}
+                  onChange={(e) => {
+                    setPassword(e.target.value);
+                    setErr(null);
+                  }}
+                  placeholder="请输入服务端配置的访问密码"
+                  className="mt-1 w-full rounded-[7px] border border-black/[0.1] bg-[#faf9f6] px-3 py-2 outline-none focus:border-black/[0.3] focus:bg-white"
+                />
+              </label>
+              {err && <div className="text-[11.5px] text-red-600">{t(err)}</div>}
+              <button
+                type="submit"
+                disabled={busy || !caps.passwordConfigured}
+                className="mt-2 w-full rounded-[7px] bg-[#181715] py-2 text-[12px] font-medium text-white hover:bg-[#2e2c29] disabled:opacity-40"
+              >
+                {busy ? '验证中...' : '解锁进入工作空间'}
+              </button>
+            </form>
+          )
+        ) : isSignedIn && user ? (
+          <AccountWorkspacePanel
+            open={open}
+            user={user}
+            workspaces={workspaces}
+            membersRefreshSeq={membersRefreshSeq}
+            onWorkspaceSync={(payload) => onWorkspaceSync?.(payload)}
+            onProfileUpdated={(nextUser) => onProfileUpdated?.(nextUser)}
+            onLogout={handleLogoutClick}
+            onAccountDeleted={async () => {
+              if (onAccountDeleted) {
+                await onAccountDeleted();
+              } else {
+                await handleLogoutClick();
+              }
+            }}
+            onUnauthorized={onUnauthorized}
+          />
+        ) : mode === 'forgot' || mode === 'reset' ? (
+          <form onSubmit={handleSubmit} className="mt-4 space-y-3 text-[12px]">
+            {mode === 'forgot' ? (
+              <>
+                <div className="rounded-[7px] border border-black/[0.07] bg-[#faf9f6] px-3 py-2 text-[11.5px] leading-relaxed text-[#68665f]">
+                  <span>输入注册邮箱后，系统将向该邮箱发送一次性密码重置链接（30 分钟内有效）。</span>
+                  {caps.emailConfigured === false && (
+                    <span className="mt-1 block text-[#8a8880]">
+                      {isEn ? (
+                        <>
+                          External SMTP/Resend is not configured; reset emails are written to the server&apos;s local outbox (
+                          <code className="font-mono">.hidesign-data/mail-outbox.json</code>) for the administrator.
+                        </>
+                      ) : (
+                        <>
+                          当前未配置外部 SMTP/Resend，重置邮件将写入服务端本地发件箱文件（<code className="font-mono">.hidesign-data/mail-outbox.json</code>），请由实例管理员在服务端查阅。
+                        </>
+                      )}
+                    </span>
+                  )}
+                </div>
+                <label className="block">
+                  <span className="font-medium text-[#181715]">注册邮箱</span>
+                  <input
+                    type="email"
+                    required
+                    autoFocus
+                    value={email}
+                    onChange={(e) => {
+                      setEmail(e.target.value);
+                      setErr(null);
+                    }}
+                    placeholder="name@company.com"
+                    className="mt-1 w-full rounded-[7px] border border-black/[0.1] bg-[#faf9f6] px-3 py-2 outline-none focus:border-black/[0.3] focus:bg-white"
+                  />
+                </label>
+              </>
+            ) : (
+              <>
+                <div className="rounded-[7px] border border-black/[0.07] bg-[#faf9f6] px-3 py-2 text-[11.5px] leading-relaxed text-[#68665f]">
+                  粘贴邮件中的重置令牌（或直接点击邮件中的重置链接）并设置新密码。
+                </div>
+                <label className="block">
+                  <span className="font-medium text-[#181715]">重置令牌</span>
+                  <input
+                    type="text"
+                    required
+                    autoFocus
+                    value={resetToken}
+                    onChange={(e) => {
+                      setResetToken(e.target.value);
+                      setErr(null);
+                    }}
+                    placeholder="粘贴邮件中的重置令牌"
+                    className="mt-1 w-full rounded-[7px] border border-black/[0.1] bg-[#faf9f6] px-3 py-2 font-mono text-[11.5px] outline-none focus:border-black/[0.3] focus:bg-white"
+                  />
+                </label>
+                <label className="block">
+                  <span className="font-medium text-[#181715]">新密码</span>
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={password}
+                    onChange={(e) => {
+                      setPassword(e.target.value);
+                      setErr(null);
+                    }}
+                    placeholder="至少 6 位字符"
+                    className="mt-1 w-full rounded-[7px] border border-black/[0.1] bg-[#faf9f6] px-3 py-2 outline-none focus:border-black/[0.3] focus:bg-white"
+                  />
+                </label>
+                <label className="block">
+                  <span className="font-medium text-[#181715]">确认新密码</span>
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={confirmResetPassword}
+                    onChange={(e) => {
+                      setConfirmResetPassword(e.target.value);
+                      setErr(null);
+                    }}
+                    placeholder="再次输入新密码"
+                    className="mt-1 w-full rounded-[7px] border border-black/[0.1] bg-[#faf9f6] px-3 py-2 outline-none focus:border-black/[0.3] focus:bg-white"
+                  />
+                </label>
+              </>
+            )}
+
+            {infoNotice && (
+              <div className="rounded-[7px] border border-emerald-200/80 bg-emerald-50/75 px-3 py-2 text-[11.5px] leading-relaxed text-emerald-900">
+                {t(infoNotice)}
+              </div>
+            )}
+            {err && <div className="text-[11.5px] text-red-600">{t(err)}</div>}
+
+            <button
+              type="submit"
+              disabled={busy}
+              className="mt-2 w-full rounded-[7px] bg-[#181715] py-2 text-[12px] font-medium text-white hover:bg-[#2e2c29] disabled:opacity-40"
+            >
+              {busy ? '处理中...' : mode === 'forgot' ? '发送密码重置邮件' : '确认重置密码'}
+            </button>
+
+            <div className="flex items-center justify-between pt-1 text-[11.5px] text-[#68665f]">
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('login');
+                  setErr(null);
+                  setInfoNotice(null);
+                }}
+                className="hover:text-[#181715] hover:underline"
+              >
+                返回登录
+              </button>
+              {mode === 'forgot' ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('reset');
+                    setErr(null);
+                    setInfoNotice(null);
+                  }}
+                  className="hover:text-[#181715] hover:underline"
+                >
+                  已有重置令牌？直接重置
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('forgot');
+                    setErr(null);
+                    setInfoNotice(null);
+                  }}
+                  className="hover:text-[#181715] hover:underline"
+                >
+                  重新发送邮件
+                </button>
+              )}
+            </div>
+          </form>
+        ) : (
+          <form onSubmit={handleSubmit} className="mt-4 space-y-3 text-[12px]">
+            {infoNotice && (
+              <div className="rounded-[7px] border border-emerald-200/80 bg-emerald-50/75 px-3 py-2 text-[11.5px] leading-relaxed text-emerald-900">
+                {t(infoNotice)}
+              </div>
+            )}
+            {canRegister ? (
+              <div className="grid grid-cols-2 rounded-[7px] bg-[#f4f3ef] p-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('login');
+                    setErr(null);
+                  }}
+                  className={`rounded-[5px] py-1 text-[12px] transition ${
+                    mode === 'login' ? 'bg-white font-medium text-[#181715] shadow-xs' : 'text-[#68665f]'
+                  }`}
+                >
+                  登录
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('register');
+                    setErr(null);
+                  }}
+                  className={`rounded-[5px] py-1 text-[12px] transition ${
+                    mode === 'register' ? 'bg-white font-medium text-[#181715] shadow-xs' : 'text-[#68665f]'
+                  }`}
+                >
+                  注册账号
+                </button>
+              </div>
+            ) : (
+              <div className="rounded-[7px] border border-black/[0.07] bg-[#faf9f6] px-3 py-2 text-[11.5px] text-[#68665f]">
+                当前实例已关闭公开注册，请使用已有账号登录或联系管理员。
+              </div>
+            )}
+
+            {mode === 'register' && canRegister && caps.isFirstUserBootstrap && (
+              <div className="rounded-[7px] border border-emerald-200/80 bg-emerald-50/60 px-3 py-2 text-[11.5px] text-emerald-900">
+                初始化管理员：首个注册账号将自动获得管理员权限。
+              </div>
+            )}
+
+            {mode === 'register' && canRegister && (
+              <label className="block">
+                <span className="font-medium text-[#181715]">姓名 / 昵称</span>
+                <input
+                  value={name}
+                  onChange={(e) => {
+                    setName(e.target.value);
+                    setErr(null);
+                  }}
+                  placeholder="例如：林溪"
+                  className="mt-1 w-full rounded-[7px] border border-black/[0.1] bg-[#faf9f6] px-3 py-2 outline-none focus:border-black/[0.3] focus:bg-white"
+                />
+              </label>
+            )}
+
+            <label className="block">
+              <span className="font-medium text-[#181715]">邮箱</span>
+              <input
+                type="email"
+                required
+                value={email}
+                onChange={(e) => {
+                  setEmail(e.target.value);
+                  setErr(null);
+                }}
+                placeholder="name@company.com"
+                className="mt-1 w-full rounded-[7px] border border-black/[0.1] bg-[#faf9f6] px-3 py-2 outline-none focus:border-black/[0.3] focus:bg-white"
+              />
+            </label>
+
+            <label className="block">
+              <div className="flex items-center justify-between">
+                <span className="font-medium text-[#181715]">密码</span>
+                {mode === 'login' && (
+                  <button
+                    type="button"
+                    data-hidesign-forgot-password-btn="true"
+                    onClick={() => {
+                      setMode('forgot');
+                      setErr(null);
+                      setInfoNotice(null);
+                    }}
+                    className="text-[11px] font-normal text-[#68665f] hover:text-[#181715] hover:underline"
+                  >
+                    忘记密码？
+                  </button>
+                )}
+              </div>
+              <input
+                type="password"
+                required
+                minLength={6}
+                value={password}
+                onChange={(e) => {
+                  setPassword(e.target.value);
+                  setErr(null);
+                }}
+                placeholder="至少 6 位字符"
+                className="mt-1 w-full rounded-[7px] border border-black/[0.1] bg-[#faf9f6] px-3 py-2 outline-none focus:border-black/[0.3] focus:bg-white"
+              />
+            </label>
+
+            {mode === 'register' && canRegister && showInviteInput && (
+              <label className="block">
+                <span className="font-medium text-[#181715]">
+                  {inviteInputRequired ? '团队邀请码' : '团队 / 空间邀请码（选填）'}
+                </span>
+                <input
+                  type={caps.inviteRequired ? 'password' : 'text'}
+                  required={inviteInputRequired}
+                  value={inviteCode}
+                  onChange={(e) => {
+                    setInviteCode(e.target.value);
+                    setErr(null);
+                  }}
+                  placeholder={
+                    inviteInputRequired
+                      ? '请输入管理员提供的邀请码或空间邀请码'
+                      : '如有空间邀请码可填入以直接加入目标空间'
+                  }
+                  className="mt-1 w-full rounded-[7px] border border-black/[0.1] bg-[#faf9f6] px-3 py-2 font-mono outline-none focus:border-black/[0.3] focus:bg-white"
+                />
+              </label>
+            )}
+
+            {err && <div className="text-[11.5px] text-red-600">{t(err)}</div>}
+
+            <button
+              type="submit"
+              disabled={busy}
+              className="mt-2 w-full rounded-[7px] bg-[#181715] py-2 text-[12px] font-medium text-white hover:bg-[#2e2c29] disabled:opacity-40"
+            >
+              {busy
+                ? '处理中...'
+                : mode === 'register' && canRegister
+                  ? /^ws-/i.test(inviteCode.trim()) ||
+                    (!caps.allowSignup &&
+                      !caps.isFirstUserBootstrap &&
+                      !caps.inviteRequired &&
+                      Boolean(caps.workspaceInviteAvailable))
+                    ? '注册并加入受邀空间'
+                    : caps.sharedWorkspace
+                      ? '注册并加入团队空间'
+                      : '注册并创建独立空间'
+                  : '登录进入空间'}
+            </button>
+          </form>
+        )}
+      </div>
+    </div>
+  );
+};
+
+export const ShareHandoffModal: React.FC<{
+  open: boolean;
+  project: ProjectRecord;
+  designSystem?: DesignSystemCatalogItem | null;
+  designMd: string;
+  tokensCss: string;
+  agentBusy?: boolean;
+  canShareProject?: boolean;
+  canManageComments?: boolean;
+  currentUserId?: string;
+  onClose: () => void;
+  onDigestComments: () => void;
+  onUpdateShareSettings?: (input: { shareEnabled?: boolean; rotateSlug?: boolean }) => Promise<void>;
+  onResolveComment?: (commentId: string, resolved: boolean) => void;
+  onDeleteComment?: (commentId: string) => void;
+  onSelectScreenFile?: (filePath: string) => void;
+}> = ({
+  open,
+  project: rawProject,
+  designSystem,
+  designMd,
+  tokensCss,
+  agentBusy = false,
+  canShareProject = true,
+  canManageComments = true,
+  currentUserId,
+  onClose,
+  onDigestComments,
+  onUpdateShareSettings,
+  onResolveComment,
+  onDeleteComment,
+  onSelectScreenFile,
+}) => {
+  const { locale, isEn, localizeNode } = useI18n();
+  const project = useMemo(() => normalizeProjectScreens(rawProject), [rawProject]);
+  const [tab, setTab] = useState<'share' | 'export' | 'react' | 'html' | 'tokens' | 'mcp'>('share');
+  const [copied, setCopied] = useState<string | null>(null);
+  const [shareBusy, setShareBusy] = useState(false);
+  const [confirmRotate, setConfirmRotate] = useState(false);
+  const [selectedFilePath, setSelectedFilePath] = useState<string>(
+    project.activeScreenFilePath || resolveEntryScreenFilePath(project)
+  );
+  const [htmlCodeMode, setHtmlCodeMode] = useState<'standalone' | 'raw'>('standalone');
+
+  const prevOpenRef = useRef(false);
+  const prevProjectIdRef = useRef(project.id);
+  useEffect(() => {
+    const justOpened = open && !prevOpenRef.current;
+    const projectChanged = open && prevProjectIdRef.current !== project.id;
+    prevOpenRef.current = open;
+    prevProjectIdRef.current = project.id;
+    if (justOpened || projectChanged) {
+      setTab('share');
+      setConfirmRotate(false);
+      setSelectedFilePath(
+        project.activeScreenFilePath && project.activeScreenFilePath in project.files
+          ? project.activeScreenFilePath
+          : resolveEntryScreenFilePath(project)
+      );
+    }
+  }, [open, project.id, project.activeScreenFilePath, project.files]);
+
+  const effectiveFilePath =
+    selectedFilePath in project.files
+      ? selectedFilePath
+      : resolveEntryScreenFilePath(project);
+  const activeHtml = project.files[effectiveFilePath] || '';
+  const selectedScreenMeta = project.productGraph.screens.find(
+    (s) => s.filePath === effectiveFilePath
+  );
+  const dsCompactLabel = formatDesignSystemCompactLabel(
+    project.productGraph.designSystemSlug,
+    designSystem ? [designSystem] : [],
+    locale
+  );
+  const standaloneHtml = useMemo(
+    () =>
+      open && activeHtml.trim()
+        ? buildStandaloneInlinedHtml(activeHtml, tokensCss, project.productGraph.tweaks)
+        : '',
+    [open, activeHtml, tokensCss, project.productGraph.tweaks]
+  );
+  const reactTsx = useMemo(
+    () =>
+      open
+        ? buildReactTailwindComponent({
+            componentName: `${project.slug}-${effectiveFilePath.replace(/\.html$/i, '')}`,
+            html: activeHtml,
+            tokensCss,
+            tweaks: project.productGraph.tweaks,
+            designSystemSlug: project.productGraph.designSystemSlug,
+            designSystemLabel: dsCompactLabel,
+          })
+        : '',
+    [
+      open,
+      project.slug,
+      effectiveFilePath,
+      activeHtml,
+      tokensCss,
+      project.productGraph.tweaks,
+      project.productGraph.designSystemSlug,
+      dsCompactLabel,
+    ]
+  );
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  const sharePath = `/share/${project.shareSlug}`;
+  const fullShareUrl =
+    typeof window !== 'undefined' ? `${window.location.origin}${sharePath}` : sharePath;
+  const openComments = project.comments.filter((c) => c.status === 'open');
+  const currentScreenComments = project.comments.filter(
+    (c) =>
+      c.filePath === project.activeScreenFilePath ||
+      (!c.filePath && project.activeScreenFilePath === 'index.html')
+  );
+  const otherScreenComments = project.comments.filter(
+    (c) =>
+      c.filePath !== project.activeScreenFilePath &&
+      !(!c.filePath && project.activeScreenFilePath === 'index.html')
+  );
+  const screenCount = project.productGraph.screens.length;
+  const zipUrl = `/api/projects/${encodeURIComponent(project.id)}/export?format=zip`;
+  const bundleUrl = `/api/projects/${encodeURIComponent(project.id)}/export?format=interactive-bundle&locale=${encodeURIComponent(locale)}`;
+  const singleHtmlUrl = `/api/projects/${encodeURIComponent(project.id)}/export?format=single-html&file=${encodeURIComponent(effectiveFilePath)}`;
+  const reactUrl = `/api/projects/${encodeURIComponent(project.id)}/export?format=react-tailwind&file=${encodeURIComponent(effectiveFilePath)}`;
+
+  const mcpPack = JSON.stringify(
+    {
+      protocol: 'hidesign-handoff/v1',
+      derivedFrom: 'nexu-io/open-design (Apache-2.0)',
+      project: {
+        id: project.id,
+        name: project.name,
+        slug: project.slug,
+        brief: project.productGraph.brief,
+      },
+      designSystem: project.productGraph.designSystemSlug,
+      prototypeConfig: project.productGraph.prototypeConfig,
+      entryFilePath: resolveEntryScreenFilePath(project),
+      tweaks: project.productGraph.tweaks,
+      screens: project.productGraph.screens,
+      files: Object.keys(project.files),
+    },
+    null,
+    2
+  );
+
+  const copy = (k: string, text: string) => {
+    navigator.clipboard?.writeText(text);
+    setCopied(k);
+    setTimeout(() => setCopied(null), 1600);
+  };
+
+  const download = (name: string, content: string, type = 'text/plain;charset=utf-8') => {
+    const blob = new Blob([content], { type });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const hasExportableHtml = activeHtml.trim().length > 0;
+  const displayedHtml = htmlCodeMode === 'standalone' ? standaloneHtml : activeHtml;
+
+  const openPrintPdfView = () => {
+    if (!hasExportableHtml) return;
+    const printable = buildStandaloneInlinedHtml(
+      activeHtml,
+      tokensCss,
+      project.productGraph.tweaks
+    );
+    const printFidelityStyle =
+      '<style id="hidesign-print-fidelity">@media print { *, *::before, *::after { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; } }</style>';
+    const autoPrintScript =
+      '<script>window.addEventListener("load",function(){setTimeout(function(){window.print();},320);});</script>';
+    const withPrintStyle = /<\/head>/i.test(printable)
+      ? printable.replace(/<\/head>/i, `${printFidelityStyle}</head>`)
+      : `${printFidelityStyle}${printable}`;
+    const withPrint = /<\/body>/i.test(withPrintStyle)
+      ? withPrintStyle.replace(/<\/body>/i, `${autoPrintScript}</body>`)
+      : `${withPrintStyle}${autoPrintScript}`;
+    const blob = new Blob([withPrint], { type: 'text/html;charset=utf-8' });
+    const blobUrl = URL.createObjectURL(blob);
+    const win = window.open(blobUrl, '_blank');
+    if (!win) {
+      // Fallback if popups are blocked: trigger direct standalone HTML download
+      download(`${project.slug}-${effectiveFilePath.replace(/\.html$/i, '')}-printable.html`, printable, 'text/html;charset=utf-8');
+    }
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+  };
+
+  const renderCommentRow = (c: ProjectRecord['comments'][number], showJump: boolean) => {
+    const resolved = c.status === 'resolved_by_agent';
+    const screenTitle = project.productGraph.screens.find((s) => s.filePath === c.filePath)?.title;
+    return (
+      <div key={c.id} className="flex items-start justify-between gap-3 p-3 text-[12px]">
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-medium text-[#181715]">
+              <RawText>{formatCollaboratorDisplayName(c.author, locale)}</RawText>
+            </span>
+            <span className="truncate font-mono text-[10.5px] text-[#8a8880]">
+              <RawText>{screenTitle ? `${screenTitle} (${c.filePath})` : c.filePath}</RawText> · <RawText>{c.elementLabel}</RawText>
+            </span>
+          </div>
+          <p className={`mt-1 ${resolved ? 'text-[#8a8880] line-through' : 'text-[#3d3c37]'}`}>
+            <CommentBodyWithMentions body={c.body} mentions={c.mentions} />
+          </p>
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {showJump && onSelectScreenFile && c.filePath in project.files && (
+            <button
+              type="button"
+              onClick={() => {
+                onSelectScreenFile(c.filePath);
+                onClose();
+              }}
+              className="rounded border border-black/[0.1] bg-white px-1.5 py-0.5 text-[10.5px] text-[#3d3c37] hover:bg-[#f4f3ef] hover:text-[#181715]"
+            >
+              跳转
+            </button>
+          )}
+          {canManageComments && onResolveComment ? (
+            <button
+              type="button"
+              onClick={() => onResolveComment(c.id, !resolved)}
+              className={`rounded px-1.5 py-0.5 text-[10.5px] transition ${
+                resolved
+                  ? 'bg-[#f4f3ef] text-[#68665f] hover:bg-black/[0.08] hover:text-[#181715]'
+                  : 'bg-amber-50 text-amber-800 hover:bg-amber-100'
+              }`}
+              title={resolved ? '点击重新打开批注' : '点击标记为已解决'}
+            >
+              {resolved ? '已解决 · 重开' : '待处理 · 标已解'}
+            </button>
+          ) : (
+            <span
+              className={`rounded px-1.5 py-0.5 text-[10.5px] ${
+                resolved ? 'bg-[#f4f3ef] text-[#68665f]' : 'bg-amber-50 text-amber-800'
+              }`}
+            >
+              {resolved ? '已解决' : '待处理'}
+            </span>
+          )}
+          {onDeleteComment &&
+            (canManageComments || Boolean(currentUserId && c.authorUserId === currentUserId)) && (
+            <button
+              type="button"
+              onClick={() => onDeleteComment(c.id)}
+              className="rounded p-1 text-[#8a8880] hover:bg-red-50 hover:text-red-600"
+              title="删除批注"
+            >
+              <Trash2 className="h-3 w-3" />
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  return localizeNode(
+    <div
+      className="fixed inset-0 z-50 grid place-items-center bg-black/35 p-4"
+      onClick={onClose}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="分享与交付"
+        onClick={(e) => e.stopPropagation()}
+        className="flex max-h-[84vh] w-full max-w-5xl flex-col overflow-hidden rounded-[10px] border border-black/[0.12] bg-white shadow-[0_18px_48px_rgba(24,23,21,0.16)]"
+      >
+        <div className="flex items-center justify-between border-b border-black/[0.06] px-4 py-3 sm:px-5 sm:py-3.5">
+          <h2 className="text-[14.5px] font-medium text-[#181715]">分享与交付</h2>
+          <button onClick={onClose} className="shrink-0 rounded p-1.5 text-[#8a8880] hover:bg-black/[0.04]">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-black/[0.06] bg-[#faf9f6] px-4 py-2 text-[12px] sm:px-5">
+          <div className="no-scrollbar -m-1 flex max-w-full items-center gap-1 overflow-x-auto p-1">
+            {(
+              [
+                { id: 'share', label: isEn ? 'Link & Review' : '公开链接与批注' },
+                { id: 'export', label: isEn ? 'Export Bundles' : '多格式打包导出' },
+                { id: 'react', label: 'React + Tailwind' },
+                { id: 'html', label: isEn ? 'HTML Source' : 'HTML 源码' },
+                { id: 'tokens', label: isEn ? 'DESIGN.md & CSS' : 'DESIGN.md & tokens.css' },
+                { id: 'mcp', label: 'MCP 清单' },
+              ] as const
+            ).map((tItem) => (
+              <button
+                key={tItem.id}
+                onClick={() => setTab(tItem.id)}
+                className={`shrink-0 whitespace-nowrap rounded-[6px] px-2 py-1 transition sm:px-2.5 ${
+                  tab === tItem.id
+                    ? 'bg-[#181715] font-medium text-white'
+                    : 'text-[#68665f] hover:bg-black/[0.04] hover:text-[#181715]'
+                }`}
+              >
+                {tItem.label}
+              </button>
+            ))}
+          </div>
+
+          {screenCount > 0 && (tab === 'export' || tab === 'react' || tab === 'html') && (
+            <div className="relative inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[6px] border border-black/[0.1] bg-white px-2.5 py-1 text-[11.5px] text-[#181715] hover:border-black/[0.22]">
+              <span className="text-[#8a8880]">{isEn ? 'Screen:' : '目标页面:'}</span>
+              <span className="max-w-[148px] truncate font-medium">
+                <RawText>{selectedScreenMeta?.title || effectiveFilePath}</RawText>
+              </span>
+              <ChevronDown className="h-3 w-3 shrink-0 text-[#8a8880]" />
+              <select
+                aria-label="选择导出或预览的目标页面"
+                value={effectiveFilePath}
+                onChange={(e) => setSelectedFilePath(e.target.value)}
+                className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+              >
+                {project.productGraph.screens.map((scr) => (
+                  <option key={scr.filePath} value={scr.filePath} data-i18n-raw="true">
+                    {`${scr.title} (${scr.filePath})`}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+        </div>
+
+        <div className="thin-scroll flex-1 overflow-y-auto p-5">
+          {tab === 'share' && (
+            <div className="space-y-5">
+              <div className="rounded-[9px] border border-black/[0.08] bg-[#faf9f6] p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-[12px] font-medium text-[#181715]">
+                    <span>公开评审链接</span>
+                    <InfoTip
+                      size="xs"
+                      label="公开评审链接说明"
+                      content="默认私密关闭。开启后访客无需登录即可交互体验原型并留评，可随时关闭或重置链接使旧地址立即失效。"
+                    />
+                    <span
+                      data-hidesign-share-status={project.shareEnabled === true ? 'enabled' : 'disabled'}
+                      className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-normal ${
+                        project.shareEnabled === true
+                          ? 'bg-emerald-50 text-emerald-800'
+                          : 'bg-black/[0.06] text-[#68665f]'
+                      }`}
+                    >
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          project.shareEnabled === true ? 'bg-[#15803d]' : 'bg-[#9c9a92]'
+                        }`}
+                      />
+                      {project.shareEnabled === true ? '已开启公开访问' : '未开启（仅工作区可见）'}
+                    </span>
+                  </div>
+
+                  {canShareProject && onUpdateShareSettings && (
+                    <div className="flex items-center gap-1.5">
+                      {project.shareEnabled === true && (
+                        !confirmRotate ? (
+                          <button
+                            type="button"
+                            disabled={shareBusy}
+                            onClick={() => setConfirmRotate(true)}
+                            className="inline-flex items-center gap-1 rounded-[6px] border border-black/[0.1] bg-white px-2.5 py-1 text-[11.5px] text-[#57554e] hover:bg-[#f4f3ef] hover:text-[#181715] disabled:opacity-40"
+                            title="生成全新高熵随机地址，旧链接立即失效"
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            <span>重置链接</span>
+                          </button>
+                        ) : (
+                          <div className="inline-flex items-center gap-1 rounded-[6px] border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] text-amber-900">
+                            <span>旧链接将立即失效，确认？</span>
+                            <button
+                              type="button"
+                              disabled={shareBusy}
+                              onClick={async () => {
+                                setShareBusy(true);
+                                try {
+                                  await onUpdateShareSettings({ rotateSlug: true });
+                                  setConfirmRotate(false);
+                                } finally {
+                                  setShareBusy(false);
+                                }
+                              }}
+                              className="rounded bg-[#181715] px-1.5 py-0.5 text-[10.5px] font-medium text-white hover:bg-[#2e2c29]"
+                            >
+                              确认重置
+                            </button>
+                            <button
+                              type="button"
+                              disabled={shareBusy}
+                              onClick={() => setConfirmRotate(false)}
+                              className="rounded px-1 py-0.5 text-[10.5px] text-[#68665f] hover:bg-black/[0.05]"
+                            >
+                              取消
+                            </button>
+                          </div>
+                        )
+                      )}
+
+                      <button
+                        type="button"
+                        disabled={shareBusy}
+                        data-hidesign-share-toggle="true"
+                        onClick={async () => {
+                          setShareBusy(true);
+                          setConfirmRotate(false);
+                          try {
+                            await onUpdateShareSettings({
+                              shareEnabled: project.shareEnabled !== true,
+                            });
+                          } finally {
+                            setShareBusy(false);
+                          }
+                        }}
+                        className={`inline-flex items-center gap-1.5 rounded-[6px] px-2.5 py-1 text-[11.5px] font-medium transition disabled:opacity-40 ${
+                          project.shareEnabled === true
+                            ? 'border border-black/[0.12] bg-white text-[#3d3c37] hover:bg-red-50 hover:border-red-200 hover:text-red-700'
+                            : 'bg-[#181715] text-white hover:bg-[#2e2c29]'
+                        }`}
+                      >
+                        <Globe className="h-3 w-3" />
+                        <span>
+                          {shareBusy
+                            ? '更新中...'
+                            : project.shareEnabled === true
+                              ? '关闭公开链接'
+                              : '开启公开链接'}
+                        </span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {project.shareEnabled === true ? (
+                  <div className="mt-2.5 flex flex-wrap gap-2">
+                    <input
+                      readOnly
+                      value={fullShareUrl}
+                      className="min-w-[240px] flex-1 rounded-[7px] border border-black/[0.1] bg-white px-3 py-1.5 font-mono text-[11.5px] text-[#3d3c37]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => copy('share', fullShareUrl)}
+                      className="inline-flex items-center gap-1.5 rounded-[7px] bg-[#181715] px-3 py-1.5 text-[12px] font-medium text-white hover:bg-[#2e2c29]"
+                    >
+                      {copied === 'share' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                      {copied === 'share' ? '已复制' : '复制'}
+                    </button>
+                    <a
+                      href={sharePath}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-[7px] border border-black/[0.12] bg-white px-3 py-1.5 text-[12px] font-medium text-[#181715] hover:bg-[#f4f3ef]"
+                    >
+                      打开 <ExternalLink className="h-3.5 w-3.5" />
+                    </a>
+                  </div>
+                ) : (
+                  <p className="mt-2 text-[11.5px] leading-relaxed text-[#68665f]">
+                    {canShareProject
+                      ? '当前公开分享处于关闭状态，外部访客无法通过链接访问该项目。点击右上角「开启公开链接」即可生成带高熵随机令牌的公开评审地址。'
+                      : '当前公开分享处于关闭状态，外部访客无法通过链接访问该项目（仅编辑者及以上角色可管理分享设置）。'}
+                  </p>
+                )}
+              </div>
+
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-1.5">
+                    <h3 className="text-[13px] font-medium text-[#181715]">画布与访客批注</h3>
+                    <InfoTip
+                      size="xs"
+                      label="批注说明"
+                      content="在原型工具栏点击「图钉」，或通过公开链接均可针对页面元素留评。"
+                    />
+                    <span className="rounded bg-[#f4f3ef] px-1.5 py-0.5 font-mono text-[10px] font-normal text-[#68665f]">
+                      {openComments.length} 待处理
+                    </span>
+                  </div>
+                  {canManageComments && openComments.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={agentBusy}
+                      onClick={() => {
+                        onDigestComments();
+                        onClose();
+                      }}
+                      className="rounded-[6px] bg-[#181715] px-3 py-1 text-[11.5px] font-medium text-white hover:bg-[#2e2c29] disabled:opacity-40"
+                    >
+                      {agentBusy
+                        ? '处理中...'
+                        : project.activeStage !== 'prototype'
+                          ? '切至「3 原型」批量消化批注'
+                          : '批量消化批注'}
+                    </button>
+                  )}
+                </div>
+
+                {project.comments.length === 0 ? (
+                  <div className="rounded-[8px] border border-dashed border-black/[0.1] p-5 text-center text-[12px] text-[#8a8880]">
+                    暂无批注
+                  </div>
+                ) : screenCount > 1 ? (
+                  <div className="space-y-3">
+                    {currentScreenComments.length > 0 && (
+                      <div>
+                        <div className="mb-1.5 text-[11px] font-medium text-[#68665f]">
+                          {isEn ? (
+                            <>
+                              Current screen (
+                              <RawText>
+                                {project.productGraph.screens.find((s) => s.filePath === project.activeScreenFilePath)?.title || project.activeScreenFilePath}
+                              </RawText>{' '}
+                              · {currentScreenComments.length})
+                            </>
+                          ) : (
+                            <>
+                              当前页（
+                              <RawText>
+                                {project.productGraph.screens.find((s) => s.filePath === project.activeScreenFilePath)?.title || project.activeScreenFilePath}
+                              </RawText>{' '}
+                              · {currentScreenComments.length} 条）
+                            </>
+                          )}
+                        </div>
+                        <div className="divide-y divide-black/[0.06] rounded-[8px] border border-black/[0.08]">
+                          {currentScreenComments.map((c) => renderCommentRow(c, false))}
+                        </div>
+                      </div>
+                    )}
+                    {otherScreenComments.length > 0 && (
+                      <div>
+                        <div className="mb-1.5 text-[11px] font-medium text-[#68665f]">
+                          其他页面（{otherScreenComments.length} 条）
+                        </div>
+                        <div className="divide-y divide-black/[0.06] rounded-[8px] border border-black/[0.08]">
+                          {otherScreenComments.map((c) => renderCommentRow(c, true))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="divide-y divide-black/[0.06] rounded-[8px] border border-black/[0.08]">
+                    {project.comments.map((c) => renderCommentRow(c, false))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {tab === 'export' && (
+            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+              <div className="flex flex-col justify-between rounded-[9px] border border-black/[0.08] bg-[#faf9f6] p-4">
+                <div>
+                  <Archive className="h-4 w-4 text-[#181715]" />
+                  <h3 className="mt-3 text-[13px] font-medium text-[#181715]">完整工程 ZIP</h3>
+                  <p className="mt-1 text-[11.5px] leading-relaxed text-[#68665f]">
+                    {screenCount} 页离线可跳转 HTML、React 组件{screenCount >= 2 ? '（含 AppRouter.tsx）' : ''}、DESIGN.md 与 tokens.css
+                  </p>
+                </div>
+                <a
+                  href={zipUrl}
+                  download
+                  className="mt-4 inline-flex w-full items-center justify-center gap-1.5 rounded-[7px] bg-[#181715] py-2 text-[12px] font-medium text-white hover:bg-[#2e2c29]"
+                >
+                  <Download className="h-3.5 w-3.5" /> 下载 .zip
+                </a>
+              </div>
+
+              <div className="flex flex-col justify-between rounded-[9px] border border-black/[0.08] bg-[#faf9f6] p-4">
+                <div>
+                  <Layers className="h-4 w-4 text-[#181715]" />
+                  <h3 className="mt-3 text-[13px] font-medium text-[#181715]">
+                    {screenCount >= 2 ? '单文件交互多页包' : '单文件交互演示包'}
+                  </h3>
+                  <p className="mt-1 text-[11.5px] leading-relaxed text-[#68665f]">
+                    {screenCount >= 2
+                      ? `将全部 ${screenCount} 个页面打包为单个离线 HTML，直接双击即可交互演示与切换视图态`
+                      : '打包为带视图态与明暗切换栏的单个离线交互演示 HTML，直接双击打开'}
+                  </p>
+                </div>
+                {screenCount > 0 ? (
+                  <a
+                    href={bundleUrl}
+                    download
+                    className="mt-4 inline-flex w-full items-center justify-center gap-1.5 rounded-[7px] border border-black/[0.15] bg-white py-2 text-[12px] font-medium text-[#181715] hover:bg-[#f4f3ef]"
+                  >
+                    <Download className="h-3.5 w-3.5" /> {screenCount >= 2 ? '下载多页演示包' : '下载交互演示包'}
+                  </a>
+                ) : (
+                  <span className="mt-4 inline-flex w-full cursor-not-allowed items-center justify-center gap-1.5 rounded-[7px] border border-black/[0.08] bg-[#f4f3ef] py-2 text-[12px] text-[#8e8c84]">
+                    暂无页面可导出
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-col justify-between rounded-[9px] border border-black/[0.08] bg-[#faf9f6] p-4">
+                <div>
+                  <Code2 className="h-4 w-4 text-[#181715]" />
+                  <h3 className="mt-3 text-[13px] font-medium text-[#181715]">React + Tailwind</h3>
+                  <p className="mt-1 text-[11.5px] leading-relaxed text-[#68665f]">
+                    {isEn ? (
+                      <>
+                        Export &ldquo;<RawText>{selectedScreenMeta?.title || effectiveFilePath}</RawText>&rdquo; as a standalone .tsx component
+                      </>
+                    ) : (
+                      <>
+                        导出「<RawText>{selectedScreenMeta?.title || effectiveFilePath}</RawText>」为独立 .tsx 组件
+                      </>
+                    )}
+                  </p>
+                </div>
+                {hasExportableHtml ? (
+                  <a
+                    href={reactUrl}
+                    download
+                    className="mt-4 inline-flex w-full items-center justify-center gap-1.5 rounded-[7px] border border-black/[0.15] bg-white py-2 text-[12px] font-medium text-[#181715] hover:bg-[#f4f3ef]"
+                  >
+                    <Download className="h-3.5 w-3.5" /> 下载 .tsx
+                  </a>
+                ) : (
+                  <span className="mt-4 inline-flex w-full cursor-not-allowed items-center justify-center gap-1.5 rounded-[7px] border border-black/[0.08] bg-[#f4f3ef] py-2 text-[12px] text-[#8e8c84]">
+                    暂无页面可导出
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-col justify-between rounded-[9px] border border-black/[0.08] bg-[#faf9f6] p-4">
+                <div>
+                  <FileCode2 className="h-4 w-4 text-[#181715]" />
+                  <h3 className="mt-3 text-[13px] font-medium text-[#181715]">单页离线 HTML</h3>
+                  <p className="mt-1 text-[11.5px] leading-relaxed text-[#68665f]">
+                    内联 tokens.css 与离线导航脚本（{effectiveFilePath}）
+                  </p>
+                </div>
+                {hasExportableHtml ? (
+                  <a
+                    href={singleHtmlUrl}
+                    download
+                    className="mt-4 inline-flex w-full items-center justify-center gap-1.5 rounded-[7px] border border-black/[0.15] bg-white py-2 text-[12px] font-medium text-[#181715] hover:bg-[#f4f3ef]"
+                  >
+                    <Download className="h-3.5 w-3.5" /> 下载 HTML
+                  </a>
+                ) : (
+                  <span className="mt-4 inline-flex w-full cursor-not-allowed items-center justify-center gap-1.5 rounded-[7px] border border-black/[0.08] bg-[#f4f3ef] py-2 text-[12px] text-[#8e8c84]">
+                    暂无页面可导出
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-col justify-between rounded-[9px] border border-black/[0.08] bg-[#faf9f6] p-4">
+                <div>
+                  <Printer className="h-4 w-4 text-[#181715]" />
+                  <h3 className="mt-3 text-[13px] font-medium text-[#181715]">打印 / PDF</h3>
+                  <p className="mt-1 text-[11.5px] leading-relaxed text-[#68665f]">
+                    {isEn ? (
+                      <>
+                        Print &ldquo;<RawText>{selectedScreenMeta?.title || effectiveFilePath}</RawText>&rdquo; or save directly as PDF
+                      </>
+                    ) : (
+                      <>
+                        将「<RawText>{selectedScreenMeta?.title || effectiveFilePath}</RawText>」直接打印或存为 PDF
+                      </>
+                    )}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={!hasExportableHtml}
+                  onClick={openPrintPdfView}
+                  className="mt-4 inline-flex w-full items-center justify-center gap-1.5 rounded-[7px] border border-black/[0.12] bg-white py-2 text-[12px] font-medium text-[#181715] hover:bg-[#f4f3ef] disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  <Printer className="h-3.5 w-3.5" /> {hasExportableHtml ? '打印 / PDF' : '暂无页面'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {tab === 'react' &&
+            (hasExportableHtml ? (
+              <CodeBox
+                title={`${project.slug}-${effectiveFilePath.replace(/\.html$/i, '')}.tsx`}
+                code={reactTsx}
+                copied={copied === 'react'}
+                onCopy={() => copy('react', reactTsx)}
+                onDownload={() =>
+                  download(
+                    `${project.slug}-${effectiveFilePath.replace(/\.html$/i, '')}.tsx`,
+                    reactTsx,
+                    'text/typescript'
+                  )
+                }
+              />
+            ) : (
+              <div className="rounded-[9px] border border-dashed border-black/[0.12] bg-[#faf9f6] p-8 text-center text-[12.5px] text-[#68665f]">
+                暂无原型页面，请先在「3 原型」生成后再导出。
+              </div>
+            ))}
+
+          {tab === 'html' &&
+            (hasExportableHtml ? (
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
+                  <span className="min-w-0 flex-1 text-[#68665f]">
+                    {htmlCodeMode === 'standalone'
+                      ? '已内联当前设计规范 tokens.css、主题微调与离线跨页跳转脚本（与下载单页 HTML 一致）'
+                      : '当前页面的纯原始 HTML 源码（不含注入样式）'}
+                  </span>
+                  <div className="inline-flex shrink-0 rounded-[6px] border border-black/[0.08] bg-[#f4f3ef] p-0.5 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => setHtmlCodeMode('standalone')}
+                      className={`shrink-0 whitespace-nowrap rounded-[5px] px-2 py-0.5 transition ${
+                        htmlCodeMode === 'standalone'
+                          ? 'bg-white font-medium text-[#181715] shadow-xs'
+                          : 'text-[#68665f] hover:text-[#181715]'
+                      }`}
+                    >
+                      独立可离线
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setHtmlCodeMode('raw')}
+                      className={`shrink-0 whitespace-nowrap rounded-[5px] px-2 py-0.5 transition ${
+                        htmlCodeMode === 'raw'
+                          ? 'bg-white font-medium text-[#181715] shadow-xs'
+                          : 'text-[#68665f] hover:text-[#181715]'
+                      }`}
+                    >
+                      原始源码
+                    </button>
+                  </div>
+                </div>
+                <CodeBox
+                  title={`${project.slug}-${effectiveFilePath}`}
+                  code={displayedHtml}
+                  copied={copied === 'html'}
+                  onCopy={() => copy('html', displayedHtml)}
+                  onDownload={() =>
+                    download(`${project.slug}-${effectiveFilePath}`, displayedHtml, 'text/html')
+                  }
+                />
+              </div>
+            ) : (
+              <div className="rounded-[9px] border border-dashed border-black/[0.12] bg-[#faf9f6] p-8 text-center text-[12.5px] text-[#68665f]">
+                暂无 HTML 源码，请先在「3 原型」创建页面。
+              </div>
+            ))}
+
+          {tab === 'tokens' && (
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+              <CodeBox
+                title={formatDesignSystemDocLabel(
+                  project.productGraph.designSystemSlug,
+                  designSystem ? [designSystem] : [],
+                  'tokens.css',
+                  ' · ',
+                  locale
+                )}
+                code={tokensCss || '/* No tokens.css */'}
+                copied={copied === 'tokens'}
+                onCopy={() => copy('tokens', tokensCss)}
+                onDownload={() => download('tokens.css', tokensCss, 'text/css')}
+              />
+              <CodeBox
+                title={formatDesignSystemDocLabel(
+                  project.productGraph.designSystemSlug,
+                  designSystem ? [designSystem] : [],
+                  'DESIGN.md',
+                  ' · ',
+                  locale
+                )}
+                code={designMd || '# DESIGN.md'}
+                copied={copied === 'md'}
+                onCopy={() => copy('md', designMd)}
+                onDownload={() => download('DESIGN.md', designMd, 'text/markdown')}
+              />
+            </div>
+          )}
+
+          {tab === 'mcp' && (
+            <CodeBox
+              title="hidesign-handoff.mcp.json"
+              code={mcpPack}
+              copied={copied === 'mcp'}
+              onCopy={() => copy('mcp', mcpPack)}
+              onDownload={() => download('hidesign-handoff.mcp.json', mcpPack, 'application/json')}
+            />
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const CodeBox: React.FC<{
+  title: string;
+  code: string;
+  copied: boolean;
+  onCopy: () => void;
+  onDownload: () => void;
+}> = ({ title, code, copied, onCopy, onDownload }) => {
+  const { tx } = useI18n();
+  return (
+    <div className="overflow-hidden rounded-[9px] border border-black/[0.1] bg-[#181715] text-[#ebe9e3]">
+      <div className="flex items-center justify-between gap-2 border-b border-white/10 bg-[#22211e] px-3.5 py-2 text-xs">
+        <span className="min-w-0 truncate font-mono text-[11px] text-[#d6d3cb]" title={title}>
+          <RawText>{title}</RawText>
+        </span>
+        <div className="flex shrink-0 gap-1.5">
+          <button
+            onClick={onCopy}
+            className="inline-flex items-center gap-1 rounded-[5px] bg-white/10 px-2 py-1 text-[11px] whitespace-nowrap hover:bg-white/15"
+          >
+            {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+            {copied ? tx('已复制', 'Copied') : tx('复制', 'Copy')}
+          </button>
+          <button
+            onClick={onDownload}
+            className="inline-flex items-center gap-1 rounded-[5px] bg-white/10 px-2 py-1 text-[11px] whitespace-nowrap hover:bg-white/15"
+          >
+            <Download className="h-3 w-3" /> {tx('下载', 'Download')}
+          </button>
+        </div>
+      </div>
+      <pre className="thin-scroll max-h-[380px] overflow-auto p-4 font-mono text-[11px] leading-relaxed text-[#e7e5df]">
+        <code>{code}</code>
+      </pre>
+    </div>
+  );
+};
+
+export const CritiqueDrawer: React.FC<{
+  open: boolean;
+  critiques: CritiqueItemRecord[];
+  activeStage?: 'idea' | 'sketch' | 'prototype';
+  hasPrototypeFiles?: boolean;
+  activeHtml?: string;
+  activeFilePath?: string;
+  /** Full map of prototype HTML files for project-wide multi-screen Anti-Slop audit */
+  files?: Record<string, string>;
+  screens?: ScreenSpec[];
+  isLiveModel?: boolean;
+  agentBusy?: boolean;
+  canWriteProject?: boolean;
+  canManageVault?: boolean;
+  onRunReview?: () => void;
+  onFixAntiSlop?: (findings: AntiSlopFinding[], targetFilePath?: string) => void;
+  onSelectScreenFile?: (filePath: string) => void;
+  onClose: () => void;
+  onFixCritique: (item: CritiqueItemRecord) => void;
+  onFixAllCritiques?: (openItems: CritiqueItemRecord[]) => void;
+  onToggleResolveCritique?: (id: string, resolved: boolean) => void;
+  onClearResolvedCritiques?: () => void;
+}> = ({
+  open,
+  critiques,
+  activeStage = 'prototype',
+  hasPrototypeFiles = true,
+  activeHtml = '',
+  activeFilePath,
+  files,
+  screens,
+  isLiveModel = false,
+  agentBusy = false,
+  canWriteProject = true,
+  canManageVault = true,
+  onRunReview,
+  onFixAntiSlop,
+  onSelectScreenFile,
+  onClose,
+  onFixCritique,
+  onFixAllCritiques,
+  onToggleResolveCritique,
+  onClearResolvedCritiques,
+}) => {
+  const { t, isEn, localizeNode } = useI18n();
+  const [filterMode, setFilterMode] = useState<'open' | 'all'>('all');
+
+  const antiSlopResult = useMemo(() => {
+    if (!open || !hasPrototypeFiles) return null;
+    const fileMap =
+      files && Object.keys(files).length > 0
+        ? files
+        : activeHtml.trim().length > 0
+          ? { [activeFilePath || 'index.html']: activeHtml }
+          : null;
+    if (!fileMap) return null;
+    const screenOrder = screens?.map((s) => s.filePath);
+    const projectAudit = lintProjectAntiSlop(fileMap, screenOrder);
+    const screenCount = Object.keys(fileMap).length;
+    const findings: ProjectAntiSlopFinding[] = projectAudit.allFindings;
+    return {
+      findings,
+      byFile: projectAudit.byFile,
+      screenCount,
+      p0Count: projectAudit.p0Count,
+      p1Count: projectAudit.p1Count,
+    };
+  }, [open, hasPrototypeFiles, files, screens, activeHtml, activeFilePath]);
+
+  const titleByPath = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const s of screens || []) {
+      map.set(s.filePath, s.title);
+    }
+    return map;
+  }, [screens]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [open, onClose]);
+
+  if (!open) return null;
+  const needsSwitchToProto = activeStage !== 'prototype';
+  const openItems = critiques.filter((c) => !c.resolved);
+  const resolvedItems = critiques.filter((c) => c.resolved);
+  const visibleCritiques =
+    filterMode === 'open' ? openItems : [...openItems, ...resolvedItems];
+
+  return localizeNode(
+    <aside
+      data-hidesign-drawer="critique"
+      className="fixed top-14 right-3 sm:right-4 z-40 flex max-h-[calc(100vh-72px)] w-[348px] max-w-[calc(100vw-24px)] flex-col rounded-[10px] border border-black/[0.1] bg-white p-3.5 shadow-[0_14px_36px_rgba(24,23,21,0.14)]"
+    >
+      <div className="flex shrink-0 items-center justify-between border-b border-black/[0.06] pb-2.5">
+        <div className="flex items-center gap-1.5 text-[12.5px] font-medium text-[#181715]">
+          <MessageSquareWarning className="h-3.5 w-3.5 text-[#57554e]" />
+          <span>设计审查清单</span>
+          <InfoTip
+            size="xs"
+            align="end"
+            label="设计审查说明"
+            content="结合本地质感自检与模型设计走查，检查信息层级、交互状态、视觉质感与设计规范。"
+          />
+          <span className="rounded bg-[#f4f3ef] px-1.5 py-0.5 font-mono text-[10px] font-normal text-[#68665f]">
+            {openItems.length} 待处理
+          </span>
+        </div>
+        <button onClick={onClose} className="rounded p-1 text-[#8a8880] hover:bg-black/[0.04]">
+          <X className="h-3.5 w-3.5" />
+        </button>
+      </div>
+
+      <div className="thin-scroll -mx-1 mt-1.5 min-h-0 flex-1 space-y-2.5 overflow-y-auto p-1">
+      {/* Deterministic 0-latency Local Craft & Anti-AI-Slop Audit */}
+      {antiSlopResult && (
+        <div
+          data-hidesign-anti-slop-audit="true"
+          className="rounded-[8px] border border-black/[0.08] bg-[#faf9f6] p-2.5 text-[11.5px]"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <span
+                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                  antiSlopResult.p0Count > 0
+                    ? 'bg-[#b84a27]'
+                    : antiSlopResult.p1Count > 0
+                      ? 'bg-amber-500'
+                      : 'bg-[#15803d]'
+                }`}
+              />
+              <span className="font-medium text-[#181715]">界面质感自检</span>
+              <InfoTip
+                size="xs"
+                label="质感自检说明"
+                content="本地实时扫描全部原型页面的常见 AI 模板痕迹与排版问题（P0 阻断项 / P1 优化项）。"
+              />
+              {antiSlopResult.screenCount > 1 ? (
+                <span className="truncate font-mono text-[10px] text-[#8a8880]">
+                  全站 {antiSlopResult.screenCount} 页
+                </span>
+              ) : activeFilePath ? (
+                <span className="truncate font-mono text-[10px] text-[#8a8880]">
+                  {activeFilePath}
+                </span>
+              ) : null}
+            </div>
+            {antiSlopResult.findings.length === 0 ? (
+              <span className="shrink-0 text-[10.5px] text-[#15803d]">已通过</span>
+            ) : (
+              <div className="flex shrink-0 items-center gap-1 font-mono text-[10px]">
+                {antiSlopResult.p0Count > 0 && (
+                  <span className="rounded bg-[#b84a27]/12 px-1.5 py-0.5 font-medium text-[#b84a27]">
+                    P0 ×{antiSlopResult.p0Count}
+                  </span>
+                )}
+                {antiSlopResult.p1Count > 0 && (
+                  <span className="rounded bg-black/[0.06] px-1.5 py-0.5 text-[#57554e]">
+                    P1 ×{antiSlopResult.p1Count}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+
+          {antiSlopResult.findings.length > 0 && (
+            <>
+              <ul className="mt-2 space-y-1.5 border-t border-black/[0.06] pt-2">
+                {antiSlopResult.findings.slice(0, 6).map((f) => {
+                  const isOtherFile =
+                    antiSlopResult.screenCount > 1 && f.filePath !== activeFilePath;
+                  return (
+                    <li
+                      key={`${f.filePath}-${f.id}-${f.snippet || ''}`}
+                      className="text-[11px] leading-snug"
+                    >
+                      <div className="flex items-start gap-1.5">
+                        <span
+                          className={`mt-px shrink-0 rounded px-1 py-px font-mono text-[9.5px] font-medium ${
+                            f.severity === 'P0'
+                              ? 'bg-[#b84a27]/12 text-[#b84a27]'
+                              : 'bg-black/[0.06] text-[#57554e]'
+                          }`}
+                        >
+                          {f.severity}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          {antiSlopResult.screenCount > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => onSelectScreenFile?.(f.filePath)}
+                              className={`mr-1 inline-flex items-center rounded px-1 py-px font-mono text-[9.5px] ${
+                                isOtherFile
+                                  ? 'bg-[#181715]/[0.07] text-[#3d3c37] hover:bg-[#181715]/[0.14]'
+                                  : 'bg-black/[0.04] text-[#68665f]'
+                              }`}
+                              title={`跳转到 ${f.filePath}`}
+                            >
+                              <RawText>{titleByPath.get(f.filePath) || f.filePath}</RawText>
+                            </button>
+                          )}
+                          <span className="text-[#3d3c37]" title={t(f.fix)}>
+                            {isEn ? `${t(f.title)}: ${t(f.message)}` : `${t(f.title)}：${t(f.message)}`}
+                          </span>
+                        </div>
+                      </div>
+                    </li>
+                  );
+                })}
+                {antiSlopResult.findings.length > 6 && (
+                  <li className="text-[10.5px] text-[#8a8880]">
+                    另有 {antiSlopResult.findings.length - 6} 项细节待优化
+                  </li>
+                )}
+              </ul>
+              {canWriteProject && onFixAntiSlop && (isLiveModel || canManageVault ? (
+                <button
+                  type="button"
+                  disabled={agentBusy}
+                  onClick={() => {
+                    const firstTarget = antiSlopResult.findings[0]?.filePath;
+                    if (firstTarget && firstTarget !== activeFilePath) {
+                      onSelectScreenFile?.(firstTarget);
+                    }
+                    onFixAntiSlop(
+                      firstTarget && antiSlopResult.byFile[firstTarget]
+                        ? antiSlopResult.byFile[firstTarget]
+                        : antiSlopResult.findings,
+                      firstTarget
+                    );
+                  }}
+                  className={`mt-2 w-full rounded-[6px] py-1.5 text-[11px] font-medium transition disabled:opacity-40 ${
+                    isLiveModel
+                      ? 'bg-[#181715] text-white hover:bg-[#2e2c29]'
+                      : 'border border-black/[0.14] bg-white text-[#181715] hover:bg-[#f4f3ef]'
+                  }`}
+                >
+                  {agentBusy
+                    ? '处理中...'
+                    : isLiveModel
+                      ? antiSlopResult.screenCount > 1 &&
+                        antiSlopResult.findings[0]?.filePath !== activeFilePath
+                        ? `跳转至「${titleByPath.get(antiSlopResult.findings[0].filePath) || antiSlopResult.findings[0].filePath}」并修正`
+                        : '修正以上质感问题'
+                      : '配置模型后自动修正'}
+                </button>
+              ) : (
+                <div
+                  data-vault-readonly-hint="true"
+                  className="mt-2 rounded-[6px] border border-black/[0.08] bg-white px-2.5 py-1.5 text-center text-[11px] text-[#68665f]"
+                >
+                  请联系空间管理员配置模型后自动修正
+                </div>
+              ))}
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Batch Action & Re-Review Bar when critiques exist */}
+      {critiques.length > 0 && (
+        <div className="space-y-2 border-b border-black/[0.06] pb-2.5">
+          {openItems.length > 0 ? (
+            canWriteProject && (
+              <div className="flex items-center gap-1.5">
+                {onFixAllCritiques && (
+                  <button
+                    type="button"
+                    disabled={!hasPrototypeFiles || agentBusy}
+                    onClick={() => onFixAllCritiques(openItems)}
+                    className="flex-1 rounded-[6px] bg-[#181715] px-2.5 py-1.5 text-[11.5px] font-medium text-white transition hover:bg-[#2e2c29] disabled:opacity-40"
+                  >
+                    {agentBusy
+                      ? '处理中...'
+                      : `全部采纳并修改 (${openItems.length})`}
+                  </button>
+                )}
+                {canWriteProject && onRunReview && hasPrototypeFiles && (
+                  <button
+                    type="button"
+                    disabled={agentBusy}
+                    onClick={onRunReview}
+                    className="shrink-0 rounded-[6px] border border-black/[0.12] bg-white px-2.5 py-1.5 text-[11.5px] text-[#3d3c37] transition hover:border-black/[0.25] hover:text-[#181715] disabled:opacity-40"
+                    title="基于最新页面重新走查"
+                  >
+                    重新走查
+                  </button>
+                )}
+              </div>
+            )
+          ) : (
+            <div className="flex items-center justify-between gap-2 rounded-[7px] border border-emerald-200/80 bg-emerald-50/70 px-2.5 py-2 text-[11.5px] text-emerald-900">
+              <span className="inline-flex items-center gap-1.5 font-medium">
+                <Check className="h-3.5 w-3.5 text-emerald-700" />
+                全部 {resolvedItems.length} 条意见已处理
+              </span>
+              {canWriteProject && onRunReview && hasPrototypeFiles && (
+                <button
+                  type="button"
+                  disabled={agentBusy}
+                  onClick={onRunReview}
+                  className="shrink-0 rounded-[5px] bg-[#181715] px-2 py-0.5 text-[10.5px] font-medium text-white hover:bg-[#2e2c29] disabled:opacity-40"
+                >
+                  再次走查
+                </button>
+              )}
+            </div>
+          )}
+
+          <div className="flex items-center justify-between text-[10.5px]">
+            <div className="inline-flex items-center rounded-[5px] bg-[#f4f3ef] p-0.5">
+              <button
+                type="button"
+                onClick={() => setFilterMode('all')}
+                className={`rounded-[4px] px-2 py-0.5 transition ${
+                  filterMode === 'all'
+                    ? 'bg-white font-medium text-[#181715] shadow-xs'
+                    : 'text-[#68665f] hover:text-[#181715]'
+                }`}
+              >
+                全部 ({critiques.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setFilterMode('open')}
+                className={`rounded-[4px] px-2 py-0.5 transition ${
+                  filterMode === 'open'
+                    ? 'bg-white font-medium text-[#181715] shadow-xs'
+                    : 'text-[#68665f] hover:text-[#181715]'
+                }`}
+              >
+                待处理 ({openItems.length})
+              </button>
+            </div>
+
+            {canWriteProject && resolvedItems.length > 0 && onClearResolvedCritiques && (
+              <button
+                type="button"
+                onClick={onClearResolvedCritiques}
+                className="text-[#8a8880] transition hover:text-[#181715] hover:underline"
+              >
+                清空已处理 ({resolvedItems.length})
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      <div className="space-y-2.5">
+        {critiques.length === 0 ? (
+          <div className="rounded-[8px] border border-dashed border-black/[0.1] bg-[#faf9f6] p-4 text-center text-[12px]">
+            <div className="font-medium text-[#181715]">
+              {hasPrototypeFiles ? '暂无走查记录' : '请先在「3 原型」生成页面'}
+            </div>
+            {canWriteProject && onRunReview && hasPrototypeFiles && (isLiveModel || canManageVault ? (
+              <button
+                type="button"
+                disabled={agentBusy}
+                onClick={onRunReview}
+                className={`mt-3 w-full rounded-[6px] py-1.5 text-[11.5px] font-medium transition disabled:opacity-40 ${
+                  antiSlopResult && antiSlopResult.findings.length > 0
+                    ? 'border border-black/[0.14] bg-white text-[#181715] hover:bg-[#f4f3ef]'
+                    : 'bg-[#181715] text-white hover:bg-[#2e2c29]'
+                }`}
+              >
+                {agentBusy
+                  ? '处理中...'
+                  : !isLiveModel
+                    ? '先配置模型后走查'
+                    : needsSwitchToProto
+                      ? '切至原型并走查'
+                      : '开始设计走查'}
+              </button>
+            ) : (
+              <div
+                data-vault-readonly-hint="true"
+                className="mt-2.5 text-[11px] text-[#8a8880]"
+              >
+                请联系空间管理员配置模型后执行设计走查
+              </div>
+            ))}
+          </div>
+        ) : visibleCritiques.length === 0 ? (
+          <div className="rounded-[8px] border border-dashed border-black/[0.1] bg-[#faf9f6] p-4 text-center text-[11.5px] text-[#68665f]">
+            暂无待处理项
+          </div>
+        ) : (
+          visibleCritiques.map((c) => (
+            <div
+              key={c.id}
+              className={`rounded-[8px] border p-3 text-[12px] transition ${
+                c.resolved
+                  ? 'border-black/[0.06] bg-white opacity-75'
+                  : 'border-black/[0.08] bg-[#faf9f6]'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2 text-[11px] text-[#8a8880]">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <span className="truncate">
+                    <RawText>{c.personaName}</RawText> · <RawText>{t(c.personaRole)}</RawText>
+                  </span>
+                  {c.filePath && (
+                    <button
+                      type="button"
+                      onClick={() => onSelectScreenFile?.(c.filePath!)}
+                      className="shrink-0 rounded bg-black/[0.05] px-1.5 py-0.5 font-mono text-[9.5px] text-[#57554e] hover:bg-black/[0.1] hover:text-[#181715]"
+                      title={`切换到 ${c.filePath}`}
+                    >
+                      <RawText>{titleByPath.get(c.filePath) || c.filePath}</RawText>
+                    </button>
+                  )}
+                </div>
+                <span
+                  className={`shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 text-[9.5px] font-medium ${
+                    c.severity === 'warning'
+                      ? 'bg-amber-100/90 text-amber-900'
+                      : c.severity === 'opportunity'
+                        ? 'bg-black/[0.06] text-[#3d3c37]'
+                        : 'bg-[#f4f3ef] text-[#68665f]'
+                  }`}
+                >
+                  {c.severity === 'warning' ? '高优先' : c.severity === 'opportunity' ? '优化项' : '建议'}
+                </span>
+              </div>
+              <div
+                className={`mt-1 font-medium ${
+                  c.resolved ? 'text-[#68665f] line-through' : 'text-[#181715]'
+                }`}
+              >
+                <RawText>{c.title}</RawText>
+              </div>
+              <p className="mt-1 text-[11.5px] leading-relaxed text-[#68665f]">
+                <RawText>{c.comment}</RawText>
+              </p>
+              {c.resolved ? (
+                <div className="mt-2 flex items-center justify-between text-[11px]">
+                  <span className="inline-flex items-center gap-1 font-medium text-[#15803d]">
+                    <Check className="h-3 w-3" /> 已处理
+                  </span>
+                  {canWriteProject && onToggleResolveCritique && (
+                    <button
+                      type="button"
+                      onClick={() => onToggleResolveCritique(c.id, false)}
+                      className="text-[#8a8880] hover:text-[#181715] hover:underline"
+                    >
+                      重新打开
+                    </button>
+                  )}
+                </div>
+              ) : canWriteProject ? (
+                <div className="mt-2.5 flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => onFixCritique(c)}
+                    disabled={!hasPrototypeFiles || agentBusy}
+                    className="flex-1 rounded-[6px] bg-[#181715] py-1.5 text-[11.5px] font-medium text-white hover:bg-[#2e2c29] disabled:opacity-40"
+                  >
+                    {agentBusy
+                      ? '处理中...'
+                      : needsSwitchToProto
+                        ? '切至原型采纳修改'
+                        : '采纳并修改'}
+                  </button>
+                  {onToggleResolveCritique && (
+                    <button
+                      type="button"
+                      onClick={() => onToggleResolveCritique(c.id, true)}
+                      className="shrink-0 rounded-[6px] border border-black/[0.1] bg-white px-2 py-1.5 text-[11px] text-[#68665f] hover:border-black/[0.25] hover:text-[#181715]"
+                      title="直接标记为已解决"
+                    >
+                      标已解
+                    </button>
+                  )}
+                </div>
+              ) : null}
+            </div>
+          ))
+        )}
+      </div>
+      </div>
+    </aside>
+  );
+};
+
+export { VersionTreeModal } from './od/VersionTreeModal';
+export { Trash2 };

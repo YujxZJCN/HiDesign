@@ -1,0 +1,36 @@
+{
+  "name": "@hidesign/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "predev": "node ../../scripts/sync-excalidraw-assets.mjs --quiet",
+    "dev": "NODE_OPTIONS='--no-experimental-webstorage' node server.mjs --dev --port 3000",
+    "predev:next": "node ../../scripts/sync-excalidraw-assets.mjs --quiet",
+    "dev:next": "NODE_OPTIONS='--no-experimental-webstorage' next dev --port 3000",
+    "prebuild": "node ../../scripts/sync-excalidraw-assets.mjs --quiet",
+    "build": "NODE_OPTIONS='--no-experimental-webstorage' next build",
+    "start": "NODE_OPTIONS='--no-experimental-webstorage' NODE_ENV=production node server.mjs --prod --port 3000",
+    "start:next": "NODE_OPTIONS='--no-experimental-webstorage' next start --port 3000",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@excalidraw/excalidraw": "0.18.1",
+    "@hidesign/agent-core": "*",
+    "@hidesign/db": "*",
+    "@hidesign/open-design-kit": "*",
+    "@hidesign/shared": "*",
+    "lucide-react": "^0.511.0",
+    "next": "15.3.3",
+    "react": "18.3.1",
+    "react-dom": "18.3.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.1.7",
+    "@types/node": "^22.15.0",
+    "@types/react": "^18.3.20",
+    "@types/react-dom": "^18.3.5",
+    "postcss": "^8.5.3",
+    "tailwindcss": "^4.1.7"
+  }
+}

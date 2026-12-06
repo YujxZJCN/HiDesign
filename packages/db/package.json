@@ -1,0 +1,18 @@
+{
+  "name": "@hidesign/db",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./schema": "./src/schema.ts"
+  },
+  "dependencies": {
+    "@hidesign/shared": "*",
+    "drizzle-orm": "^0.43.1",
+    "postgres": "^3.4.5"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  }
+}

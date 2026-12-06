@@ -1,0 +1,25 @@
+import type {
+  AssetCatalog,
+  AuthCapabilities,
+  AuthMode,
+  AuthUser,
+  ByokVaultStatus,
+  ProjectRecord,
+  UsageSummaryRecord,
+  WorkspaceSummary,
+} from '@hidesign/shared';
+
+export interface ProjectWorkspaceBootstrap {
+  hydrated: true;
+  user: AuthUser | null;
+  workspaces: WorkspaceSummary[];
+  authMode: AuthMode;
+  authRequired: boolean;
+  authCapabilities: AuthCapabilities;
+  vaultStatus: ByokVaultStatus;
+  usage: UsageSummaryRecord | null;
+  catalog: AssetCatalog | null;
+  activeProject: ProjectRecord | null;
+  designBundle: { designMd: string; tokensCss: string } | null;
+  projectNotFound: boolean;
+}
