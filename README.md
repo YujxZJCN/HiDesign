@@ -22,22 +22,32 @@
 </p>
 
 <p align="center">
-  <a href="./docs/assets/home-en.png">
-    <img src="./docs/assets/home-en.png" alt="HiDesign Studio Home with New Project prompt composer, starter templates, and recent projects" width="100%" />
+  <a href="https://github.com/YujxZJCN/HiDesign/releases/download/v0.1.0/hidesign-demo-en.mp4">
+    <img src="./docs/assets/demo-en.gif" alt="HiDesign end-to-end walkthrough — from product brief and Excalidraw wireframes to live HTML prototype, direct DOM editing, and visual diffs" width="100%" />
   </a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/YujxZJCN/HiDesign/releases/download/v0.1.0/hidesign-demo-en.mp4">Watch full 1080p walkthrough (MP4)</a>
 </p>
 
 HiDesign brings PMs, designers, and engineers into one shared project: align on scope, sketch multi-screen flows, and iterate directly on real interactive HTML prototypes — with your own models and design systems, self-hosted or locally on Node.js.
 
 ## Quickstart
 
-Requires **Node.js 22+** and **npm**. No Docker or external database needed to try it locally.
+Run locally in one line (**Node.js 22+** and **npm** — no Docker or external database needed):
 
 ```bash
-npm install
-npm run dev
-# Open http://localhost:3000
+git clone https://github.com/YujxZJCN/HiDesign.git && cd HiDesign && npm install && npm run dev
 ```
+
+Or run in an isolated **Docker** container in one line (no local Node.js setup required):
+
+```bash
+git clone https://github.com/YujxZJCN/HiDesign.git && cd HiDesign && docker build -t hidesign . && docker run --rm -p 3000:3000 -v hidesign_data:/app/.hidesign-data hidesign
+```
+
+Open `http://localhost:3000`:
 
 - Starts in single-user local mode (`HIDESIGN_AUTH_MODE=none`), storing projects and encrypted keys in `.hidesign-data/` (`0600` permissions, ignored by Git and Docker).
 - Automatically picks up a logged-in `codex` or `claude` CLI on your machine, or open **Model Settings** in the top bar to add a cloud API key.
