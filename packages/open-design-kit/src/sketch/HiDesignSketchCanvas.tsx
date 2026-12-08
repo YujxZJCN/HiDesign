@@ -53,6 +53,7 @@ import {
   expandIncomingSketchElementsAgainstLocal,
   filterActivePeerSelectedElementIds,
   getWheelGestureRemainingMs,
+  handleSketchLostPointerCapture,
   haveReconciledElementsChanged,
   isSlimSketchElementPatch,
   mergePendingRemoteSketchElements,
@@ -2852,12 +2853,15 @@ export const HiDesignSketchCanvas: React.FC<HiDesignSketchCanvasProps> = React.m
       }
     };
     const onWindowLostPointerCapture = (event: PointerEvent) => {
-      if (!pointerDownActiveRef.current) return;
-      if (
-        typeof event.buttons !== 'number' ||
-        shouldReleasePointerGestureFromButtons(pointerDownActiveRef.current, event.buttons)
-      ) {
-        onPointerGestureEnd();
+      const { shouldReleaseGesture } = handleSketchLostPointerCapture({
+        pointerDownActive: pointerDownActiveRef.current,
+        activeTouchPointerIds,
+        pointerId: event.pointerId,
+        pointerType: event.pointerType,
+        buttons: event.buttons,
+      });
+      if (shouldReleaseGesture) {
+        onPointerGestureEnd(event);
       }
     };
     const onWindowBlur = () => {

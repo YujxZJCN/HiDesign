@@ -7,11 +7,13 @@ import path from 'node:path';
 import test from 'node:test';
 import vm from 'node:vm';
 import {
+  handleSketchLostPointerCapture,
   normalizeOutgoingSketchPointerButton,
   shouldReleasePointerGestureFromButtons,
   shouldStartSketchPointerGesture,
   SKETCH_ACTIVE_POINTER_BUTTONS_MASK,
 } from '../packages/open-design-kit/src/sketch/sketch-collab-cursors';
+import { isExcalidrawInteracting } from '../packages/open-design-kit/src/sketch/sketch-model';
 
 const require = createRequire(import.meta.url);
 const root = process.cwd();
@@ -41,22 +43,22 @@ const REAL_EXCALIDRAW_FILES = [
   {
     rel: 'node_modules/@excalidraw/excalidraw/dist/dev/chunk-4FTI6OG3.js',
     kind: 'dev-chunk',
-    expectedPatches: 7,
+    expectedPatches: 8,
   },
   {
     rel: 'node_modules/@excalidraw/excalidraw/dist/dev/index.js',
     kind: 'dev-index',
-    expectedPatches: 15,
+    expectedPatches: 16,
   },
   {
     rel: 'node_modules/@excalidraw/excalidraw/dist/prod/chunk-K2UTITRG.js',
     kind: 'prod-chunk',
-    expectedPatches: 7,
+    expectedPatches: 8,
   },
   {
     rel: 'node_modules/@excalidraw/excalidraw/dist/prod/index.js',
     kind: 'prod-index',
-    expectedPatches: 15,
+    expectedPatches: 16,
   },
 ] as const;
 
@@ -1543,6 +1545,8 @@ test('Safari trackpad pinch-zoom (dev & prod) shares unified viewport rAF schedu
       Fn: 0.1,
       isPanning: false,
       ll: false,
+      isDraggingScrollBar: false,
+      Dg: false,
       isHoldingSpace: false,
       Mn: false,
       gesture: gestureObj,
@@ -2751,6 +2755,8 @@ test('Safari/WebKit 120Hz ProMotion throttleRAF & handleWheel (dev & prod) bypas
       Fn: 0.1,
       isPanning: false,
       ll: false,
+      isDraggingScrollBar: false,
+      Dg: false,
       getNormalizedZoom: (z: number) => z,
       Ao: (z: number) => z,
       getStateForZoom: (_opts: unknown, s: Record<string, unknown>) => s,
@@ -3349,4 +3355,1935 @@ test('P1 & P3 hot-path stabilization (dev & prod): O(K) updateBoundElements, O(K
     );
   }
 });
+
+test('iPad & touch Fix 1: 2-finger pinch-zoom & pan (dev & prod) coalesces dual pointermove into 1 rAF, achieves zero-drift anchor math with non-zero offsets, honors penMode lock-zoom, early-returns, and cleans up rAF on removePointer/onTouchEnd/onBlur/unmount', async () => {
+  for (const rel of [
+    'node_modules/@excalidraw/excalidraw/dist/dev/index.js',
+    'node_modules/@excalidraw/excalidraw/dist/prod/index.js',
+  ]) {
+    const absPath = path.join(root, rel);
+    const { code } = patchesModule.patchExcalidrawSource(await fs.readFile(absPath, 'utf8'), absPath);
+    const isDev = rel.includes('/dev/');
+
+    const getStateForZoomSlice = isDev
+      ? extractFunctionSlice(
+          code,
+          'var getStateForZoom = ({',
+          '    zoom: {\n      value: nextZoom\n    }\n  };\n};'
+        )
+      : extractFunctionSlice(
+          code,
+          'var Qo=({viewportX:e,viewportY:o,nextZoom:t},r)=>{',
+          'zoom:{value:t}}};'
+        );
+
+    const pointerMoveSlice = isDev
+      ? extractFunctionSlice(
+          code,
+          '    __publicField(this, "_touchPinchRafId", null);',
+          '      if (isHoldingSpace || isPanning || isDraggingScrollBar || isHandToolActive(this.state)) {\n        return;\n      }'
+        ) + '\n      __onSinglePointerFallthrough();\n    });'
+      : extractFunctionSlice(
+          code,
+          'C(this,"_touchPinchRafId",null);',
+          'if(Mn||ll||Dg||Xo(this.state))return;'
+        ) + '__onSinglePointerFallthrough()});';
+
+    const removePointerSlice = isDev
+      ? extractFunctionSlice(
+          code,
+          '    __publicField(this, "removePointer", (event) => {',
+          '          this.setState?.((prevState) => prevState.cursorButton === "down" ? { cursorButton: "up" } : null);\n        }\n      }\n    });'
+        )
+      : extractFunctionSlice(
+          code,
+          'C(this,"removePointer",t=>{',
+          'this.setState?.(__ps=>__ps.cursorButton==="down"?{cursorButton:"up"}:null))});'
+        );
+
+    const rafQueue = new Map<number, () => void>();
+    let nextRafId = 1;
+    let fallthroughCount = 0;
+    let resetDebouncedCalls = 0;
+    const gestureObj = {
+      pointers: new Map<number, { x: number; y: number }>(),
+      lastCenter: null as { x: number; y: number } | null,
+      initialDistance: null as number | null,
+      initialScale: null as number | null,
+    };
+    const getCenterFn = (pointers: Map<number, { x: number; y: number }>) => {
+      const arr = Array.from(pointers.values());
+      return {
+        x: arr.reduce((s, p) => s + p.x, 0) / arr.length,
+        y: arr.reduce((s, p) => s + p.y, 0) / arr.length,
+      };
+    };
+    const getDistanceFn = ([a, b]: Array<{ x: number; y: number }>) =>
+      Math.hypot(b.x - a.x, b.y - a.y);
+    const normalizeZoom = (z: number) => Math.min(30, Math.max(0.1, Number(z.toFixed(6))));
+
+    const sandbox: Record<string, unknown> = {
+      __publicField: (obj: Record<string, unknown>, k: string, v: unknown) => {
+        obj[k] = v;
+      },
+      C: (obj: Record<string, unknown>, k: string, v: unknown) => {
+        obj[k] = v;
+      },
+      __hidesignFlushInRaf: (cb: () => void) => cb(),
+      gesture: gestureObj,
+      fe: gestureObj,
+      getCenter: getCenterFn,
+      Ou: getCenterFn,
+      getDistance: getDistanceFn,
+      Fu: getDistanceFn,
+      getNormalizedZoom: normalizeZoom,
+      Ao: normalizeZoom,
+      touchTimeout: 0,
+      Ur: 0,
+      isHoldingSpace: false,
+      Mn: false,
+      isPanning: false,
+      ll: false,
+      isDraggingScrollBar: false,
+      Dg: false,
+      isDraggingScrollBar: false,
+      Dg: false,
+      isHandToolActive: (s: { activeTool?: { type?: string } }) => s.activeTool?.type === 'hand',
+      Xo: (s: { activeTool?: { type?: string } }) => s.activeTool?.type === 'hand',
+      __onSinglePointerFallthrough: () => {
+        fallthroughCount += 1;
+      },
+      window: {
+        requestAnimationFrame: (cb: () => void) => {
+          const id = nextRafId++;
+          rafQueue.set(id, cb);
+          return id;
+        },
+      },
+      cancelAnimationFrame: (id: number) => {
+        rafQueue.delete(id);
+      },
+    };
+
+    const TouchPinchHarness = vm.runInNewContext(
+      `${getStateForZoomSlice}
+      (class TouchPinchHarness {
+        constructor() {
+          this.unmounted = false;
+          this._skipLayerUiZoom = false;
+          this._pendingZoomToken = 0;
+          this._pendingZoomValue = 2.5;
+          this.translateCalls = 0;
+          this.state = {
+            zoom: { value: 1.25 },
+            scrollX: 120,
+            scrollY: -80,
+            offsetLeft: 64,
+            offsetTop: 48,
+            shouldCacheIgnoreZoom: false,
+            cursorButton: 'down',
+            activeTool: { type: 'selection' },
+            penMode: false,
+          };
+          ${pointerMoveSlice}
+          ${removePointerSlice}
+        }
+        savePointer() {}
+        resetContextMenuTimer() {}
+        resetShouldCacheIgnoreZoomDebounced() {
+          onReset();
+        }
+        translateCanvas(updater) {
+          this.translateCalls += 1;
+          const patch = typeof updater === 'function' ? updater(this.state) : updater;
+          if (patch) this.state = { ...this.state, ...patch };
+        }
+      })`,
+      Object.assign(sandbox, {
+        onReset: () => {
+          resetDebouncedCalls += 1;
+        },
+      })
+    ) as new () => {
+      state: {
+        zoom: { value: number };
+        scrollX: number;
+        scrollY: number;
+        offsetLeft: number;
+        offsetTop: number;
+        shouldCacheIgnoreZoom: boolean;
+        activeTool: { type: string };
+        penMode: boolean;
+      };
+      _skipLayerUiZoom: boolean;
+      _pendingZoomValue: number | null;
+      _touchPinchRafId: number | null;
+      translateCalls: number;
+      handleCanvasPointerMove: (ev: Record<string, unknown>) => void;
+      removePointer: (ev: { pointerId: number }) => void;
+    };
+
+    const app = new TouchPinchHarness();
+    const viewportToScene = (clientX: number, clientY: number) => ({
+      x: (clientX - app.state.offsetLeft) / app.state.zoom.value - app.state.scrollX,
+      y: (clientY - app.state.offsetTop) / app.state.zoom.value - app.state.scrollY,
+    });
+
+    // Initialize 2-finger touchdown at (264, 248) and (464, 448)
+    gestureObj.pointers.set(1, { x: 264, y: 248 });
+    gestureObj.pointers.set(2, { x: 464, y: 448 });
+    gestureObj.lastCenter = getCenterFn(gestureObj.pointers);
+    gestureObj.initialScale = app.state.zoom.value;
+    gestureObj.initialDistance = getDistanceFn(Array.from(gestureObj.pointers.values()));
+
+    const anchorScenePt = viewportToScene(gestureObj.lastCenter.x, gestureObj.lastCenter.y);
+
+    // 1. 20 frames of asymmetric dual-finger zoom + pan (both fingers move in same frame -> 1 rAF, 1 translateCanvas, 0 fallthrough, 0 drift!)
+    for (let frame = 1; frame <= 20; frame += 1) {
+      const p1x = 264 - frame * 3.5 + Math.sin(frame) * 6;
+      const p1y = 248 - frame * 2.25 + Math.cos(frame) * 5;
+      const p2x = 464 + frame * 7.75 + Math.sin(frame * 0.7) * 8;
+      const p2y = 448 + frame * 5.5 - Math.cos(frame * 0.5) * 4;
+
+      app.handleCanvasPointerMove({ pointerId: 1, clientX: p1x, clientY: p1y, nativeEvent: {} });
+      app.handleCanvasPointerMove({ pointerId: 2, clientX: p2x, clientY: p2y, nativeEvent: {} });
+
+      assert.equal(rafQueue.size, 1, `${rel} frame ${frame}: 2 finger moves must coalesce into 1 rAF`);
+      assert.equal(fallthroughCount, 0, `${rel} frame ${frame}: 2-finger branch must early-return without single-pointer hit-testing`);
+
+      const prevCalls = app.translateCalls;
+      const cb = Array.from(rafQueue.values())[0];
+      rafQueue.clear();
+      cb();
+
+      assert.equal(app.translateCalls - prevCalls, 1, `${rel} frame ${frame}: exactly 1 translateCanvas commit per frame`);
+      assert.equal(app._skipLayerUiZoom, true, `${rel}: 2-finger pinch must set _skipLayerUiZoom = true`);
+      assert.equal(app._pendingZoomValue, null, `${rel}: 2-finger pinch must clear stale _pendingZoomValue`);
+      assert.equal(app.state.shouldCacheIgnoreZoom, true);
+
+      const midX = (p1x + p2x) / 2;
+      const midY = (p1y + p2y) / 2;
+      const currentSceneUnderMid = viewportToScene(midX, midY);
+      assert.ok(
+        Math.abs(currentSceneUnderMid.x - anchorScenePt.x) < 1e-9 &&
+          Math.abs(currentSceneUnderMid.y - anchorScenePt.y) < 1e-9,
+        `${rel} frame ${frame}: zero-drift invariant violated! expected (${anchorScenePt.x}, ${anchorScenePt.y}), got (${currentSceneUnderMid.x}, ${currentSceneUnderMid.y})`
+      );
+    }
+    assert.equal(resetDebouncedCalls, 20);
+
+    // 2. freedraw + penMode locks zoom to initialScale while panning 1:1 with finger midpoint
+    app.state.activeTool = { type: 'freedraw' };
+    app.state.penMode = true;
+    const lockedZoom = app.state.zoom.value;
+    gestureObj.initialScale = lockedZoom;
+    gestureObj.lastCenter = getCenterFn(gestureObj.pointers);
+    gestureObj.initialDistance = getDistanceFn(Array.from(gestureObj.pointers.values()));
+    const prePanMid = { ...gestureObj.lastCenter };
+    const prePanScene = viewportToScene(prePanMid.x, prePanMid.y);
+
+    // Spread fingers wide (would 2x zoom if unlocked) AND shift midpoint by (+40, -30)
+    app.handleCanvasPointerMove({ pointerId: 1, clientX: prePanMid.x - 200 + 40, clientY: prePanMid.y - 200 - 30, nativeEvent: {} });
+    app.handleCanvasPointerMove({ pointerId: 2, clientX: prePanMid.x + 200 + 40, clientY: prePanMid.y + 200 - 30, nativeEvent: {} });
+    Array.from(rafQueue.values())[0]();
+    rafQueue.clear();
+    assert.equal(app.state.zoom.value, lockedZoom, `${rel}: freedraw + penMode must lock zoom`);
+    const postPanScene = viewportToScene(prePanMid.x + 40, prePanMid.y - 30);
+    assert.ok(
+      Math.abs(postPanScene.x - prePanScene.x) < 1e-9 &&
+        Math.abs(postPanScene.y - prePanScene.y) < 1e-9,
+      `${rel}: freedraw + penMode 2-finger pan must track 1:1 without 2x magic-number overshoot`
+    );
+
+    // 3. Degenerate 0-distance pointers (scaleFactor === 0) preserves current zoom safely without NaN
+    app.state.activeTool = { type: 'selection' };
+    app.state.penMode = false;
+    app.handleCanvasPointerMove({ pointerId: 1, clientX: 300, clientY: 300, nativeEvent: {} });
+    app.handleCanvasPointerMove({ pointerId: 2, clientX: 300, clientY: 300, nativeEvent: {} });
+    Array.from(rafQueue.values())[0]();
+    rafQueue.clear();
+    assert.ok(Number.isFinite(app.state.scrollX) && Number.isFinite(app.state.scrollY));
+    assert.equal(app.state.zoom.value, lockedZoom);
+
+    // 4. Lifting one finger before rAF fires cancels _touchPinchRafId immediately via removePointer
+    app.handleCanvasPointerMove({ pointerId: 1, clientX: 280, clientY: 280, nativeEvent: {} });
+    assert.equal(rafQueue.size, 1);
+    assert.notEqual(app._touchPinchRafId, null);
+    app.removePointer({ pointerId: 2 });
+    assert.equal(rafQueue.size, 0, `${rel}: removePointer dropping below 2 pointers must cancel pending _touchPinchRafId`);
+    assert.equal(app._touchPinchRafId, null);
+  }
+});
+
+test('iPad & touch Fix 2: unified onTouchStart/End & onGestureStart/End selection protection eliminates empty-selection setState({}) and iPadOS Safari lost-selection races (dev & prod)', async () => {
+  for (const rel of [
+    'node_modules/@excalidraw/excalidraw/dist/dev/index.js',
+    'node_modules/@excalidraw/excalidraw/dist/prod/index.js',
+  ]) {
+    const absPath = path.join(root, rel);
+    const { code } = patchesModule.patchExcalidrawSource(await fs.readFile(absPath, 'utf8'), absPath);
+    const isDev = rel.includes('/dev/');
+
+    const gestureSlice = isDev
+      ? extractFunctionSlice(
+          code,
+          '    // fires only on Safari\n    __publicField(this, "onGestureStart",',
+          '      gesture.initialScale = null;\n    }));'
+        )
+      : extractFunctionSlice(
+          code,
+          'C(this,"onGestureStart",Fe(',
+          'fe.initialScale=null}));'
+        );
+
+    const blurSlice = isDev
+      ? extractFunctionSlice(
+          code,
+          '    __publicField(this, "onBlur", withBatchedUpdates(() => {',
+          '      this.setState((prevState) => prevState.cursorButton === "down" ? { isBindingEnabled: true, cursorButton: "up" } : { isBindingEnabled: true });\n    }));'
+        )
+      : extractFunctionSlice(
+          code,
+          'C(this,"onBlur",Fe(()=>{',
+          'this.setState(__ps=>__ps.cursorButton==="down"?{isBindingEnabled:!0,cursorButton:"up"}:{isBindingEnabled:!0})}));'
+        );
+
+    const touchSlice = isDev
+      ? extractFunctionSlice(
+          code,
+          '    __publicField(this, "onTouchStart", (event) => {',
+          '          this.setState?.((prevState) => prevState.cursorButton === "down" ? { cursorButton: "up" } : null);\n        }\n      }\n    });'
+        )
+      : extractFunctionSlice(
+          code,
+          'C(this,"onTouchStart",t=>{',
+          'this.setState?.(__ps=>__ps.cursorButton==="down"?{cursorButton:"up"}:null))});'
+        );
+
+    const gestureObj = {
+      pointers: new Map<number, { x: number; y: number }>(),
+      lastCenter: null,
+      initialDistance: null,
+      initialScale: null as number | null,
+    };
+    const shallowEq = (a: Record<string, unknown>, b: Record<string, unknown>) => {
+      const ak = Object.keys(a);
+      const bk = Object.keys(b);
+      return ak.length === bk.length && ak.every((k) => a[k] === b[k]);
+    };
+    const makeNextSel = (next: Record<string, boolean>, prev: { selectedElementIds: Record<string, boolean> }) =>
+      shallowEq(prev.selectedElementIds, next) ? prev.selectedElementIds : next;
+
+    const sandbox: Record<string, unknown> = {
+      __publicField: (obj: Record<string, unknown>, k: string, v: unknown) => {
+        obj[k] = v;
+      },
+      C: (obj: Record<string, unknown>, k: string, v: unknown) => {
+        obj[k] = v;
+      },
+      withBatchedUpdates: (fn: unknown) => fn,
+      Fe: (fn: unknown) => fn,
+      gesture: gestureObj,
+      fe: gestureObj,
+      isPanning: false,
+      ll: false,
+      isDraggingScrollBar: false,
+      Dg: false,
+      isIOS: true,
+      ch: true,
+      didTapTwice: false,
+      al: false,
+      tappedTwiceTimer: 0,
+      Mg: 0,
+      TAP_TWICE_TIMEOUT: 300,
+      Eh: 300,
+      _App: { resetTapTwice: () => {} },
+      e: { resetTapTwice: () => {} },
+      makeNextSelectedElementIds: makeNextSel,
+      Ee: makeNextSel,
+      clearTimeout: () => {},
+      cancelAnimationFrame: () => {},
+      window: { setTimeout: () => 1, clearTimeout: () => {} },
+    };
+
+    const MultiTouchSelectionHarness = vm.runInNewContext(
+      `(class MultiTouchSelectionHarness {
+        constructor() {
+          this._safariWheelTimerId = null;
+          this._touchPinchRafId = null;
+          this.setStateCalls = 0;
+          this.state = {
+            zoom: { value: 1 },
+            activeTool: { type: 'hand' },
+            selectedElementIds: {},
+            previousSelectedElementIds: {},
+            activeEmbeddable: null,
+          };
+          ${gestureSlice}
+          ${touchSlice}
+        }
+        isTouchScreenMultiTouchGesture() {
+          return (typeof gesture !== 'undefined' ? gesture : fe).pointers.size >= 2;
+        }
+        resetContextMenuTimer() {}
+        handleCanvasDoubleClick() {}
+        resetShouldCacheIgnoreZoomDebounced() {}
+        setState(updater) {
+          this.setStateCalls += 1;
+          const patch = typeof updater === 'function' ? updater(this.state) : updater;
+          if (patch) this.state = { ...this.state, ...patch };
+        }
+      })`,
+      sandbox
+    ) as new () => {
+      state: {
+        activeTool: { type: string };
+        selectedElementIds: Record<string, boolean>;
+        previousSelectedElementIds: Record<string, boolean>;
+        activeEmbeddable: unknown;
+      };
+      setStateCalls: number;
+      onTouchStart: (ev: { touches: Array<{ clientX: number; clientY: number }>; preventDefault: () => void }) => void;
+      onTouchEnd: (ev: { touches: unknown[] }) => void;
+      onGestureStart: (ev: { preventDefault: () => void }) => void;
+      onGestureEnd: (ev: { preventDefault: () => void }) => void;
+    };
+
+    const app = new MultiTouchSelectionHarness();
+    const noop = () => {};
+
+    // 1. Empty selection 2-finger pinch on iPadOS Safari (onTouchStart + onGestureStart -> onGestureEnd + onTouchEnd(1) + onTouchEnd(0)):
+    //    MUST trigger ZERO setState calls!
+    gestureObj.pointers.set(1, { x: 100, y: 100 });
+    gestureObj.pointers.set(2, { x: 200, y: 200 });
+    app.onTouchStart({ touches: [{ clientX: 100, clientY: 100 }, { clientX: 200, clientY: 200 }], preventDefault: noop });
+    app.onGestureStart({ preventDefault: noop });
+    app.onGestureEnd({ preventDefault: noop });
+    gestureObj.pointers.delete(2);
+    app.onTouchEnd({ touches: [{}] });
+    gestureObj.pointers.delete(1);
+    app.onTouchEnd({ touches: [] });
+    assert.equal(app.setStateCalls, 0, `${rel}: empty-selection 2-finger pinch must execute 0 setState calls`);
+
+    // 2. Non-empty selection in Selection mode across BOTH iPadOS event orderings:
+    //    Ordering A: onTouchStart(2) -> onGestureStart -> onGestureEnd -> onTouchEnd(1) -> onTouchEnd(0)
+    //    AND consecutive Pinch #2 immediately afterwards!
+    app.state.activeTool = { type: 'selection' };
+    // Simulate Finger 1 having hit empty canvas in selection mode (selectedElementIds cleared to {}, previousSelectedElementIds holds { cardA: true })
+    app.state.selectedElementIds = {};
+    app.state.previousSelectedElementIds = { cardA: true };
+    gestureObj.pointers.set(1, { x: 100, y: 100 });
+    gestureObj.pointers.set(2, { x: 200, y: 200 });
+    app.setStateCalls = 0;
+
+    app.onTouchStart({ touches: [{ clientX: 100, clientY: 100 }, { clientX: 200, clientY: 200 }], preventDefault: noop });
+    app.onGestureStart({ preventDefault: noop });
+    assert.equal(app.setStateCalls, 0, `${rel}: already-cleared selectedElementIds needs no duplicate clear setState`);
+
+    // Finger 2 lifts: onGestureEnd fires first, then onTouchEnd(1), then Finger 1 lifts onTouchEnd(0)
+    app.onGestureEnd({ preventDefault: noop });
+    assert.deepEqual({ ...app.state.selectedElementIds }, { cardA: true }, `${rel}: onGestureEnd must restore { cardA: true }`);
+    assert.deepEqual({ ...app.state.previousSelectedElementIds }, {});
+    assert.equal(app.setStateCalls, 1);
+
+    gestureObj.pointers.delete(2);
+    app.onTouchEnd({ touches: [{}] });
+    gestureObj.pointers.delete(1);
+    app.onTouchEnd({ touches: [] });
+    assert.deepEqual(
+      { ...app.state.selectedElementIds },
+      { cardA: true },
+      `${rel}: trailing onTouchEnd MUST NOT wipe restored { cardA: true } selection!`
+    );
+    assert.equal(app.setStateCalls, 1, `${rel}: trailing onTouchEnd must be a zero-setState no-op`);
+
+    // Ordering B (Pinch #2 in Hand mode where { cardA: true } is in selectedElementIds and previousSelectedElementIds is {}):
+    // pointerup removes pointer 2 BEFORE onGestureEnd fires, and onTouchEnd(1) fires BEFORE onGestureEnd!
+    app.state.activeTool = { type: 'hand' };
+    gestureObj.pointers.set(1, { x: 100, y: 100 });
+    gestureObj.pointers.set(2, { x: 200, y: 200 });
+    app.setStateCalls = 0;
+    // Cold simultaneous 2-finger touchdown (didTapTwice === false)
+    sandbox.didTapTwice = false;
+    sandbox.al = false;
+    app.onTouchStart({ touches: [{ clientX: 100, clientY: 100 }, { clientX: 200, clientY: 200 }], preventDefault: noop });
+    app.onGestureStart({ preventDefault: noop });
+    assert.deepEqual({ ...app.state.selectedElementIds }, {}, `${rel}: cold 2-finger start clears selection once`);
+    assert.equal(app.setStateCalls, 1, `${rel}: onTouchStart + onGestureStart must deduplicate into 1 setState`);
+
+    // Pointer 2 lifts first -> onTouchEnd(1) fires -> then onGestureEnd fires with only 1 pointer left
+    gestureObj.pointers.delete(2);
+    app.onTouchEnd({ touches: [{}] });
+    app.onGestureEnd({ preventDefault: noop });
+    gestureObj.pointers.delete(1);
+    app.onTouchEnd({ touches: [] });
+    assert.deepEqual({ ...app.state.selectedElementIds }, { cardA: true }, `${rel}: Pinch #2 reverse event order must keep { cardA: true }`);
+    assert.equal(app.setStateCalls, 2, `${rel}: exactly 1 clear + 1 restore setState across entire Pinch #2`);
+
+    // 3. Accidental 1st-finger hit on unselected card B when pre-pinch selection was empty {}
+    app.state.activeTool = { type: 'selection' };
+    app.state.selectedElementIds = { cardB: true };
+    app.state.previousSelectedElementIds = {};
+    gestureObj.pointers.set(1, { x: 120, y: 120 });
+    gestureObj.pointers.set(2, { x: 240, y: 240 });
+    app.setStateCalls = 0;
+    app.onTouchStart({ touches: [{ clientX: 120, clientY: 120 }, { clientX: 240, clientY: 240 }], preventDefault: noop });
+    assert.deepEqual({ ...app.state.selectedElementIds }, {}, `${rel}: accidental 1st-finger cardB selection must be cleared on 2nd finger`);
+    app.onTouchEnd({ touches: [{}] });
+    app.onTouchEnd({ touches: [] });
+    assert.deepEqual({ ...app.state.selectedElementIds }, {}, `${rel}: accidental cardB selection must stay {} after pinch lift`);
+  }
+});
+
+test('iPad & touch Fix 3: LayerUI seals all 6 re-render penetration paths (newElement, isCropping, linear isDragging, Frame-1 zoom skip + settle reconcile, primary-touch isTouchScreen init, and MobileMenu <730px flag sync)', async () => {
+  // Verify sketch-model isExcalidrawInteracting also covers selectedLinearElement.isDragging
+  assert.equal(isExcalidrawInteracting({ selectedLinearElement: { isDragging: true } }), true);
+  assert.equal(isExcalidrawInteracting({ selectedLinearElement: { isDragging: false } }), false);
+  assert.equal(isExcalidrawInteracting({ editingLinearElement: { isDragging: true } }), true);
+
+  for (const rel of [
+    'node_modules/@excalidraw/excalidraw/dist/dev/index.js',
+    'node_modules/@excalidraw/excalidraw/dist/prod/index.js',
+  ]) {
+    const absPath = path.join(root, rel);
+    const { code } = patchesModule.patchExcalidrawSource(await fs.readFile(absPath, 'utf8'), absPath);
+    const isDev = rel.includes('/dev/');
+
+    const layerEqSlice = isDev
+      ? `${extractFunctionSlice(
+          code,
+          'var stripIrrelevantAppStateProps = (appState) => {',
+          '  return ret;\n};'
+        )}\n${extractFunctionSlice(
+          code,
+          'var areEqual2 = (prevProps, nextProps) => {',
+          '  return __layerUiEqual;\n};'
+        )}`
+      : `var ${extractFunctionSlice(
+          code,
+          'A1=e=>{let{suggestedBindings:o,',
+          'return!__eq&&o.app&&(o.app._hidesignLayerUiFrozen=!1),__eq}'
+        )}; var areEqual2 = e5;`;
+
+    const mobileMenuSyncSlice = isDev
+      ? `var evalMobileMenuSync = (appState, elements, app) => {\n${extractFunctionSlice(
+          code,
+          '  const __mobileShapeActionsMounted = Boolean(',
+          '    app._hidesignShapeActionsMounted = __mobileShapeActionsMounted;\n  }'
+        )}\n  return __mobileShapeActionsMounted;\n};`
+      : `var evalMobileMenuSync = (e, o, u) => {\n  ${extractFunctionSlice(
+          code,
+          'let __mm=Boolean(e.openMenu==="shape"',
+          'u&&(u._hidesignShapeActionsDeferred=!1,u._hidesignShapeActionsMounted=__mm);'
+        )}\n  return __mm;\n};`;
+
+    const deviceInitExpr = isDev
+      ? extractFunctionSlice(
+          code,
+          '    __publicField(this, "device", (() => {',
+          '    })());'
+        )
+      : extractFunctionSlice(
+          code,
+          'C(this,"device",(()=>{',
+          ':fT})());'
+        );
+
+    const shallowEq = (
+      a: Record<string, unknown>,
+      b: Record<string, unknown>,
+      comparators?: Record<string, (x: unknown, y: unknown) => boolean>
+    ) => {
+      const ak = Object.keys(a);
+      const bk = Object.keys(b);
+      if (ak.length !== bk.length) return false;
+      return ak.every((k) => (comparators?.[k] ? comparators[k](a[k], b[k]) : a[k] === b[k]));
+    };
+
+    const sandbox: Record<string, unknown> = {
+      isShallowEqual: shallowEq,
+      rt: shallowEq,
+      showSelectedShapeActions: (s: Record<string, unknown>) =>
+        Object.keys((s.selectedElementIds || {}) as Record<string, unknown>).length > 0,
+      fi: (s: Record<string, unknown>) =>
+        Object.keys((s.selectedElementIds || {}) as Record<string, unknown>).length > 0,
+      areEqual2: null,
+      evalMobileMenuSync: null,
+    };
+    vm.runInNewContext(`${layerEqSlice}\n${mobileMenuSyncSlice}`, sandbox);
+    const areEqual2 = sandbox.areEqual2 as (
+      prev: Record<string, unknown>,
+      next: Record<string, unknown>
+    ) => boolean;
+    const evalMobileMenuSync = sandbox.evalMobileMenuSync as (
+      appState: Record<string, unknown>,
+      elements: unknown[],
+      app: Record<string, unknown>
+    ) => boolean;
+
+    const base = {
+      viewModeEnabled: false,
+      zenModeEnabled: false,
+      openMenu: null,
+      openDialog: null,
+      contextMenu: null,
+      theme: 'light',
+      editingTextElement: null,
+      activeTool: { type: 'selection', locked: false },
+      stats: { open: false },
+      cursorButton: 'up',
+      scrollX: 0,
+      scrollY: 0,
+      zoom: { value: 1 },
+      shouldCacheIgnoreZoom: false,
+      lastPointerDownWith: 'mouse',
+      previousSelectedElementIds: {},
+      newElement: null,
+      multiElement: null,
+      isCropping: false,
+      selectedLinearElement: null,
+      editingLinearElement: null,
+      draggingElement: null,
+      resizingElement: null,
+      selectionElement: null,
+      selectedElementsAreBeingDragged: false,
+      isResizing: false,
+      isRotating: false,
+      selectedElementIds: {},
+      selectedGroupIds: {},
+    };
+
+    // 3(a): All 4 newly sealed gesture modes freeze LayerUI mid-gesture AND reconcile once on release
+    for (const [label, activePatch, idleAfterPatch] of [
+      [
+        'newElement single-drag creation',
+        { cursorButton: 'down', newElement: { id: 'n1', type: 'rectangle' }, multiElement: null },
+        { cursorButton: 'up', newElement: null },
+      ],
+      [
+        'image cropping drag',
+        { cursorButton: 'down', isCropping: true },
+        { cursorButton: 'up', isCropping: false },
+      ],
+      [
+        'selectedLinearElement endpoint/segment drag',
+        {
+          cursorButton: 'down',
+          selectedElementIds: { arr1: true },
+          selectedLinearElement: { elementId: 'arr1', isDragging: true, pointIndex: 1 },
+        },
+        {
+          cursorButton: 'up',
+          selectedElementIds: { arr1: true },
+          selectedLinearElement: { elementId: 'arr1', isDragging: false, pointIndex: null },
+        },
+      ],
+      [
+        'editingLinearElement control-point drag',
+        {
+          cursorButton: 'down',
+          editingLinearElement: { elementId: 'line1', isDragging: true },
+        },
+        {
+          cursorButton: 'up',
+          editingLinearElement: { elementId: 'line1', isDragging: false },
+        },
+      ],
+    ] as const) {
+      const appObj: Record<string, unknown> = {};
+      const preProps = { children: null, canvas: null, app: appObj, appState: base };
+      const duringProps = {
+        children: null,
+        canvas: null,
+        app: appObj,
+        appState: { ...base, ...activePatch },
+      };
+      assert.equal(areEqual2(preProps, duringProps), true, `${rel}: LayerUI must stay frozen during ${label}`);
+      assert.equal(appObj._hidesignLayerUiFrozen, true);
+
+      const postProps = {
+        children: null,
+        canvas: null,
+        app: appObj,
+        appState: { ...base, ...idleAfterPatch },
+      };
+      assert.equal(areEqual2(preProps, postProps), false, `${rel}: LayerUI must reconcile once on pointerup after ${label}`);
+      assert.equal(appObj._hidesignLayerUiFrozen, false);
+    }
+
+    // Multi-point polyline (`newElement` + `multiElement` both non-null) MUST NOT freeze so Footer/MobileMenu finalize checkmark renders!
+    const polyApp: Record<string, unknown> = {};
+    assert.equal(
+      areEqual2(
+        { children: null, canvas: null, app: polyApp, appState: base },
+        {
+          children: null,
+          canvas: null,
+          app: polyApp,
+          appState: {
+            ...base,
+            newElement: { id: 'l1', type: 'line' },
+            multiElement: { id: 'l1', type: 'line' },
+          },
+        }
+      ),
+      false,
+      `${rel}: multiElement polyline creation must update LayerUI so finalize button appears`
+    );
+
+    // 3(b): Stripped transient props (lastPointerDownWith, previousSelectedElementIds) + Frame-1 pinch zoom skip + settle reconciliation
+    const zoomApp: Record<string, unknown> = { _skipLayerUiZoom: true };
+    assert.equal(
+      areEqual2(
+        { children: null, canvas: null, app: zoomApp, appState: base },
+        {
+          children: null,
+          canvas: null,
+          app: zoomApp,
+          appState: {
+            ...base,
+            lastPointerDownWith: 'touch',
+            previousSelectedElementIds: { old: true },
+          },
+        }
+      ),
+      true,
+      `${rel}: lastPointerDownWith and previousSelectedElementIds mutations must not re-render LayerUI`
+    );
+
+    // Frame 1 of pinch-zoom (shouldCacheIgnoreZoom: false -> true, zoom: 1.0 -> 1.18): ZERO LayerUI penetration!
+    const z118 = { value: 1.18 };
+    const pinchFrame1 = { ...base, shouldCacheIgnoreZoom: true, zoom: z118 };
+    assert.equal(
+      areEqual2(
+        { children: null, canvas: null, app: zoomApp, appState: base },
+        { children: null, canvas: null, app: zoomApp, appState: pinchFrame1 }
+      ),
+      true,
+      `${rel}: Frame 1 of pinch-zoom (shouldCacheIgnoreZoom false -> true) must NOT penetrate LayerUI`
+    );
+    assert.equal(zoomApp._hidesignLayerUiZoomSkipped, true);
+
+    // 300ms settle (shouldCacheIgnoreZoom: true -> false) reconciles zoom badge ONCE even against same z118 ref!
+    const settledPinch = { ...pinchFrame1, shouldCacheIgnoreZoom: false };
+    assert.equal(
+      areEqual2(
+        { children: null, canvas: null, app: zoomApp, appState: pinchFrame1 },
+        { children: null, canvas: null, app: zoomApp, appState: settledPinch }
+      ),
+      false,
+      `${rel}: 300ms zoom settle must reconcile LayerUI zoom percentage once`
+    );
+    assert.equal(zoomApp._hidesignLayerUiZoomSkipped, false);
+    assert.equal(
+      areEqual2(
+        { children: null, canvas: null, app: zoomApp, appState: settledPinch },
+        { children: null, canvas: null, app: zoomApp, appState: { ...settledPinch } }
+      ),
+      true,
+      `${rel}: post-settle idle frame memoizes cleanly`
+    );
+
+    // 3(c): Primary touch device initialization matrix
+    const evalDeviceInit = (opts: { coarse: boolean; ua: string; mtp: number }) => {
+      const box: Record<string, unknown> = {
+        __publicField: (obj: Record<string, unknown>, k: string, v: unknown) => {
+          obj[k] = v;
+        },
+        C: (obj: Record<string, unknown>, k: string, v: unknown) => {
+          obj[k] = v;
+        },
+        deviceContextInitialValue: { isTouchScreen: false, editor: { isMobile: false } },
+        fT: { isTouchScreen: false, editor: { isMobile: false } },
+        window: {
+          matchMedia: (q: string) => ({ matches: q === '(pointer: coarse)' ? opts.coarse : false }),
+        },
+        navigator: { userAgent: opts.ua, maxTouchPoints: opts.mtp },
+        target: {},
+      };
+      vm.runInNewContext(`(function(){ ${deviceInitExpr} }).call(target);`, box);
+      return ((box.target as { device: { isTouchScreen: boolean } }).device).isTouchScreen;
+    };
+
+    assert.equal(
+      evalDeviceInit({
+        coarse: true,
+        ua: 'Mozilla/5.0 (iPad; CPU OS 18_1 like Mac OS X) AppleWebKit/605.1.15',
+        mtp: 5,
+      }),
+      true,
+      `${rel}: iPad coarse pointer initializes isTouchScreen: true`
+    );
+    assert.equal(
+      evalDeviceInit({
+        coarse: false, // e.g. iPad Pro with Magic Trackpad attached reporting primary pointer:fine
+        ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15',
+        mtp: 5,
+      }),
+      true,
+      `${rel}: iPadOS desktop-class UA (Macintosh + maxTouchPoints=5) initializes isTouchScreen: true even with Magic Trackpad`
+    );
+    assert.equal(
+      evalDeviceInit({
+        coarse: true,
+        ua: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36',
+        mtp: 5,
+      }),
+      true,
+      `${rel}: Android initializes isTouchScreen: true`
+    );
+    assert.equal(
+      evalDeviceInit({
+        coarse: false,
+        ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15',
+        mtp: 0,
+      }),
+      false,
+      `${rel}: macOS desktop initializes isTouchScreen: false`
+    );
+    assert.equal(
+      evalDeviceInit({
+        coarse: false,
+        ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+        mtp: 10,
+      }),
+      false,
+      `${rel}: Windows touchscreen laptop with mouse/trackpad (pointer: fine) keeps isTouchScreen: false for double-click text autoSelect`
+    );
+
+    // 3(d): MobileMenu (<730px) resets stale _hidesignShapeActionsDeferred = true so areEqual2 never permanently breaks
+    const breakpointApp: Record<string, unknown> = {
+      _hidesignShapeActionsDeferred: true,
+      _hidesignShapeActionsMounted: false,
+    };
+    const mobileIdle = { ...base, selectedElementIds: { r1: true }, openMenu: null };
+    // Before MobileMenu sync, stale _hidesignShapeActionsDeferred === true forces areEqual2 -> false
+    assert.equal(
+      areEqual2(
+        { children: null, canvas: null, app: breakpointApp, appState: mobileIdle },
+        { children: null, canvas: null, app: breakpointApp, appState: { ...mobileIdle } }
+      ),
+      false
+    );
+    // MobileMenu renders once -> resets _hidesignShapeActionsDeferred = false & syncs _hidesignShapeActionsMounted
+    assert.equal(evalMobileMenuSync(mobileIdle, [{ id: 'r1' }], breakpointApp), false);
+    assert.equal(breakpointApp._hidesignShapeActionsDeferred, false);
+    assert.equal(breakpointApp._hidesignShapeActionsMounted, false);
+    // Now areEqual2 memoizes cleanly again!
+    assert.equal(
+      areEqual2(
+        { children: null, canvas: null, app: breakpointApp, appState: mobileIdle },
+        { children: null, canvas: null, app: breakpointApp, appState: { ...mobileIdle } }
+      ),
+      true,
+      `${rel}: MobileMenu must clear _hidesignShapeActionsDeferred so <730px memoization stays intact`
+    );
+    assert.equal(
+      evalMobileMenuSync({ ...mobileIdle, openMenu: 'shape' }, [{ id: 'r1' }], breakpointApp),
+      true
+    );
+    assert.equal(breakpointApp._hidesignShapeActionsMounted, true);
+  }
+});
+
+test('iPad & touch Fix 4: handleSketchLostPointerCapture guards multi-touch pinch against premature post-drag sync, and handleCanvasPanUsingWheelOrSpaceDrag cleans up on pointercancel (dev & prod)', async () => {
+  // Part A: handleSketchLostPointerCapture multi-touch state machine
+  const activeTouchIds = new Set<number>([1, 2]);
+
+  // 1. Mid-gesture releasePointerCapture while finger 1 is still physically pressed (buttons = 1) -> keep active
+  assert.deepEqual(
+    handleSketchLostPointerCapture({
+      pointerDownActive: true,
+      activeTouchPointerIds: activeTouchIds,
+      pointerId: 1,
+      pointerType: 'touch',
+      buttons: 1,
+    }),
+    { shouldReleaseGesture: false }
+  );
+  assert.deepEqual(Array.from(activeTouchIds), [1, 2]);
+
+  // 2. Finger 2 lifts and fires lostpointercapture(buttons = 0) while Finger 1 is STILL down -> MUST NOT release gesture!
+  assert.deepEqual(
+    handleSketchLostPointerCapture({
+      pointerDownActive: true,
+      activeTouchPointerIds: activeTouchIds,
+      pointerId: 2,
+      pointerType: 'touch',
+      buttons: 0,
+    }),
+    { shouldReleaseGesture: false }
+  );
+  assert.deepEqual(Array.from(activeTouchIds), [1]);
+
+  // 3. Stray mouse lostpointercapture while Finger 1 is still down -> MUST NOT release gesture!
+  assert.deepEqual(
+    handleSketchLostPointerCapture({
+      pointerDownActive: true,
+      activeTouchPointerIds: activeTouchIds,
+      pointerId: 99,
+      pointerType: 'mouse',
+      buttons: 0,
+    }),
+    { shouldReleaseGesture: false }
+  );
+
+  // 4. Last finger (Finger 1) loses capture with buttons = 0 while pointerDownActive is still true -> releases cleanly!
+  assert.deepEqual(
+    handleSketchLostPointerCapture({
+      pointerDownActive: true,
+      activeTouchPointerIds: activeTouchIds,
+      pointerId: 1,
+      pointerType: 'touch',
+      buttons: 0,
+    }),
+    { shouldReleaseGesture: true }
+  );
+  assert.equal(activeTouchIds.size, 0);
+
+  // 5. Trailing lostpointercapture after pointerup already set pointerDownActive = false -> no-op
+  assert.deepEqual(
+    handleSketchLostPointerCapture({
+      pointerDownActive: false,
+      activeTouchPointerIds: activeTouchIds,
+      pointerId: 1,
+      pointerType: 'touch',
+      buttons: 0,
+    }),
+    { shouldReleaseGesture: false }
+  );
+
+  // 6. Desktop mouse off-window button release self-heals when no touch pointers remain
+  assert.deepEqual(
+    handleSketchLostPointerCapture({
+      pointerDownActive: true,
+      activeTouchPointerIds: activeTouchIds,
+      pointerId: 1,
+      pointerType: 'mouse',
+      buttons: 0,
+    }),
+    { shouldReleaseGesture: true }
+  );
+
+  // Part B: handleCanvasPanUsingWheelOrSpaceDrag pointercancel teardown in dev & prod
+  for (const rel of [
+    'node_modules/@excalidraw/excalidraw/dist/dev/index.js',
+    'node_modules/@excalidraw/excalidraw/dist/prod/index.js',
+  ]) {
+    const absPath = path.join(root, rel);
+    const { code } = patchesModule.patchExcalidrawSource(await fs.readFile(absPath, 'utf8'), absPath);
+    const isDev = rel.includes('/dev/');
+
+    const panSlice = isDev
+      ? extractFunctionSlice(
+          code,
+          '    __publicField(this, "handleCanvasPanUsingWheelOrSpaceDrag", (event) => {',
+          '      window.addEventListener("pointercancel", teardown);\n      return true;\n    });'
+        )
+      : extractFunctionSlice(
+          code,
+          'C(this,"handleCanvasPanUsingWheelOrSpaceDrag",t=>{',
+          'window.addEventListener("pointercancel",s),!0});'
+        );
+
+    const listeners = new Map<string, Set<() => void>>();
+    const sandbox: Record<string, unknown> = {
+      __publicField: (obj: Record<string, unknown>, k: string, v: unknown) => {
+        obj[k] = v;
+      },
+      C: (obj: Record<string, unknown>, k: string, v: unknown) => {
+        obj[k] = v;
+      },
+      gesture: { pointers: new Map([[1, { x: 100, y: 100 }]]) },
+      fe: { pointers: new Map([[1, { x: 100, y: 100 }]]) },
+      POINTER_BUTTON: { WHEEL: 1, MAIN: 0 },
+      To: { WHEEL: 1, MAIN: 0 },
+      CURSOR_TYPE: { GRABBING: 'grabbing', GRAB: 'grab' },
+      we: { GRABBING: 'grabbing', GRAB: 'grab' },
+      isHoldingSpace: false,
+      Mn: false,
+      isPanning: false,
+      ll: false,
+      isDraggingScrollBar: false,
+      Dg: false,
+      lastPointerUp: null,
+      cl: null,
+      isHandToolActive: () => true,
+      Xo: () => true,
+      setCursor: () => {},
+      Te: () => {},
+      setCursorForShape: () => {},
+      go: () => {},
+      withBatchedUpdates: (fn: unknown) => fn,
+      Fe: (fn: unknown) => fn,
+      withBatchedUpdatesThrottled: (fn: (...args: unknown[]) => void) =>
+        Object.assign(fn, { flush: () => {} }),
+      Ad: (fn: (...args: unknown[]) => void) => Object.assign(fn, { flush: () => {} }),
+      window: {
+        navigator: { platform: 'MacIntel' },
+        addEventListener: (type: string, cb: () => void) => {
+          if (!listeners.has(type)) listeners.set(type, new Set());
+          listeners.get(type)!.add(cb);
+        },
+        removeEventListener: (type: string, cb: () => void) => {
+          listeners.get(type)?.delete(cb);
+        },
+      },
+    };
+
+    const PanHarness = vm.runInNewContext(
+      `(class PanHarness {
+        constructor() {
+          this.interactiveCanvas = {};
+          this.state = { cursorButton: 'up', viewModeEnabled: false, editingTextElement: null, scrollX: 0, scrollY: 0, zoom: { value: 1 } };
+          ${panSlice}
+        }
+        focusContainer() {}
+        savePointer() {}
+        translateCanvas() {}
+        setState(u) {
+          const p = typeof u === 'function' ? u(this.state) : u;
+          if (p) this.state = { ...this.state, ...p };
+        }
+      })`,
+      sandbox
+    ) as new () => { handleCanvasPanUsingWheelOrSpaceDrag: (ev: Record<string, unknown>) => boolean };
+
+    const panApp = new PanHarness();
+    const started = panApp.handleCanvasPanUsingWheelOrSpaceDrag({
+      button: 0,
+      clientX: 200,
+      clientY: 150,
+      preventDefault: () => {},
+    });
+    assert.equal(started, true);
+    assert.equal(isDev ? sandbox.isPanning : sandbox.ll, true);
+    assert.equal(listeners.get('pointercancel')?.size, 1, `${rel}: must bind window pointercancel during pan`);
+
+    // Simulate iPadOS system gesture firing pointercancel (without pointerup or blur!)
+    const cancelHandler = Array.from(listeners.get('pointercancel')!)[0];
+    cancelHandler();
+    assert.equal(isDev ? sandbox.isPanning : sandbox.ll, false, `${rel}: pointercancel must reset isPanning = false`);
+    assert.equal(listeners.get('pointermove')?.size ?? 0, 0);
+    assert.equal(listeners.get('pointerup')?.size ?? 0, 0);
+    assert.equal(listeners.get('pointercancel')?.size ?? 0, 0);
+    assert.equal(listeners.get('blur')?.size ?? 0, 0);
+  }
+});
+
+test('iPad & touch Fix 5: iPadOS & iOS Safari use native VSync requestAnimationFrame in throttleRAF and handleWheel (0 7.5ms setTimeout macrotasks), while desktop macOS Safari retains 120Hz micro-throttling', async () => {
+  const ipadDesktopModeSafariUA =
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15';
+  const iphoneSafariUA =
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1';
+
+  // 1. throttleRAF in dev & prod chunks
+  for (const rel of [
+    'node_modules/@excalidraw/excalidraw/dist/dev/chunk-4FTI6OG3.js',
+    'node_modules/@excalidraw/excalidraw/dist/prod/chunk-K2UTITRG.js',
+  ]) {
+    const absPath = path.join(root, rel);
+    const { code } = patchesModule.patchExcalidrawSource(await fs.readFile(absPath, 'utf8'), absPath);
+    const isDev = rel.includes('/dev/');
+    const fnSlice = isDev
+      ? extractFunctionSlice(code, 'var throttleRAF = (fn, opts) => {', '  return ret;\n};')
+      : 'var throttleRAF = ' +
+        extractFunctionSlice(code, 'pd=(e,t)=>{', 'cancelAnimationFrame(n),n=null)},a}').slice(3) +
+        ';';
+
+    for (const [deviceLabel, ua, mtp] of [
+      ['iPadOS Safari (Desktop UA + maxTouchPoints=5)', ipadDesktopModeSafariUA, 5],
+      ['iOS Safari (iPhone UA + maxTouchPoints=5)', iphoneSafariUA, 5],
+    ] as const) {
+      let rafCalls = 0;
+      let timeoutCalls = 0;
+      const rafCallbacks: Array<() => void> = [];
+      const box = {
+        define_import_meta_env_default: { MODE: 'production' },
+        M: { MODE: 'production' },
+        navigator: { userAgent: ua, maxTouchPoints: mtp },
+        performance: { now: () => 100 },
+        window: {
+          requestAnimationFrame: (cb: () => void) => {
+            rafCalls += 1;
+            rafCallbacks.push(cb);
+            return rafCalls;
+          },
+          setTimeout: () => {
+            timeoutCalls += 1;
+            return 1;
+          },
+          clearTimeout: () => {},
+        },
+        cancelAnimationFrame: () => {},
+        throttleRAF: null as unknown,
+      };
+      vm.runInNewContext(fnSlice, box);
+      const throttleRAF = box.throttleRAF as (fn: (v: number) => void) => (v: number) => void;
+      const delivered: number[] = [];
+      const fn = throttleRAF((v) => delivered.push(v));
+      fn(1);
+      fn(2);
+      assert.equal(timeoutCalls, 0, `${rel} [${deviceLabel}]: must NOT arm 7.5ms setTimeout`);
+      assert.equal(rafCalls, 1, `${rel} [${deviceLabel}]: must schedule exactly 1 native VSync rAF`);
+      assert.deepEqual(delivered, [], `${rel} [${deviceLabel}]: must wait for VSync rAF instead of synchronous mid-frame draw`);
+      rafCallbacks[0]();
+      assert.deepEqual(delivered, [2]);
+    }
+  }
+
+  // 2. handleWheel in dev & prod index (e.g. iPad Pro with Magic Trackpad wheel scrolling)
+  for (const rel of [
+    'node_modules/@excalidraw/excalidraw/dist/dev/index.js',
+    'node_modules/@excalidraw/excalidraw/dist/prod/index.js',
+  ]) {
+    const absPath = path.join(root, rel);
+    const { code } = patchesModule.patchExcalidrawSource(await fs.readFile(absPath, 'utf8'), absPath);
+    const isDev = rel.includes('/dev/');
+    const wheelSlice = isDev
+      ? extractFunctionSlice(
+          code,
+          '    __publicField(this, "_wheelRafId", null);',
+          '      if (this._wheelRafId === null) {\n        this._wheelRafId = window.requestAnimationFrame(this._flushPendingWheel);\n      }\n    });'
+        )
+      : extractFunctionSlice(
+          code,
+          'C(this,"_wheelRafId",null);',
+          'this._wheelRafId===null&&(this._wheelRafId=window.requestAnimationFrame(this._flushPendingWheel))});'
+        );
+
+    let rafCalls = 0;
+    let timeoutCalls = 0;
+    class FakeCanvas {}
+    const box: Record<string, unknown> = {
+      __publicField: (obj: Record<string, unknown>, k: string, v: unknown) => {
+        obj[k] = v;
+      },
+      C: (obj: Record<string, unknown>, k: string, v: unknown) => {
+        obj[k] = v;
+      },
+      __hidesignFlushInRaf: (fn: () => void) => fn(),
+      HTMLCanvasElement: FakeCanvas,
+      HTMLTextAreaElement: class {},
+      HTMLIFrameElement: class {},
+      KEYS: { CTRL_OR_CMD: 'metaKey' },
+      y: { CTRL_OR_CMD: 'metaKey' },
+      ZOOM_STEP: 0.1,
+      Fn: 0.1,
+      isPanning: false,
+      ll: false,
+      isDraggingScrollBar: false,
+      Dg: false,
+      getNormalizedZoom: (z: number) => z,
+      Ao: (z: number) => z,
+      getStateForZoom: (_o: unknown, s: unknown) => s,
+      Qo: (_o: unknown, s: unknown) => s,
+      navigator: { userAgent: ipadDesktopModeSafariUA, maxTouchPoints: 5 },
+      performance: { now: () => 200 },
+      window: {
+        requestAnimationFrame: () => {
+          rafCalls += 1;
+          return rafCalls;
+        },
+        setTimeout: () => {
+          timeoutCalls += 1;
+          return 1;
+        },
+        clearTimeout: () => {},
+      },
+    };
+    vm.runInNewContext(
+      `class PadWheelApp {
+        constructor() {
+          this.unmounted = false;
+          this.state = { zoom: { value: 1 }, scrollX: 0, scrollY: 0 };
+          this.translateCanvas = () => {};
+          this.resetShouldCacheIgnoreZoomDebounced = () => {};
+          ${wheelSlice}
+        }
+      }
+      globalThis.PadWheelApp = PadWheelApp;`,
+      box
+    );
+    const padApp = new (box.PadWheelApp as new () => { handleWheel: (ev: Record<string, unknown>) => void })();
+    const canvas = new FakeCanvas();
+    padApp.handleWheel({ target: canvas, deltaX: 8, deltaY: 12, preventDefault: () => {} });
+    padApp.handleWheel({ target: canvas, deltaX: 4, deltaY: 6, preventDefault: () => {} });
+    assert.equal(timeoutCalls, 0, `${rel}: iPad Magic Trackpad wheel pan must NOT use 7.5ms setTimeout`);
+    assert.equal(rafCalls, 1, `${rel}: iPad Magic Trackpad wheel pan must coalesce onto native VSync rAF`);
+  }
+});
+
+test('iPad & touch Fix 6: onResize guards ShapeCache against 100dvh address-bar resizes, maybeOpenContextMenuAfterPointerDownOnTouchDevices is neutralized, and strokeGrid batches into <=2 dashPeriod-aligned strokes (dev & prod)', async () => {
+  // Part A: onResize DPR guard & maybeOpenContextMenuAfterPointerDownOnTouchDevices no-op (dev & prod index)
+  for (const rel of [
+    'node_modules/@excalidraw/excalidraw/dist/dev/index.js',
+    'node_modules/@excalidraw/excalidraw/dist/prod/index.js',
+  ]) {
+    const absPath = path.join(root, rel);
+    const { code } = patchesModule.patchExcalidrawSource(await fs.readFile(absPath, 'utf8'), absPath);
+    const isDev = rel.includes('/dev/');
+
+    const resizeSlice = isDev
+      ? extractFunctionSlice(
+          code,
+          '    __publicField(this, "_lastDevicePixelRatio",',
+          '      this.setState({});\n    }));'
+        )
+      : extractFunctionSlice(
+          code,
+          'C(this,"_lastDevicePixelRatio",',
+          'this.setState({})}));'
+        );
+
+    const ctxMenuTouchSlice = isDev
+      ? extractFunctionSlice(
+          code,
+          '    __publicField(this, "maybeOpenContextMenuAfterPointerDownOnTouchDevices",',
+          '() => {});'
+        )
+      : extractFunctionSlice(
+          code,
+          'C(this,"maybeOpenContextMenuAfterPointerDownOnTouchDevices",',
+          '()=>{});'
+        );
+
+    let currentDpr = 2;
+    let deletedCount = 0;
+    let timeoutArmed = 0;
+    let viewportRefreshes = 0;
+    let domRectUpdates = 0;
+    let stateUpdates = 0;
+    const elements = [{ id: 'e1' }, { id: 'e2' }, { id: 'e3' }];
+
+    const sandbox: Record<string, unknown> = {
+      __publicField: (obj: Record<string, unknown>, k: string, v: unknown) => {
+        obj[k] = v;
+      },
+      C: (obj: Record<string, unknown>, k: string, v: unknown) => {
+        obj[k] = v;
+      },
+      withBatchedUpdates: (fn: unknown) => fn,
+      Fe: (fn: unknown) => fn,
+      supportsResizeObserver: true,
+      Qi: true,
+      ShapeCache: {
+        delete: () => {
+          deletedCount += 1;
+        },
+      },
+      fr: {
+        delete: () => {
+          deletedCount += 1;
+        },
+      },
+      window: {
+        get devicePixelRatio() {
+          return currentDpr;
+        },
+        setTimeout: () => {
+          timeoutArmed += 1;
+          return 1;
+        },
+      },
+    };
+
+    vm.runInNewContext(
+      `class ResizeTouchHarness {
+        constructor() {
+          this.scene = { getElementsIncludingDeleted: () => elements };
+          ${resizeSlice}
+          ${ctxMenuTouchSlice}
+        }
+        refreshViewportBreakpoints() { onVp(); }
+        updateDOMRect() { onRect(); }
+        refreshEditorBreakpoints() {}
+        setState() { onState(); }
+        handleCanvasContextMenu() { throw new Error('must never fire touch context menu'); }
+      }
+      globalThis.ResizeTouchHarness = ResizeTouchHarness;`,
+      Object.assign(sandbox, {
+        elements,
+        onVp: () => {
+          viewportRefreshes += 1;
+        },
+        onRect: () => {
+          domRectUpdates += 1;
+        },
+        onState: () => {
+          stateUpdates += 1;
+        },
+      })
+    );
+    const app = new (sandbox.ResizeTouchHarness as new () => {
+      onResize: () => void;
+      maybeOpenContextMenuAfterPointerDownOnTouchDevices: (ev: { pointerType: string }) => void;
+    })();
+
+    // 10 consecutive 100dvh Safari URL-bar resizes at constant DPR = 2 -> ZERO ShapeCache deletions!
+    for (let i = 0; i < 10; i += 1) {
+      app.onResize();
+    }
+    assert.equal(deletedCount, 0, `${rel}: 100dvh resizes with unchanged DPR must delete 0 ShapeCache entries`);
+    assert.equal(viewportRefreshes, 10, `${rel}: onResize must still refresh viewport breakpoints`);
+    assert.equal(domRectUpdates, 10, `${rel}: onResize must still update DOM rect`);
+    assert.equal(stateUpdates, 10);
+
+    // Actual monitor DPR change (2 -> 3) -> clears ShapeCache once; subsequent resize at DPR 3 deletes 0!
+    currentDpr = 3;
+    app.onResize();
+    assert.equal(deletedCount, 3, `${rel}: actual DPR change 2 -> 3 must invalidate ShapeCache`);
+    app.onResize();
+    assert.equal(deletedCount, 3, `${rel}: subsequent resize at DPR 3 must keep ShapeCache warm`);
+
+    // Touch pointerdown context menu timer is a strict no-op (0 timers armed)
+    app.maybeOpenContextMenuAfterPointerDownOnTouchDevices({ pointerType: 'touch' });
+    assert.equal(timeoutArmed, 0, `${rel}: touch pointerdown must arm 0 context-menu timers`);
+  }
+
+  // Part B: strokeGrid dual-path batching in dev & prod chunks
+  for (const rel of [
+    'node_modules/@excalidraw/excalidraw/dist/dev/chunk-4FTI6OG3.js',
+    'node_modules/@excalidraw/excalidraw/dist/prod/chunk-K2UTITRG.js',
+  ]) {
+    const absPath = path.join(root, rel);
+    const { code } = patchesModule.patchExcalidrawSource(await fs.readFile(absPath, 'utf8'), absPath);
+    const isDev = rel.includes('/dev/');
+
+    const gridSlice = isDev
+      ? extractFunctionSlice(
+          code,
+          'var strokeGrid = (context, gridSize, gridStep, scrollX, scrollY, zoom, width, height) => {',
+          '  context.restore();\n};'
+        )
+      : 'var strokeGrid = ' +
+        extractFunctionSlice(
+          code,
+          'g7=(e,t,n,r,o,i,a,s)=>{',
+          'e.restore()}'
+        ).slice('g7='.length) +
+        ';';
+
+    const makeMockCtx = () => {
+      const strokes: Array<{
+        strokeStyle: string;
+        lineWidth: number;
+        lineDash: number[];
+        segments: Array<[number, number, number, number]>;
+      }> = [];
+      let curSegments: Array<[number, number, number, number]> = [];
+      let mx = 0;
+      let my = 0;
+      let currentDash: number[] = [];
+      const ctx = {
+        lineWidth: 1,
+        strokeStyle: '',
+        saveCount: 0,
+        restoreCount: 0,
+        save() {
+          this.saveCount += 1;
+        },
+        restore() {
+          this.restoreCount += 1;
+        },
+        translate() {},
+        beginPath() {
+          curSegments = [];
+        },
+        setLineDash(d: number[]) {
+          currentDash = d.slice();
+        },
+        moveTo(x: number, y: number) {
+          mx = x;
+          my = y;
+        },
+        lineTo(x: number, y: number) {
+          curSegments.push([mx, my, x, y]);
+        },
+        stroke() {
+          strokes.push({
+            strokeStyle: this.strokeStyle,
+            lineWidth: this.lineWidth,
+            lineDash: currentDash.slice(),
+            segments: curSegments.slice(),
+          });
+        },
+      };
+      return { ctx, strokes };
+    };
+
+    const gridBox: Record<string, unknown> = {
+      GridLineColor: { Bold: '#dddddd', Regular: '#e5e5e5' },
+      Ti: { Bold: '#dddddd', Regular: '#e5e5e5' },
+      strokeGrid: null,
+    };
+    vm.runInNewContext(gridSlice, gridBox);
+    const strokeGrid = gridBox.strokeGrid as (
+      ctx: unknown,
+      gridSize: number,
+      gridStep: number,
+      scrollX: number,
+      scrollY: number,
+      zoom: { value: number },
+      width: number,
+      height: number
+    ) => void;
+
+    // 1. 1400x900 viewport with gridSize=20, gridStep=5, fractional scrollX/Y & zoom=1.25 -> EXACTLY 2 stroke() calls!
+    const run1 = makeMockCtx();
+    strokeGrid(run1.ctx, 20, 5, 17.35, -43.8, { value: 1.25 }, 1400, 900);
+    assert.equal(run1.strokes.length, 2, `${rel}: gridStep=5 must emit at most 2 batched stroke() calls (was 120+)`);
+    assert.equal(run1.strokes[0].strokeStyle, '#e5e5e5');
+    assert.equal(run1.strokes[1].strokeStyle, '#dddddd');
+    assert.deepEqual(Array.from(run1.strokes[1].lineDash), []);
+    assert.equal(run1.ctx.saveCount, 1);
+    assert.equal(run1.ctx.restoreCount, 1);
+
+    // Verify every Regular dashed subpath has exact integer-multiple length of dashPeriod so 0 dash drift occurs across subpaths!
+    const regDashPeriod = run1.strokes[0].lineDash[0] + run1.strokes[0].lineDash[1];
+    assert.ok(regDashPeriod > 0);
+    for (const [x0, y0, x1, y1] of run1.strokes[0].segments) {
+      const segLen = Math.hypot(x1 - x0, y1 - y0);
+      const multiples = segLen / regDashPeriod;
+      assert.ok(
+        Math.abs(multiples - Math.round(multiples)) < 1e-9,
+        `${rel}: regular grid subpath length ${segLen} must be an exact multiple of dashPeriod ${regDashPeriod}`
+      );
+    }
+
+    // 2. gridStep=1 -> 1 single Regular stroke() call
+    const run2 = makeMockCtx();
+    strokeGrid(run2.ctx, 20, 1, 0, 0, { value: 1 }, 1024, 768);
+    assert.equal(run2.strokes.length, 1, `${rel}: gridStep=1 must emit 1 single batched stroke()`);
+    assert.equal(run2.strokes[0].strokeStyle, '#e5e5e5');
+
+    // 3. Zoomed out (actualGridSize = 20 * 0.3 = 6 < 10, gridStep=5) -> 1 single Bold stroke() call
+    const run3 = makeMockCtx();
+    strokeGrid(run3.ctx, 20, 5, 0, 0, { value: 0.3 }, 1400, 900);
+    assert.equal(run3.strokes.length, 1, `${rel}: actualGridSize < 10 with gridStep=5 must emit 1 Bold stroke()`);
+    assert.equal(run3.strokes[0].strokeStyle, '#dddddd');
+
+    // 4. Boundary/invalid inputs (gridSize <= 0 or zoom.value <= 0) safely no-op with 0 strokes
+    const runInvalid = makeMockCtx();
+    strokeGrid(runInvalid.ctx, 0, 5, 0, 0, { value: 1 }, 800, 600);
+    strokeGrid(runInvalid.ctx, 20, 5, 0, 0, { value: 0 }, 800, 600);
+    assert.equal(runInvalid.strokes.length, 0);
+  }
+});
+
+test('Review regressions (dev & prod): multi-touch never strands cursorButton:"down" in hand/penMode, preserves resize-handle & touchcancel/pointercancel selections, avoids onGestureStart hysteresis zoom pop, and freezes LayerUI during elbow-arrow segment drag', async () => {
+  // 1. Elbow-arrow fixed-segment drag recognized by isExcalidrawInteracting only while cursorButton === "down"
+  assert.equal(
+    isExcalidrawInteracting({
+      cursorButton: 'down',
+      selectedLinearElement: {
+        elbowed: true,
+        isDragging: false,
+        pointerDownState: { segmentMidpoint: { index: 1 } },
+      },
+    }),
+    true
+  );
+  assert.equal(
+    isExcalidrawInteracting({
+      cursorButton: 'up',
+      selectedLinearElement: {
+        elbowed: true,
+        isDragging: false,
+        pointerDownState: { segmentMidpoint: { index: 1 } },
+      },
+    }),
+    false
+  );
+
+  for (const rel of [
+    'node_modules/@excalidraw/excalidraw/dist/dev/index.js',
+    'node_modules/@excalidraw/excalidraw/dist/prod/index.js',
+  ]) {
+    const absPath = path.join(root, rel);
+    const { code } = patchesModule.patchExcalidrawSource(await fs.readFile(absPath, 'utf8'), absPath);
+    const isDev = rel.includes('/dev/');
+
+    // Verify snapLines.length guard and early gesture.pointers.size > 1 exit before cursorButton:"down"
+    if (isDev) {
+      assert.match(code, /if \(this\.state\.snapLines\.length\) \{\s*this\.setAppState\(\{ snapLines: \[\] \}\);/);
+      assert.match(
+        code,
+        /if \(this\.handleCanvasPanUsingWheelOrSpaceDrag\(event\)\) \{\s*return;\s*\}\s*if \(gesture\.pointers\.size > 1\) \{\s*return;\s*\}\s*this\.setState\(\{\s*lastPointerDownWith: event\.pointerType,\s*cursorButton: "down"/
+      );
+    } else {
+      assert.match(code, /this\.state\.snapLines\.length&&this\.setAppState\(\{snapLines:\[\]\}\)/);
+      assert.match(
+        code,
+        /ll\|\|\(this\.lastPointerDownEvent=t,this\.handleCanvasPanUsingWheelOrSpaceDrag\(t\)\)\|\|fe\.pointers\.size>1\)return;if\(this\.setState\(\{lastPointerDownWith:t\.pointerType,cursorButton:"down"\}\)/
+      );
+    }
+
+    const updateGestureSlice = isDev
+      ? extractFunctionSlice(
+          code,
+          '  updateGestureOnPointerDown(event) {',
+          '      gesture.initialDistance = getDistance(\n        Array.from(gesture.pointers.values())\n      );\n    }\n  }'
+        )
+      : extractFunctionSlice(
+          code,
+          'updateGestureOnPointerDown(t){',
+          'fe.initialDistance=Fu(Array.from(fe.pointers.values())))}'
+        );
+
+    const canvasRefSlice = isDev
+      ? extractFunctionSlice(
+          code,
+          '    __publicField(this, "handleInteractiveCanvasRef", (canvas) => {',
+          '        );\n      }\n    });'
+        )
+      : extractFunctionSlice(
+          code,
+          'C(this,"handleInteractiveCanvasRef",t=>{',
+          'this.interactiveCanvas?.removeEventListener("touchcancel",this.onTouchEnd))});'
+        );
+
+    const gestureSlice = isDev
+      ? extractFunctionSlice(
+          code,
+          '    // fires only on Safari\n    __publicField(this, "onGestureStart",',
+          '      gesture.initialScale = null;\n    }));'
+        )
+      : extractFunctionSlice(
+          code,
+          'C(this,"onGestureStart",Fe(',
+          'fe.initialScale=null}));'
+        );
+
+    const blurSlice = isDev
+      ? extractFunctionSlice(
+          code,
+          '    __publicField(this, "onBlur", withBatchedUpdates(() => {',
+          '      this.setState((prevState) => prevState.cursorButton === "down" ? { isBindingEnabled: true, cursorButton: "up" } : { isBindingEnabled: true });\n    }));'
+        )
+      : extractFunctionSlice(
+          code,
+          'C(this,"onBlur",Fe(()=>{',
+          'this.setState(__ps=>__ps.cursorButton==="down"?{isBindingEnabled:!0,cursorButton:"up"}:{isBindingEnabled:!0})}));'
+        );
+
+    const touchSlice = isDev
+      ? extractFunctionSlice(
+          code,
+          '    __publicField(this, "onTouchStart", (event) => {',
+          '          this.setState?.((prevState) => prevState.cursorButton === "down" ? { cursorButton: "up" } : null);\n        }\n      }\n    });'
+        )
+      : extractFunctionSlice(
+          code,
+          'C(this,"onTouchStart",t=>{',
+          'this.setState?.(__ps=>__ps.cursorButton==="down"?{cursorButton:"up"}:null))});'
+        );
+
+    const removePointerSlice = isDev
+      ? extractFunctionSlice(
+          code,
+          '    __publicField(this, "removePointer", (event) => {',
+          '          this.setState?.((prevState) => prevState.cursorButton === "down" ? { cursorButton: "up" } : null);\n        }\n      }\n    });'
+        )
+      : extractFunctionSlice(
+          code,
+          'C(this,"removePointer",t=>{',
+          'this.setState?.(__ps=>__ps.cursorButton==="down"?{cursorButton:"up"}:null))});'
+        );
+
+    const pointerMoveSlice = isDev
+      ? extractFunctionSlice(
+          code,
+          '    __publicField(this, "_touchPinchRafId", null);',
+          '      if (isHoldingSpace || isPanning || isDraggingScrollBar || isHandToolActive(this.state)) {\n        return;\n      }'
+        ) + '\n      __onSinglePointerFallthrough();\n    });'
+      : extractFunctionSlice(
+          code,
+          'C(this,"_touchPinchRafId",null);',
+          'if(Mn||ll||Dg||Xo(this.state))return;'
+        ) + '__onSinglePointerFallthrough()});';
+
+    const layerEqSlice = isDev
+      ? `${extractFunctionSlice(
+          code,
+          'var stripIrrelevantAppStateProps = (appState) => {',
+          '  return ret;\n};'
+        )}\n${extractFunctionSlice(
+          code,
+          'var areEqual2 = (prevProps, nextProps) => {',
+          '  return __layerUiEqual;\n};'
+        )}`
+      : `var ${extractFunctionSlice(
+          code,
+          'A1=e=>{let{suggestedBindings:o,',
+          'return!__eq&&o.app&&(o.app._hidesignLayerUiFrozen=!1),__eq}'
+        )}; var areEqual2 = e5;`;
+
+    const gestureObj = {
+      pointers: new Map<number, { x: number; y: number }>(),
+      lastCenter: null as { x: number; y: number } | null,
+      initialDistance: null as number | null,
+      initialScale: null as number | null,
+    };
+    const getCenterFn = (pointers: Map<number, { x: number; y: number }>) => {
+      const arr = Array.from(pointers.values());
+      return {
+        x: arr.reduce((s, p) => s + p.x, 0) / arr.length,
+        y: arr.reduce((s, p) => s + p.y, 0) / arr.length,
+      };
+    };
+    const getDistanceFn = ([a, b]: Array<{ x: number; y: number }>) =>
+      Math.hypot(b.x - a.x, b.y - a.y);
+    const shallowEq = (
+      a: Record<string, unknown>,
+      b: Record<string, unknown>,
+      comparators?: Record<string, (x: unknown, y: unknown) => boolean>
+    ) => {
+      const ak = Object.keys(a);
+      const bk = Object.keys(b);
+      if (ak.length !== bk.length) return false;
+      return ak.every((k) => (comparators?.[k] ? comparators[k](a[k], b[k]) : a[k] === b[k]));
+    };
+    const makeNextSel = (next: Record<string, boolean>, prev: { selectedElementIds: Record<string, boolean> }) =>
+      shallowEq(prev.selectedElementIds, next) ? prev.selectedElementIds : next;
+
+    let fallthroughCount = 0;
+    let cleanupCalls = 0;
+    const sandbox: Record<string, unknown> = {
+      __publicField: (obj: Record<string, unknown>, k: string, v: unknown) => {
+        obj[k] = v;
+      },
+      C: (obj: Record<string, unknown>, k: string, v: unknown) => {
+        obj[k] = v;
+      },
+      __hidesignFlushInRaf: (cb: () => void) => cb(),
+      withBatchedUpdates: (fn: unknown) => fn,
+      Fe: (fn: unknown) => fn,
+      gesture: gestureObj,
+      fe: gestureObj,
+      getCenter: getCenterFn,
+      Ou: getCenterFn,
+      getDistance: getDistanceFn,
+      Fu: getDistanceFn,
+      getNormalizedZoom: (z: number) => z,
+      Ao: (z: number) => z,
+      getStateForZoom: ({ nextZoom }: { nextZoom: number }, s: Record<string, unknown>) => ({
+        ...s,
+        zoom: { value: nextZoom },
+      }),
+      Qo: ({ nextZoom }: { nextZoom: number }, s: Record<string, unknown>) => ({
+        ...s,
+        zoom: { value: nextZoom },
+      }),
+      makeNextSelectedElementIds: makeNextSel,
+      Ee: makeNextSel,
+      isShallowEqual: shallowEq,
+      rt: shallowEq,
+      touchTimeout: 0,
+      Ur: 0,
+      isPanning: false,
+      ll: false,
+      isDraggingScrollBar: false,
+      Dg: false,
+      isHoldingSpace: false,
+      Mn: false,
+      isHandToolActive: (s: { activeTool?: { type?: string } }) => s.activeTool?.type === 'hand',
+      Xo: (s: { activeTool?: { type?: string } }) => s.activeTool?.type === 'hand',
+      isIOS: true,
+      ch: true,
+      didTapTwice: false,
+      al: false,
+      tappedTwiceTimer: 0,
+      Mg: 0,
+      TAP_TWICE_TIMEOUT: 300,
+      Eh: 300,
+      _App: { resetTapTwice: () => {} },
+      e: { resetTapTwice: () => {} },
+      clearTimeout: () => {},
+      cancelAnimationFrame: () => {},
+      window: { setTimeout: () => 1, clearTimeout: () => {} },
+      __onSinglePointerFallthrough: () => {
+        fallthroughCount += 1;
+      },
+      areEqual2: null,
+    };
+
+    const ReviewHarness = vm.runInNewContext(
+      `${layerEqSlice}
+      (class ReviewHarness {
+        constructor() {
+          this.unmounted = false;
+          this._safariWheelTimerId = null;
+          this._wheelRafId = null;
+          this._wheelPanX = 0;
+          this._wheelPanY = 0;
+          this._wheelZoomDeltas = [];
+          this._pendingZoomToken = 0;
+          this._pendingZoomValue = null;
+          this.interactiveCanvas = null;
+          this.missingPointerEventCleanupEmitter = { subscribers: [] };
+          this.state = {
+            zoom: { value: 1 },
+            scrollX: 0,
+            scrollY: 0,
+            offsetLeft: 0,
+            offsetTop: 0,
+            cursorButton: 'up',
+            activeTool: { type: 'selection', locked: false },
+            penMode: false,
+            selectedElementIds: {},
+            previousSelectedElementIds: {},
+            activeEmbeddable: null,
+          };
+          ${canvasRefSlice}
+          ${gestureSlice}
+          ${blurSlice}
+          ${touchSlice}
+          ${removePointerSlice}
+          ${pointerMoveSlice}
+        }
+        ${updateGestureSlice}
+        isTouchScreenMultiTouchGesture() {
+          return (typeof gesture !== 'undefined' ? gesture : fe).pointers.size >= 2;
+        }
+        maybeCleanupAfterMissingPointerUp() {
+          onCleanup();
+        }
+        savePointer() {}
+        resetContextMenuTimer() {}
+        handleCanvasDoubleClick() {}
+        resetShouldCacheIgnoreZoomDebounced() {}
+        translateCanvas(u) {
+          const p = typeof u === 'function' ? u(this.state) : u;
+          if (p) this.state = { ...this.state, ...p };
+        }
+        setState(u) {
+          const p = typeof u === 'function' ? u(this.state) : u;
+          if (p) this.state = { ...this.state, ...p };
+        }
+      })`,
+      Object.assign(sandbox, {
+        onCleanup: () => {
+          cleanupCalls += 1;
+        },
+      })
+    ) as new () => {
+      state: {
+        zoom: { value: number };
+        cursorButton: string;
+        activeTool: { type: string; locked?: boolean };
+        selectedElementIds: Record<string, boolean>;
+        previousSelectedElementIds: Record<string, boolean>;
+      };
+      _multiTouchGestureActive: boolean;
+      _multiTouchSavedSelection: Record<string, boolean> | null;
+      _preMultiTouchSelectedIds: Record<string, boolean> | undefined;
+      missingPointerEventCleanupEmitter: { subscribers: unknown[] };
+      updateGestureOnPointerDown: (ev: { pointerId: number; clientX: number; clientY: number }) => void;
+      handleInteractiveCanvasRef: (canvas: unknown) => void;
+      onTouchStart: (ev: { touches: Array<{ clientX: number; clientY: number }>; preventDefault: () => void }) => void;
+      onTouchEnd: (ev: { touches: unknown[] }) => void;
+      onGestureStart: (ev: { preventDefault: () => void }) => void;
+      onGestureEnd: (ev: { preventDefault: () => void }) => void;
+      removePointer: (ev: { pointerId: number; type?: string }) => void;
+      handleCanvasPointerMove: (ev: { pointerId: number; clientX: number; clientY: number; nativeEvent: unknown }) => void;
+    };
+
+    const app = new ReviewHarness();
+    const noop = () => {};
+
+    // A. handleInteractiveCanvasRef binds and unbinds touchcancel alongside touchstart/touchend
+    const canvasListeners = new Map<string, Set<(ev: unknown) => void>>();
+    const mockCanvas = {
+      addEventListener: (type: string, cb: (ev: unknown) => void) => {
+        if (!canvasListeners.has(type)) canvasListeners.set(type, new Set());
+        canvasListeners.get(type)!.add(cb);
+      },
+      removeEventListener: (type: string, cb: (ev: unknown) => void) => {
+        canvasListeners.get(type)?.delete(cb);
+      },
+    };
+    app.handleInteractiveCanvasRef(mockCanvas);
+    assert.equal(canvasListeners.get('touchcancel')?.size, 1, `${rel}: must bind touchcancel on interactiveCanvas`);
+
+    // B. Resize-handle 2-finger pinch (selectedElementIds = { cardA: true }, previousSelectedElementIds = {}):
+    //    updateGestureOnPointerDown captures pre-gesture { cardA: true } and restores it cleanly on lift!
+    app.state.selectedElementIds = { cardA: true };
+    app.state.previousSelectedElementIds = {};
+    app.updateGestureOnPointerDown({ pointerId: 1, clientX: 100, clientY: 100 }); // Finger 1 hits NW resize handle (selectedElementIds stays { cardA: true }, previousSelectedElementIds stays {})
+    app.updateGestureOnPointerDown({ pointerId: 2, clientX: 300, clientY: 300 }); // Finger 2 joins
+    app.onTouchStart({ touches: [{ clientX: 100, clientY: 100 }, { clientX: 300, clientY: 300 }], preventDefault: noop });
+
+    // C. Safari delayed onGestureStart hysteresis: suppose pointermove zoomed to 1.12 BEFORE onGestureStart fired ->
+    //    onGestureStart MUST NOT overwrite gesture.initialScale = 1.0 with 1.12!
+    assert.equal(gestureObj.initialScale, 1);
+    app.state.zoom = { value: 1.12 };
+    app.onGestureStart({ preventDefault: noop });
+    assert.equal(
+      gestureObj.initialScale,
+      1,
+      `${rel}: delayed Safari onGestureStart must preserve paired gesture.initialScale (1.0), not pop to 1.12`
+    );
+    assert.deepEqual({ ...app.state.selectedElementIds }, {}, `${rel}: selection hidden during resize-handle pinch`);
+
+    // Lift fingers -> { cardA: true } MUST be restored!
+    app.removePointer({ pointerId: 2, type: 'pointerup' });
+    app.onTouchEnd({ touches: [{}] });
+    app.onGestureEnd({ preventDefault: noop });
+    app.removePointer({ pointerId: 1, type: 'pointerup' });
+    app.onTouchEnd({ touches: [] });
+    assert.deepEqual(
+      { ...app.state.selectedElementIds },
+      { cardA: true },
+      `${rel}: resize-handle 2-finger pinch MUST restore { cardA: true }`
+    );
+
+    // D. touchcancel / pointercancel mid-pinch restores { cardA: true }, clears _multiTouchGestureActive, and never corrupts next pinch on { cardZ: true }!
+    app.state.selectedElementIds = { cardA: true };
+    app.state.previousSelectedElementIds = {};
+    app.updateGestureOnPointerDown({ pointerId: 10, clientX: 120, clientY: 120 });
+    app.updateGestureOnPointerDown({ pointerId: 11, clientX: 280, clientY: 280 });
+    app.onTouchStart({ touches: [{ clientX: 120, clientY: 120 }, { clientX: 280, clientY: 280 }], preventDefault: noop });
+    assert.equal(app._multiTouchGestureActive, true);
+    assert.deepEqual({ ...app.state.selectedElementIds }, {});
+
+    // Fire touchcancel via bound canvas listener + pointercancel via removePointer
+    const touchCancelCb = Array.from(canvasListeners.get('touchcancel')!)[0];
+    app.removePointer({ pointerId: 10, type: 'pointercancel' });
+    app.removePointer({ pointerId: 11, type: 'pointercancel' });
+    touchCancelCb({ touches: [] });
+    assert.equal(cleanupCalls, 1, `${rel}: final pointercancel must invoke maybeCleanupAfterMissingPointerUp`);
+    assert.equal(app._multiTouchGestureActive, false, `${rel}: touchcancel/pointercancel must clear _multiTouchGestureActive`);
+    assert.equal(app._multiTouchSavedSelection, null);
+    assert.deepEqual({ ...app.state.selectedElementIds }, { cardA: true }, `${rel}: touchcancel must restore { cardA: true }`);
+
+    // Subsequent pinch with { cardZ: true } selected must restore { cardZ: true }, NEVER stale { cardA: true }!
+    app.state.selectedElementIds = { cardZ: true };
+    app.updateGestureOnPointerDown({ pointerId: 20, clientX: 100, clientY: 100 });
+    app.updateGestureOnPointerDown({ pointerId: 21, clientX: 260, clientY: 260 });
+    app.onTouchStart({ touches: [{ clientX: 100, clientY: 100 }, { clientX: 260, clientY: 260 }], preventDefault: noop });
+    app.removePointer({ pointerId: 21, type: 'pointerup' });
+    app.removePointer({ pointerId: 20, type: 'pointerup' });
+    app.onTouchEnd({ touches: [] });
+    assert.deepEqual({ ...app.state.selectedElementIds }, { cardZ: true }, `${rel}: subsequent pinch must restore { cardZ: true }`);
+
+    // E. 3-finger touch early-returns (0 hover/snap fallthrough) & lifting 3rd finger (3 -> 2) re-baselines 2-finger pinch;
+    //    penMode rejected touch resets cursorButton:"down" -> "up" on last pointer removal (while active drag subscriber stays untouched)
+    app.updateGestureOnPointerDown({ pointerId: 31, clientX: 100, clientY: 100 });
+    app.updateGestureOnPointerDown({ pointerId: 32, clientX: 200, clientY: 200 });
+    app.updateGestureOnPointerDown({ pointerId: 33, clientX: 300, clientY: 300 });
+    app.handleCanvasPointerMove({ pointerId: 33, clientX: 310, clientY: 310, nativeEvent: {} });
+    assert.equal(fallthroughCount, 0, `${rel}: 3-finger pointermove must not fall through to single-pointer hover/snap`);
+    app.removePointer({ pointerId: 33, type: 'pointerup' });
+    assert.ok(gestureObj.lastCenter && gestureObj.initialDistance && gestureObj.initialScale, `${rel}: 3 -> 2 fingers must re-baseline pinch`);
+    app.state.cursorButton = 'down';
+    app.missingPointerEventCleanupEmitter.subscribers = [() => {}];
+    app.removePointer({ pointerId: 32, type: 'pointerup' });
+    app.removePointer({ pointerId: 31, type: 'pointerup' });
+    assert.equal(app.state.cursorButton, 'down', `${rel}: must not clear cursorButton while active drag onPointerUp subscriber is pending`);
+
+    // Now with 0 active drag subscribers (e.g. penMode rejected touch), last removePointer resets cursorButton -> "up"!
+    app.missingPointerEventCleanupEmitter.subscribers = [];
+    app.updateGestureOnPointerDown({ pointerId: 41, clientX: 150, clientY: 150 });
+    app.state.cursorButton = 'down';
+    app.state.activeTool = { type: 'hand' };
+    app.removePointer({ pointerId: 41, type: 'pointerup' });
+    assert.equal(app.state.cursorButton, 'up', `${rel}: unsubscribed touch release must reset cursorButton to "up"`);
+    assert.equal(isExcalidrawInteracting(app.state as unknown as Record<string, unknown>), false);
+
+    app.handleInteractiveCanvasRef(null);
+    assert.equal(canvasListeners.get('touchcancel')?.size ?? 0, 0, `${rel}: must unbind touchcancel on unmount`);
+
+    // E2. Window blur mid-2-finger-pinch (e.g. iPadOS Slide Over / Notification Center) restores stashed selection
+    //     and resets cursorButton to "up" instead of discarding _multiTouchSavedSelection
+    app.state.selectedElementIds = { card1: true };
+    app.state.previousSelectedElementIds = {};
+    app.state.cursorButton = 'down';
+    app.updateGestureOnPointerDown({ pointerId: 51, clientX: 100, clientY: 100 });
+    app.updateGestureOnPointerDown({ pointerId: 52, clientX: 220, clientY: 200 });
+    app.onTouchStart({
+      touches: [
+        { clientX: 100, clientY: 100 },
+        { clientX: 220, clientY: 200 },
+      ],
+      preventDefault() {},
+    });
+    assert.deepEqual({ ...app.state.selectedElementIds }, {}, `${rel}: stashed during pinch`);
+    app.onBlur();
+    assert.deepEqual({ ...app.state.selectedElementIds }, { card1: true }, `${rel}: onBlur mid-pinch must restore stashed selection`);
+    assert.equal(app._multiTouchGestureActive, false);
+    assert.equal(app._multiTouchSavedSelection, null);
+    assert.equal(app.state.cursorButton, 'up', `${rel}: onBlur must reset cursorButton to "up"`);
+
+    // F. Elbow-arrow fixed-segment drag freezes LayerUI mid-drag and reconciles once on release
+    const areEqual2 = sandbox.areEqual2 as (p: Record<string, unknown>, n: Record<string, unknown>) => boolean;
+    const baseState = {
+      viewModeEnabled: false,
+      zenModeEnabled: false,
+      openMenu: null,
+      openDialog: null,
+      contextMenu: null,
+      theme: 'light',
+      editingTextElement: null,
+      activeTool: { type: 'selection', locked: false },
+      stats: { open: false },
+      cursorButton: 'up',
+      selectedElementIds: { elbow1: true },
+      selectedGroupIds: {},
+      selectedLinearElement: {
+        elementId: 'elbow1',
+        elbowed: true,
+        isDragging: false,
+        pointerDownState: { segmentMidpoint: { index: null } },
+      },
+    };
+    const uiApp: Record<string, unknown> = {};
+    assert.equal(
+      areEqual2(
+        { children: null, canvas: null, app: uiApp, appState: baseState },
+        {
+          children: null,
+          canvas: null,
+          app: uiApp,
+          appState: {
+            ...baseState,
+            cursorButton: 'down',
+            selectedLinearElement: {
+              elementId: 'elbow1',
+              elbowed: true,
+              isDragging: false,
+              pointerDownState: { segmentMidpoint: { index: 1 } },
+            },
+          },
+        }
+      ),
+      true,
+      `${rel}: LayerUI must stay frozen during elbow-arrow segment drag`
+    );
+    assert.equal(
+      areEqual2(
+        { children: null, canvas: null, app: uiApp, appState: baseState },
+        {
+          children: null,
+          canvas: null,
+          app: uiApp,
+          appState: {
+            ...baseState,
+            cursorButton: 'up',
+            selectedLinearElement: {
+              elementId: 'elbow1',
+              elbowed: true,
+              isDragging: false,
+              pointerDownState: { segmentMidpoint: { index: null } },
+            },
+          },
+        }
+      ),
+      false,
+      `${rel}: LayerUI must reconcile once on pointerup after elbow-arrow segment drag`
+    );
+  }
+});
+
+
 

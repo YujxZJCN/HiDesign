@@ -236,6 +236,20 @@ export function isExcalidrawInteracting(
   ) {
     return true;
   }
+  const selectedLinear = rawAppState.selectedLinearElement;
+  if (selectedLinear && typeof selectedLinear === 'object') {
+    const rec = selectedLinear as Record<string, unknown>;
+    if (rec.isDragging === true) {
+      return true;
+    }
+    if (rawAppState.cursorButton === 'down' && rec.elbowed === true) {
+      const pds = rec.pointerDownState as Record<string, unknown> | null | undefined;
+      const seg = pds?.segmentMidpoint as Record<string, unknown> | null | undefined;
+      if (typeof seg?.index === 'number') {
+        return true;
+      }
+    }
+  }
   const linear = rawAppState.editingLinearElement;
   if (linear && typeof linear === 'object') {
     if ((linear as Record<string, unknown>).isDragging === true || rawAppState.cursorButton === 'down') {

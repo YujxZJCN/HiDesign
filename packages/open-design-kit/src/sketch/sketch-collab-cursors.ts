@@ -848,6 +848,48 @@ export function shouldReleasePointerGestureFromButtons(
   return (buttons & SKETCH_ACTIVE_POINTER_BUTTONS_MASK) === 0;
 }
 
+/**
+ * Multi-touch-safe `lostpointercapture` guard:
+ * - For `touch` / `pen`, keeps active fingers intact when physically pressed (`buttons & 5`),
+ *   prunes the released `pointerId`, and NEVER ends the gesture while another finger remains in
+ *   `activeTouchPointerIds` (preventing premature mid-pinch `schedulePostDragSync(180)`).
+ * - For `mouse`, preserves off-window release self-healing only when no touch pointers remain active.
+ */
+export function handleSketchLostPointerCapture(input: {
+  pointerDownActive: boolean;
+  activeTouchPointerIds: Set<number>;
+  pointerId: number | undefined;
+  pointerType: string | undefined;
+  buttons: number | undefined;
+}): { shouldReleaseGesture: boolean } {
+  const isTouchOrPen = input.pointerType === 'touch' || input.pointerType === 'pen';
+  if (isTouchOrPen) {
+    if (
+      typeof input.buttons === 'number' &&
+      !shouldReleasePointerGestureFromButtons(true, input.buttons)
+    ) {
+      return { shouldReleaseGesture: false };
+    }
+    if (typeof input.pointerId === 'number') {
+      input.activeTouchPointerIds.delete(input.pointerId);
+    }
+    if (input.activeTouchPointerIds.size > 0 || !input.pointerDownActive) {
+      return { shouldReleaseGesture: false };
+    }
+    return { shouldReleaseGesture: true };
+  }
+  if (!input.pointerDownActive || input.activeTouchPointerIds.size > 0) {
+    return { shouldReleaseGesture: false };
+  }
+  if (
+    typeof input.buttons !== 'number' ||
+    shouldReleasePointerGestureFromButtons(input.pointerDownActive, input.buttons)
+  ) {
+    return { shouldReleaseGesture: true };
+  }
+  return { shouldReleaseGesture: false };
+}
+
 export function normalizeOutgoingSketchPointerButton(
   pointerDownActive: boolean,
   payloadButton: 'down' | 'up',
