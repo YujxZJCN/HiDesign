@@ -2,6 +2,7 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, Copy } from 'lucide-react';
+import { copyTextToClipboard } from '../../lib/clipboard';
 import { useI18n } from '../../lib/i18n';
 
 /**
@@ -98,7 +99,7 @@ const CodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }) => 
         <button
           type="button"
           onClick={() => {
-            navigator.clipboard?.writeText(code.trimEnd());
+            void copyTextToClipboard(code.trimEnd());
             setCopied(true);
             setTimeout(() => setCopied(false), 1500);
           }}

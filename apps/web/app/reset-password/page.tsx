@@ -110,8 +110,8 @@ function ResetPasswordInner() {
   };
 
   return localizeNode(
-    <main className="flex min-h-screen w-full items-center justify-center bg-[#f4f3ef] p-4">
-      <div className="w-full max-w-sm rounded-[12px] border border-black/[0.1] bg-white p-6 shadow-[0_18px_48px_rgba(24,23,21,0.1)]">
+    <main className="od-viewport-shell od-safe-modal-overlay thin-scroll flex h-screen w-full overflow-y-auto bg-[#f4f3ef] p-4">
+      <div className="m-auto w-full max-w-sm rounded-[12px] border border-black/[0.1] bg-white p-6 shadow-[0_18px_48px_rgba(24,23,21,0.1)]">
         <div className="flex items-center justify-between gap-2 border-b border-black/[0.06] pb-3.5">
           <div className="flex min-w-0 items-center gap-2.5">
             <HiDesignMark size={32} />
@@ -232,7 +232,7 @@ function ResetPasswordInner() {
 function ResetPasswordFallback() {
   const { tx } = useI18n();
   return (
-    <main className="flex min-h-screen w-full items-center justify-center bg-[#f4f3ef] text-[12.5px] text-[#68665f]">
+    <main className="od-viewport-shell flex h-screen w-full items-center justify-center bg-[#f4f3ef] text-[12.5px] text-[#68665f]">
       {tx('加载中...', 'Loading...')}
     </main>
   );

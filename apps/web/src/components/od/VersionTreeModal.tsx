@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   ArrowUpRight,
@@ -1236,6 +1236,10 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
     };
   }, []);
 
+  const dialogShellRef = useRef<HTMLDivElement | null>(null);
+  const envPopoverPanelRef = useRef<HTMLDivElement | null>(null);
+  const moreMenuPanelRef = useRef<HTMLDivElement | null>(null);
+
   // Dismiss popovers/menus when clicking anywhere outside them inside the modal
   useEffect(() => {
     if (!open || (!createOpen && !forkOpen && !moreMenuOpen && !envPopoverOpen)) return;
@@ -1255,9 +1259,61 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
         setEnvPopoverOpen(false);
       }
     };
-    document.addEventListener('mousedown', onPointerDownOutside);
-    return () => document.removeEventListener('mousedown', onPointerDownOutside);
+    document.addEventListener('pointerdown', onPointerDownOutside);
+    return () => document.removeEventListener('pointerdown', onPointerDownOutside);
   }, [open, createOpen, forkOpen, moreMenuOpen, envPopoverOpen]);
+
+  // Keep all VersionTreeModal popovers horizontally & vertically clamped inside the overflow-hidden dialog shell
+  // (prevents off-screen left overhang on 375px wrapped toolbars & bottom button clipping on 844×390 landscape)
+  const useIsoModalLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+  useIsoModalLayoutEffect(() => {
+    if (!open || (!createOpen && !forkOpen && !moreMenuOpen && !envPopoverOpen)) return;
+    if (typeof window === 'undefined') return;
+    const clampPopovers = () => {
+      const dlg = dialogShellRef.current;
+      if (!dlg) return;
+      const dr = dlg.getBoundingClientRect();
+      if (dr.width <= 0 || dr.height <= 0) return;
+      const pad = 8;
+      const minL = dr.left + pad;
+      const maxR = dr.right - pad;
+      const maxB = dr.bottom - pad;
+      const panels: Array<HTMLElement | null> = [
+        createOpen ? createPopoverRef.current : null,
+        forkOpen ? forkPopoverRef.current : null,
+        envPopoverOpen ? envPopoverPanelRef.current : null,
+        moreMenuOpen ? moreMenuPanelRef.current : null,
+      ];
+      for (const el of panels) {
+        if (!el) continue;
+        el.style.transform = '';
+        el.style.maxHeight = '';
+        const r = el.getBoundingClientRect();
+        let shiftX = 0;
+        if (r.right > maxR) {
+          shiftX = Math.round(maxR - r.right);
+        }
+        if (r.left + shiftX < minL) {
+          shiftX = Math.round(minL - r.left);
+        }
+        if (shiftX !== 0) {
+          el.style.transform = `translateX(${shiftX}px)`;
+        }
+        const availH = Math.max(96, Math.floor(maxB - r.top));
+        if (r.height > availH) {
+          el.style.maxHeight = `${availH}px`;
+        }
+      }
+    };
+    clampPopovers();
+    window.addEventListener('resize', clampPopovers);
+    const vv = window.visualViewport;
+    vv?.addEventListener('resize', clampPopovers);
+    return () => {
+      window.removeEventListener('resize', clampPopovers);
+      vv?.removeEventListener('resize', clampPopovers);
+    };
+  }, [open, createOpen, forkOpen, moreMenuOpen, envPopoverOpen, viewMode, mobileTab]);
 
   const selectedVer = useMemo(
     () => versions.find((v) => v.id === selectedVerId) || null,
@@ -2083,15 +2139,16 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
   return localizeNode(
     <div
       data-hidesign-fullscreen-overlay="versions"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-2 sm:p-4"
+      className="od-safe-modal-overlay fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-2 sm:p-4"
       onClick={onClose}
     >
       <div
+        ref={dialogShellRef}
         role="dialog"
         aria-modal="true"
         aria-label="版本树与快照工作台"
         onClick={(e) => e.stopPropagation()}
-        className="relative flex h-[calc(100vh-16px)] w-full max-w-[1380px] flex-col overflow-hidden rounded-[12px] border border-black/[0.14] bg-white shadow-[0_24px_64px_rgba(24,23,21,0.22)] sm:h-[calc(100vh-36px)]"
+        className="od-version-modal-h relative flex h-[calc(100vh-16px)] w-full max-w-[1380px] flex-col overflow-hidden rounded-[12px] border border-black/[0.14] bg-white shadow-[0_24px_64px_rgba(24,23,21,0.22)] sm:h-[calc(100vh-36px)]"
       >
         {/* ================================================================
             TOP STUDIO HEADER
@@ -2220,7 +2277,7 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
             <form
               ref={createPopoverRef}
               onSubmit={handleConfirmCreateSnapshot}
-              className="absolute top-full right-2 z-40 mt-1.5 w-[336px] max-w-[calc(100%-16px)] rounded-[10px] border border-black/[0.14] bg-white p-3.5 text-[12px] shadow-[0_16px_42px_rgba(24,23,21,0.18)] sm:right-4"
+              className="thin-scroll absolute top-full right-2 z-40 mt-1.5 w-[336px] max-w-[calc(100vw-32px)] overflow-y-auto rounded-[10px] border border-black/[0.14] bg-white p-3.5 text-[12px] shadow-[0_16px_42px_rgba(24,23,21,0.18)] sm:right-4"
             >
               <div className="flex items-center justify-between border-b border-black/[0.06] pb-2">
                 <span className="font-medium text-[#181715]">保存当前画布快照</span>
@@ -3092,7 +3149,7 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
                                   );
                                   setMobileTab('stage');
                                 }}
-                                className="whitespace-nowrap rounded-[4px] border border-black/[0.1] bg-white px-1.5 py-px text-[10px] text-[#57554e] opacity-0 transition hover:border-black/[0.28] hover:text-[#181715] group-hover:opacity-100 focus:opacity-100"
+                                className="od-hover-reveal whitespace-nowrap rounded-[4px] border border-black/[0.1] bg-white px-1.5 py-px text-[10px] text-[#57554e] opacity-0 transition hover:border-black/[0.28] hover:text-[#181715] group-hover:opacity-100 focus:opacity-100"
                                 title="将此节点与当前选中节点进行视觉对比（按先后顺序排布 A → B）"
                               >
                                 对比此版
@@ -3470,9 +3527,10 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
 
                           {moreMenuOpen && (
                             <div
+                              ref={moreMenuPanelRef}
                               role="menu"
                               data-version-more-menu="true"
-                              className="absolute top-full right-0 z-40 mt-1 min-w-44 w-max whitespace-nowrap rounded-[8px] border border-black/[0.12] bg-white p-1 text-[11.5px] shadow-[0_12px_32px_rgba(24,23,21,0.16)]"
+                              className="thin-scroll absolute top-full right-0 z-40 mt-1 min-w-44 w-max whitespace-nowrap overflow-y-auto rounded-[8px] border border-black/[0.12] bg-white p-1 text-[11.5px] shadow-[0_12px_32px_rgba(24,23,21,0.16)]"
                             >
                               {onUpdateVersion && (
                                 <button
@@ -3748,7 +3806,7 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
                     <form
                       ref={forkPopoverRef}
                       onSubmit={handleConfirmFork}
-                      className="absolute top-full right-2 z-40 mt-1.5 w-[328px] max-w-[calc(100%-16px)] rounded-[10px] border border-black/[0.14] bg-white p-3.5 text-[12px] shadow-[0_16px_42px_rgba(24,23,21,0.18)] sm:right-4"
+                      className="thin-scroll absolute top-full right-2 z-40 mt-1.5 w-[328px] max-w-[calc(100vw-32px)] overflow-y-auto rounded-[10px] border border-black/[0.14] bg-white p-3.5 text-[12px] shadow-[0_16px_42px_rgba(24,23,21,0.18)] sm:right-4"
                     >
                       <div className="flex items-center justify-between border-b border-black/[0.06] pb-2">
                         <span className="font-medium text-[#181715]">从此快照派生新方案</span>
@@ -4082,8 +4140,9 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
 
                         {envPopoverOpen && (
                           <div
+                            ref={envPopoverPanelRef}
                             data-version-preview-controls="true"
-                            className="absolute top-full right-0 z-40 mt-1.5 w-[288px] rounded-[10px] border border-black/[0.14] bg-white p-3 text-[11.5px] shadow-[0_16px_42px_rgba(24,23,21,0.18)]"
+                            className="thin-scroll absolute top-full right-0 z-40 mt-1.5 w-[288px] max-w-[calc(100vw-32px)] overflow-y-auto rounded-[10px] border border-black/[0.14] bg-white p-3 text-[11.5px] shadow-[0_16px_42px_rgba(24,23,21,0.18)]"
                           >
                             <div className="flex items-center justify-between border-b border-black/[0.06] pb-2">
                               <span className="font-medium text-[#181715]">预览环境设置</span>

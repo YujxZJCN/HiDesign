@@ -219,6 +219,7 @@ interface ProjectChatPaneProps {
   onSetQuote: (quote: string) => void;
   onCollapse: () => void;
   onSwitchStage?: (stage: StageMode) => void;
+  onViewStageOnCanvas?: (stage: StageMode) => void;
   onExecuteStageProposal?: (turnId: string, proposal: StageActionProposal) => void;
   onSelectDesignSystem: (slug: string, accent: string) => void;
   onOpenDesignSystemPreview: (slug: string) => void;
@@ -304,6 +305,7 @@ interface CommittedChatActions {
   ) => void;
   onExecuteStageProposal?: (turnId: string, proposal: StageActionProposal) => void;
   onSwitchStage?: (stage: StageMode) => void;
+  onViewStageOnCanvas?: (stage: StageMode) => void;
 }
 
 const CommittedChatMessages: React.FC<{
@@ -415,7 +417,7 @@ const CommittedChatMessages: React.FC<{
                           )
                         )
                       }
-                      className="inline-flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-[10.5px] text-[#8e8d87] opacity-0 transition hover:bg-black/[0.04] hover:text-[#141413] group-hover:opacity-100"
+                      className="od-hover-reveal inline-flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-[10.5px] text-[#8e8d87] opacity-0 transition hover:bg-black/[0.04] hover:text-[#141413] group-hover:opacity-100"
                       title="引用继续追问"
                     >
                       <Quote className="h-3 w-3" /> 引用
@@ -660,17 +662,22 @@ const CommittedChatMessages: React.FC<{
                               {!m.stageProposal.executed && <ArrowRight className="h-3 w-3" />}
                             </button>
                           )}
-                          {!m.stageProposal.executed && actionsRef.current.onSwitchStage && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                actionsRef.current.onSwitchStage?.(m.stageProposal!.targetStage)
-                              }
-                              className="whitespace-nowrap rounded-[6px] px-2 py-1 text-[11px] text-[#666560] transition hover:bg-black/[0.05] hover:text-[#141413]"
-                            >
-                              仅切换查看
-                            </button>
-                          )}
+                          {!m.stageProposal.executed &&
+                            (actionsRef.current.onViewStageOnCanvas ||
+                              actionsRef.current.onSwitchStage) && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  (
+                                    actionsRef.current.onViewStageOnCanvas ||
+                                    actionsRef.current.onSwitchStage
+                                  )?.(m.stageProposal!.targetStage)
+                                }
+                                className="whitespace-nowrap rounded-[6px] px-2 py-1 text-[11px] text-[#666560] transition hover:bg-black/[0.05] hover:text-[#141413]"
+                              >
+                                仅切换查看
+                              </button>
+                            )}
                         </div>
                       </div>
                     )}
@@ -911,6 +918,7 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
   onSetQuote,
   onCollapse,
   onSwitchStage,
+  onViewStageOnCanvas,
   onExecuteStageProposal,
   onSelectDesignSystem,
   onOpenDesignSystemPreview,
@@ -953,6 +961,7 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
     onRetryPrompt,
     onExecuteStageProposal,
     onSwitchStage,
+    onViewStageOnCanvas,
   });
   chatActionsRef.current = {
     onSetQuote,
@@ -960,7 +969,25 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
     onRetryPrompt,
     onExecuteStageProposal,
     onSwitchStage,
+    onViewStageOnCanvas,
   };
+
+  // When ProjectChatPane transitions from display:none (e.g. mobile Canvas tab or collapsed split)
+  // to visible, snap transcript to bottom if user had not scrolled up to read history.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    let prevHeight = el.clientHeight;
+    const ro = new ResizeObserver(() => {
+      const nextHeight = el.clientHeight;
+      if (prevHeight === 0 && nextHeight > 0 && isNearBottomRef.current) {
+        el.scrollTop = el.scrollHeight;
+      }
+      prevHeight = nextHeight;
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   // On project switch or initial mount, clear per-project composer draft state & snap cleanly to bottom before paint
   useIsomorphicLayoutEffect(() => {
@@ -1023,7 +1050,7 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
         setModelOpen(false);
       }
     };
-    const onPointer = (e: MouseEvent) => {
+    const onPointer = (e: PointerEvent) => {
       const target = e.target as Node | null;
       if (!target) return;
       if (dsOpen && headerRef.current && !headerRef.current.contains(target)) {
@@ -1035,10 +1062,10 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
       }
     };
     window.addEventListener('keydown', onKey);
-    window.addEventListener('mousedown', onPointer);
+    window.addEventListener('pointerdown', onPointer);
     return () => {
       window.removeEventListener('keydown', onKey);
-      window.removeEventListener('mousedown', onPointer);
+      window.removeEventListener('pointerdown', onPointer);
     };
   }, [dsOpen, atOpen, modelOpen]);
 
@@ -1084,7 +1111,9 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
   const isCrossStageElementQuote = Boolean(
     quotedContext &&
       stage !== 'prototype' &&
-      /^\[(?:选中元素|画布批注|元素|Selected Element|Canvas Pin|Element)/i.test(quotedContext.trim())
+      /^\[(?:选中元素|选中\s*<|评论图钉|画布批注|元素|Selected Element|Selected\s*<|Comment Pin|Canvas Pin|Element)/i.test(
+        quotedContext.trim()
+      )
   );
 
   const addImageFiles = (files: FileList | File[]) => {
@@ -1263,7 +1292,7 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
 
         {/* Inline Design System Switcher */}
         {canWriteProject && dsOpen && (
-          <div className="absolute top-10 left-3 z-40 w-[360px] max-w-[calc(100vw-24px)] rounded-[10px] border border-black/[0.1] bg-white p-2 shadow-[0_12px_32px_rgba(20,20,19,0.12)]">
+          <div className="thin-scroll absolute top-10 left-3 z-40 max-h-[calc(100dvh-100px-var(--od-safe-top,0px)-var(--od-safe-bottom,0px))] w-[360px] max-w-[calc(100%-24px)] overflow-y-auto rounded-[10px] border border-black/[0.1] bg-white p-2 shadow-[0_12px_32px_rgba(20,20,19,0.12)]">
             <div className="flex flex-wrap items-center justify-between gap-2 px-1.5 py-1">
               <span className="whitespace-nowrap text-[11px] font-medium text-[#8e8d87]">
                 {isEn ? `Design Systems (${designSystems.length})` : `切换规范 (${designSystems.length})`}
@@ -1607,7 +1636,7 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
       <div
         ref={composerRef}
         data-hidesign-bottom-dock="chat-composer"
-        className="relative shrink-0 border-t border-black/[0.06] bg-[#faf9f6] p-3 space-y-2"
+        className="od-safe-pb-3 relative shrink-0 border-t border-black/[0.06] bg-[#faf9f6] p-3 space-y-2"
       >
         {/* Cross-project busy notice when another tab is currently running */}
         {!streaming.active && globalStreamingActive && otherProjectBusyName && (
@@ -1642,10 +1671,10 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
                   : `正在后台更新「${STAGE_META[streaming.stage].shortTitle}」...`}
               </span>
             </span>
-            {onSwitchStage && (
+            {(onViewStageOnCanvas || onSwitchStage) && (
               <button
                 type="button"
-                onClick={() => onSwitchStage(streaming.stage!)}
+                onClick={() => (onViewStageOnCanvas || onSwitchStage)?.(streaming.stage!)}
                 className="shrink-0 whitespace-nowrap font-medium text-[#141413] underline underline-offset-2 hover:opacity-75"
               >
                 切回查看
@@ -1738,7 +1767,7 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
 
         {/* @Context Picker Popover (anchored directly above composer container) */}
         {canWriteProject && atOpen && (
-          <div className="thin-scroll absolute bottom-full left-3 mb-2 z-40 max-h-[260px] w-80 max-w-[calc(100vw-24px)] overflow-y-auto rounded-[10px] border border-black/[0.1] bg-white p-1.5 text-[12px] shadow-[0_12px_32px_rgba(20,20,19,0.12)]">
+          <div className="thin-scroll absolute bottom-full left-3 mb-2 z-40 max-h-[min(260px,calc(100dvh-205px-var(--od-safe-top,0px)-var(--od-safe-bottom,0px)))] w-80 max-w-[calc(100%-24px)] overflow-y-auto rounded-[10px] border border-black/[0.1] bg-white p-1.5 text-[12px] shadow-[0_12px_32px_rgba(20,20,19,0.12)]">
             <div className="flex items-center justify-between px-2 py-1 text-[10.5px] font-medium text-[#8e8d87]">
               <span>引用上下文</span>
               <span className="font-normal">
@@ -1918,7 +1947,7 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
           return (
             <div
               data-hidesign-model-popover="true"
-              className="thin-scroll absolute right-3 bottom-full mb-2 z-40 max-h-[280px] w-68 max-w-[calc(100vw-24px)] overflow-y-auto rounded-[10px] border border-black/[0.1] bg-white p-1.5 text-[12px] shadow-[0_14px_36px_rgba(24,23,21,0.14)]"
+              className="thin-scroll absolute right-3 bottom-full mb-2 z-40 max-h-[min(280px,calc(100dvh-205px-var(--od-safe-top,0px)-var(--od-safe-bottom,0px)))] w-68 max-w-[calc(100%-24px)] overflow-y-auto rounded-[10px] border border-black/[0.1] bg-white p-1.5 text-[12px] shadow-[0_14px_36px_rgba(24,23,21,0.14)]"
             >
               <div className="px-2 py-1 text-[10.5px] font-medium text-[#8a8880]">
                 {isEn ? 'Configured Models' : '已配置模型'}

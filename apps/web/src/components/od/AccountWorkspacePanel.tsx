@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { copyTextToClipboard } from '../../lib/clipboard';
 import {
   AlertCircle,
   ArrowRightLeft,
@@ -758,7 +759,7 @@ export const AccountWorkspacePanel: React.FC<AccountWorkspacePanelProps> = ({
       }
       if (Array.isArray(json.invites)) setInvites(json.invites);
       if (json.invite?.code) {
-        navigator.clipboard?.writeText(json.invite.code).catch(() => undefined);
+        void copyTextToClipboard(json.invite.code);
         setCopiedCode(json.invite.code);
         setTimeout(() => setCopiedCode(null), 2000);
       }
@@ -1820,7 +1821,7 @@ export const AccountWorkspacePanel: React.FC<AccountWorkspacePanelProps> = ({
                               <button
                                 type="button"
                                 onClick={() => {
-                                  navigator.clipboard?.writeText(inv.code).catch(() => undefined);
+                                  void copyTextToClipboard(inv.code);
                                   setCopiedCode(inv.code);
                                   setTimeout(() => setCopiedCode(null), 1600);
                                 }}

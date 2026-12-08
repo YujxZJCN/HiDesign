@@ -39,6 +39,9 @@ export const MentionTextarea: React.FC<MentionTextareaProps> = ({
 }) => {
   const { locale, t, localizeNode } = useI18n();
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const touchTapStartRef = useRef<{ pointerId: number; x: number; y: number; userId: string } | null>(
+    null
+  );
   const [mentionQuery, setMentionQuery] = useState<{ start: number; end: number; query: string } | null>(
     null
   );
@@ -191,9 +194,35 @@ export const MentionTextarea: React.FC<MentionTextareaProps> = ({
               role="option"
               aria-selected={idx === activeIdx}
               data-mention-option={m.userId}
+              onPointerDown={(e) => {
+                if (e.pointerType === 'mouse') {
+                  if (e.button !== 0) return;
+                  e.preventDefault();
+                  insertMemberMention(m);
+                  return;
+                }
+                touchTapStartRef.current = {
+                  pointerId: e.pointerId,
+                  x: e.clientX,
+                  y: e.clientY,
+                  userId: m.userId,
+                };
+              }}
+              onPointerUp={(e) => {
+                if (e.pointerType === 'mouse') return;
+                const start = touchTapStartRef.current;
+                touchTapStartRef.current = null;
+                if (!start || start.pointerId !== e.pointerId || start.userId !== m.userId) return;
+                if (Math.hypot(e.clientX - start.x, e.clientY - start.y) <= 10) {
+                  e.preventDefault();
+                  insertMemberMention(m);
+                }
+              }}
+              onPointerCancel={() => {
+                touchTapStartRef.current = null;
+              }}
               onMouseDown={(e) => {
                 e.preventDefault();
-                insertMemberMention(m);
               }}
               className={`flex w-full items-center justify-between gap-2 rounded-[6px] px-2 py-1.5 text-left text-[11.5px] transition ${
                 idx === activeIdx ? 'bg-[#f4f3ef] text-[#181715]' : 'text-[#3d3c37] hover:bg-[#faf9f6]'

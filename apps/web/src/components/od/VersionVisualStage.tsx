@@ -56,6 +56,7 @@ import {
 } from '../../lib/sketchSvgColor';
 import { InfoTip } from './InfoTip';
 import { StudioSelect } from './StudioSelect';
+import { copyTextToClipboard } from '../../lib/clipboard';
 import { RawText, useI18n } from '../../lib/i18n';
 
 export type VersionStageViewMode =
@@ -1198,8 +1199,47 @@ const PrototypeCompareStage: React.FC<{
     };
   }, []);
 
+  const touchStageScrollRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    lastX: number;
+    lastY: number;
+    moved: boolean;
+    axis: 'scroll' | 'curtain' | 'pending';
+    rectLeft: number;
+    rectWidth: number;
+  } | null>(null);
+  const lastCurtainTouchTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
+
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (e.pointerType !== 'mouse' && (subMode === 'onion' || subMode === 'flash' || subMode === 'curtain')) {
+      const rect = e.currentTarget.getBoundingClientRect();
+      if (subMode === 'curtain' && rect.width <= 0) return;
+      e.currentTarget.setPointerCapture(e.pointerId);
+      const touchPct = rect.width > 0 ? ((e.clientX - rect.left) / rect.width) * 100 : 50;
+      const nearHandle = subMode === 'curtain' && Math.abs(touchPct - splitPctRef.current) <= 7;
+      if (nearHandle) {
+        dragRectRef.current = { left: rect.left, width: rect.width };
+        draggingRef.current = true;
+        if (curtainHandleRef.current) curtainHandleRef.current.style.willChange = 'transform';
+        pendingSplitPctRef.current = touchPct;
+        applySplitPctDirect(touchPct);
+      }
+      touchStageScrollRef.current = {
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        lastX: e.clientX,
+        lastY: e.clientY,
+        moved: false,
+        axis: subMode !== 'curtain' ? 'scroll' : nearHandle ? 'curtain' : 'pending',
+        rectLeft: rect.left,
+        rectWidth: rect.width,
+      };
+      return;
+    }
     if (subMode === 'flash') {
       setFlashShowing((prev) => (prev === 'before' ? 'after' : 'before'));
       return;
@@ -1217,6 +1257,51 @@ const PrototypeCompareStage: React.FC<{
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const touchScroll = touchStageScrollRef.current;
+    if (touchScroll && touchScroll.pointerId === e.pointerId) {
+      const totalDx = e.clientX - touchScroll.startX;
+      const totalDy = e.clientY - touchScroll.startY;
+      if (!touchScroll.moved && Math.hypot(totalDx, totalDy) > 6) {
+        touchScroll.moved = true;
+        if (touchScroll.axis === 'pending') {
+          if (Math.abs(totalDy) > Math.abs(totalDx) * 1.15) {
+            touchScroll.axis = 'scroll';
+          } else {
+            touchScroll.axis = 'curtain';
+            dragRectRef.current = { left: touchScroll.rectLeft, width: touchScroll.rectWidth };
+            draggingRef.current = true;
+            if (curtainHandleRef.current) curtainHandleRef.current.style.willChange = 'transform';
+          }
+        }
+      }
+      if (touchScroll.moved) {
+        if (touchScroll.axis === 'curtain' && subMode === 'curtain') {
+          if (touchScroll.rectWidth > 0) {
+            pendingSplitPctRef.current =
+              ((e.clientX - touchScroll.rectLeft) / touchScroll.rectWidth) * 100;
+            if (!dragRafRef.current) {
+              dragRafRef.current = requestAnimationFrame(() => {
+                dragRafRef.current = 0;
+                applySplitPctDirect(pendingSplitPctRef.current);
+              });
+            }
+          }
+        } else {
+          const scale = Math.max(0.1, activeMetricsRef.current.scale);
+          const dx = (touchScroll.lastX - e.clientX) / scale;
+          const dy = (touchScroll.lastY - e.clientY) / scale;
+          touchScroll.lastX = e.clientX;
+          touchScroll.lastY = e.clientY;
+          const rect = e.currentTarget.getBoundingClientRect();
+          const relX =
+            rect.width > 0 ? Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)) : 0.5;
+          const relY =
+            rect.height > 0 ? Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height)) : 0.5;
+          scrollStackedBy(dx, dy, relX, relY);
+        }
+      }
+      return;
+    }
     if (!draggingRef.current || subMode !== 'curtain') return;
     const rect = dragRectRef.current;
     if (!rect || rect.width <= 0) return;
@@ -1230,6 +1315,52 @@ const PrototypeCompareStage: React.FC<{
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const touchScroll = touchStageScrollRef.current;
+    if (touchScroll && touchScroll.pointerId === e.pointerId) {
+      touchStageScrollRef.current = null;
+      try {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      } catch {
+        // ignore if already released
+      }
+      if (draggingRef.current) {
+        if (dragRafRef.current) {
+          cancelAnimationFrame(dragRafRef.current);
+          dragRafRef.current = 0;
+          applySplitPctDirect(pendingSplitPctRef.current);
+        }
+        draggingRef.current = false;
+        dragRectRef.current = null;
+        if (curtainHandleRef.current) curtainHandleRef.current.style.willChange = '';
+        setSplitPct(splitPctRef.current);
+      }
+      if (!touchScroll.moved && e.type !== 'pointercancel') {
+        if (subMode === 'flash') {
+          setFlashShowing((prev) => (prev === 'before' ? 'after' : 'before'));
+        } else if (subMode === 'curtain' && touchScroll.rectWidth > 0) {
+          const now = Date.now();
+          const prevTap = lastCurtainTouchTapRef.current;
+          if (
+            prevTap &&
+            now - prevTap.time <= 360 &&
+            Math.abs(e.clientX - prevTap.x) <= 26 &&
+            Math.abs(e.clientY - prevTap.y) <= 26
+          ) {
+            lastCurtainTouchTapRef.current = null;
+            applySplitPctDirect(50);
+            setSplitPct(50);
+          } else {
+            lastCurtainTouchTapRef.current = { time: now, x: e.clientX, y: e.clientY };
+            const tappedPct = ((e.clientX - touchScroll.rectLeft) / touchScroll.rectWidth) * 100;
+            applySplitPctDirect(tappedPct);
+            setSplitPct(splitPctRef.current);
+          }
+        }
+      } else if (touchScroll.moved) {
+        lastCurtainTouchTapRef.current = null;
+      }
+      return;
+    }
     if (!draggingRef.current) return;
     if (dragRafRef.current) {
       cancelAnimationFrame(dragRafRef.current);
@@ -1833,8 +1964,8 @@ const PrototypeCompareStage: React.FC<{
                   subMode === 'curtain'
                     ? 'cursor-ew-resize touch-none'
                     : subMode === 'flash'
-                      ? 'cursor-pointer'
-                      : 'cursor-default'
+                      ? 'cursor-pointer touch-none'
+                      : 'cursor-default touch-none'
                 }`}
               >
                 {subMode === 'curtain' && (
@@ -1923,7 +2054,7 @@ const PrototypeCompareStage: React.FC<{
                     railDraggingRef.current = false;
                     railTrackRectRef.current = null;
                   }}
-                  className="pointer-events-auto absolute top-1.5 bottom-1.5 left-full ml-1.5 w-2.5 touch-none cursor-pointer rounded-full bg-black/[0.06] transition hover:bg-black/[0.11]"
+                  className="pointer-events-auto absolute top-1.5 bottom-1.5 left-full ml-1.5 w-2.5 touch-none cursor-pointer rounded-full bg-black/[0.06] transition after:absolute after:inset-y-0 after:-inset-x-2.5 after:content-[''] hover:bg-black/[0.11]"
                 >
                   <div
                     ref={scrollThumbRef}
@@ -4961,7 +5092,7 @@ const CodeDiffView: React.FC<{
 
   const handleCopy = (side: 'before' | 'after') => {
     const raw = side === 'before' ? beforeContent : afterContent;
-    navigator.clipboard?.writeText(raw || '');
+    void copyTextToClipboard(raw || '');
     setCopiedSide(side);
     if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
     copyTimerRef.current = setTimeout(() => {

@@ -211,7 +211,7 @@ export const NotificationBell: React.NamedExoticComponent<NotificationBellProps>
   // Close popover on outside click / iframe focus / Escape
   useEffect(() => {
     if (!open) return;
-    const onOutside = (e: MouseEvent) => {
+    const onOutside = (e: PointerEvent) => {
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
         setOpen(false);
       }
@@ -232,12 +232,12 @@ export const NotificationBell: React.NamedExoticComponent<NotificationBellProps>
         setOpen(false);
       }
     };
-    document.addEventListener('mousedown', onOutside);
+    document.addEventListener('pointerdown', onOutside);
     window.addEventListener('blur', onWindowBlur);
     window.addEventListener('hidesign:dismiss-notifications', onDismissEvent);
     window.addEventListener('keydown', onKey, true);
     return () => {
-      document.removeEventListener('mousedown', onOutside);
+      document.removeEventListener('pointerdown', onOutside);
       window.removeEventListener('blur', onWindowBlur);
       window.removeEventListener('hidesign:dismiss-notifications', onDismissEvent);
       window.removeEventListener('keydown', onKey, true);
@@ -353,7 +353,7 @@ export const NotificationBell: React.NamedExoticComponent<NotificationBellProps>
           role="dialog"
           aria-label="站内通知中心"
           data-hidesign-notifications-popover="true"
-          className="fixed top-[46px] right-3 z-50 flex max-h-[min(460px,calc(100vh-64px))] w-[340px] sm:w-[368px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-[10px] border border-black/[0.12] bg-white shadow-[0_14px_38px_rgba(24,23,21,0.16)] sm:absolute sm:top-full sm:right-0 sm:mt-1.5"
+          className="od-safe-bell-popover fixed top-[46px] right-3 z-50 flex max-h-[min(460px,calc(100vh-64px))] w-[340px] sm:w-[368px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-[10px] border border-black/[0.12] bg-white shadow-[0_14px_38px_rgba(24,23,21,0.16)] sm:absolute sm:top-full sm:right-0 sm:mt-1.5"
         >
           <div className="flex shrink-0 items-center justify-between gap-2 border-b border-black/[0.06] bg-[#faf9f6] px-3.5 py-2.5">
             <div className="flex min-w-0 items-center gap-1.5 text-[12.5px] font-medium text-[#181715]">
@@ -462,7 +462,7 @@ export const NotificationBell: React.NamedExoticComponent<NotificationBellProps>
                         <button
                           type="button"
                           onClick={(e) => void handleDeleteOne(e, ntf.id)}
-                          className="shrink-0 rounded p-0.5 text-[#a2a19b] opacity-0 transition hover:bg-black/[0.06] hover:text-red-600 group-hover:opacity-100 focus-visible:opacity-100"
+                          className="od-hover-reveal shrink-0 rounded p-0.5 text-[#a2a19b] opacity-0 transition hover:bg-black/[0.06] hover:text-red-600 group-hover:opacity-100 focus-visible:opacity-100"
                           title="删除通知"
                           aria-label="删除通知"
                         >

@@ -534,6 +534,8 @@ export const OpenDesignApp: React.FC<{
   const [chatCollapsed, setChatCollapsed] = useState(false);
   const [isMobileViewport, setIsMobileViewport] = useState(false);
   const [mobilePane, setMobilePane] = useState<'canvas' | 'chat'>('canvas');
+  const isMobileViewportRef = useRef(false);
+  isMobileViewportRef.current = isMobileViewport;
   const resizingRef = useRef(false);
   const chatPaneContainerRef = useRef<HTMLDivElement | null>(null);
   const splitDragWidthRef = useRef(410);
@@ -545,7 +547,18 @@ export const OpenDesignApp: React.FC<{
   useEffect(() => {
     const syncViewport = () => {
       const w = window.innerWidth;
-      setIsMobileViewport(w < 768);
+      const nextMobile = w < 768;
+      if (
+        nextMobile &&
+        !isMobileViewportRef.current &&
+        typeof document !== 'undefined' &&
+        document.activeElement &&
+        chatPaneContainerRef.current?.contains(document.activeElement)
+      ) {
+        setMobilePane('chat');
+      }
+      isMobileViewportRef.current = nextMobile;
+      setIsMobileViewport(nextMobile);
       if (w < 900) {
         setRailOpen((prev) => {
           if (prev) autoCollapsedRailRef.current = true;
@@ -1414,6 +1427,7 @@ export const OpenDesignApp: React.FC<{
                   );
                   setActiveProjectId(targetProj.id);
                   setActiveView('project');
+                  setMobilePane('canvas');
                   syncUrlPath(`/p/${encodeURIComponent(targetProj.id)}`);
                   if (pendingNtf.commentId) {
                     if (targetProj.comments.some((c) => c.id === pendingNtf.commentId)) {
@@ -1739,14 +1753,19 @@ export const OpenDesignApp: React.FC<{
     void fetchDesignSystemBundle(activeDsSlug);
   }, [activeDsSlug, fetchDesignSystemBundle]);
 
-  // Smooth 120fps horizontal split-pane resize drag (synchronous listener attach + direct DOM width in rAF; zero React re-renders mid-drag)
+  // Smooth 120fps horizontal split-pane resize drag supporting mouse, touch & Apple Pencil
+  // (synchronous listener attach + direct DOM width in rAF; zero React re-renders mid-drag)
   const startSplitResize = useCallback(
-    (e: React.MouseEvent<HTMLDivElement>) => {
+    (e: React.PointerEvent<HTMLDivElement>) => {
       if (e.button !== 0) return;
       e.preventDefault();
       splitDragCleanupRef.current?.();
       resizingRef.current = true;
-      splitDragWidthRef.current = chatWidth;
+      const activePointerId = e.pointerId;
+      const measuredWidth = Math.round(
+        chatPaneContainerRef.current?.getBoundingClientRect().width || chatWidth
+      );
+      splitDragWidthRef.current = measuredWidth;
       document.body.style.cursor = 'col-resize';
       document.body.style.userSelect = 'none';
       setResizingSplit(true);
@@ -1766,13 +1785,22 @@ export const OpenDesignApp: React.FC<{
         }
         document.body.style.cursor = '';
         document.body.style.userSelect = '';
-        window.removeEventListener('mousemove', onMove);
-        window.removeEventListener('mouseup', finishResize);
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', finishResize);
+        window.removeEventListener('pointercancel', finishResize);
         window.removeEventListener('blur', finishResize);
         splitDragCleanupRef.current = null;
       };
 
-      const finishResize = () => {
+      const finishResize = (endEv?: PointerEvent | FocusEvent) => {
+        if (
+          endEv &&
+          'pointerId' in endEv &&
+          typeof endEv.pointerId === 'number' &&
+          endEv.pointerId !== activePointerId
+        ) {
+          return;
+        }
         if (!resizingRef.current) return;
         resizingRef.current = false;
         cleanupListeners();
@@ -1784,13 +1812,16 @@ export const OpenDesignApp: React.FC<{
         setResizingSplit(false);
       };
 
-      const onMove = (moveEv: MouseEvent) => {
-        if (!resizingRef.current) return;
-        if ((moveEv.buttons & 1) === 0) {
-          finishResize();
+      const onMove = (moveEv: PointerEvent) => {
+        if (!resizingRef.current || moveEv.pointerId !== activePointerId) return;
+        if (moveEv.pointerType === 'mouse' && (moveEv.buttons & 1) === 0) {
+          finishResize(moveEv);
           return;
         }
-        const clamped = Math.round(Math.max(320, Math.min(580, moveEv.clientX)));
+        const vw = window.innerWidth || 1280;
+        const minW = vw >= 1024 ? 290 : 260;
+        const maxW = Math.max(minW, Math.min(580, Math.floor(vw * 0.46)));
+        const clamped = Math.round(Math.max(minW, Math.min(maxW, moveEv.clientX)));
         if (clamped === splitDragWidthRef.current) return;
         splitDragWidthRef.current = clamped;
         if (!splitDragRafRef.current) {
@@ -1798,8 +1829,9 @@ export const OpenDesignApp: React.FC<{
         }
       };
 
-      window.addEventListener('mousemove', onMove);
-      window.addEventListener('mouseup', finishResize);
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', finishResize);
+      window.addEventListener('pointercancel', finishResize);
       window.addEventListener('blur', finishResize);
       splitDragCleanupRef.current = cleanupListeners;
     },
@@ -5506,6 +5538,7 @@ export const OpenDesignApp: React.FC<{
           );
         }
         openProjectTab(targetProj.id);
+        setMobilePane('canvas');
         if (ntf.commentId) {
           if (targetProj.comments.some((c) => c.id === ntf.commentId)) {
             setFocusCommentId(ntf.commentId);
@@ -5564,8 +5597,26 @@ export const OpenDesignApp: React.FC<{
 
   const handleClearQuote = useCallback(() => setQuotedContext(null), []);
   const handleSetQuote = useCallback((q: string) => setQuotedContext(q), []);
-  const handleCollapseChat = useCallback(() => setChatCollapsed(true), []);
-  const handleExpandChat = useCallback(() => setChatCollapsed(false), []);
+  const handleCollapseChat = useCallback(() => {
+    if (isMobileViewportRef.current) {
+      setMobilePane('canvas');
+      return;
+    }
+    setChatCollapsed(true);
+  }, []);
+  const handleExpandChat = useCallback(() => {
+    setChatCollapsed(false);
+    if (isMobileViewportRef.current) {
+      setMobilePane('chat');
+    }
+  }, []);
+  const handleViewStageOnCanvas = useCallback(
+    (nextStage: StageMode) => {
+      handleChangeStage(nextStage);
+      setMobilePane('canvas');
+    },
+    [handleChangeStage]
+  );
   const handleChatExecuteStageProposal = useCallback(
     (turnId: string, proposal: StageActionProposal) => {
       void handleExecuteStageProposal(turnId, proposal);
@@ -6573,7 +6624,7 @@ export const OpenDesignApp: React.FC<{
 
   return (
     <StudioErrorBoundary>
-        <div className="flex h-screen w-screen flex-col overflow-hidden bg-white">
+        <div className="od-viewport-shell flex h-screen w-screen flex-col overflow-hidden bg-white">
           {/* Top Multi-Tab Studio Chrome */}
           <WorkspaceChrome
             activeView={activeView}
@@ -6644,7 +6695,7 @@ export const OpenDesignApp: React.FC<{
               canManageVault={canManageVault}
             />
           ) : (
-            <div className="flex h-[calc(100vh-42px)] w-full min-h-0 flex-col overflow-hidden bg-white md:flex-row">
+            <div className="od-viewport-body flex h-[calc(100vh-42px)] w-full min-h-0 flex-col overflow-hidden bg-white md:flex-row">
               {/* Mobile Single-Pane Switcher (< 768px) so Chat & Canvas never crush each other */}
               {isMobileViewport && (
                 <div
@@ -6684,73 +6735,82 @@ export const OpenDesignApp: React.FC<{
                 </div>
               )}
 
-              {/* Left Resizable Chat Pane (Full-width tab on mobile, resizable split on md+) */}
-              {(isMobileViewport ? mobilePane === 'chat' : !chatCollapsed) && (
-                <>
-                  <div
-                    ref={chatPaneContainerRef}
-                    style={isMobileViewport ? undefined : { width: chatWidth, maxWidth: '38vw' }}
-                    className={
-                      isMobileViewport
-                        ? 'min-h-0 w-full flex-1'
-                        : 'h-full min-w-[260px] shrink-0 min-h-0 lg:min-w-[290px]'
-                    }
-                  >
-                    <ProjectChatPane
-                      project={activeProject}
-                      stage={stage}
-                      workflow={activeWorkflow!}
-                      activeFilePath={activeProject.activeScreenFilePath || 'index.html'}
-                      catalog={catalog}
-                      byok={effectiveChatByok}
-                      vaultProvider={vaultStatus.configured ? vaultStatus.provider : undefined}
-                      savedModels={vaultStatus.savedModels}
-                      activeModelId={vaultStatus.activeModelId}
-                      streaming={activeProjectStreaming}
-                      streamingTextStore={streamingTextStoreRef.current ?? undefined}
-                      globalStreamingActive={streaming.active}
-                      otherProjectBusyName={otherBusyProject?.name}
-                      queuedItems={queuedItems}
-                      quotedContext={quotedContext}
-                      onClearQuote={handleClearQuote}
-                      onSetQuote={handleSetQuote}
-                      onCollapse={handleCollapseChat}
-                      onSwitchStage={handleChangeStage}
-                      onExecuteStageProposal={handleChatExecuteStageProposal}
-                      onSelectDesignSystem={handleChatSelectDesignSystem}
-                      onOpenDesignSystemPreview={handleChatOpenDesignSystemPreview}
-                      onOpenDesignSystemEdit={handleChatOpenDesignSystemEdit}
-                      onOpenCreateDesignSystem={handleOpenCreateDesignSystem}
-                      onOpenExtractUrlDesignSystem={handleOpenExtractUrlDesignSystem}
-                      onRespondGenUI={handleChatRespondGenUI}
-                      onSendMessage={handleChatSendMessage}
-                      onEnqueueMessage={handleChatEnqueueMessage}
-                      onRemoveQueuedItem={handleChatRemoveQueuedItem}
-                      onStopStreaming={handleStopStreaming}
-                      onRetryPrompt={handleChatRetryPrompt}
-                      onSelectSavedModel={handleChatSelectSavedModel}
-                      onOpenModelSettings={handleOpenModelSettings}
-                      canWriteProject={canWriteProject}
-                      canWriteDesignSystem={canWriteDesignSystem}
-                      canManageVault={canManageVault}
-                    />
-                  </div>
+              {/* Left Resizable Chat Pane (Full-width tab on mobile, resizable split on md+; stays mounted across mobile tab switches & Split View breakpoint crossings so unsent drafts, attachments, @-chips, and scroll state are never destroyed) */}
+              <div
+                ref={chatPaneContainerRef}
+                style={
+                  isMobileViewport || chatCollapsed
+                    ? undefined
+                    : { width: chatWidth, maxWidth: '46vw' }
+                }
+                className={
+                  isMobileViewport
+                    ? mobilePane === 'chat'
+                      ? 'min-h-0 w-full flex-1'
+                      : 'hidden'
+                    : chatCollapsed
+                      ? 'hidden'
+                      : 'h-full min-w-[260px] shrink-0 min-h-0 lg:min-w-[290px]'
+                }
+              >
+                <ProjectChatPane
+                  project={activeProject}
+                  stage={stage}
+                  workflow={activeWorkflow!}
+                  activeFilePath={activeProject.activeScreenFilePath || 'index.html'}
+                  catalog={catalog}
+                  byok={effectiveChatByok}
+                  vaultProvider={vaultStatus.configured ? vaultStatus.provider : undefined}
+                  savedModels={vaultStatus.savedModels}
+                  activeModelId={vaultStatus.activeModelId}
+                  streaming={activeProjectStreaming}
+                  streamingTextStore={streamingTextStoreRef.current ?? undefined}
+                  globalStreamingActive={streaming.active}
+                  otherProjectBusyName={otherBusyProject?.name}
+                  queuedItems={queuedItems}
+                  quotedContext={quotedContext}
+                  onClearQuote={handleClearQuote}
+                  onSetQuote={handleSetQuote}
+                  onCollapse={handleCollapseChat}
+                  onSwitchStage={handleChangeStage}
+                  onViewStageOnCanvas={handleViewStageOnCanvas}
+                  onExecuteStageProposal={handleChatExecuteStageProposal}
+                  onSelectDesignSystem={handleChatSelectDesignSystem}
+                  onOpenDesignSystemPreview={handleChatOpenDesignSystemPreview}
+                  onOpenDesignSystemEdit={handleChatOpenDesignSystemEdit}
+                  onOpenCreateDesignSystem={handleOpenCreateDesignSystem}
+                  onOpenExtractUrlDesignSystem={handleOpenExtractUrlDesignSystem}
+                  onRespondGenUI={handleChatRespondGenUI}
+                  onSendMessage={handleChatSendMessage}
+                  onEnqueueMessage={handleChatEnqueueMessage}
+                  onRemoveQueuedItem={handleChatRemoveQueuedItem}
+                  onStopStreaming={handleStopStreaming}
+                  onRetryPrompt={handleChatRetryPrompt}
+                  onSelectSavedModel={handleChatSelectSavedModel}
+                  onOpenModelSettings={handleOpenModelSettings}
+                  canWriteProject={canWriteProject}
+                  canWriteDesignSystem={canWriteDesignSystem}
+                  canManageVault={canManageVault}
+                />
+              </div>
 
-                  {/* Resizable Split Handle (desktop / tablet only) */}
-                  {!isMobileViewport && (
-                    <div
-                      onMouseDown={startSplitResize}
-                      className="w-[3px] shrink-0 cursor-col-resize bg-transparent transition hover:bg-black/15"
-                      title={tx('拖拽调整对话栏宽度', 'Drag to resize chat pane')}
-                    />
-                  )}
-                  {resizingSplit && (
-                    <div
-                      aria-hidden="true"
-                      className="fixed inset-0 z-[120] cursor-col-resize select-none"
-                    />
-                  )}
-                </>
+              {/* Resizable Split Handle (desktop / tablet with expanded invisible touch hit zone) */}
+              {!isMobileViewport && !chatCollapsed && (
+                <div
+                  role="separator"
+                  aria-orientation="vertical"
+                  aria-label={tx('拖拽调整对话栏宽度', 'Drag to resize chat pane')}
+                  data-split-resizer="true"
+                  onPointerDown={startSplitResize}
+                  className="relative z-20 w-[3px] shrink-0 touch-none cursor-col-resize bg-transparent transition after:absolute after:inset-y-0 after:-inset-x-2 after:content-[''] hover:bg-black/15"
+                  title={tx('拖拽调整对话栏宽度', 'Drag to resize chat pane')}
+                />
+              )}
+              {resizingSplit && !isMobileViewport && !chatCollapsed && (
+                <div
+                  aria-hidden="true"
+                  className="fixed inset-0 z-[120] cursor-col-resize select-none"
+                />
               )}
 
               {/* Right 3-Stage Workspace */}
@@ -6887,7 +6947,10 @@ export const OpenDesignApp: React.FC<{
             onClose={() => setCmdOpen(false)}
             onOpenProject={openProjectTab}
             onNewProject={() => goHomeView('home')}
-            onChangeStage={(st) => handleChangeStage(st)}
+            onChangeStage={(st) => {
+              handleChangeStage(st);
+              setMobilePane('canvas');
+            }}
             onSelectDesignSystem={(slug) => {
               const found = findDesignSystemBySlug(slug, catalog?.designSystems);
               applyDesignSystemToActive(slug, found?.name);
@@ -6945,17 +7008,27 @@ export const OpenDesignApp: React.FC<{
             onSelectScreenFile={
               visibleActiveProject
                 ? (filePath) => {
+                    setMobilePane('canvas');
                     void mutateAndPersistProject(visibleActiveProject.id, (latest) => ({
                       ...latest,
+                      activeStage: 'prototype',
                       activeScreenFilePath: filePath,
                     }));
                   }
                 : undefined
             }
-            onSetViewState={visibleActiveProject ? setPrototypeViewState : undefined}
+            onSetViewState={
+              visibleActiveProject
+                ? (vs) => {
+                    setMobilePane('canvas');
+                    setPrototypeViewState(vs);
+                  }
+                : undefined
+            }
             onSetThemePolarity={
               visibleActiveProject
                 ? (polarity: ThemePolarity) => {
+                    setMobilePane('canvas');
                     void mutateAndPersistProject(visibleActiveProject.id, (latest) => ({
                       ...latest,
                       productGraph: {
@@ -7266,6 +7339,7 @@ export const OpenDesignApp: React.FC<{
                   void handleDeleteComment(cid);
                 }}
                 onSelectScreenFile={(filePath) => {
+                  setMobilePane('canvas');
                   void mutateAndPersistProject(activeProject.id, (latest) => ({
                     ...latest,
                     activeStage: 'prototype',
@@ -7296,6 +7370,7 @@ export const OpenDesignApp: React.FC<{
                 canWriteProject={canWriteProject}
                 canManageVault={canManageVault}
                 onSelectScreenFile={(filePath) => {
+                  setMobilePane('canvas');
                   void mutateAndPersistProject(activeProject.id, (latest) => ({
                     ...latest,
                     activeStage: 'prototype',
@@ -7517,6 +7592,7 @@ export const OpenDesignApp: React.FC<{
                 refreshingVersions={refreshingVersions}
                 onClose={() => setVersionsOpen(false)}
                 onFocusLiveArtifact={(target) => {
+                  setMobilePane('canvas');
                   if (target.stage === 'sketch') {
                     flushOffstageSketchOpsRef.current?.(activeProject.id);
                     void mutateAndPersistProject(
@@ -7901,6 +7977,7 @@ export const OpenDesignApp: React.FC<{
                   const { ok } = await persistPromise;
                   if (!ok) return false;
                   setVersionsOpen(false);
+                  setMobilePane('canvas');
                   if (isBranchSwitchOnly) {
                     notify(`已切换至分支「${getBranchDisplayLabel(ver.branchName)}」`);
                   } else if (didReviveDeletedPage) {
@@ -8031,6 +8108,7 @@ export const OpenDesignApp: React.FC<{
                   );
                   if (!ok) return false;
                   setVersionsOpen(false);
+                  setMobilePane('canvas');
                   const labelPart = opts?.groupLabel ? `「${opts.groupLabel}」` : '';
                   const details: string[] = [];
                   if (revivedCount > 0) details.push(`含找回 ${revivedCount} 页`);
@@ -8216,6 +8294,7 @@ export const OpenDesignApp: React.FC<{
                     }
                   );
                   if (ok) {
+                    if (switchToCanvas) setMobilePane('canvas');
                     notify(
                       switchToCanvas
                         ? `已创建并切换至分支「${branchTag}」`
@@ -8237,7 +8316,7 @@ export const OpenDesignApp: React.FC<{
                   ? {
                       left: `${toastLayout.left}px`,
                       width: `${toastLayout.width}px`,
-                      bottom: `${toastLayout.bottom}px`,
+                      bottom: `max(${toastLayout.bottom}px, calc(12px + var(--od-safe-bottom, 0px)))`,
                     }
                   : undefined
               }
@@ -8248,7 +8327,7 @@ export const OpenDesignApp: React.FC<{
                       activeProject &&
                       (stage === 'idea' || stage === 'sketch')
                     ? 'inset-x-0 bottom-24'
-                    : 'inset-x-0 bottom-5'
+                    : 'od-safe-float-bottom-4 inset-x-0 bottom-5'
               }`}
             >
               <div

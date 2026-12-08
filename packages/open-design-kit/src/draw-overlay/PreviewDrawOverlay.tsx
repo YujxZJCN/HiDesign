@@ -8,7 +8,7 @@
  */
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { GripVertical, PenTool, Send, Square, Trash2, Type, Undo2, X } from 'lucide-react';
+import { ArrowUpRight, GripVertical, PenTool, Send, Square, Trash2, Type, Undo2, X } from 'lucide-react';
 import { useKitLocale, type KitUiLocale } from '../i18n';
 import {
   applyHorizontalInsetsToBounds,
@@ -70,7 +70,7 @@ export {
 
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : () => undefined;
 
-export type DrawToolKind = 'box' | 'pen' | 'text';
+export type DrawToolKind = 'box' | 'pen' | 'arrow' | 'text';
 
 export interface InspectedRegionElement {
   id: string;
@@ -104,6 +104,15 @@ interface DrawStrokeMark {
   points: { x: number; y: number }[];
 }
 
+interface DrawArrowMark {
+  id: number;
+  kind: 'arrow';
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
 interface DrawTextMark {
   id: number;
   kind: 'text';
@@ -112,7 +121,7 @@ interface DrawTextMark {
   text: string;
 }
 
-export type DrawOverlayMark = DrawRectMark | DrawStrokeMark | DrawTextMark;
+export type DrawOverlayMark = DrawRectMark | DrawStrokeMark | DrawArrowMark | DrawTextMark;
 
 export interface RegionInspectionResult {
   elements: InspectedRegionElement[];
@@ -232,6 +241,27 @@ function renderAnnotationSnapshotPng(
           ctx.lineTo(m.points[i].x * width, m.points[i].y * height);
         }
         ctx.stroke();
+      } else if (m.kind === 'arrow') {
+        const ax1 = m.x1 * width;
+        const ay1 = m.y1 * height;
+        const ax2 = m.x2 * width;
+        const ay2 = m.y2 * height;
+        const angle = Math.atan2(ay2 - ay1, ax2 - ax1);
+        const headLen = 13;
+        ctx.strokeStyle = '#e11d48';
+        ctx.fillStyle = '#e11d48';
+        ctx.lineWidth = 2.75;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(ax1, ay1);
+        ctx.lineTo(ax2, ay2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(ax2, ay2);
+        ctx.lineTo(ax2 - headLen * Math.cos(angle - Math.PI / 6), ay2 - headLen * Math.sin(angle - Math.PI / 6));
+        ctx.lineTo(ax2 - headLen * Math.cos(angle + Math.PI / 6), ay2 - headLen * Math.sin(angle + Math.PI / 6));
+        ctx.closePath();
+        ctx.fill();
       } else if (m.kind === 'text') {
         const tx = m.x * width;
         const ty = m.y * height;
@@ -290,6 +320,8 @@ export const PreviewDrawOverlay: React.FC<PreviewDrawOverlayProps> = ({
   const pendingDrawPointRef = useRef<{ x: number; y: number } | null>(null);
   const activeDraftBoxRef = useRef<DrawRectMark | null>(null);
   const activeStrokeRef = useRef<DrawStrokeMark | null>(null);
+  const activeDraftArrowRef = useRef<DrawArrowMark | null>(null);
+  const activeDrawPointerIdRef = useRef<number | null>(null);
   const activeResizeRef = useRef<{
     id: number;
     corner: DrawBoxCorner;
@@ -302,6 +334,7 @@ export const PreviewDrawOverlay: React.FC<PreviewDrawOverlayProps> = ({
   const [marks, setMarks] = useState<DrawOverlayMark[]>([]);
   const [draftBox, setDraftBox] = useState<DrawRectMark | null>(null);
   const [draftStroke, setDraftStroke] = useState<DrawStrokeMark | null>(null);
+  const [draftArrow, setDraftArrow] = useState<DrawArrowMark | null>(null);
   const [pendingTextAt, setPendingTextAt] = useState<{ x: number; y: number } | null>(null);
   const [pendingTextVal, setPendingTextVal] = useState('');
   const [note, setNote] = useState('');
@@ -385,6 +418,8 @@ export const PreviewDrawOverlay: React.FC<PreviewDrawOverlayProps> = ({
     pendingDrawPointRef.current = null;
     activeDraftBoxRef.current = null;
     activeStrokeRef.current = null;
+    activeDraftArrowRef.current = null;
+    activeDrawPointerIdRef.current = null;
     activeResizeRef.current = null;
     setDraggingToolbar(false);
     setToolbarPos(null);
@@ -392,6 +427,7 @@ export const PreviewDrawOverlay: React.FC<PreviewDrawOverlayProps> = ({
     setPendingTextVal('');
     setDraftBox(null);
     setDraftStroke(null);
+    setDraftArrow(null);
   }, [active]);
 
   // Keep dragged floating toolbar cleanly clamped inside unobstructed stage bounds when resizing or toggling drawers
@@ -563,6 +599,8 @@ export const PreviewDrawOverlay: React.FC<PreviewDrawOverlayProps> = ({
     applyToolbarDragClientPos(e.clientX, e.clientY);
   };
 
+  const lastToolbarTouchTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
+
   const handleToolbarPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     const drag = toolbarDragRef.current;
     if (!drag || drag.pointerId !== e.pointerId) return;
@@ -572,9 +610,29 @@ export const PreviewDrawOverlay: React.FC<PreviewDrawOverlayProps> = ({
     } catch {
       // ignore if already released
     }
+    const wasStationaryTap = !drag.moved && e.type !== 'pointercancel';
     flushToolbarDragPos();
     toolbarDragRef.current = null;
     setDraggingToolbar(false);
+
+    if (wasStationaryTap && e.pointerType !== 'mouse') {
+      const now = Date.now();
+      const prev = lastToolbarTouchTapRef.current;
+      if (
+        prev &&
+        now - prev.time <= 360 &&
+        Math.abs(e.clientX - prev.x) <= 26 &&
+        Math.abs(e.clientY - prev.y) <= 26
+      ) {
+        lastToolbarTouchTapRef.current = null;
+        toolbarLatestPosRef.current = null;
+        setToolbarPos(null);
+      } else {
+        lastToolbarTouchTapRef.current = { time: now, x: e.clientX, y: e.clientY };
+      }
+    } else if (drag.moved) {
+      lastToolbarTouchTapRef.current = null;
+    }
   };
 
   // Close inline text input first, then exit draw overlay on Escape
@@ -637,6 +695,13 @@ export const PreviewDrawOverlay: React.FC<PreviewDrawOverlayProps> = ({
       setDraftBox(updated);
       return;
     }
+    const arrow = activeDraftArrowRef.current;
+    if (arrow && pt) {
+      const updated: DrawArrowMark = { ...arrow, x2: pt.x, y2: pt.y };
+      activeDraftArrowRef.current = updated;
+      setDraftArrow(updated);
+      return;
+    }
     const stroke = activeStrokeRef.current;
     if (stroke) {
       setDraftStroke({ ...stroke, points: stroke.points.slice() });
@@ -645,11 +710,19 @@ export const PreviewDrawOverlay: React.FC<PreviewDrawOverlayProps> = ({
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!active) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (
+      activeDrawPointerIdRef.current !== null &&
+      activeDrawPointerIdRef.current !== e.pointerId
+    ) {
+      return;
+    }
     if ((e.target as HTMLElement).closest('[data-draw-chrome="true"]')) return;
     const cachedRect = cacheDrawContainerRect();
     const pt = getRelPoint(e, cachedRect);
     if (tool === 'box') {
       setPendingTextAt(null);
+      activeDrawPointerIdRef.current = e.pointerId;
       try {
         e.currentTarget.setPointerCapture(e.pointerId);
       } catch {
@@ -660,6 +733,7 @@ export const PreviewDrawOverlay: React.FC<PreviewDrawOverlayProps> = ({
       setDraftBox(nextBox);
     } else if (tool === 'pen') {
       setPendingTextAt(null);
+      activeDrawPointerIdRef.current = e.pointerId;
       try {
         e.currentTarget.setPointerCapture(e.pointerId);
       } catch {
@@ -668,6 +742,24 @@ export const PreviewDrawOverlay: React.FC<PreviewDrawOverlayProps> = ({
       const nextStroke: DrawStrokeMark = { id: Date.now(), kind: 'pen', points: [pt] };
       activeStrokeRef.current = nextStroke;
       setDraftStroke({ ...nextStroke, points: [pt] });
+    } else if (tool === 'arrow') {
+      setPendingTextAt(null);
+      activeDrawPointerIdRef.current = e.pointerId;
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore synthetic pointer events without active pointerId
+      }
+      const nextArrow: DrawArrowMark = {
+        id: Date.now(),
+        kind: 'arrow',
+        x1: pt.x,
+        y1: pt.y,
+        x2: pt.x,
+        y2: pt.y,
+      };
+      activeDraftArrowRef.current = nextArrow;
+      setDraftArrow(nextArrow);
     } else if (tool === 'text') {
       setPendingTextAt(pt);
       setPendingTextVal('');
@@ -679,8 +771,15 @@ export const PreviewDrawOverlay: React.FC<PreviewDrawOverlayProps> = ({
     mark: DrawRectMark,
     corner: DrawBoxCorner
   ) => {
+    if (
+      activeDrawPointerIdRef.current !== null &&
+      activeDrawPointerIdRef.current !== e.pointerId
+    ) {
+      return;
+    }
     e.stopPropagation();
     e.preventDefault();
+    activeDrawPointerIdRef.current = e.pointerId;
     cacheDrawContainerRect();
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
@@ -696,7 +795,20 @@ export const PreviewDrawOverlay: React.FC<PreviewDrawOverlayProps> = ({
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!active) return;
-    if (!activeResizeRef.current && !activeDraftBoxRef.current && !activeStrokeRef.current) return;
+    if (
+      activeDrawPointerIdRef.current !== null &&
+      e.pointerId !== activeDrawPointerIdRef.current
+    ) {
+      return;
+    }
+    if (
+      !activeResizeRef.current &&
+      !activeDraftBoxRef.current &&
+      !activeDraftArrowRef.current &&
+      !activeStrokeRef.current
+    ) {
+      return;
+    }
     const pt = getRelPoint(e, drawContainerRectRef.current);
     if (activeStrokeRef.current) {
       const pts = activeStrokeRef.current.points;
@@ -712,7 +824,15 @@ export const PreviewDrawOverlay: React.FC<PreviewDrawOverlayProps> = ({
     }
   };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (e?: React.PointerEvent<HTMLDivElement>) => {
+    if (
+      e &&
+      activeDrawPointerIdRef.current !== null &&
+      e.pointerId !== activeDrawPointerIdRef.current
+    ) {
+      return;
+    }
+    activeDrawPointerIdRef.current = null;
     if (drawMoveRafRef.current) {
       cancelAnimationFrame(drawMoveRafRef.current);
       flushPendingDrawFrame();
@@ -736,6 +856,14 @@ export const PreviewDrawOverlay: React.FC<PreviewDrawOverlayProps> = ({
         ]);
       }
       setDraftBox(null);
+    }
+    const finalArrow = activeDraftArrowRef.current;
+    if (finalArrow) {
+      activeDraftArrowRef.current = null;
+      if (Math.hypot(finalArrow.x2 - finalArrow.x1, finalArrow.y2 - finalArrow.y1) > 0.015) {
+        setMarks((prev) => [...prev, finalArrow]);
+      }
+      setDraftArrow(null);
     }
     const finalStroke = activeStrokeRef.current;
     if (finalStroke) {
@@ -777,6 +905,11 @@ export const PreviewDrawOverlay: React.FC<PreviewDrawOverlayProps> = ({
           maxX = Math.max(maxX, p.x);
           maxY = Math.max(maxY, p.y);
         });
+      } else if (m.kind === 'arrow') {
+        minX = Math.min(minX, m.x1, m.x2);
+        minY = Math.min(minY, m.y1, m.y2);
+        maxX = Math.max(maxX, m.x1, m.x2);
+        maxY = Math.max(maxY, m.y1, m.y2);
       } else {
         minX = Math.min(minX, m.x);
         minY = Math.min(minY, m.y);
@@ -855,7 +988,7 @@ export const PreviewDrawOverlay: React.FC<PreviewDrawOverlayProps> = ({
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerUp}
-          className="absolute inset-0 z-30 cursor-crosshair bg-black/[0.03]"
+          className="absolute inset-0 z-30 touch-none select-none cursor-crosshair bg-black/[0.03]"
         >
           {/* 1:1 Pixel-Space SVG Annotation Marks Layer (uniform 2px strokes & crisp 6/4 dashes across all aspect ratios) */}
           <svg
@@ -889,6 +1022,36 @@ export const PreviewDrawOverlay: React.FC<PreviewDrawOverlayProps> = ({
                     .map((p) => `${p.x * overlaySize.width},${p.y * overlaySize.height}`)
                     .join(' ')}
                 />
+              ) : m.kind === 'arrow' ? (
+                (() => {
+                  const ax1 = m.x1 * overlaySize.width;
+                  const ay1 = m.y1 * overlaySize.height;
+                  const ax2 = m.x2 * overlaySize.width;
+                  const ay2 = m.y2 * overlaySize.height;
+                  const angle = Math.atan2(ay2 - ay1, ax2 - ax1);
+                  const headLen = 12;
+                  const p1x = ax2 - headLen * Math.cos(angle - Math.PI / 6);
+                  const p1y = ay2 - headLen * Math.sin(angle - Math.PI / 6);
+                  const p2x = ax2 - headLen * Math.cos(angle + Math.PI / 6);
+                  const p2y = ay2 - headLen * Math.sin(angle + Math.PI / 6);
+                  return (
+                    <g key={m.id} data-draw-arrow="true">
+                      <line
+                        x1={ax1}
+                        y1={ay1}
+                        x2={ax2}
+                        y2={ay2}
+                        stroke="#e11d48"
+                        strokeWidth={2.5}
+                        strokeLinecap="round"
+                      />
+                      <polygon
+                        points={`${ax2},${ay2} ${p1x},${p1y} ${p2x},${p2y}`}
+                        fill="#e11d48"
+                      />
+                    </g>
+                  );
+                })()
               ) : null
             )}
 
@@ -918,6 +1081,37 @@ export const PreviewDrawOverlay: React.FC<PreviewDrawOverlayProps> = ({
                   .join(' ')}
               />
             )}
+
+            {draftArrow &&
+              (() => {
+                const ax1 = draftArrow.x1 * overlaySize.width;
+                const ay1 = draftArrow.y1 * overlaySize.height;
+                const ax2 = draftArrow.x2 * overlaySize.width;
+                const ay2 = draftArrow.y2 * overlaySize.height;
+                const angle = Math.atan2(ay2 - ay1, ax2 - ax1);
+                const headLen = 12;
+                const p1x = ax2 - headLen * Math.cos(angle - Math.PI / 6);
+                const p1y = ay2 - headLen * Math.sin(angle - Math.PI / 6);
+                const p2x = ax2 - headLen * Math.cos(angle + Math.PI / 6);
+                const p2y = ay2 - headLen * Math.sin(angle + Math.PI / 6);
+                return (
+                  <g data-draw-arrow-draft="true">
+                    <line
+                      x1={ax1}
+                      y1={ay1}
+                      x2={ax2}
+                      y2={ay2}
+                      stroke="#e11d48"
+                      strokeWidth={2.5}
+                      strokeLinecap="round"
+                    />
+                    <polygon
+                      points={`${ax2},${ay2} ${p1x},${p1y} ${p2x},${p2y}`}
+                      fill="#e11d48"
+                    />
+                  </g>
+                );
+              })()}
           </svg>
 
           {/* Interactive Corner Resize Handles for Drawn Boxes */}
@@ -944,14 +1138,14 @@ export const PreviewDrawOverlay: React.FC<PreviewDrawOverlayProps> = ({
                     }}
                     onPointerUp={(e) => {
                       e.stopPropagation();
-                      handlePointerUp();
+                      handlePointerUp(e);
                     }}
                     onPointerCancel={(e) => {
                       e.stopPropagation();
-                      handlePointerUp();
+                      handlePointerUp(e);
                     }}
                     style={{ left: `${h.left * 100}%`, top: `${h.top * 100}%` }}
-                    className={`absolute z-30 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-[2px] border-[1.5px] border-[#e11d48] bg-white shadow-xs transition-transform hover:scale-125 ${h.cursor}`}
+                    className={`absolute z-30 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 touch-none rounded-[2px] border-[1.5px] border-[#e11d48] bg-white shadow-xs transition-transform after:absolute after:-inset-2.5 after:content-[''] hover:scale-125 ${h.cursor}`}
                     title={tx('拖拽调整圈选框大小', 'Drag to resize selection box')}
                   />
                 ))}
@@ -1094,6 +1288,7 @@ export const PreviewDrawOverlay: React.FC<PreviewDrawOverlayProps> = ({
                     [
                       { id: 'box', icon: <Square className="h-3.5 w-3.5" />, title: tx('框选区域', 'Region Box') },
                       { id: 'pen', icon: <PenTool className="h-3.5 w-3.5" />, title: tx('手绘标记', 'Freehand Mark') },
+                      { id: 'arrow', icon: <ArrowUpRight className="h-3.5 w-3.5" />, title: tx('箭头标注', 'Arrow Mark') },
                       { id: 'text', icon: <Type className="h-3.5 w-3.5" />, title: tx('文字说明', 'Text Callout') },
                     ] as { id: DrawToolKind; icon: React.ReactNode; title: string }[]
                   ).map((item) => (

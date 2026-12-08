@@ -1562,16 +1562,40 @@ export function buildManualEditBridge(enabled: boolean): string {
       hoverRafId = scheduleGuideFrame(flushPendingHover);
     }
   }
+  function isTouchDraggableElement(el){
+    if (!el || el === document.body || el === document.documentElement) return false;
+    var tag = el.tagName ? el.tagName.toLowerCase() : '';
+    if (tag === 'html' || tag === 'body' || tag === 'main') return false;
+    var r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+    var vw = window.innerWidth || (document.documentElement && document.documentElement.clientWidth) || 0;
+    var vh = window.innerHeight || (document.documentElement && document.documentElement.clientHeight) || 0;
+    if (r && vw > 0 && vh > 0 && r.width >= vw * 0.85 && r.height >= vh * 0.75) {
+      return false;
+    }
+    return true;
+  }
   function clearSelectedTarget(){
     var selected = document.querySelectorAll('[data-od-edit-selected]');
-    for (var i = 0; i < selected.length; i++) selected[i].removeAttribute('data-od-edit-selected');
+    for (var i = 0; i < selected.length; i++) {
+      selected[i].removeAttribute('data-od-edit-selected');
+      selected[i].removeAttribute('data-od-edit-touch-draggable');
+    }
+    var touchDraggables = document.querySelectorAll('[data-od-edit-touch-draggable]');
+    for (var j = 0; j < touchDraggables.length; j++) {
+      touchDraggables[j].removeAttribute('data-od-edit-touch-draggable');
+    }
   }
   function setSelectedTarget(id){
     clearSelectedTarget();
     selectedTargetId = id || null;
     if (!id) return;
     var el = findById(id);
-    if (el) el.setAttribute('data-od-edit-selected', 'true');
+    if (el) {
+      el.setAttribute('data-od-edit-selected', 'true');
+      if (isTouchDraggableElement(el)) {
+        el.setAttribute('data-od-edit-touch-draggable', 'true');
+      }
+    }
     renderSelectedChromeForCurrent();
   }
   function isInteractiveControlEl(node){
@@ -2504,8 +2528,11 @@ export function buildManualEditBridge(enabled: boolean): string {
       return;
     }
     if (ev.data.type === 'od-edit-selected-target') {
-      if (activeTextEdit) finishActiveTextEdit(true);
       var selId = ev.data.id || null;
+      if (activeTextEdit && activeTextEdit.el && selId && stableId(activeTextEdit.el) === selId) {
+        return;
+      }
+      if (activeTextEdit) finishActiveTextEdit(true);
       setSelectedTarget(selId);
       if (!selId) {
         clearGuidesLayer();
@@ -2767,8 +2794,44 @@ export function buildManualEditBridge(enabled: boolean): string {
   // pointerdown records a candidate drag; the actual move/commit happens in
   // pointermove/pointerup. We don't preventDefault here so a plain press that
   // never moves still behaves as a normal click (select / enter text-edit).
+  var lastTouchTap = null;
+  var touchDownCandidate = null;
+  var lastPointerType = '';
+  var suppressNextClickAfterTouchDblTap = false;
+  var suppressNextDblClickAfterTouchDblTap = false;
+  var touchDblTapSuppressUntil = 0;
+  function isCoarseOrPenPointer(pt){
+    return pt === 'touch' || pt === 'pen';
+  }
+  function clearTouchDblTapSuppression(){
+    suppressNextClickAfterTouchDblTap = false;
+    suppressNextDblClickAfterTouchDblTap = false;
+    touchDblTapSuppressUntil = 0;
+  }
+  function triggerInlineEditOrDrillDown(el, ev){
+    if (!el) return false;
+    var tInfo = editableTextInfo(el);
+    if (tInfo.canEdit || tInfo.hasSegments) {
+      makeEditable(el, ev);
+      return true;
+    }
+    var kids = childrenFor(el);
+    if (kids.length > 0) {
+      var childEl = findById(kids[0].id);
+      if (childEl) {
+        var childTarget = targetFrom(childEl, true);
+        setSelectedTarget(childTarget.id);
+        renderSelectedChromeForCurrent();
+        window.parent.postMessage({ type: 'od-edit-select', target: childTarget }, '*');
+        return true;
+      }
+    }
+    return false;
+  }
   document.addEventListener('pointerdown', function(ev){
     if (!enabled || activeTextEdit) return;
+    lastPointerType = String(ev.pointerType || '');
+    clearTouchDblTapSuppression();
     if (justDraggedTimer) {
       clearTimeout(justDraggedTimer);
       justDraggedTimer = 0;
@@ -2777,11 +2840,35 @@ export function buildManualEditBridge(enabled: boolean): string {
     if (ev.button !== undefined && ev.button !== 0) return;
     if (ev.target && ev.target.closest && ev.target.closest('[data-od-editing="true"]')) return;
     var el = closestTarget(ev);
-    if (!el) { dragPending = null; return; }
+    if (!el) {
+      dragPending = null;
+      touchDownCandidate = null;
+      return;
+    }
+    var elId = stableId(el);
+    if (isCoarseOrPenPointer(ev.pointerType)) {
+      touchDownCandidate = {
+        pointerId: ev.pointerId,
+        el: el,
+        id: elId,
+        startX: ev.clientX || 0,
+        startY: ev.clientY || 0
+      };
+      var canTouchDrag =
+        !!selectedTargetId &&
+        elId === selectedTargetId &&
+        !!(el.getAttribute && el.getAttribute('data-od-edit-touch-draggable') === 'true');
+      if (!canTouchDrag) {
+        dragPending = null;
+        return;
+      }
+    } else {
+      touchDownCandidate = null;
+    }
     var base = readTranslateBase(el);
     dragPending = {
       el: el,
-      id: stableId(el),
+      id: elId,
       pointerId: ev.pointerId,
       startX: ev.clientX,
       startY: ev.clientY,
@@ -2802,17 +2889,73 @@ export function buildManualEditBridge(enabled: boolean): string {
     };
   }, true);
   document.addEventListener('pointerup', function(ev){
-    if (!dragPending) return;
-    if (dragPending.pointerId !== undefined && ev.pointerId !== undefined && ev.pointerId !== dragPending.pointerId) return;
-    finishDragCommit(ev);
+    var wasDragging = !!(dragPending && dragPending.started);
+    if (dragPending) {
+      if (dragPending.pointerId === undefined || ev.pointerId === undefined || ev.pointerId === dragPending.pointerId) {
+        finishDragCommit(ev);
+      }
+    }
+    if (
+      enabled &&
+      !activeTextEdit &&
+      !wasDragging &&
+      isCoarseOrPenPointer(ev.pointerType) &&
+      touchDownCandidate &&
+      (touchDownCandidate.pointerId === undefined || ev.pointerId === undefined || ev.pointerId === touchDownCandidate.pointerId)
+    ) {
+      var cand = touchDownCandidate;
+      touchDownCandidate = null;
+      var movedDist =
+        Math.abs((ev.clientX || 0) - cand.startX) + Math.abs((ev.clientY || 0) - cand.startY);
+      if (movedDist <= 14 && cand.el && cand.el.isConnected) {
+        var nowUp = Date.now();
+        if (
+          lastTouchTap &&
+          lastTouchTap.id === cand.id &&
+          nowUp - lastTouchTap.time <= 380 &&
+          Math.abs((ev.clientX || 0) - lastTouchTap.x) <= 28 &&
+          Math.abs((ev.clientY || 0) - lastTouchTap.y) <= 28
+        ) {
+          lastTouchTap = null;
+          cancelPendingHover();
+          if (typeof ev.preventDefault === 'function') ev.preventDefault();
+          if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
+          suppressNextClickAfterTouchDblTap = true;
+          suppressNextDblClickAfterTouchDblTap = true;
+          touchDblTapSuppressUntil = nowUp + 420;
+          setSelectedTarget(cand.id);
+          renderSelectedChromeForCurrent();
+          triggerInlineEditOrDrillDown(cand.el, ev);
+          return;
+        }
+        lastTouchTap = {
+          id: cand.id,
+          time: nowUp,
+          x: ev.clientX || 0,
+          y: ev.clientY || 0
+        };
+      } else {
+        lastTouchTap = null;
+      }
+    }
   }, true);
   document.addEventListener('pointercancel', function(ev){
+    touchDownCandidate = null;
     if (!dragPending) return;
     if (dragPending.pointerId !== undefined && ev.pointerId !== undefined && ev.pointerId !== dragPending.pointerId) return;
     cancelActiveDrag(true);
   }, true);
   document.addEventListener('click', function(ev){
     if (!enabled) return;
+    if (suppressNextClickAfterTouchDblTap) {
+      var activeClickSuppress = Date.now() <= touchDblTapSuppressUntil;
+      suppressNextClickAfterTouchDblTap = false;
+      if (activeClickSuppress) {
+        if (typeof ev.preventDefault === 'function') ev.preventDefault();
+        if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
+        return;
+      }
+    }
     if (justDragged) {
       justDragged = false;
       if (justDraggedTimer) {
@@ -2839,6 +2982,9 @@ export function buildManualEditBridge(enabled: boolean): string {
       window.parent.postMessage({ type: 'od-edit-background' }, '*');
       return;
     }
+    if (activeTextEdit && activeTextEdit.el === el) {
+      return;
+    }
     if (activeTextEdit && activeTextEdit.el !== el) finishActiveTextEdit(true);
     var selectedTarget = targetFrom(el, true);
     setSelectedTarget(selectedTarget.id);
@@ -2847,27 +2993,23 @@ export function buildManualEditBridge(enabled: boolean): string {
   }, true);
   document.addEventListener('dblclick', function(ev){
     if (!enabled) return;
+    if (suppressNextDblClickAfterTouchDblTap) {
+      var activeDblSuppress = Date.now() <= touchDblTapSuppressUntil;
+      clearTouchDblTapSuppression();
+      if (activeDblSuppress) {
+        if (typeof ev.preventDefault === 'function') ev.preventDefault();
+        if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
+        return;
+      }
+    }
     if (ev.target && ev.target.closest && ev.target.closest('[data-od-editing="true"]')) return;
     cancelPendingHover();
     ev.preventDefault();
     ev.stopPropagation();
+    lastTouchTap = null;
     var el = closestTarget(ev);
     if (!el) return;
-    var tInfo = editableTextInfo(el);
-    if (tInfo.canEdit || tInfo.hasSegments) {
-      makeEditable(el, ev);
-      return;
-    }
-    var kids = childrenFor(el);
-    if (kids.length > 0) {
-      var childEl = findById(kids[0].id);
-      if (childEl) {
-        var childTarget = targetFrom(childEl, true);
-        setSelectedTarget(childTarget.id);
-        renderSelectedChromeForCurrent();
-        window.parent.postMessage({ type: 'od-edit-select', target: childTarget }, '*');
-      }
-    }
+    triggerInlineEditOrDrillDown(el, ev);
   }, true);
   window.addEventListener('keydown', function(ev){
     if (!enabled) return;
@@ -2959,6 +3101,7 @@ export function buildManualEditBridge(enabled: boolean): string {
       scheduleHoverUpdate(hoverEditEl, true);
       return;
     }
+    if (isCoarseOrPenPointer(ev.pointerType)) return;
     if (ev.target && ev.target.closest && ev.target.closest('[data-od-editing="true"]')) return;
     var el = closestTarget(ev);
     if (!el) return;
@@ -3025,6 +3168,7 @@ export function buildManualEditBridge(enabled: boolean): string {
       }
       return;
     }
+    if (isCoarseOrPenPointer(ev.pointerType)) return;
     var hoveredEl = closestTarget(ev);
     if (activeTextEdit) {
       if (!hoveredEl || (activeTextEdit.el && stableId(activeTextEdit.el) === stableId(hoveredEl))) {
@@ -3125,6 +3269,9 @@ export function buildManualEditBridgeStyle(): string {
 html[data-od-edit-mode] body * { cursor: pointer !important; }
 html[data-od-edit-mode] [data-od-edit-selected] {
   outline: none !important;
+}
+html[data-od-edit-mode] [data-od-edit-touch-draggable="true"] {
+  touch-action: none !important;
 }
 html[data-od-edit-mode] [data-od-editing="true"] {
   outline: none !important;

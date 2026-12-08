@@ -276,6 +276,7 @@ export const SketchCanvasHost: React.FC<SketchCanvasHostProps> = React.memo(({
       <div
         ref={shellHostRef}
         className="relative flex-1 min-h-[300px] overflow-clip"
+        data-hidesign-sketch-host="true"
         style={{ backgroundColor: hostBgColor, contain: 'layout style paint', overscrollBehavior: 'none' }}
       >
         <div

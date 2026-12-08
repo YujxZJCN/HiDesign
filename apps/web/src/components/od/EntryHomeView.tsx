@@ -407,11 +407,11 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
           tweaks={proj.productGraph.tweaks}
         />
 
-        {/* Quiet Hover CRUD Actions (z-20 guarantees crisp layering above scaled iframe covers) */}
+        {/* Quiet Hover CRUD Actions (z-20 guarantees crisp layering above scaled iframe covers; od-hover-reveal keeps actions accessible on iPad/touch) */}
         {!isRenaming && !isDeleting && (canWriteProject || canDeleteProject) && (
           <div
             onClick={(e) => e.stopPropagation()}
-            className="absolute top-2 right-2 z-20 flex items-center gap-1 rounded-[7px] border border-black/[0.12] bg-white/95 p-0.5 opacity-100 shadow-[0_2px_10px_rgba(20,20,19,0.12)] backdrop-blur-sm transition sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100"
+            className="od-hover-reveal absolute top-2 right-2 z-20 flex items-center gap-1 rounded-[7px] border border-black/[0.12] bg-white/95 p-0.5 opacity-100 shadow-[0_2px_10px_rgba(20,20,19,0.12)] backdrop-blur-sm transition sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100"
           >
             {canWriteProject && (
               <>
@@ -565,21 +565,22 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
   };
 
   return localizeNode(
-    <div className="relative flex h-[calc(100vh-42px)] w-full overflow-hidden bg-[#fcfbf9]">
+    <div className="od-viewport-body relative flex h-[calc(100vh-42px)] w-full overflow-hidden bg-[#fcfbf9]">
       {/* Mobile / Narrow-Viewport Backdrop when Rail Drawer is Open */}
       {railOpen && onCloseRail && (
         <div
           onClick={onCloseRail}
-          className="fixed inset-0 top-[42px] z-30 bg-black/25 md:hidden"
+          className="od-safe-rail-backdrop fixed inset-0 top-[42px] z-30 bg-black/25 md:hidden"
         />
       )}
 
       {/* Quiet Collapsible Left Studio Rail (224px docked on md+, overlay drawer on mobile) */}
       <aside
+        aria-hidden={!railOpen || undefined}
         className={`flex shrink-0 flex-col gap-3 overflow-hidden border-r border-black/[0.07] bg-[#f4f3ef] transition-all duration-200 ${
           railOpen
-            ? 'fixed inset-y-0 top-[42px] left-0 z-40 w-[224px] px-2.5 py-3 shadow-xl md:static md:inset-auto md:z-auto md:shadow-none'
-            : 'w-0 border-r-0 px-0 py-3'
+            ? 'od-safe-rail-drawer fixed inset-y-0 top-[42px] left-0 z-40 w-[224px] px-2.5 py-3 shadow-xl md:static md:inset-auto md:z-auto md:shadow-none'
+            : 'pointer-events-none invisible w-0 border-r-0 px-0 py-3'
         }`}
       >
         <div className="flex min-h-0 min-w-[202px] flex-1 flex-col gap-5">
@@ -670,9 +671,14 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
       </aside>
 
       {/* Main Content Surface */}
-      <main className="thin-scroll min-w-0 flex-1 overflow-y-auto bg-[#fcfbf9]">
-        {/* Compact Mobile Section Switcher (visible below md when left rail is collapsed) */}
-        <div className="flex flex-wrap items-center gap-1 border-b border-black/[0.07] bg-[#f4f3ef] px-4 py-2 md:hidden">
+      <main className="od-safe-pb-3 thin-scroll min-w-0 flex-1 overflow-y-auto bg-[#fcfbf9]">
+        {/* Compact Section Switcher (visible below md, or whenever left rail is collapsed such as 768px-899px iPad Portrait) */}
+        <div
+          data-home-section-switcher="true"
+          className={`flex flex-wrap items-center gap-1 border-b border-black/[0.07] bg-[#f4f3ef] px-4 py-2 ${
+            railOpen ? 'md:hidden' : ''
+          }`}
+        >
           {(
             [
               { id: 'home', label: '开始' },

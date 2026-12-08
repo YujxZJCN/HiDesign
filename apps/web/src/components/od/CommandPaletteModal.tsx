@@ -610,7 +610,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
 
   return localizeNode(
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/35 px-4 pt-[14vh]"
+      className="od-safe-cmd-overlay fixed inset-0 z-50 flex flex-col items-center bg-black/35 px-4 pt-3 pb-3 sm:pt-[min(10vh,88px)]"
       onClick={onClose}
     >
       <div
@@ -618,10 +618,10 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         aria-modal="true"
         aria-label="命令面板"
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-[600px] overflow-hidden rounded-[10px] border border-black/[0.12] bg-white shadow-[0_18px_48px_rgba(24,23,21,0.16)]"
+        className="od-modal-max-h flex max-h-full w-full max-w-[600px] flex-col overflow-hidden rounded-[10px] border border-black/[0.12] bg-white shadow-[0_18px_48px_rgba(24,23,21,0.16)]"
       >
-        <div className="flex items-center gap-2 border-b border-black/[0.06] px-3.5 py-2.5">
-          <Search className="h-4 w-4 text-[#8a8880]" />
+        <div className="flex shrink-0 items-center gap-2 border-b border-black/[0.06] px-3.5 py-2.5">
+          <Search className="h-4 w-4 shrink-0 text-[#8a8880]" />
           <input
             autoFocus
             value={query}
@@ -641,14 +641,20 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
               }
             }}
             placeholder="搜索项目、切换阶段、应用设计规范..."
-            className="flex-1 bg-transparent text-[13px] text-[#181715] placeholder:text-[#9c9a92] outline-none"
+            className="min-w-0 flex-1 bg-transparent text-[13px] text-[#181715] placeholder:text-[#9c9a92] outline-none"
           />
-          <kbd className="rounded bg-[#f4f3ef] px-1.5 py-0.5 font-mono text-[10px] tracking-[0.06em] text-[#68665f]">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="关闭命令面板"
+            title="关闭命令面板"
+            className="shrink-0 rounded bg-[#f4f3ef] px-1.5 py-0.5 font-mono text-[10px] tracking-[0.06em] text-[#68665f] transition hover:bg-black/[0.08] hover:text-[#181715]"
+          >
             ESC
-          </kbd>
+          </button>
         </div>
 
-        <div className="thin-scroll max-h-[340px] overflow-y-auto p-1.5">
+        <div className="thin-scroll min-h-0 max-h-[340px] flex-1 overflow-y-auto p-1.5">
           {items.length === 0 ? (
             <div className="py-8 text-center text-[12px] text-[#8a8880]">没有匹配的命令</div>
           ) : (

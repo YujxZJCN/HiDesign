@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import '@excalidraw/excalidraw/index.css';
 import {
   AlertCircle,
@@ -384,6 +384,7 @@ interface TweaksInspectorDrawerProps {
   onChangeThemePolarity: (polarity: ThemePolarity) => void;
   onResetTweaks: () => void;
   onClose: () => void;
+  bottomSplitBelowLg?: boolean;
   onRegisterFlush?: (fn: (() => void) | null) => void;
 }
 
@@ -418,6 +419,7 @@ const TweaksInspectorDrawer: React.FC<TweaksInspectorDrawerProps> = React.memo(
     onChangeThemePolarity,
     onResetTweaks,
     onClose,
+    bottomSplitBelowLg = false,
     onRegisterFlush,
   }) => {
     const { isEn, localizeNode } = useI18n();
@@ -556,7 +558,12 @@ const TweaksInspectorDrawer: React.FC<TweaksInspectorDrawerProps> = React.memo(
     return localizeNode(
       <aside
         data-workspace-drawer="right"
-        className="absolute inset-y-2 right-2 z-30 w-[244px] max-w-[calc(100%-16px)] shrink-0 overflow-y-auto rounded-[8px] border border-black/[0.08] bg-white p-3.5 text-[12px] shadow-xl xl:static xl:inset-auto xl:z-auto xl:shadow-none"
+        data-tweaks-drawer="true"
+        className={`od-landscape-side-inspector thin-scroll absolute inset-y-2 right-2 z-30 min-h-0 w-[244px] max-w-[calc(100%-16px)] shrink-0 overflow-y-auto rounded-[8px] border border-black/[0.08] bg-white p-3.5 text-[12px] shadow-xl max-sm:static max-sm:inset-auto max-sm:z-auto max-sm:max-h-[44%] max-sm:min-h-0 max-sm:w-full max-sm:max-w-none max-sm:shadow-none ${
+          bottomSplitBelowLg
+            ? 'md:max-lg:static md:max-lg:inset-auto md:max-lg:z-auto md:max-lg:max-h-[40%] md:max-lg:min-h-0 md:max-lg:w-full md:max-lg:max-w-none md:max-lg:shadow-none '
+            : ''
+        }xl:static xl:inset-auto xl:z-auto xl:shadow-none`}
       >
         <div className="flex items-center justify-between border-b border-black/[0.06] pb-2.5">
           <span className="font-medium text-[#141413]">外观微调</span>
@@ -1195,9 +1202,26 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
   const [stateMenuOpen, setStateMenuOpen] = useState(false);
   const [deckStateMenuOpen, setDeckStateMenuOpen] = useState(false);
   const stateMenuRef = useRef<HTMLDivElement | null>(null);
+  const stateMenuPanelRef = useRef<HTMLDivElement | null>(null);
+  const [stateMenuShiftX, setStateMenuShiftX] = useState(0);
   const deckStateMenuRef = useRef<HTMLDivElement | null>(null);
   const deckTabsRef = useRef<HTMLDivElement | null>(null);
   const screenTabsRef = useRef<HTMLDivElement | null>(null);
+  const filesDrawerRef = useRef<HTMLElement | null>(null);
+  const touchScreenDragRef = useRef<{
+    pointerId: number;
+    sourceFp: string;
+    overFp: string | null;
+    fromLongPress?: boolean;
+  } | null>(null);
+  const touchCardLongPressRef = useRef<{
+    pointerId: number;
+    fp: string;
+    startX: number;
+    startY: number;
+    timer: ReturnType<typeof setTimeout>;
+  } | null>(null);
+  const suppressCardClickUntilRef = useRef<number>(0);
   const [stateCapsByFile, setStateCapsByFile] = useState<Record<string, ScreenStateCapabilities>>({});
   const [navHistoryState, setNavHistoryState] = useState<{
     entries: Array<{ filePath: string; query: string; hash: string }>;
@@ -1334,16 +1358,16 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     };
   }, [onRegisterSketchFlush, onRegisterSketchRemoteApplier]);
 
-  // Dismiss presence dropdown on outside click
+  // Dismiss presence dropdown on outside pointer press
   useEffect(() => {
     if (!presenceMenuOpen) return;
-    const onOutside = (e: MouseEvent) => {
+    const onOutside = (e: PointerEvent) => {
       if (presenceMenuRef.current && !presenceMenuRef.current.contains(e.target as Node)) {
         setPresenceMenuOpen(false);
       }
     };
-    document.addEventListener('mousedown', onOutside);
-    return () => document.removeEventListener('mousedown', onOutside);
+    document.addEventListener('pointerdown', onOutside);
+    return () => document.removeEventListener('pointerdown', onOutside);
   }, [presenceMenuOpen]);
 
   const hasCollabPeers = collabPeers.length > 0;
@@ -1718,8 +1742,11 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
 
   // Dismiss View State popover on outside click or iframe focus blur
   useEffect(() => {
+    if (!stateMenuOpen) {
+      setStateMenuShiftX(0);
+    }
     if (!stateMenuOpen && !deckStateMenuOpen) return;
-    const onOutside = (e: MouseEvent) => {
+    const onOutside = (e: PointerEvent) => {
       if (stateMenuOpen && stateMenuRef.current && !stateMenuRef.current.contains(e.target as Node)) {
         setStateMenuOpen(false);
       }
@@ -1735,13 +1762,45 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       if (stateMenuOpen) setStateMenuOpen(false);
       if (deckStateMenuOpen) setDeckStateMenuOpen(false);
     };
-    document.addEventListener('mousedown', onOutside);
+    document.addEventListener('pointerdown', onOutside);
     window.addEventListener('blur', onWindowBlur);
     return () => {
-      document.removeEventListener('mousedown', onOutside);
+      document.removeEventListener('pointerdown', onOutside);
       window.removeEventListener('blur', onWindowBlur);
     };
   }, [stateMenuOpen, deckStateMenuOpen]);
+
+  // Clamp View State menu horizontally inside viewport on iPad / narrow phones so it never clips left or right
+  const useIsoLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+  useIsoLayoutEffect(() => {
+    if (!stateMenuOpen || typeof window === 'undefined') return;
+    const clamp = () => {
+      const el = stateMenuPanelRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const baseLeft = rect.left - stateMenuShiftX;
+      const baseRight = rect.right - stateMenuShiftX;
+      const vw = window.innerWidth;
+      const rootCs = window.getComputedStyle(document.documentElement);
+      const safeLeft = parseFloat(rootCs.getPropertyValue('--od-safe-left')) || 0;
+      const safeRight = parseFloat(rootCs.getPropertyValue('--od-safe-right')) || 0;
+      const minLeft = Math.max(12, Math.round(safeLeft + 8));
+      const maxRight = vw - Math.max(12, Math.round(safeRight + 8));
+      let nextShift = 0;
+      if (baseRight > maxRight) {
+        nextShift = Math.round(maxRight - baseRight);
+      }
+      if (baseLeft + nextShift < minLeft) {
+        nextShift = Math.round(minLeft - baseLeft);
+      }
+      if (nextShift !== stateMenuShiftX) {
+        setStateMenuShiftX(nextShift);
+      }
+    };
+    clamp();
+    window.addEventListener('resize', clamp);
+    return () => window.removeEventListener('resize', clamp);
+  }, [stateMenuOpen, stateMenuShiftX]);
 
   // Keep Deck transient state clean on exit & keep active Deck tab scrolled into view
   useEffect(() => {
@@ -3598,7 +3657,8 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
   }, [activeFilePath, stage, focusCommentId]);
 
   // Auto-open target comment pin when arriving from an in-app @mention notification
-  // (Placed AFTER the screen/stage reset effect so fresh mounts & cross-screen jumps never clear activePinId)
+  // (Placed AFTER the screen/stage reset effect so fresh mounts & cross-screen jumps never clear activePinId;
+  //  waits via ResizeObserver if the right pane is temporarily display:none on <768px mobile so focusCommentId is never swallowed)
   useEffect(() => {
     if (!focusCommentId || stage !== 'prototype') return;
     const matched = project.comments.find((c) => c.id === focusCommentId);
@@ -3607,11 +3667,26 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       onFocusCommentConsumed?.();
       return;
     }
-    setShowCode(false);
-    setInspectMetaFile(null);
-    setShowPins(true);
-    setActivePinId(matched.id);
-    onFocusCommentConsumed?.();
+    const applyFocus = () => {
+      setShowCode(false);
+      setInspectMetaFile(null);
+      setShowPins(true);
+      setActivePinId(matched.id);
+      onFocusCommentConsumed?.();
+    };
+    const hostEl = previewWorkspaceRef.current;
+    if (hostEl && hostEl.clientWidth === 0 && hostEl.clientHeight === 0) {
+      if (typeof ResizeObserver === 'undefined') return;
+      const ro = new ResizeObserver(() => {
+        if (hostEl.clientWidth > 0 || hostEl.clientHeight > 0) {
+          ro.disconnect();
+          applyFocus();
+        }
+      });
+      ro.observe(hostEl);
+      return () => ro.disconnect();
+    }
+    applyFocus();
   }, [focusCommentId, stage, project.comments, onFocusCommentConsumed]);
 
   const frameWidthClass =
@@ -3623,7 +3698,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
   const isDeviceFramedView = !showCode && !inspectMetaFile && hasPrototypeFiles;
   const effectiveFrameWidthClass = isDeviceFramedView ? frameWidthClass : 'max-w-full';
   const hasAnySideDrawerOpen = showFiles || (canWriteProject && (showTweaks || editMode));
-  const drawerLayoutKey = `${stage}:${showFiles ? 1 : 0}:${showTweaks ? 1 : 0}:${editMode ? 1 : 0}:${showCode ? 1 : 0}:${inspectMetaFile ? 1 : 0}`;
+  const drawerLayoutKey = `${stage}:${showFiles ? 1 : 0}:${showTweaks ? 1 : 0}:${editMode ? 1 : 0}:${selectedEditTarget ? 1 : 0}:${showCode ? 1 : 0}:${inspectMetaFile ? 1 : 0}`;
   const overlayDrawerInsets = useOverlayDrawerInsets(
     previewWorkspaceRef,
     previewStageRef,
@@ -3790,7 +3865,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
         data-hidesign-top-region="stage-header"
         className="relative flex h-[40px] w-full shrink-0 items-center justify-between gap-1.5 border-b border-black/[0.06] bg-white px-2.5 sm:px-3"
       >
-        <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
           {chatCollapsed && (
             <button
               onClick={onExpandChat}
@@ -3801,7 +3876,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
             </button>
           )}
 
-          <div className="flex h-[40px] shrink-0 items-center gap-0.5 sm:gap-1">
+          <div className="no-scrollbar -m-1 flex min-w-0 items-center gap-0.5 overflow-x-auto p-1 sm:gap-1">
             {(['idea', 'sketch', 'prototype'] as const).map((tabId, idx) => {
               const meta = STAGE_META[tabId];
               const active = stage === tabId;
@@ -3846,13 +3921,19 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
               return (
                 <React.Fragment key={tabId}>
                   {idx > 0 && (
-                    <span className="hidden text-[10px] text-[#c7c6c0] sm:inline">/</span>
+                    <span
+                      className={`text-[10px] text-[#c7c6c0] ${
+                        chatCollapsed ? 'hidden sm:inline' : 'hidden lg:inline'
+                      }`}
+                    >
+                      /
+                    </span>
                   )}
                   <button
                     type="button"
                     onClick={() => requestChangeStage(tabId)}
                     title={statusTip}
-                    className={`relative inline-flex h-full shrink-0 items-center gap-1 whitespace-nowrap px-2 text-[12.5px] transition sm:px-2.5 ${
+                    className={`relative inline-flex h-[40px] shrink-0 items-center gap-1 whitespace-nowrap px-2 text-[12.5px] transition sm:px-2.5 ${
                       active
                         ? 'font-medium text-[#141413]'
                         : 'text-[#8e8d87] hover:text-[#141413]'
@@ -3870,8 +3951,12 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                       <Loader2 className="h-3 w-3 animate-spin text-[#575652]" />
                     ) : status === 'stale' ? (
                       <>
-                        <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
-                        <span className="hidden rounded bg-amber-100 px-1 py-px text-[9.5px] font-medium text-amber-800 sm:inline">
+                        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" />
+                        <span
+                          className={`rounded bg-amber-100 px-1 py-px text-[9.5px] font-medium text-amber-800 ${
+                            chatCollapsed ? 'hidden md:inline' : 'hidden xl:inline'
+                          }`}
+                        >
                           待同步
                         </span>
                       </>
@@ -3942,7 +4027,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
               {presenceMenuOpen && (
                 <div
                   data-hidesign-collab-popover="true"
-                  className="absolute right-0 top-full z-50 mt-1.5 w-60 rounded-[9px] border border-black/[0.12] bg-white p-2 text-[11.5px] shadow-[0_12px_32px_rgba(20,20,19,0.16)]"
+                  className="od-safe-presence-popover fixed top-[84px] right-3 z-50 w-60 max-w-[calc(100vw-24px)] rounded-[9px] border border-black/[0.12] bg-white p-2 text-[11.5px] shadow-[0_12px_32px_rgba(20,20,19,0.16)] sm:absolute sm:top-full sm:right-0 sm:mt-1.5"
                 >
                   <div className="flex items-center justify-between border-b border-black/[0.06] px-1.5 pb-1.5">
                     <span className="font-medium text-[#181715]">
@@ -4022,7 +4107,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
             }
           >
             <MessageSquareWarning className="h-3.5 w-3.5" />
-            <span className="hidden md:inline">审查</span>
+            <span className={chatCollapsed ? 'hidden md:inline' : 'hidden lg:inline'}>审查</span>
             {openCritiqueCount > 0 ? (
               <span className="rounded bg-black/[0.07] px-1 font-mono text-[10px] text-[#141413]">
                 {openCritiqueCount}
@@ -4047,7 +4132,17 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
             }
           >
             <GitBranch className="h-3.5 w-3.5 shrink-0" />
-            <span className={activeCustomBranch ? 'hidden xl:inline' : 'hidden md:inline'}>版本</span>
+            <span
+              className={
+                activeCustomBranch
+                  ? 'hidden xl:inline'
+                  : chatCollapsed
+                    ? 'hidden md:inline'
+                    : 'hidden lg:inline'
+              }
+            >
+              版本
+            </span>
             {activeCustomBranch && activeBranchColor && (
               <span
                 className="inline-flex max-w-[96px] items-center gap-1 rounded-[4px] px-1.5 py-px text-[11px] font-medium"
@@ -4075,8 +4170,10 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
             className="ml-0.5 inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-[6px] bg-[#141413] px-2 text-[12px] font-medium text-white transition hover:bg-[#2b2b28] sm:ml-1 sm:gap-1.5 sm:px-2.5"
           >
             <Share2 className="h-3 w-3" />
-            <span className="sm:hidden">分享</span>
-            <span className="hidden sm:inline">分享与导出</span>
+            <span className={chatCollapsed ? 'sm:hidden' : 'sm:hidden md:inline lg:hidden'}>分享</span>
+            <span className={chatCollapsed ? 'hidden sm:inline' : 'hidden sm:inline md:hidden lg:inline'}>
+              分享与导出
+            </span>
           </button>
         </div>
 
@@ -4939,7 +5036,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                               return (
                                 <div
                                   key={ds.slug}
-                                  className={`flex min-w-0 items-center rounded-[7px] border text-[11.5px] transition ${
+                                  className={`group flex min-w-0 items-center rounded-[7px] border text-[11.5px] transition ${
                                     active
                                       ? 'border-[#141413] bg-[#141413] font-medium text-white'
                                       : canWriteProject
@@ -4992,6 +5089,21 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                                       </span>
                                     )}
                                   </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onPreviewDesignSystem(ds)}
+                                    title="预览规范组件"
+                                    aria-label="预览规范组件"
+                                    className={`od-hover-reveal grid h-5 w-5 shrink-0 place-items-center rounded-[5px] opacity-0 transition group-hover:opacity-100 focus-visible:opacity-100 ${
+                                      effectiveCanWriteDs ? 'mr-0.5' : 'mr-1'
+                                    } ${
+                                      active
+                                        ? 'text-white/75 hover:bg-white/15 hover:text-white'
+                                        : 'text-[#8e8d87] hover:bg-black/[0.06] hover:text-[#141413]'
+                                    }`}
+                                  >
+                                    <Eye className="h-2.5 w-2.5" />
+                                  </button>
                                   {effectiveCanWriteDs && (
                                     <button
                                       type="button"
@@ -5015,50 +5127,69 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                               );
                             }
                             return (
-                              <button
+                              <div
                                 key={ds.slug}
-                                type="button"
-                                disabled={!canWriteProject}
-                                onClick={() => {
-                                  if (canWriteProject) onSelectDesignSystem(ds.slug, ds.swatch.accent);
-                                }}
-                                onDoubleClick={() => onPreviewDesignSystem(ds)}
-                                title={
-                                  canWriteProject
-                                    ? isEn
-                                      ? `${ds.name} · ${
-                                          isRecommended
-                                            ? 'Recommended for active direction · Click to apply · Double-click to preview'
-                                            : 'Click to apply · Double-click to preview'
-                                        }`
-                                      : `${ds.name}${ds.description ? ` — ${ds.description}` : ''} · ${
-                                          isRecommended
-                                            ? '当前方向推荐规范 · 单击选用 · 双击预览组件'
-                                            : '单击选用 · 双击预览组件'
-                                        }`
-                                    : isEn
-                                      ? `${ds.name} (Read-only)`
-                                      : `${ds.name}（只读模式）`
-                                }
-                                className={`flex items-center gap-1.5 rounded-[7px] border px-2.5 py-1.5 text-left text-[11.5px] transition disabled:cursor-not-allowed disabled:opacity-75 ${
+                                className={`group flex items-center rounded-[7px] border text-[11.5px] transition ${
                                   active
                                     ? 'border-[#141413] bg-[#141413] font-medium text-white'
-                                    : 'border-black/[0.08] bg-white text-[#3d3d3a] hover:border-black/[0.22] disabled:hover:border-black/[0.08]'
+                                    : canWriteProject
+                                      ? 'border-black/[0.08] bg-white text-[#3d3d3a] hover:border-black/[0.22]'
+                                      : 'border-black/[0.08] bg-white/80 text-[#3d3d3a]'
                                 }`}
                               >
-                                <span
-                                  className="h-2.5 w-2.5 shrink-0 rounded-full border border-black/15"
-                                  style={{ background: ds.swatch.accent }}
-                                />
-                                <span className="min-w-0 truncate">
-                                  <RawText>{ds.name}</RawText>
-                                </span>
-                                {isRecommended && !active ? (
-                                  <span className="ml-auto shrink-0 rounded bg-black/[0.06] px-1 text-[9.5px] text-[#575652]">
-                                    推荐
+                                <button
+                                  type="button"
+                                  disabled={!canWriteProject}
+                                  onClick={() => {
+                                    if (canWriteProject) onSelectDesignSystem(ds.slug, ds.swatch.accent);
+                                  }}
+                                  onDoubleClick={() => onPreviewDesignSystem(ds)}
+                                  title={
+                                    canWriteProject
+                                      ? isEn
+                                        ? `${ds.name} · ${
+                                            isRecommended
+                                              ? 'Recommended for active direction · Click to apply · Double-click to preview'
+                                              : 'Click to apply · Double-click to preview'
+                                          }`
+                                        : `${ds.name}${ds.description ? ` — ${ds.description}` : ''} · ${
+                                            isRecommended
+                                              ? '当前方向推荐规范 · 单击选用 · 双击预览组件'
+                                              : '单击选用 · 双击预览组件'
+                                          }`
+                                      : isEn
+                                        ? `${ds.name} (Read-only)`
+                                        : `${ds.name}（只读模式）`
+                                  }
+                                  className="flex min-w-0 flex-1 items-center gap-1.5 py-1.5 pr-1 pl-2.5 text-left disabled:cursor-not-allowed disabled:opacity-75"
+                                >
+                                  <span
+                                    className="h-2.5 w-2.5 shrink-0 rounded-full border border-black/15"
+                                    style={{ background: ds.swatch.accent }}
+                                  />
+                                  <span className="min-w-0 truncate">
+                                    <RawText>{ds.name}</RawText>
                                   </span>
-                                ) : null}
-                              </button>
+                                  {isRecommended && !active ? (
+                                    <span className="ml-auto shrink-0 rounded bg-black/[0.06] px-1 text-[9.5px] text-[#575652]">
+                                      推荐
+                                    </span>
+                                  ) : null}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onPreviewDesignSystem(ds)}
+                                  title="预览规范组件"
+                                  aria-label="预览规范组件"
+                                  className={`od-hover-reveal mr-1 grid h-5 w-5 shrink-0 place-items-center rounded-[5px] opacity-0 transition group-hover:opacity-100 focus-visible:opacity-100 ${
+                                    active
+                                      ? 'text-white/75 hover:bg-white/15 hover:text-white'
+                                      : 'text-[#8e8d87] hover:bg-black/[0.06] hover:text-[#141413]'
+                                  }`}
+                                >
+                                  <Eye className="h-2.5 w-2.5" />
+                                </button>
+                              </div>
                             );
                           })}
                         </div>
@@ -5144,7 +5275,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
           {/* Docked Idea Completion Summary & Context-Aware Next-Step / Sync Action Bar */}
           <div
             data-hidesign-bottom-dock="idea-action-bar"
-            className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-t border-black/[0.08] bg-[#fafaf9] px-4 py-2.5 sm:px-8"
+            className="od-safe-pb-2_5 flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-t border-black/[0.08] bg-[#fafaf9] px-4 py-2.5 sm:px-8"
           >
             <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-[#666560]">
               {workflow.ideaHasUnsyncedDownstream ? (
@@ -5722,7 +5853,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
             return (
           <div
             data-hidesign-bottom-dock="sketch-action-bar"
-            className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-t border-black/[0.08] bg-[#fafaf9] px-4 py-2.5 sm:px-6"
+            className="od-safe-pb-2_5 flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-t border-black/[0.08] bg-[#fafaf9] px-4 py-2.5 sm:px-6"
           >
             <div className="flex min-w-0 flex-wrap items-center gap-3 text-[11.5px] text-[#666560]">
               <button
@@ -6195,8 +6326,10 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                 </button>
                 {stateMenuOpen && hasPrototypeFiles && (
                   <div
+                    ref={stateMenuPanelRef}
                     role="menu"
-                    className="absolute right-0 top-full z-40 mt-1.5 min-w-52 w-max whitespace-nowrap rounded-[9px] border border-black/[0.1] bg-white p-1 text-[12px] shadow-[0_12px_32px_rgba(20,20,19,0.14)]"
+                    style={stateMenuShiftX ? { transform: `translateX(${stateMenuShiftX}px)` } : undefined}
+                    className="absolute left-0 top-full z-40 mt-1.5 min-w-52 max-w-[calc(100vw-24px)] w-max whitespace-nowrap rounded-[9px] border border-black/[0.1] bg-white p-1 text-[12px] shadow-[0_12px_32px_rgba(20,20,19,0.14)] xl:left-auto xl:right-0"
                   >
                     <div className="flex items-center justify-between px-2 py-1 text-[10px] text-[#8e8d87]">
                       <span>页面视图态</span>
@@ -6299,7 +6432,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
 
               <span className="h-3.5 w-px bg-black/[0.08]" />
 
-              <div className="hidden items-center gap-0.5 md:flex">
+              <div className="hidden items-center gap-0.5 sm:flex">
                 {(
                   [
                     { id: 'desktop', icon: <Monitor className="h-3.5 w-3.5" />, title: '桌面端' },
@@ -6322,10 +6455,13 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                 ))}
               </div>
 
-              <span className="hidden h-3.5 w-px bg-black/[0.08] md:block" />
+              <span className="hidden h-3.5 w-px bg-black/[0.08] sm:block" />
 
               {canWriteProject && (
                 <button
+                  type="button"
+                  aria-pressed={editMode}
+                  title="可视化直改"
                   disabled={!hasPrototypeFiles}
                   onClick={() => {
                     if (hasUnsavedCodeEdits) {
@@ -6333,6 +6469,9 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                       return;
                     }
                     if (editMode) flushPendingManualEdit();
+                    if (typeof window !== 'undefined' && window.innerWidth < 768) {
+                      setShowFiles(false);
+                    }
                     setDrawOverlayOpen(false);
                     setCommentMode(false);
                     setActivePinId(null);
@@ -6354,6 +6493,8 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
               )}
 
               <button
+                type="button"
+                aria-pressed={commentMode}
                 disabled={!hasPrototypeFiles}
                 onClick={() => {
                   if (hasUnsavedCodeEdits) {
@@ -6361,6 +6502,9 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                     return;
                   }
                   if (editMode) flushPendingManualEdit();
+                  if (typeof window !== 'undefined' && window.innerWidth < 768) {
+                    setShowFiles(false);
+                  }
                   setEditMode(false);
                   setDrawOverlayOpen(false);
                   setShowCode(false);
@@ -6386,6 +6530,9 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
 
               {canWriteProject && (
                 <button
+                  type="button"
+                  aria-pressed={drawOverlayOpen}
+                  title="圈选标注"
                   disabled={!hasPrototypeFiles}
                   onClick={() => {
                     if (hasUnsavedCodeEdits) {
@@ -6393,6 +6540,9 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                       return;
                     }
                     if (editMode) flushPendingManualEdit();
+                    if (typeof window !== 'undefined' && window.innerWidth < 768) {
+                      setShowFiles(false);
+                    }
                     setEditMode(false);
                     setCommentMode(false);
                     setActivePinId(null);
@@ -6422,6 +6572,9 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                       return;
                     }
                     if (editMode) flushPendingManualEdit();
+                    if (typeof window !== 'undefined' && window.innerWidth < 768) {
+                      setShowFiles(false);
+                    }
                     setEditMode(false);
                     setDrawOverlayOpen(false);
                     setCommentMode(false);
@@ -6475,6 +6628,9 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                     return;
                   }
                   if (editMode) flushPendingManualEdit();
+                  if (typeof window !== 'undefined' && window.innerWidth < 768) {
+                    setShowFiles(false);
+                  }
                   setInspectMetaFile(null);
                   setEditMode(false);
                   setDrawOverlayOpen(false);
@@ -6908,7 +7064,11 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
           {/* Main Prototype Workspace Area */}
           <div
             ref={previewWorkspaceRef}
-            className="relative flex flex-1 min-h-0 gap-2.5 overflow-hidden bg-[#efeee9] p-2.5"
+            className={`od-safe-stage-pad od-landscape-row-workspace relative flex flex-1 min-h-0 flex-col gap-2 overflow-hidden bg-[#efeee9] p-2 ${
+              !chatCollapsed
+                ? 'sm:max-md:flex-row sm:max-md:gap-2.5 sm:max-md:p-2.5 lg:flex-row lg:gap-2.5 lg:p-2.5'
+                : 'sm:flex-row sm:gap-2.5 sm:p-2.5'
+            }`}
           >
             {/* Multi-file Pages & Links Explorer Sidebar (floating drawer below xl, docked side-by-side at xl+) */}
             {showFiles && (() => {
@@ -6934,15 +7094,15 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                 nextOrder.splice(nextIdx, 0, moved);
                 onReorderScreens(nextOrder);
               };
-              const handleDropOnScreen = (targetFp: string) => {
-                if (!canWriteProject || !draggingScreenFp || draggingScreenFp === targetFp || !onReorderScreens) {
+              const reorderScreenFromTo = (fromFp: string, toFp: string) => {
+                if (!canWriteProject || !fromFp || !toFp || fromFp === toFp || !onReorderScreens) {
                   setDraggingScreenFp(null);
                   setDragOverScreenFp(null);
                   return;
                 }
                 const order = screens.map((s) => s.filePath);
-                const fromIdx = order.indexOf(draggingScreenFp);
-                const toIdx = order.indexOf(targetFp);
+                const fromIdx = order.indexOf(fromFp);
+                const toIdx = order.indexOf(toFp);
                 if (fromIdx >= 0 && toIdx >= 0) {
                   const [moved] = order.splice(fromIdx, 1);
                   order.splice(toIdx, 0, moved);
@@ -6951,8 +7111,42 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                 setDraggingScreenFp(null);
                 setDragOverScreenFp(null);
               };
+              const handleDropOnScreen = (targetFp: string) => {
+                if (!draggingScreenFp) {
+                  setDraggingScreenFp(null);
+                  setDragOverScreenFp(null);
+                  return;
+                }
+                reorderScreenFromTo(draggingScreenFp, targetFp);
+              };
+              const resolveTouchDropScreenFp = (clientY: number): string | null => {
+                const drawerEl = filesDrawerRef.current;
+                if (!drawerEl) return null;
+                const cards = Array.from(
+                  drawerEl.querySelectorAll<HTMLElement>('[data-screen-card-fp]')
+                );
+                if (cards.length === 0) return null;
+                let closestFp: string | null = null;
+                let closestDist = Number.POSITIVE_INFINITY;
+                for (const card of cards) {
+                  const rect = card.getBoundingClientRect();
+                  const cardFp = card.getAttribute('data-screen-card-fp');
+                  if (!cardFp || rect.height <= 0) continue;
+                  if (clientY >= rect.top && clientY <= rect.bottom) {
+                    return cardFp;
+                  }
+                  const center = rect.top + rect.height / 2;
+                  const dist = Math.abs(clientY - center);
+                  if (dist < closestDist) {
+                    closestDist = dist;
+                    closestFp = cardFp;
+                  }
+                }
+                return closestFp;
+              };
               return (
               <aside
+                ref={filesDrawerRef}
                 data-workspace-drawer="left"
                 className="thin-scroll absolute inset-y-2 left-2 z-30 flex w-[248px] max-w-[calc(100%-16px)] shrink-0 flex-col overflow-y-auto rounded-[8px] border border-black/[0.08] bg-white p-2.5 text-[12px] shadow-xl xl:static xl:inset-auto xl:z-auto xl:shadow-none"
               >
@@ -6960,20 +7154,31 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                   <span className="text-[11px] font-medium text-[#575652]">
                     页面与链接 ({screens.length})
                   </span>
-                  {canWriteProject && (
+                  <div className="flex items-center gap-0.5">
+                    {canWriteProject && (
+                      <button
+                        type="button"
+                        disabled={agentBusy}
+                        onClick={() => {
+                          setAddingScreen(true);
+                          setNewScreenFilePathEdited(false);
+                        }}
+                        className="rounded p-0.5 text-[#666560] hover:bg-black/[0.05] hover:text-[#141413] disabled:opacity-35"
+                        title="新建页面"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                      </button>
+                    )}
                     <button
                       type="button"
-                      disabled={agentBusy}
-                      onClick={() => {
-                        setAddingScreen(true);
-                        setNewScreenFilePathEdited(false);
-                      }}
-                      className="rounded p-0.5 text-[#666560] hover:bg-black/[0.05] hover:text-[#141413] disabled:opacity-35"
-                      title="新建页面"
+                      onClick={() => setShowFiles(false)}
+                      aria-label="关闭页面与链接面板"
+                      title="关闭页面与链接面板"
+                      className="rounded p-0.5 text-[#8e8d87] hover:bg-black/[0.05] hover:text-[#141413] xl:hidden"
                     >
-                      <Plus className="h-3.5 w-3.5" />
+                      <X className="h-3.5 w-3.5" />
                     </button>
-                  )}
+                  </div>
                 </div>
 
                 {/* Explicit Single/Multi-File Architecture Control (Bidirectional) */}
@@ -7307,6 +7512,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                     return (
                       <div
                         key={fp}
+                        data-screen-card-fp={fp}
                         draggable={canWriteProject && Boolean(onReorderScreens) && screens.length > 1}
                         onDragStart={() => {
                           if (canWriteProject) setDraggingScreenFp(fp);
@@ -7327,7 +7533,131 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                           setDraggingScreenFp(null);
                           setDragOverScreenFp(null);
                         }}
+                        onPointerDown={(e) => {
+                          if (e.pointerType === 'mouse') return;
+                          if (!canWriteProject || !onReorderScreens || screens.length <= 1) return;
+                          const targetEl = e.target as HTMLElement | null;
+                          if (targetEl?.closest('[data-screen-drag-handle], input, textarea, select')) {
+                            return;
+                          }
+                          if (touchCardLongPressRef.current) {
+                            clearTimeout(touchCardLongPressRef.current.timer);
+                            touchCardLongPressRef.current = null;
+                          }
+                          const cardEl = e.currentTarget;
+                          const pointerId = e.pointerId;
+                          const startX = e.clientX;
+                          const startY = e.clientY;
+                          const timer = setTimeout(() => {
+                            if (
+                              !touchCardLongPressRef.current ||
+                              touchCardLongPressRef.current.pointerId !== pointerId
+                            ) {
+                              return;
+                            }
+                            touchCardLongPressRef.current = null;
+                            try {
+                              cardEl.setPointerCapture(pointerId);
+                            } catch {
+                              // synthetic test pointer events may lack capture registry
+                            }
+                            touchScreenDragRef.current = {
+                              pointerId,
+                              sourceFp: fp,
+                              overFp: fp,
+                              fromLongPress: true,
+                            };
+                            suppressCardClickUntilRef.current = Date.now() + 800;
+                            setDraggingScreenFp(fp);
+                            setDragOverScreenFp(null);
+                          }, 280);
+                          touchCardLongPressRef.current = {
+                            pointerId,
+                            fp,
+                            startX,
+                            startY,
+                            timer,
+                          };
+                        }}
+                        onPointerMove={(e) => {
+                          const lp = touchCardLongPressRef.current;
+                          if (lp && lp.pointerId === e.pointerId) {
+                            if (Math.hypot(e.clientX - lp.startX, e.clientY - lp.startY) > 8) {
+                              clearTimeout(lp.timer);
+                              touchCardLongPressRef.current = null;
+                            }
+                            return;
+                          }
+                          const drag = touchScreenDragRef.current;
+                          if (!drag || !drag.fromLongPress || drag.pointerId !== e.pointerId) return;
+                          e.preventDefault();
+                          const drawerEl = filesDrawerRef.current;
+                          if (drawerEl) {
+                            const dRect = drawerEl.getBoundingClientRect();
+                            const edgeZone = 28;
+                            if (e.clientY < dRect.top + edgeZone) {
+                              drawerEl.scrollTop -= 8;
+                            } else if (e.clientY > dRect.bottom - edgeZone) {
+                              drawerEl.scrollTop += 8;
+                            }
+                          }
+                          const hitFp = resolveTouchDropScreenFp(e.clientY);
+                          drag.overFp = hitFp;
+                          setDragOverScreenFp(hitFp && hitFp !== drag.sourceFp ? hitFp : null);
+                        }}
+                        onPointerUp={(e) => {
+                          const lp = touchCardLongPressRef.current;
+                          if (lp && lp.pointerId === e.pointerId) {
+                            clearTimeout(lp.timer);
+                            touchCardLongPressRef.current = null;
+                          }
+                          const drag = touchScreenDragRef.current;
+                          if (!drag || !drag.fromLongPress || drag.pointerId !== e.pointerId) return;
+                          touchScreenDragRef.current = null;
+                          suppressCardClickUntilRef.current = Date.now() + 450;
+                          try {
+                            if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                              e.currentTarget.releasePointerCapture(e.pointerId);
+                            }
+                          } catch {
+                            // ignore
+                          }
+                          if (drag.overFp && drag.overFp !== drag.sourceFp) {
+                            reorderScreenFromTo(drag.sourceFp, drag.overFp);
+                          } else {
+                            setDraggingScreenFp(null);
+                            setDragOverScreenFp(null);
+                          }
+                        }}
+                        onPointerCancel={(e) => {
+                          const lp = touchCardLongPressRef.current;
+                          if (lp && lp.pointerId === e.pointerId) {
+                            clearTimeout(lp.timer);
+                            touchCardLongPressRef.current = null;
+                          }
+                          const drag = touchScreenDragRef.current;
+                          if (!drag || !drag.fromLongPress || drag.pointerId !== e.pointerId) return;
+                          touchScreenDragRef.current = null;
+                          try {
+                            if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                              e.currentTarget.releasePointerCapture(e.pointerId);
+                            }
+                          } catch {
+                            // ignore
+                          }
+                          setDraggingScreenFp(null);
+                          setDragOverScreenFp(null);
+                        }}
+                        onClickCapture={(e) => {
+                          if (Date.now() < suppressCardClickUntilRef.current) {
+                            suppressCardClickUntilRef.current = 0;
+                            e.preventDefault();
+                            e.stopPropagation();
+                          }
+                        }}
                         className={`group rounded-[6px] border px-1.5 py-1.5 transition ${
+                          draggingScreenFp === fp ? 'opacity-70 ring-1 ring-black/15 ' : ''
+                        }${
                           dragOverScreenFp === fp
                             ? 'border-[#141413] bg-[#f4f3ef]'
                             : active
@@ -7338,7 +7668,76 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                         <div className="flex items-start gap-1">
                           {canWriteProject && screens.length > 1 && onReorderScreens && (
                             <span
-                              className="mt-0.5 cursor-grab text-[#b2b0a9] opacity-60 hover:text-[#575652] group-hover:opacity-100"
+                              data-screen-drag-handle={fp}
+                              onPointerDown={(e) => {
+                                if (e.pointerType === 'mouse') return;
+                                if (!canWriteProject || !onReorderScreens || screens.length <= 1) return;
+                                e.preventDefault();
+                                e.stopPropagation();
+                                try {
+                                  e.currentTarget.setPointerCapture(e.pointerId);
+                                } catch {
+                                  // synthetic test pointer events may lack capture registry
+                                }
+                                touchScreenDragRef.current = {
+                                  pointerId: e.pointerId,
+                                  sourceFp: fp,
+                                  overFp: fp,
+                                };
+                                setDraggingScreenFp(fp);
+                                setDragOverScreenFp(null);
+                              }}
+                              onPointerMove={(e) => {
+                                const drag = touchScreenDragRef.current;
+                                if (!drag || drag.pointerId !== e.pointerId) return;
+                                e.preventDefault();
+                                const drawerEl = filesDrawerRef.current;
+                                if (drawerEl) {
+                                  const dRect = drawerEl.getBoundingClientRect();
+                                  const edgeZone = 28;
+                                  if (e.clientY < dRect.top + edgeZone) {
+                                    drawerEl.scrollTop -= 8;
+                                  } else if (e.clientY > dRect.bottom - edgeZone) {
+                                    drawerEl.scrollTop += 8;
+                                  }
+                                }
+                                const hitFp = resolveTouchDropScreenFp(e.clientY);
+                                drag.overFp = hitFp;
+                                setDragOverScreenFp(hitFp && hitFp !== drag.sourceFp ? hitFp : null);
+                              }}
+                              onPointerUp={(e) => {
+                                const drag = touchScreenDragRef.current;
+                                if (!drag || drag.pointerId !== e.pointerId) return;
+                                touchScreenDragRef.current = null;
+                                try {
+                                  if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                                    e.currentTarget.releasePointerCapture(e.pointerId);
+                                  }
+                                } catch {
+                                  // ignore synthetic event release errors
+                                }
+                                if (drag.overFp && drag.overFp !== drag.sourceFp) {
+                                  reorderScreenFromTo(drag.sourceFp, drag.overFp);
+                                } else {
+                                  setDraggingScreenFp(null);
+                                  setDragOverScreenFp(null);
+                                }
+                              }}
+                              onPointerCancel={(e) => {
+                                const drag = touchScreenDragRef.current;
+                                if (!drag || drag.pointerId !== e.pointerId) return;
+                                touchScreenDragRef.current = null;
+                                try {
+                                  if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                                    e.currentTarget.releasePointerCapture(e.pointerId);
+                                  }
+                                } catch {
+                                  // ignore
+                                }
+                                setDraggingScreenFp(null);
+                                setDragOverScreenFp(null);
+                              }}
+                              className="relative -ml-0.5 mt-0.5 inline-flex h-6 w-5 shrink-0 cursor-grab touch-none select-none items-center justify-center rounded text-[#b2b0a9] opacity-65 after:absolute after:-inset-1.5 after:content-[''] hover:bg-black/[0.04] hover:text-[#575652] active:cursor-grabbing group-hover:opacity-100"
                               title="拖拽调整页面顺序"
                             >
                               <GripVertical className="h-3.5 w-3.5" />
@@ -7392,7 +7791,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                           </button>
 
                           {canWriteProject && (
-                            <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition group-hover:opacity-100 focus-within:opacity-100">
+                            <div className="od-hover-reveal flex shrink-0 items-center gap-0.5 opacity-0 transition group-hover:opacity-100 focus-within:opacity-100">
                               {screens.length > 1 && onReorderScreens && (
                                 <>
                                   <button
@@ -7591,13 +7990,13 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                     }
                   : undefined
               }
-              className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col items-center outline-none"
+              className="relative flex h-full w-full min-h-0 min-w-0 flex-1 flex-col items-center outline-none"
             >
               {/* Center Live Sandbox Frame / Editable Code View */}
               <div
                 ref={previewFrameRef}
                 data-prototype-frame={isDeviceFramedView ? viewport : 'full'}
-                onMouseMove={(e) => {
+                onPointerMove={(e) => {
                   if (
                     !hasSamePrototypeScreenPeers ||
                     !onSendCollabCursor ||
@@ -7619,8 +8018,48 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                     yPct,
                   });
                 }}
-                onMouseLeave={() => {
+                onPointerLeave={() => {
                   if (onSendCollabCursor && prototypeCursorActiveRef.current) {
+                    prototypeCursorActiveRef.current = false;
+                    onSendCollabCursor(null);
+                  }
+                }}
+                onPointerUpCapture={(e) => {
+                  if (
+                    (e.pointerType === 'touch' || e.pointerType === 'pen') &&
+                    onSendCollabCursor &&
+                    prototypeCursorActiveRef.current
+                  ) {
+                    prototypeCursorActiveRef.current = false;
+                    onSendCollabCursor(null);
+                  }
+                }}
+                onPointerCancelCapture={(e) => {
+                  if (
+                    (e.pointerType === 'touch' || e.pointerType === 'pen') &&
+                    onSendCollabCursor &&
+                    prototypeCursorActiveRef.current
+                  ) {
+                    prototypeCursorActiveRef.current = false;
+                    onSendCollabCursor(null);
+                  }
+                }}
+                onPointerUp={(e) => {
+                  if (
+                    (e.pointerType === 'touch' || e.pointerType === 'pen') &&
+                    onSendCollabCursor &&
+                    prototypeCursorActiveRef.current
+                  ) {
+                    prototypeCursorActiveRef.current = false;
+                    onSendCollabCursor(null);
+                  }
+                }}
+                onPointerCancel={(e) => {
+                  if (
+                    (e.pointerType === 'touch' || e.pointerType === 'pen') &&
+                    onSendCollabCursor &&
+                    prototypeCursorActiveRef.current
+                  ) {
                     prototypeCursorActiveRef.current = false;
                     onSendCollabCursor(null);
                   }
@@ -8241,6 +8680,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                 onRedo={handleRedo}
                 canUndo={canUndo}
                 canRedo={canRedo}
+                bottomSplitBelowLg={!chatCollapsed}
                 onRegisterFlush={handleRegisterManualEditFlush}
                 onQuoteToChat={handleQuoteManualTarget}
                 onClose={handleCloseEditMode}
@@ -8258,6 +8698,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                 onCommitTweaks={onUpdateTweaks}
                 onChangeThemePolarity={handleChangeThemePolarity}
                 onResetTweaks={handleResetTweaks}
+                bottomSplitBelowLg={!chatCollapsed}
                 onClose={handleCloseTweaks}
                 onRegisterFlush={onRegisterTweaksFlush}
               />
@@ -8270,7 +8711,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       {stage === 'prototype' && runtimeError && !agentBusy && (
         <div
           data-hidesign-bottom-dock="prototype-error-bar"
-          className="pointer-events-auto absolute right-4 bottom-4 left-4 z-30 mx-auto flex max-w-2xl flex-wrap items-center justify-between gap-2 rounded-[9px] border border-amber-300/80 bg-amber-50/95 px-3.5 py-2 text-[11.5px] text-[#3d3d3a] shadow-[0_8px_24px_rgba(20,20,19,0.12)] backdrop-blur-md"
+          className="od-safe-float-bottom-4 pointer-events-auto absolute right-4 bottom-4 left-4 z-30 mx-auto flex max-w-2xl flex-wrap items-center justify-between gap-2 rounded-[9px] border border-amber-300/80 bg-amber-50/95 px-3.5 py-2 text-[11.5px] text-[#3d3d3a] shadow-[0_8px_24px_rgba(20,20,19,0.12)] backdrop-blur-md"
         >
           <div className="min-w-0 flex-1">
             <span className="font-medium text-[#141413]">检测到原型脚本异常：</span>
@@ -8307,7 +8748,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       {Boolean(agentStage) && stage === 'prototype' && hasPrototypeFiles && (
         <div
           data-hidesign-bottom-dock="workspace-activity-pill"
-          className="pointer-events-auto absolute right-4 bottom-4 z-30 flex max-w-[calc(100%-32px)] items-center gap-2 rounded-full border border-black/[0.1] bg-white/95 px-3 py-1.5 text-[11.5px] text-[#141413] shadow-[0_8px_24px_rgba(20,20,19,0.12)] backdrop-blur-md"
+          className="od-safe-float-bottom-4 pointer-events-auto absolute right-4 bottom-4 z-30 flex max-w-[calc(100%-32px)] items-center gap-2 rounded-full border border-black/[0.1] bg-white/95 px-3 py-1.5 text-[11.5px] text-[#141413] shadow-[0_8px_24px_rgba(20,20,19,0.12)] backdrop-blur-md"
         >
           <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#141413]" />
           <span className="max-w-[220px] truncate">
@@ -8349,7 +8790,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
           >
             <div
               data-hidesign-overlay-top-region="deck-header"
-              className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-white/10 px-3 text-white md:px-5"
+              className="od-safe-deck-header flex h-11 shrink-0 items-center justify-between gap-2 border-b border-white/10 px-3 text-white md:px-5"
             >
               <div className="flex min-w-0 max-w-[84px] shrink items-center gap-2 sm:max-w-[100px] sm:gap-3 md:max-w-[150px] lg:max-w-[260px] xl:max-w-[380px]">
                 <span className="truncate text-[13px] font-medium">
@@ -8432,7 +8873,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                 )}
 
                 {/* Deck Orthogonal View State Popover */}
-                <div ref={deckStateMenuRef} className="relative hidden shrink-0 sm:block">
+                <div ref={deckStateMenuRef} className="relative shrink-0">
                   <button
                     type="button"
                     aria-haspopup="menu"
@@ -8446,7 +8887,9 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                     title="切换演示视图态"
                   >
                     {renderViewStateIcon(viewState, 'h-3 w-3 shrink-0')}
-                    <span>{VIEW_STATES.find((m) => m.id === viewState)?.label || '正常态'}</span>
+                    <span className="hidden sm:inline">
+                      {VIEW_STATES.find((m) => m.id === viewState)?.label || '正常态'}
+                    </span>
                     <ChevronDown className="h-3 w-3 opacity-70" />
                   </button>
                   {deckStateMenuOpen && (
@@ -8556,7 +8999,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                 </button>
               </div>
             </div>
-            <div className="relative flex min-h-0 flex-1 items-center justify-center p-5">
+            <div className="od-safe-deck-stage relative flex min-h-0 flex-1 items-center justify-center p-5">
               <iframe
                 key={`deck-${project.id}-${activeFilePath}`}
                 ref={deckIframeRef}

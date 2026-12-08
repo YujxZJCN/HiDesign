@@ -58,6 +58,7 @@ import {
   type WorkspaceSummary,
 } from '@hidesign/shared';
 import { buildReactTailwindComponent, buildStandaloneInlinedHtml } from '../lib/exporters';
+import { copyTextToClipboard } from '../lib/clipboard';
 import {
   formatDesignSystemCompactLabel,
   formatDesignSystemDocLabel,
@@ -494,7 +495,7 @@ export const ModelSettingsModal: React.FC<{
 
   return localizeNode(
     <div
-      className="fixed inset-0 z-50 grid place-items-center bg-black/35 p-4"
+      className="od-safe-modal-overlay fixed inset-0 z-50 grid place-items-center bg-black/35 p-4"
       onClick={onClose}
     >
       <div
@@ -502,7 +503,7 @@ export const ModelSettingsModal: React.FC<{
         aria-modal="true"
         aria-label="模型配置"
         onClick={(e) => e.stopPropagation()}
-        className="thin-scroll max-h-[90vh] w-full max-w-[520px] overflow-y-auto rounded-[10px] border border-black/[0.12] bg-white p-4 shadow-[0_18px_48px_rgba(24,23,21,0.16)] sm:p-5"
+        className="od-modal-max-h thin-scroll max-h-[90vh] w-full max-w-[520px] overflow-y-auto rounded-[10px] border border-black/[0.12] bg-white p-4 shadow-[0_18px_48px_rgba(24,23,21,0.16)] sm:p-5"
       >
         <div className="flex items-center justify-between border-b border-black/[0.06] pb-3">
           <div className="flex items-center gap-1.5 text-[13.5px] font-medium text-[#181715]">
@@ -1416,7 +1417,7 @@ export const AuthModal: React.FC<{
 
   return localizeNode(
     <div
-      className="fixed inset-0 z-50 grid place-items-center bg-black/35 p-4"
+      className="od-safe-modal-overlay fixed inset-0 z-50 grid place-items-center bg-black/35 p-4"
       onClick={() => {
         if (canDismiss) onClose();
       }}
@@ -1427,7 +1428,7 @@ export const AuthModal: React.FC<{
         aria-label={modalTitle}
         data-hidesign-auth-mode={effectiveMode}
         onClick={(e) => e.stopPropagation()}
-        className={`thin-scroll max-h-[90vh] w-full overflow-y-auto rounded-[10px] border border-black/[0.12] bg-white p-5 shadow-[0_18px_48px_rgba(24,23,21,0.16)] ${
+        className={`od-modal-max-h thin-scroll max-h-[90vh] w-full overflow-y-auto rounded-[10px] border border-black/[0.12] bg-white p-5 shadow-[0_18px_48px_rgba(24,23,21,0.16)] ${
           wideAccountHub ? 'max-w-xl' : 'max-w-sm'
         }`}
       >
@@ -2002,7 +2003,7 @@ export const ShareHandoffModal: React.FC<{
   );
 
   const copy = (k: string, text: string) => {
-    navigator.clipboard?.writeText(text);
+    void copyTextToClipboard(text);
     setCopied(k);
     setTimeout(() => setCopied(null), 1600);
   };
@@ -2118,7 +2119,7 @@ export const ShareHandoffModal: React.FC<{
 
   return localizeNode(
     <div
-      className="fixed inset-0 z-50 grid place-items-center bg-black/35 p-4"
+      className="od-safe-modal-overlay fixed inset-0 z-50 grid place-items-center bg-black/35 p-4"
       onClick={onClose}
     >
       <div
@@ -2126,7 +2127,7 @@ export const ShareHandoffModal: React.FC<{
         aria-modal="true"
         aria-label="分享与交付"
         onClick={(e) => e.stopPropagation()}
-        className="flex max-h-[84vh] w-full max-w-5xl flex-col overflow-hidden rounded-[10px] border border-black/[0.12] bg-white shadow-[0_18px_48px_rgba(24,23,21,0.16)]"
+        className="od-modal-max-h flex max-h-[84vh] w-full max-w-5xl flex-col overflow-hidden rounded-[10px] border border-black/[0.12] bg-white shadow-[0_18px_48px_rgba(24,23,21,0.16)]"
       >
         <div className="flex items-center justify-between border-b border-black/[0.06] px-4 py-3 sm:px-5 sm:py-3.5">
           <h2 className="text-[14.5px] font-medium text-[#181715]">分享与交付</h2>
@@ -2790,7 +2791,7 @@ export const CritiqueDrawer: React.FC<{
   return localizeNode(
     <aside
       data-hidesign-drawer="critique"
-      className="fixed top-14 right-3 sm:right-4 z-40 flex max-h-[calc(100vh-72px)] w-[348px] max-w-[calc(100vw-24px)] flex-col rounded-[10px] border border-black/[0.1] bg-white p-3.5 shadow-[0_14px_36px_rgba(24,23,21,0.14)]"
+      className="od-drawer-max-h fixed top-14 right-3 sm:right-4 z-40 flex max-h-[calc(100vh-72px)] w-[348px] max-w-[calc(100vw-24px)] flex-col rounded-[10px] border border-black/[0.1] bg-white p-3.5 shadow-[0_14px_36px_rgba(24,23,21,0.14)]"
     >
       <div className="flex shrink-0 items-center justify-between border-b border-black/[0.06] pb-2.5">
         <div className="flex items-center gap-1.5 text-[12.5px] font-medium text-[#181715]">

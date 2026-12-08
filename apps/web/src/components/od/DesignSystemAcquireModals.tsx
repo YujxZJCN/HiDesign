@@ -735,7 +735,7 @@ export const ExtractUrlDesignSystemModal: React.FC<{
 
   return localizeNode(
     <div
-      className="fixed inset-0 z-50 grid place-items-center bg-black/35 p-3 sm:p-4"
+      className="od-safe-modal-overlay fixed inset-0 z-50 grid place-items-center bg-black/35 p-3 sm:p-4"
       onClick={() => {
         if (!extracting && !saving) onClose();
       }}
@@ -745,7 +745,7 @@ export const ExtractUrlDesignSystemModal: React.FC<{
         aria-modal="true"
         aria-label="从网址提炼设计规范"
         onClick={(e) => e.stopPropagation()}
-        className={`flex max-h-[90vh] w-full flex-col overflow-hidden rounded-[10px] border border-black/[0.12] bg-white shadow-[0_18px_48px_rgba(24,23,21,0.16)] ${
+        className={`od-modal-max-h flex max-h-[90vh] w-full flex-col overflow-hidden rounded-[10px] border border-black/[0.12] bg-white shadow-[0_18px_48px_rgba(24,23,21,0.16)] ${
           draft ? 'max-w-5xl' : 'max-w-xl'
         }`}
       >
@@ -1234,7 +1234,7 @@ export const ImportDesignSystemModal: React.FC<{
 
   return localizeNode(
     <div
-      className="fixed inset-0 z-50 grid place-items-center bg-black/35 p-3 sm:p-4"
+      className="od-safe-modal-overlay fixed inset-0 z-50 grid place-items-center bg-black/35 p-3 sm:p-4"
       onClick={() => {
         if (!parsing && !importing) onClose();
       }}
@@ -1244,7 +1244,7 @@ export const ImportDesignSystemModal: React.FC<{
         aria-modal="true"
         aria-label="导入设计规范"
         onClick={(e) => e.stopPropagation()}
-        className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-[10px] border border-black/[0.12] bg-white shadow-[0_18px_48px_rgba(24,23,21,0.16)]"
+        className="od-modal-max-h flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-[10px] border border-black/[0.12] bg-white shadow-[0_18px_48px_rgba(24,23,21,0.16)]"
       >
         <div className="flex items-center justify-between border-b border-black/[0.06] px-5 py-3.5">
           <div className="flex items-center gap-2 text-[14px] font-medium text-[#181715]">
@@ -2003,7 +2003,7 @@ export const DesignSystemSubscriptionsModal: React.FC<{
 
   return localizeNode(
     <div
-      className="fixed inset-0 z-50 grid place-items-center bg-black/35 p-3 sm:p-4"
+      className="od-safe-modal-overlay fixed inset-0 z-50 grid place-items-center bg-black/35 p-3 sm:p-4"
       onClick={() => {
         if (!busy) onClose();
       }}
@@ -2013,7 +2013,7 @@ export const DesignSystemSubscriptionsModal: React.FC<{
         aria-modal="true"
         aria-label="设计规范订阅管理"
         onClick={(e) => e.stopPropagation()}
-        className="flex max-h-[90vh] w-full min-w-0 max-w-[740px] flex-col overflow-hidden rounded-[10px] border border-black/[0.12] bg-white shadow-[0_18px_48px_rgba(24,23,21,0.16)]"
+        className="od-modal-max-h flex max-h-[90vh] w-full min-w-0 max-w-[740px] flex-col overflow-hidden rounded-[10px] border border-black/[0.12] bg-white shadow-[0_18px_48px_rgba(24,23,21,0.16)]"
       >
         <div className="flex items-center justify-between gap-2 border-b border-black/[0.06] px-4 py-3 sm:px-5 sm:py-3.5">
           <div className="flex min-w-0 items-center gap-1.5 text-[14px] font-medium text-[#181715] sm:gap-2">

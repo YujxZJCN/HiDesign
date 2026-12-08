@@ -991,7 +991,7 @@ export const DesignSystemPreviewModal: React.FC<{
 
   return localizeNode(
     <div
-      className="fixed inset-0 z-50 grid place-items-center bg-black/35 p-3 sm:p-4"
+      className="od-safe-modal-overlay fixed inset-0 z-50 grid place-items-center bg-black/35 p-3 sm:p-4"
       onClick={requestClose}
     >
       <div
@@ -999,7 +999,7 @@ export const DesignSystemPreviewModal: React.FC<{
         aria-modal="true"
         aria-label={`${item.name} 设计规范预览`}
         onClick={(e) => e.stopPropagation()}
-        className="flex h-[88vh] w-full max-w-6xl flex-col overflow-hidden rounded-[10px] border border-black/[0.12] bg-white shadow-[0_18px_48px_rgba(24,23,21,0.16)]"
+        className="od-modal-max-h flex h-[88vh] max-h-[calc(100vh-24px)] w-full max-w-6xl flex-col overflow-hidden rounded-[10px] border border-black/[0.12] bg-white shadow-[0_18px_48px_rgba(24,23,21,0.16)]"
       >
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-black/[0.06] px-4 py-3 sm:flex-nowrap sm:gap-3 sm:px-5 sm:py-3.5">
@@ -1866,7 +1866,7 @@ export const CreateDesignSystemModal: React.FC<{
 
   return localizeNode(
     <div
-      className="fixed inset-0 z-50 grid place-items-center bg-black/35 p-4"
+      className="od-safe-modal-overlay fixed inset-0 z-50 grid place-items-center bg-black/35 p-4"
       onClick={() => {
         if (!submitting) onClose();
       }}
@@ -1877,7 +1877,7 @@ export const CreateDesignSystemModal: React.FC<{
         aria-label="新建品牌设计规范"
         onClick={(e) => e.stopPropagation()}
         onSubmit={handleSubmit}
-        className="thin-scroll max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-[10px] border border-black/[0.12] bg-white p-5 shadow-[0_18px_48px_rgba(24,23,21,0.16)]"
+        className="od-modal-max-h thin-scroll max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-[10px] border border-black/[0.12] bg-white p-5 shadow-[0_18px_48px_rgba(24,23,21,0.16)]"
       >
         <div className="flex items-center justify-between border-b border-black/[0.06] pb-3">
           <div className="flex items-center gap-1.5 text-[14px] font-medium text-[#181715]">

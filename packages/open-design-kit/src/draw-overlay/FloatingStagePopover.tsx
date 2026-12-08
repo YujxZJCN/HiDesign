@@ -125,6 +125,9 @@ export function useStageFrameMetrics(
     frameEl?.addEventListener('transitionend', onTransitionEnd);
     stageEl?.addEventListener('transitionend', onTransitionEnd);
     window.addEventListener('resize', scheduleMeasure);
+    const vv = typeof window !== 'undefined' ? window.visualViewport : null;
+    vv?.addEventListener('resize', scheduleMeasure);
+    vv?.addEventListener('scroll', scheduleMeasure);
 
     return () => {
       if (pendingRafId) window.cancelAnimationFrame(pendingRafId);
@@ -134,6 +137,8 @@ export function useStageFrameMetrics(
       frameEl?.removeEventListener('transitionend', onTransitionEnd);
       stageEl?.removeEventListener('transitionend', onTransitionEnd);
       window.removeEventListener('resize', scheduleMeasure);
+      vv?.removeEventListener('resize', scheduleMeasure);
+      vv?.removeEventListener('scroll', scheduleMeasure);
     };
   }, [enabled, stageRef, frameRef, layoutKey]);
 
@@ -244,11 +249,14 @@ export function useOverlayDrawerInsets(
     }
 
     window.addEventListener('resize', scheduleMeasure);
+    const vv = typeof window !== 'undefined' ? window.visualViewport : null;
+    vv?.addEventListener('resize', scheduleMeasure);
     return () => {
       if (pendingRafId) window.cancelAnimationFrame(pendingRafId);
       if (rafId) window.cancelAnimationFrame(rafId);
       ro?.disconnect();
       window.removeEventListener('resize', scheduleMeasure);
+      vv?.removeEventListener('resize', scheduleMeasure);
     };
   }, [enabled, workspaceRef, stageRef, layoutKey]);
 

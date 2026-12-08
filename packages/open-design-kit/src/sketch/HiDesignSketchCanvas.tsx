@@ -2741,6 +2741,14 @@ export const HiDesignSketchCanvas: React.FC<HiDesignSketchCanvasProps> = React.m
   // cursor on leave/blur, and flush deferred collaboration queues cleanly on gesture end.
   useEffect(() => {
     const host = canvasHostRef.current;
+    const activeTouchPointerIds = new Set<number>();
+    let touchCursorClearTimer: ReturnType<typeof setTimeout> | null = null;
+    const cancelTouchCursorClearTimer = () => {
+      if (touchCursorClearTimer) {
+        clearTimeout(touchCursorClearTimer);
+        touchCursorClearTimer = null;
+      }
+    };
     const cancelPendingOutgoingPointer = () => {
       if (outgoingPointerTimerRef.current) {
         clearTimeout(outgoingPointerTimerRef.current);
@@ -2749,6 +2757,7 @@ export const HiDesignSketchCanvas: React.FC<HiDesignSketchCanvasProps> = React.m
       pendingOutgoingPointerRef.current = null;
     };
     const clearLocalCursorIfActive = () => {
+      cancelTouchCursorClearTimer();
       cancelPendingOutgoingPointer();
       if (lastSentCursorActiveRef.current && hasRemoteCollaboratorsRef.current) {
         lastSentCursorActiveRef.current = false;
@@ -2758,6 +2767,10 @@ export const HiDesignSketchCanvas: React.FC<HiDesignSketchCanvasProps> = React.m
       }
     };
     const onHostPointerDown = (event: PointerEvent) => {
+      cancelTouchCursorClearTimer();
+      if (event.pointerType === 'touch' || event.pointerType === 'pen') {
+        activeTouchPointerIds.add(event.pointerId);
+      }
       if (
         shouldStartSketchPointerGesture({
           button: event.button,
@@ -2790,7 +2803,24 @@ export const HiDesignSketchCanvas: React.FC<HiDesignSketchCanvasProps> = React.m
       lastWheelAtRef.current = Date.now();
       getPostGestureFlushScheduler().schedule();
     };
-    const onPointerGestureEnd = () => {
+    const onPointerGestureEnd = (event?: PointerEvent) => {
+      if (event && (event.pointerType === 'touch' || event.pointerType === 'pen')) {
+        activeTouchPointerIds.delete(event.pointerId);
+        // Multi-touch safety: if another touch finger is still down (e.g. 2-finger pinch/pan),
+        // keep pointerDownActiveRef active until the last finger lifts.
+        if (activeTouchPointerIds.size > 0) {
+          return;
+        }
+        cancelTouchCursorClearTimer();
+        // Defer past Excalidraw's synchronous bubble-phase `onPointerMove.flush()` on window `pointerup`
+        // so lifting a finger or Apple Pencil on iPad/iPhone never leaves a frozen ghost cursor.
+        touchCursorClearTimer = setTimeout(() => {
+          touchCursorClearTimer = null;
+          if (activeTouchPointerIds.size === 0) {
+            clearLocalCursorIfActive();
+          }
+        }, 0);
+      }
       const wasGesturing = pointerDownActiveRef.current || isInteractingRef.current;
       pointerDownActiveRef.current = false;
       if (isInteractingRef.current) {
@@ -2811,7 +2841,13 @@ export const HiDesignSketchCanvas: React.FC<HiDesignSketchCanvasProps> = React.m
     // without misreading Excalidraw's `cursorButton === 'up'`, yet self-heals immediately on
     // hover or lostpointercapture if a button was released outside the window without firing blur.
     const onWindowPointerMove = (event: PointerEvent) => {
-      if (shouldReleasePointerGestureFromButtons(pointerDownActiveRef.current, event.buttons)) {
+      if (event.pointerType === 'mouse' || (event.pointerType === 'pen' && event.buttons === 0)) {
+        cancelTouchCursorClearTimer();
+      }
+      if (
+        activeTouchPointerIds.size === 0 &&
+        shouldReleasePointerGestureFromButtons(pointerDownActiveRef.current, event.buttons)
+      ) {
         onPointerGestureEnd();
       }
     };
@@ -2826,6 +2862,7 @@ export const HiDesignSketchCanvas: React.FC<HiDesignSketchCanvasProps> = React.m
     };
     const onWindowBlur = () => {
       safariPinchActiveRef.current = false;
+      activeTouchPointerIds.clear();
       onPointerGestureEnd();
       clearLocalCursorIfActive();
     };
@@ -2857,6 +2894,7 @@ export const HiDesignSketchCanvas: React.FC<HiDesignSketchCanvasProps> = React.m
       window.removeEventListener('pointerup', onPointerGestureEnd, true);
       window.removeEventListener('pointercancel', onPointerGestureEnd, true);
       window.removeEventListener('blur', onWindowBlur);
+      cancelTouchCursorClearTimer();
     };
   }, [
     getPostGestureFlushScheduler,
@@ -3646,6 +3684,7 @@ export const HiDesignSketchCanvas: React.FC<HiDesignSketchCanvasProps> = React.m
       <div
         ref={canvasHostRef}
         className="relative flex-1 min-h-[300px] overflow-clip"
+        data-hidesign-sketch-host="true"
         style={{ backgroundColor: hostBgColor, contain: 'layout style paint', overscrollBehavior: 'none' }}
       >
         {!canvasViewportReady && backdropToken && (

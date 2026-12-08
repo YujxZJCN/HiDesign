@@ -719,6 +719,24 @@ function buildHiDesignRuntimeBridgeScript(
           ctx.lineTo(m.points[j].x * vw, m.points[j].y * vh);
         }
         ctx.stroke();
+      } else if (m.kind === 'arrow') {
+        var ax1 = m.x1 * vw, ay1 = m.y1 * vh, ax2 = m.x2 * vw, ay2 = m.y2 * vh;
+        var ang = Math.atan2(ay2 - ay1, ax2 - ax1);
+        var hLen = 13;
+        ctx.strokeStyle = '#e11d48';
+        ctx.fillStyle = '#e11d48';
+        ctx.lineWidth = 2.75;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(ax1, ay1);
+        ctx.lineTo(ax2, ay2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(ax2, ay2);
+        ctx.lineTo(ax2 - hLen * Math.cos(ang - Math.PI / 6), ay2 - hLen * Math.sin(ang - Math.PI / 6));
+        ctx.lineTo(ax2 - hLen * Math.cos(ang + Math.PI / 6), ay2 - hLen * Math.sin(ang + Math.PI / 6));
+        ctx.closePath();
+        ctx.fill();
       } else if (m.kind === 'text' && m.text) {
         var tx = m.x * vw, ty = m.y * vh;
         ctx.font = 'bold 13px sans-serif';
@@ -966,6 +984,7 @@ function buildHiDesignRuntimeBridgeScript(
   var lastCommentHover = null;
   document.addEventListener('pointerover', function (e) {
     if (document.documentElement.getAttribute('data-hidesign-comment-mode') !== 'true') return;
+    if (e && (e.pointerType === 'touch' || e.pointerType === 'pen')) return;
     var el = e.target && e.target.nodeType === 1 ? e.target : null;
     if (!el || el === document.body || el === document.documentElement) return;
     if (el.closest('[data-od-sandbox-shim],[data-od-edit-bridge]')) return;
@@ -985,6 +1004,23 @@ function buildHiDesignRuntimeBridgeScript(
   var lastCollabPtrKey = '';
   var collabPtrActive = false;
   var sawCollabPointerMove = false;
+  var lastCollabTouchAt = 0;
+  var activeCollabPointerIds = Object.create(null);
+  var rawCollabTouches = 0;
+  function isTouchOrPenCollabPointer(e) {
+    return !!(e && (e.pointerType === 'touch' || e.pointerType === 'pen'));
+  }
+  function collabPointerIdKey(e) {
+    return e && e.pointerId !== undefined && e.pointerId !== null
+      ? String(e.pointerId)
+      : 'default';
+  }
+  function hasActiveTouchOrPenCollabPointers() {
+    for (var k in activeCollabPointerIds) {
+      if (activeCollabPointerIds[k]) return true;
+    }
+    return rawCollabTouches > 0;
+  }
   function flushCollabPointer(coords) {
     lastCollabPtrSent = Date.now();
     collabPtrActive = true;
@@ -998,11 +1034,21 @@ function buildHiDesignRuntimeBridgeScript(
   function handleCollabPointerMove(e) {
     if (!collabPointerTrackingEnabled) return;
     if (window.parent === window) return;
-    if (e && e.type === 'pointermove') {
+    if (!e) return;
+    if (isTouchOrPenCollabPointer(e)) {
+      lastCollabTouchAt = Date.now();
+    }
+    if (e.type === 'pointermove') {
       sawCollabPointerMove = true;
-    } else if (e && e.type === 'mousemove' && sawCollabPointerMove) {
-      // Avoid Chrome subpixel pointermove vs integer mousemove double-post jitter
-      return;
+    } else if (e.type === 'mousemove') {
+      // Suppress post-tap synthetic compatibility mousemove on touch devices and double-post jitter when PointerEvent exists
+      if (
+        sawCollabPointerMove ||
+        typeof window.PointerEvent === 'function' ||
+        Date.now() - lastCollabTouchAt < 1000
+      ) {
+        return;
+      }
     }
     if (typeof e.clientX !== 'number' || typeof e.clientY !== 'number') return;
     var vw = Math.max(1, window.innerWidth || document.documentElement.clientWidth || 1);
@@ -1055,10 +1101,51 @@ function buildHiDesignRuntimeBridgeScript(
   function handleCollabPointerEnter() {
     lastCollabPtrKey = '';
   }
+  function handleCollabTouchPointerStart(e) {
+    if (isTouchOrPenCollabPointer(e)) {
+      lastCollabTouchAt = Date.now();
+      activeCollabPointerIds[collabPointerIdKey(e)] = true;
+    }
+  }
+  function handleCollabTouchPointerEnd(e) {
+    if (isTouchOrPenCollabPointer(e)) {
+      lastCollabTouchAt = Date.now();
+      delete activeCollabPointerIds[collabPointerIdKey(e)];
+      if (e.pointerType === 'pen') {
+        // Lifting Apple Pencil ends pen contact even if no raw touchend fires
+        if (!hasActiveTouchOrPenCollabPointers()) {
+          handleCollabPointerLeave();
+        }
+        return;
+      }
+      if (!hasActiveTouchOrPenCollabPointers()) {
+        handleCollabPointerLeave();
+      }
+    }
+  }
+  function handleCollabRawTouchStart(e) {
+    lastCollabTouchAt = Date.now();
+    rawCollabTouches = e && e.touches ? e.touches.length : 1;
+  }
+  function handleCollabRawTouchEnd(e) {
+    lastCollabTouchAt = Date.now();
+    var remaining = e && e.touches ? e.touches.length : 0;
+    rawCollabTouches = remaining;
+    if (remaining === 0) {
+      activeCollabPointerIds = Object.create(null);
+      handleCollabPointerLeave();
+    }
+  }
+  document.addEventListener('pointerdown', handleCollabTouchPointerStart, { capture: true, passive: true });
   document.addEventListener('pointermove', handleCollabPointerMove, { capture: true, passive: true });
   document.addEventListener('mousemove', handleCollabPointerMove, { capture: true, passive: true });
   document.addEventListener('pointerout', handleCollabPointerOut, { capture: true, passive: true });
   document.addEventListener('mouseout', handleCollabPointerOut, { capture: true, passive: true });
+  document.addEventListener('pointerup', handleCollabTouchPointerEnd, { capture: true, passive: true });
+  document.addEventListener('pointercancel', handleCollabTouchPointerEnd, { capture: true, passive: true });
+  document.addEventListener('touchstart', handleCollabRawTouchStart, { capture: true, passive: true });
+  document.addEventListener('touchend', handleCollabRawTouchEnd, { capture: true, passive: true });
+  document.addEventListener('touchcancel', handleCollabRawTouchEnd, { capture: true, passive: true });
   if (document.documentElement && typeof document.documentElement.addEventListener === 'function') {
     document.documentElement.addEventListener('mouseleave', handleCollabPointerLeave);
     document.documentElement.addEventListener('pointerleave', handleCollabPointerLeave);

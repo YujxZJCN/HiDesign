@@ -99,7 +99,7 @@ export const WorkspaceChrome: React.FC<WorkspaceChromeProps> = React.memo(({
   return localizeNode(
     <header
       data-hidesign-top-region="workspace-chrome"
-      className="flex h-[42px] w-full shrink-0 select-none items-center justify-between gap-2 border-b border-black/[0.07] bg-[#f4f3ef] px-2.5"
+      className="od-safe-chrome-top flex h-[42px] w-full shrink-0 select-none items-center justify-between gap-2 border-b border-black/[0.07] bg-[#f4f3ef] px-2.5"
     >
       {/* Left: Rail Toggle + Home Tab + Scrollable Open Project Tabs + Pinned New Tab Button */}
       <div className="flex min-w-0 flex-1 items-center gap-1">
@@ -157,7 +157,9 @@ export const WorkspaceChrome: React.FC<WorkspaceChromeProps> = React.memo(({
                       onCloseProjectTab(proj.id);
                     }}
                     className={`ml-0.5 shrink-0 rounded p-0.5 text-[#8a8880] transition hover:bg-black/[0.06] hover:text-[#181715] ${
-                      isCurrent ? 'opacity-70 hover:opacity-100' : 'opacity-0 group-hover:opacity-100'
+                      isCurrent
+                        ? 'opacity-70 hover:opacity-100'
+                        : 'od-hover-reveal opacity-0 group-hover:opacity-100'
                     }`}
                     title="关闭标签"
                   >
@@ -184,11 +186,12 @@ export const WorkspaceChrome: React.FC<WorkspaceChromeProps> = React.memo(({
       <div className="flex shrink-0 items-center gap-1">
         <button
           onClick={onOpenCommandPalette}
-          className="hidden h-7 shrink-0 items-center gap-1.5 rounded-[6px] px-2 text-[11.5px] whitespace-nowrap text-[#8a8880] transition hover:bg-black/[0.04] hover:text-[#181715] md:inline-flex"
+          aria-label="命令面板 (⌘K)"
+          className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[6px] px-2 text-[11.5px] whitespace-nowrap text-[#8a8880] transition hover:bg-black/[0.04] hover:text-[#181715]"
           title="命令面板 (⌘K)"
         >
           <Search className="h-3.5 w-3.5 shrink-0" />
-          <kbd className="font-mono text-[10px]">⌘K</kbd>
+          <kbd className="hidden font-mono text-[10px] md:inline">⌘K</kbd>
         </button>
 
         <button
@@ -205,7 +208,9 @@ export const WorkspaceChrome: React.FC<WorkspaceChromeProps> = React.memo(({
           title={isLiveModel ? `当前模型：${t(modelLabel)}` : '尚未配置模型或本地 CLI，点击配置'}
         >
           <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
-          <span>{isLiveModel ? <RawText>{t(modelLabel)}</RawText> : '模型配置'}</span>
+          <span className="max-w-[116px] truncate sm:max-w-[164px]">
+            {isLiveModel ? <RawText>{t(modelLabel)}</RawText> : '模型配置'}
+          </span>
           <span
             className={`h-1.5 w-1.5 shrink-0 rounded-full ${isLiveModel ? 'bg-[#15803d]' : 'bg-amber-600'}`}
           />

@@ -264,7 +264,7 @@ export default function PublicSharePage() {
 
   useEffect(() => {
     if (!stateMenuOpen) return;
-    const onOutside = (e: MouseEvent) => {
+    const onOutside = (e: PointerEvent) => {
       if (stateMenuRef.current && !stateMenuRef.current.contains(e.target as Node)) {
         setStateMenuOpen(false);
       }
@@ -275,10 +275,10 @@ export default function PublicSharePage() {
         setStateMenuOpen(false);
       }
     };
-    document.addEventListener('mousedown', onOutside);
+    document.addEventListener('pointerdown', onOutside);
     window.addEventListener('keydown', onKeyDown, true);
     return () => {
-      document.removeEventListener('mousedown', onOutside);
+      document.removeEventListener('pointerdown', onOutside);
       window.removeEventListener('keydown', onKeyDown, true);
     };
   }, [stateMenuOpen]);
@@ -713,7 +713,7 @@ export default function PublicSharePage() {
     : null;
 
   return localizeNode(
-    <div className="thin-scroll h-screen overflow-y-auto overflow-x-hidden bg-[#f4f3ef] p-2.5 sm:p-4 md:p-6">
+    <div className="od-viewport-shell od-safe-page-pad thin-scroll h-screen overflow-y-auto overflow-x-hidden bg-[#f4f3ef] p-2.5 sm:p-4 md:p-6">
       <div className="mx-auto max-w-[1360px] space-y-3.5">
         <header className="flex flex-wrap items-center justify-between gap-2.5 rounded-[10px] border border-black/[0.08] bg-white px-3 py-2.5 sm:px-4">
           <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1.5">
@@ -823,7 +823,10 @@ export default function PublicSharePage() {
                     <ChevronDown className="h-3 w-3 opacity-70" />
                   </button>
                   {stateMenuOpen && (
-                    <div className="absolute right-0 top-full z-40 mt-1.5 min-w-44 w-max rounded-[9px] border border-black/[0.1] bg-white p-1 text-[12px] whitespace-nowrap shadow-[0_12px_32px_rgba(24,23,21,0.14)]">
+                    <div
+                      role="menu"
+                      className="absolute left-0 top-full z-40 mt-1.5 min-w-44 w-max rounded-[9px] border border-black/[0.1] bg-white p-1 text-[12px] whitespace-nowrap shadow-[0_12px_32px_rgba(24,23,21,0.14)] sm:left-auto sm:right-0"
+                    >
                       {SHARE_VIEW_STATES.map((st) => {
                         const isNative = st.id === 'populated' || Boolean(stateCaps?.nativeStates[st.id]);
                         return (
@@ -1135,7 +1138,7 @@ export default function PublicSharePage() {
                 stageSize={shareStageMetrics.stageSize}
                 frameOffset={shareStageMetrics.frameOffset}
                 estimatedWidth={288}
-                estimatedHeight={168}
+                estimatedHeight={204}
                 preferredPlacement="side"
                 gap={12}
                 margin={12}
@@ -1165,13 +1168,19 @@ export default function PublicSharePage() {
                         <X className="h-3.5 w-3.5" />
                       </button>
                     </div>
+                    <input
+                      value={author}
+                      onChange={(e) => setAuthor(e.target.value)}
+                      placeholder="你的称呼（选填）"
+                      className="mt-2 w-full rounded-[7px] border border-black/[0.1] bg-[#faf9f6] px-2.5 py-1 text-[12px] outline-none focus:border-black/[0.28] focus:bg-white"
+                    />
                     <textarea
                       autoFocus
                       rows={2}
                       value={commentText}
                       onChange={(e) => setCommentText(e.target.value)}
                       placeholder="针对该元素留下评审建议..."
-                      className="mt-2 w-full resize-none rounded-[7px] border border-black/[0.1] bg-[#faf9f6] p-2 text-[12px] outline-none focus:border-black/[0.28] focus:bg-white"
+                      className="mt-1.5 w-full resize-none rounded-[7px] border border-black/[0.1] bg-[#faf9f6] p-2 text-[12px] outline-none focus:border-black/[0.28] focus:bg-white"
                     />
                     <div className="mt-2 flex justify-end gap-1.5">
                       <button

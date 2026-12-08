@@ -1,5 +1,5 @@
 import React from 'react';
-import type { Metadata } from 'next';
+import type { Metadata, Viewport } from 'next';
 import { cookies } from 'next/headers';
 import {
   DEFAULT_UI_LOCALE,
@@ -13,6 +13,12 @@ import { I18nProvider } from '../src/lib/i18n';
 export const metadata: Metadata = {
   title: 'HiDesign',
   description: 'HiDesign — AI Product Design & Prototyping Studio',
+};
+
+export const viewport: Viewport = {
+  width: 'device-width',
+  initialScale: 1,
+  viewportFit: 'cover',
 };
 
 export async function resolveRootLayoutLocale(
@@ -76,7 +82,7 @@ export function renderRootLayoutDocument(
         />
         <link href="/fonts/misans/misans-vf.css" rel="stylesheet" />
       </head>
-      <body className="h-screen overflow-hidden bg-[#fcfbf9] text-[#3a3935] antialiased">
+      <body className="od-viewport-shell h-screen overflow-hidden bg-[#fcfbf9] text-[#3a3935] antialiased">
         <I18nProvider serverLocale={ssrLocale}>{children}</I18nProvider>
       </body>
     </html>

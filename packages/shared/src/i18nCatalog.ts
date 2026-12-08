@@ -1447,6 +1447,8 @@ export const ZH_TO_EN_EXACT: Readonly<Record<string, string>> = {
   '分享链接不存在、未开启或项目已被删除': 'This share link does not exist, was disabled, or the project was deleted.',
   '返回首页': 'Back to Home',
   '返回工作区': 'Back to Studio',
+  '关闭页面与链接面板': 'Close pages & links panel',
+  '预览规范组件': 'Preview specimen',
 
   // --- BYOK Model Settings & Local CLI ---
   '云端 API': 'Cloud API',
@@ -2604,4 +2606,12 @@ export const ZH_TO_EN_EXACT: Readonly<Record<string, string>> = {
   '合并多页面流程为单页 SPA': 'Consolidate multi-page flow into Single SPA',
   '合并为单页 SPA': 'Merge into Single SPA',
   '拆分为多页面流程': 'Split into Multi-Page Flow',
+  '收起属性面板': 'Collapse inspector',
+  '展开属性面板': 'Expand inspector',
+  '展开属性': 'Inspector',
+  '关闭命令面板': 'Close command palette',
+  '箭头标注': 'Arrow Mark',
+  '可视化直改': 'Direct Edit',
+  '圈选标注': 'Draw & Annotate',
+  '你的称呼（选填）': 'Your name (optional)',
 };

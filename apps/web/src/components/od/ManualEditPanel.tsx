@@ -48,6 +48,7 @@ interface ManualEditPanelProps {
   onRedo?: () => void;
   canUndo?: boolean;
   canRedo?: boolean;
+  bottomSplitBelowLg?: boolean;
   onRegisterFlush?: (fn: (() => void) | null) => void;
   onQuoteToChat: (target: ManualEditTarget) => void;
   onClose: () => void;
@@ -490,6 +491,7 @@ export const ManualEditPanel: React.FC<ManualEditPanelProps> = React.memo(({
   onRedo,
   canUndo = false,
   canRedo = false,
+  bottomSplitBelowLg = false,
   onRegisterFlush,
   onQuoteToChat,
   onClose,
@@ -510,6 +512,24 @@ export const ManualEditPanel: React.FC<ManualEditPanelProps> = React.memo(({
   const [styles, setStyles] = useState<Partial<ManualEditStyles>>(() => (target ? buildInitialStyles(target) : {}));
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved'>('idle');
   const [modifiedSinceSelect, setModifiedSinceSelect] = useState(false);
+  const [collapsedOnCompact, setCollapsedOnCompact] = useState(false);
+  const wasTargetOpenRef = useRef<boolean>(Boolean(target));
+  const [openingOverlayPassThrough, setOpeningOverlayPassThrough] = useState(false);
+
+  useEffect(() => {
+    const isOpen = Boolean(target);
+    const wasOpen = wasTargetOpenRef.current;
+    wasTargetOpenRef.current = isOpen;
+    if (isOpen && !wasOpen) {
+      setOpeningOverlayPassThrough(true);
+      const timer = setTimeout(() => setOpeningOverlayPassThrough(false), 390);
+      return () => clearTimeout(timer);
+    }
+    if (!isOpen) {
+      setOpeningOverlayPassThrough(false);
+    }
+    return undefined;
+  }, [target]);
 
   const panelRootRef = useRef<HTMLElement | null>(null);
   const selectionBaselineRef = useRef<ElementBaseline | null>(target ? buildBaseline(target) : null);
@@ -811,7 +831,7 @@ export const ManualEditPanel: React.FC<ManualEditPanelProps> = React.memo(({
       <aside
         data-workspace-drawer="right"
         data-manual-edit-panel="true"
-        className="absolute inset-y-2 right-2 z-30 flex w-[264px] max-w-[calc(100%-16px)] shrink-0 flex-col overflow-y-auto rounded-[8px] border border-black/[0.08] bg-white p-3.5 text-[12px] shadow-[0_14px_36px_rgba(24,23,21,0.14)] xl:static xl:inset-auto xl:z-auto xl:shadow-none"
+        className="absolute inset-y-2 right-2 z-30 hidden w-[264px] max-w-[calc(100%-16px)] shrink-0 flex-col overflow-y-auto rounded-[8px] border border-black/[0.08] bg-white p-3.5 text-[12px] shadow-[0_14px_36px_rgba(24,23,21,0.14)] xl:static xl:inset-auto xl:z-auto xl:flex xl:shadow-none"
       >
         <div className="flex items-center justify-between border-b border-black/[0.06] pb-2.5">
           <div className="flex items-center gap-1.5">
@@ -1108,20 +1128,50 @@ export const ManualEditPanel: React.FC<ManualEditPanelProps> = React.memo(({
   };
 
   return localizeNode(
-    <aside
-      ref={panelRootRef}
-      onPointerDownCapture={(e) => {
-        if (!gestureGateRef.current?.isColorGestureActive()) return;
-        const el = e.target as HTMLInputElement | null;
-        if (el && el.tagName === 'INPUT' && el.type === 'color') return;
-        gestureGateRef.current.endColorGesture();
-      }}
-      data-workspace-drawer="right"
-      data-manual-edit-panel="true"
-      className="thin-scroll absolute inset-y-2 right-2 z-30 flex w-[268px] max-w-[calc(100%-16px)] shrink-0 flex-col overflow-hidden rounded-[8px] border border-black/[0.08] bg-white text-[12px] shadow-[0_14px_36px_rgba(24,23,21,0.14)] xl:static xl:inset-auto xl:z-auto xl:shadow-none"
-    >
+    <>
+      {collapsedOnCompact && (
+        <button
+          type="button"
+          data-expand-manual-panel="true"
+          onClick={() => setCollapsedOnCompact(false)}
+          title="展开属性面板"
+          aria-label="展开属性面板"
+          className={`absolute top-2 right-2 z-30 inline-flex items-center gap-1.5 rounded-full border border-black/[0.12] bg-white/95 px-2.5 py-1 text-[11px] font-medium text-[#181715] shadow-[0_6px_18px_rgba(24,23,21,0.14)] backdrop-blur transition hover:border-black/[0.25] max-sm:top-auto max-sm:right-3 max-sm:bottom-3 ${
+            bottomSplitBelowLg ? 'md:max-lg:top-auto md:max-lg:right-3 md:max-lg:bottom-3 ' : ''
+          }xl:hidden`}
+        >
+          <span className="rounded bg-[#181715] px-1.5 py-0.5 font-mono text-[9.5px] font-medium uppercase tracking-[0.06em] text-white">
+            {target.tagName}
+          </span>
+          <span>展开属性</span>
+        </button>
+      )}
+      <aside
+        ref={panelRootRef}
+        onPointerDownCapture={(e) => {
+          if (!gestureGateRef.current?.isColorGestureActive()) return;
+          const el = e.target as HTMLInputElement | null;
+          if (el && el.tagName === 'INPUT' && el.type === 'color') return;
+          gestureGateRef.current.endColorGesture();
+        }}
+        data-workspace-drawer="right"
+        data-manual-edit-panel="true"
+        className={`od-landscape-side-inspector thin-scroll absolute inset-y-2 right-2 z-30 min-h-0 w-[268px] max-w-[calc(100%-16px)] shrink-0 flex-col overflow-hidden rounded-[8px] border border-black/[0.08] bg-white text-[12px] shadow-[0_14px_36px_rgba(24,23,21,0.14)] max-sm:static max-sm:inset-auto max-sm:z-auto max-sm:h-[44%] max-sm:max-h-[44%] max-sm:min-h-0 max-sm:w-full max-sm:max-w-none max-sm:shadow-none ${
+          bottomSplitBelowLg
+            ? 'md:max-lg:static md:max-lg:inset-auto md:max-lg:z-auto md:max-lg:h-[40%] md:max-lg:max-h-[40%] md:max-lg:min-h-0 md:max-lg:w-full md:max-lg:max-w-none md:max-lg:shadow-none '
+            : ''
+        }${
+          openingOverlayPassThrough
+            ? bottomSplitBelowLg
+              ? 'sm:max-md:pointer-events-none lg:max-xl:pointer-events-none '
+              : 'sm:max-xl:pointer-events-none '
+            : ''
+        }xl:static xl:inset-auto xl:z-auto xl:flex xl:shadow-none ${
+          collapsedOnCompact ? 'hidden' : 'flex'
+        }`}
+      >
       {/* Header */}
-      <div className="flex items-center justify-between gap-2 border-b border-black/[0.06] bg-white px-3 py-2.5">
+      <div className="flex items-center justify-between gap-2 border-b border-black/[0.06] bg-white px-3 py-2.5 max-sm:py-1.5">
         <div className="min-w-0">
           <div className="flex items-center gap-1.5">
             <span className="rounded bg-[#181715] px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase tracking-[0.06em] text-white">
@@ -1139,16 +1189,31 @@ export const ManualEditPanel: React.FC<ManualEditPanelProps> = React.memo(({
             #{target.id} · {Math.round(target.rect.width)}×{Math.round(target.rect.height)}
           </div>
         </div>
-        <button
-          onClick={() => {
-            flushPendingDraft();
-            onClose();
-          }}
-          className="rounded p-1 text-[#8a8880] hover:bg-black/[0.04] hover:text-[#181715]"
-          title="关闭属性面板"
-        >
-          <X className="h-3.5 w-3.5" />
-        </button>
+        <div className="flex shrink-0 items-center gap-0.5">
+          <button
+            type="button"
+            data-collapse-manual-panel="true"
+            onClick={() => {
+              flushPendingDraft();
+              setCollapsedOnCompact(true);
+            }}
+            className="rounded p-1 text-[#8a8880] hover:bg-black/[0.04] hover:text-[#181715] xl:hidden"
+            title="收起属性面板"
+            aria-label="收起属性面板"
+          >
+            <ChevronRight className={`h-3.5 w-3.5 max-sm:rotate-90${bottomSplitBelowLg ? ' md:max-lg:rotate-90' : ''}`} />
+          </button>
+          <button
+            onClick={() => {
+              flushPendingDraft();
+              onClose();
+            }}
+            className="rounded p-1 text-[#8a8880] hover:bg-black/[0.04] hover:text-[#181715]"
+            title="关闭属性面板"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
       </div>
 
       {/* Hierarchy Breadcrumb Bar (Jump to outer parent wrappers in 1 click) */}
@@ -1194,7 +1259,7 @@ export const ManualEditPanel: React.FC<ManualEditPanelProps> = React.memo(({
       )}
 
       {/* Quick Actions */}
-      <div className="flex flex-wrap items-center gap-1.5 border-b border-black/[0.06] bg-[#faf9f6] px-3 py-2">
+      <div className="flex flex-wrap items-center gap-1.5 border-b border-black/[0.06] bg-[#faf9f6] px-3 py-2 max-sm:py-1.5">
         <button
           type="button"
           onClick={() => onQuoteToChat(target)}
@@ -1245,7 +1310,7 @@ export const ManualEditPanel: React.FC<ManualEditPanelProps> = React.memo(({
       </div>
 
       {/* Property Controls */}
-      <div className="thin-scroll flex-1 space-y-4 overflow-y-auto p-3">
+      <div className="thin-scroll min-h-0 flex-1 space-y-4 overflow-y-auto p-3 max-sm:space-y-3 max-sm:p-2.5">
         {/* Inner Child Elements Drill-Down (Solves editing elements inside outer containers!) */}
         {onSelectTargetById && childItems.length > 0 && (
           <section className="space-y-1.5 rounded-[7px] border border-black/[0.07] bg-[#faf9f6] p-2">
@@ -1750,7 +1815,7 @@ export const ManualEditPanel: React.FC<ManualEditPanelProps> = React.memo(({
       </div>
 
       {/* Sticky Footer: Auto-Save Status + Undo / Redo / Reset */}
-      <div className="flex items-center justify-between gap-2 border-t border-black/[0.06] bg-white px-3 py-2">
+      <div className="flex items-center justify-between gap-2 border-t border-black/[0.06] bg-white px-3 py-2 max-sm:py-1.5">
         <div
           data-manual-edit-save-status={saveState}
           className="inline-flex min-w-0 items-center gap-1.5 text-[11px] text-[#68665f]"
@@ -1815,7 +1880,8 @@ export const ManualEditPanel: React.FC<ManualEditPanelProps> = React.memo(({
           </button>
         </div>
       </div>
-    </aside>
+      </aside>
+    </>
   );
 });
 ManualEditPanel.displayName = 'ManualEditPanel';
