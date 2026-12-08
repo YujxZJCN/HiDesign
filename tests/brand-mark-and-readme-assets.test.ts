@@ -134,8 +134,21 @@ test('apple-icon.png, logo SVGs, live Studio screenshots, and English README anc
     assert.match(svg, /#b84a27/);
   }
 
+  const demoGifAbs = path.join(REPO_ROOT, 'docs/assets/demo-en.gif');
+  const [demoStat, demoMeta] = await Promise.all([
+    fs.stat(demoGifAbs),
+    sharp(demoGifAbs, { pages: 1 }).metadata(),
+  ]);
+  assert.equal(demoMeta.format, 'gif', 'docs/assets/demo-en.gif must be an animated GIF');
+  assert.equal(demoMeta.width, 1280, `Expected demo-en.gif width to be 1280, got ${demoMeta.width}`);
+  assert.equal(demoMeta.height, 720, `Expected demo-en.gif height to be 720, got ${demoMeta.height}`);
+  assert.ok((demoMeta.pages ?? 1) > 100, 'Expected demo-en.gif to contain animated walkthrough frames');
+  assert.ok(
+    demoStat.size > 500 * 1024 && demoStat.size < 10 * 1024 * 1024,
+    `Expected demo-en.gif to stay under GitHub 10MB autoplay limit, got ${demoStat.size} bytes`
+  );
+
   const expectedScreenshots = [
-    'docs/assets/home-en.png',
     'docs/assets/idea-en.png',
     'docs/assets/sketch-en.png',
     'docs/assets/prototype-en.png',
@@ -186,8 +199,11 @@ test('apple-icon.png, logo SVGs, live Studio screenshots, and English README anc
     false,
     'README.md must remain English-only with zero CJK characters'
   );
+  assert.ok(
+    md.includes('src="./docs/assets/demo-en.gif"'),
+    `${readmeRel} must embed the autoplaying ./docs/assets/demo-en.gif hero walkthrough`
+  );
   for (const shotName of [
-    './docs/assets/home-en.png',
     './docs/assets/idea-en.png',
     './docs/assets/sketch-en.png',
     './docs/assets/prototype-en.png',
