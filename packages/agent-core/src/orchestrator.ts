@@ -2340,6 +2340,7 @@ export async function streamCloudDesignAgent(
     { step: AgentToolStepRecord; startMs: number }
   >();
   const seenOrExecutedToolCallIds = new Set<string>();
+  const inFlightToolPromises = new Set<Promise<unknown>>();
 
   const announceStreamingToolStart = (toolCallId: string, toolName: string) => {
     if (!toolCallId || !toolName) return;
@@ -4144,7 +4145,7 @@ export async function streamCloudDesignAgent(
                   if (tcId) {
                     seenOrExecutedToolCallIds.add(tcId);
                   }
-                  return activeToolCallIdStorage.run(tcId, async () => {
+                  const execPromise = activeToolCallIdStorage.run(tcId, async () => {
                     let toolRes: unknown;
                     let threwErr: unknown;
                     let didThrow = false;
@@ -4179,6 +4180,12 @@ export async function streamCloudDesignAgent(
                       }
                     }
                   });
+                  inFlightToolPromises.add(execPromise);
+                  void execPromise.then(
+                    () => inFlightToolPromises.delete(execPromise),
+                    () => inFlightToolPromises.delete(execPromise)
+                  );
+                  return execPromise;
                 },
               } as (typeof allTools)[keyof typeof allTools])
             : v;
@@ -4312,6 +4319,8 @@ export async function streamCloudDesignAgent(
       });
 
       let stepUsageCaptured = false;
+      let streamThrew = false;
+      const unclaimedTruncatedTools: string[] = [];
       try {
         for await (const part of result.fullStream) {
           if (signal?.aborted) break;
@@ -4351,14 +4360,41 @@ export async function streamCloudDesignAgent(
             throw part.error instanceof Error ? part.error : new Error(String(part.error));
           }
         }
+      } catch (streamErr) {
+        streamThrew = true;
+        throw streamErr;
       } finally {
-        for (const remainingTcId of Array.from(pendingStreamingToolSteps.keys())) {
+        // Settle any sibling tool execution already in progress (e.g. parallel tool 0 running async I/O
+        // while tool 1 threw InvalidToolArgumentsError in parseToolCall) so terminal statuses never race.
+        if (!signal?.aborted && inFlightToolPromises.size > 0) {
+          await Promise.allSettled(Array.from(inFlightToolPromises));
+        }
+        for (const [remainingTcId, pendingEntry] of Array.from(pendingStreamingToolSteps.entries())) {
+          if (!streamThrew && !signal?.aborted) {
+            unclaimedTruncatedTools.push(pendingEntry.step.name);
+          }
           finalizeUnclaimedStreamingToolStep(remainingTcId, {
             isError: true,
+            detail:
+              !streamThrew && !signal?.aborted
+                ? '工具参数输出未完整结束（可能触及模型输出长度上限）'
+                : undefined,
             suppressBroadcast: Boolean(signal?.aborted),
           });
         }
         seenOrExecutedToolCallIds.clear();
+      }
+      if (!signal?.aborted && unclaimedTruncatedTools.length > 0) {
+        const tailBeforeCheck = prefixFilter.flush();
+        if (tailBeforeCheck) emitFilteredText(tailBeforeCheck);
+        if (actionsTaken.length === 0 && !textAcc.trim()) {
+          throw new Error('模型输出的工具参数未完整结束（可能触及输出长度上限或 JSON 被截断）');
+        }
+        actionsTaken.push(
+          runLocale === 'en'
+            ? `Partial tool call truncated by output limit (${unclaimedTruncatedTools.join(', ')})`
+            : `部分工具调用因输出截断未完成（${unclaimedTruncatedTools.join(', ')}）`
+        );
       }
       if (!stepUsageCaptured && !signal?.aborted) {
         try {

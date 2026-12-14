@@ -992,6 +992,8 @@ const LiveStreamingTurn: React.FC<{
                   <div className="flex min-w-0 items-center gap-1.5">
                     {step.status === 'running' ? (
                       <Loader2 className="h-3 w-3 shrink-0 animate-spin text-[#141413]" />
+                    ) : step.status === 'error' ? (
+                      <AlertCircle className="h-3 w-3 shrink-0 text-red-600" />
                     ) : (
                       <Check className="h-3 w-3 shrink-0 text-[#575652]" />
                     )}

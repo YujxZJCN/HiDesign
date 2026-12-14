@@ -1336,15 +1336,24 @@ export const OpenDesignApp: React.FC<{
                 const effectiveProvider = resolvedVault?.provider || byokRef.current.provider;
                 const effectiveModel = resolvedVault?.model || byokRef.current.model;
                 const isConfigured = Boolean(
-                  resolvedVault?.configured || byokRef.current.apiKey.trim()
+                  resolvedVault?.configured ||
+                    byokRef.current.apiKey.trim() ||
+                    isLocalCliProvider(effectiveProvider)
                 );
-                const modelIdentity = resolveErrorTurnModelIdentity({
+                const fallbackIdentity = resolveErrorTurnModelIdentity({
                   provider: effectiveProvider,
                   model: effectiveModel,
                   isConfigured,
                   errorCode: errCode,
                   locale: localeRef.current,
                 });
+                const modelIdentity =
+                  errCode === 'MODEL_NOT_CONFIGURED'
+                    ? {}
+                    : {
+                        agentBadge: nr.agentBadge || fallbackIdentity.agentBadge,
+                        modelUsed: nr.modelUsed || fallbackIdentity.modelUsed,
+                      };
                 msgs = appendErrorTurnToMessages(msgs, {
                   runStage: nr.stage,
                   pending: nr.pendingUser,
@@ -2812,9 +2821,18 @@ export const OpenDesignApp: React.FC<{
 
   const streamingStateRef = useRef<StreamingChatState>(streaming);
   streamingStateRef.current = streaming;
-  const preferInlineByokForTurn = Boolean(
-    canManageVault && (isLocalCliProvider(byok.provider) || byok.apiKey.trim())
-  );
+  const liveStreamMetaRef = useRef<{
+    active: boolean;
+    projectId?: string;
+    toolSteps: AgentToolStepRecord[];
+    agentBadge?: string;
+    modelUsed?: string;
+  }>({
+    active: false,
+    toolSteps: [],
+  });
+  // Match line 3545: inline `byok` is sent on POST /api/agent/stream only when an explicit inline apiKey is present
+  const preferInlineByokForTurn = Boolean(canManageVault && byok.apiKey.trim());
   const activeModelIdentityRef = useRef<{
     provider?: AiProviderId;
     model?: string;
@@ -2840,26 +2858,39 @@ export const OpenDesignApp: React.FC<{
       partialOverride?: ErrorTurnPartialProgress
     ) => {
       streamingTextStoreRef.current?.flush();
+      const liveMeta = liveStreamMetaRef.current;
       const liveStreamSnap = streamingStateRef.current;
+      const isMatchingLiveMeta = liveMeta.active && liveMeta.projectId === projectId;
       const isMatchingLiveStream =
         liveStreamSnap.active && liveStreamSnap.projectId === projectId;
-      const liveThinking = isMatchingLiveStream
-        ? streamingTextStoreRef.current?.getSnapshot().thinking || liveStreamSnap.thinking
-        : '';
-      const liveSteps = isMatchingLiveStream ? liveStreamSnap.toolSteps : [];
-      const modelIdentity = resolveErrorTurnModelIdentity({
+      const liveThinking =
+        isMatchingLiveMeta || isMatchingLiveStream
+          ? streamingTextStoreRef.current?.getSnapshot().thinking || liveStreamSnap.thinking
+          : '';
+      const liveSteps = isMatchingLiveMeta
+        ? liveMeta.toolSteps
+        : isMatchingLiveStream
+          ? liveStreamSnap.toolSteps
+          : [];
+      const fallbackModelIdentity = resolveErrorTurnModelIdentity({
         ...activeModelIdentityRef.current,
         errorCode: errCode,
         locale: localeRef.current,
       });
+      const serverRunBadge =
+        errCode === 'MODEL_NOT_CONFIGURED' || !isMatchingLiveMeta ? undefined : liveMeta.agentBadge;
+      const serverRunModel =
+        errCode === 'MODEL_NOT_CONFIGURED' || !isMatchingLiveMeta ? undefined : liveMeta.modelUsed;
       const mergedPartial: ErrorTurnPartialProgress = {
         thinking: partialOverride?.thinking ?? liveThinking,
         toolSteps:
           partialOverride?.toolSteps && partialOverride.toolSteps.length > 0
             ? partialOverride.toolSteps
             : liveSteps,
-        agentBadge: partialOverride?.agentBadge ?? modelIdentity.agentBadge,
-        modelUsed: partialOverride?.modelUsed ?? modelIdentity.modelUsed,
+        agentBadge:
+          partialOverride?.agentBadge ?? serverRunBadge ?? fallbackModelIdentity.agentBadge,
+        modelUsed:
+          partialOverride?.modelUsed ?? serverRunModel ?? fallbackModelIdentity.modelUsed,
       };
       const now = new Date().toISOString();
       updateProjectsState((prev) =>
@@ -2940,6 +2971,13 @@ export const OpenDesignApp: React.FC<{
           if (ev.type === 'run_started') {
             currentRunId = ev.runId;
             activeRunIdRef.current = ev.runId;
+            if (ev.agentBadge || ev.modelUsed) {
+              liveStreamMetaRef.current = {
+                ...liveStreamMetaRef.current,
+                ...(ev.agentBadge ? { agentBadge: ev.agentBadge } : {}),
+                ...(ev.modelUsed ? { modelUsed: ev.modelUsed } : {}),
+              };
+            }
             setStreaming((prev) => ({
               ...prev,
               runId: ev.runId,
@@ -2950,6 +2988,13 @@ export const OpenDesignApp: React.FC<{
             currentRunId = snap.runId;
             activeRunIdRef.current = snap.runId;
             liveToolSteps = [...snap.toolSteps];
+            liveStreamMetaRef.current = {
+              active: true,
+              projectId: snap.projectId,
+              toolSteps: [...snap.toolSteps],
+              agentBadge: snap.agentBadge ?? liveStreamMetaRef.current.agentBadge,
+              modelUsed: snap.modelUsed ?? liveStreamMetaRef.current.modelUsed,
+            };
             if (snap.baseProject) {
               lastAppliedAgentBase = snap.baseProject;
             }
@@ -3012,12 +3057,20 @@ export const OpenDesignApp: React.FC<{
             }
           } else if (ev.type === 'tool_start') {
             liveToolSteps = upsertStreamingToolStep(liveToolSteps, ev.step);
+            liveStreamMetaRef.current = {
+              ...liveStreamMetaRef.current,
+              toolSteps: liveToolSteps,
+            };
             setStreaming((prev) => ({
               ...prev,
               toolSteps: upsertStreamingToolStep(prev.toolSteps, ev.step),
             }));
           } else if (ev.type === 'tool_done') {
             liveToolSteps = upsertStreamingToolStep(liveToolSteps, ev.step);
+            liveStreamMetaRef.current = {
+              ...liveStreamMetaRef.current,
+              toolSteps: liveToolSteps,
+            };
             setStreaming((prev) => ({
               ...prev,
               toolSteps: upsertStreamingToolStep(prev.toolSteps, ev.step),
@@ -3110,6 +3163,8 @@ export const OpenDesignApp: React.FC<{
               {
                 thinking: accumulatedThinking,
                 toolSteps: liveToolSteps,
+                ...(ev.agentBadge ? { agentBadge: ev.agentBadge } : {}),
+                ...(ev.modelUsed ? { modelUsed: ev.modelUsed } : {}),
               }
             );
             notify(`执行失败：${ev.message.split('｜')[0]}`);
@@ -3163,6 +3218,13 @@ export const OpenDesignApp: React.FC<{
         thinking: snapshot.thinking,
         text: snapshot.text,
       });
+      liveStreamMetaRef.current = {
+        active: true,
+        projectId: snapshot.projectId,
+        toolSteps: [...snapshot.toolSteps],
+        agentBadge: snapshot.agentBadge,
+        modelUsed: snapshot.modelUsed,
+      };
       setStreaming({
         active: true,
         runId: snapshot.runId,
@@ -3231,6 +3293,8 @@ export const OpenDesignApp: React.FC<{
               {
                 thinking: snapshot.thinking,
                 toolSteps: snapshot.toolSteps,
+                ...(snapshot.agentBadge ? { agentBadge: snapshot.agentBadge } : {}),
+                ...(snapshot.modelUsed ? { modelUsed: snapshot.modelUsed } : {}),
               }
             );
           }
@@ -3249,6 +3313,8 @@ export const OpenDesignApp: React.FC<{
         if (!outcome.sawTerminalEvent && !userRequestedStopRef.current && !pageUnloadingRef.current) {
           // Transient SSE drop while run may still be alive on server: refresh project & catalog once
           void refreshCatalog();
+          const prevMsgCount =
+            projectsRef.current.find((p) => p.id === snapshot.projectId)?.messages.length ?? 0;
           const latestRes = await fetch(`/api/projects/${encodeURIComponent(snapshot.projectId)}`, {
             cache: 'no-store',
           }).catch(() => null);
@@ -3259,12 +3325,32 @@ export const OpenDesignApp: React.FC<{
           const latestJson = latestRes?.ok
             ? ((await latestRes.json().catch(() => null)) as { project?: ProjectRecord } | null)
             : null;
-          if (latestJson?.project) {
+          if (latestJson?.project && latestJson.project.messages.length > prevMsgCount) {
             const refreshed = latestJson.project;
             updateProjectsState((prev) =>
               prev.map((p) => (p.id === refreshed.id ? refreshed : p))
             );
             completedProject = refreshed;
+          } else {
+            const dropMsg = '重连流意外断开｜已保留当前进度，请刷新页面或点击重试。';
+            appendErrorTurnForProject(
+              snapshot.projectId,
+              snapshot.stage,
+              snapshot.pendingUser,
+              dropMsg,
+              'MODEL_ERROR',
+              {
+                thinking:
+                  streamingTextStoreRef.current?.getSnapshot().thinking || snapshot.thinking,
+                toolSteps:
+                  liveStreamMetaRef.current.toolSteps.length > 0
+                    ? liveStreamMetaRef.current.toolSteps
+                    : snapshot.toolSteps,
+                ...(snapshot.agentBadge ? { agentBadge: snapshot.agentBadge } : {}),
+                ...(snapshot.modelUsed ? { modelUsed: snapshot.modelUsed } : {}),
+              }
+            );
+            notify(dropMsg.split('｜')[0]);
           }
         }
       } catch (err) {
@@ -3288,9 +3374,11 @@ export const OpenDesignApp: React.FC<{
               thinking:
                 streamingTextStoreRef.current?.getSnapshot().thinking || snapshot.thinking,
               toolSteps:
-                streamingStateRef.current.toolSteps.length > 0
-                  ? streamingStateRef.current.toolSteps
+                liveStreamMetaRef.current.toolSteps.length > 0
+                  ? liveStreamMetaRef.current.toolSteps
                   : snapshot.toolSteps,
+              ...(snapshot.agentBadge ? { agentBadge: snapshot.agentBadge } : {}),
+              ...(snapshot.modelUsed ? { modelUsed: snapshot.modelUsed } : {}),
             }
           );
           notify(errMsg.split('｜')[0]);
@@ -3300,6 +3388,7 @@ export const OpenDesignApp: React.FC<{
           abortControllerRef.current = null;
           activeRunIdRef.current = null;
           userRequestedStopRef.current = false;
+          liveStreamMetaRef.current = { active: false, toolSteps: [] };
           streamingTextStoreRef.current?.reset();
           setStreaming(EMPTY_STREAMING);
         }
@@ -3495,7 +3584,18 @@ export const OpenDesignApp: React.FC<{
         contextRefs: opts.contextRefs,
         quotedContext: opts.quotedContext,
       };
+      const initialTurnModelIdentity = resolveErrorTurnModelIdentity({
+        ...activeModelIdentityRef.current,
+        errorCode: 'MODEL_ERROR',
+        locale: localeRef.current,
+      });
       streamingTextStoreRef.current?.reset();
+      liveStreamMetaRef.current = {
+        active: true,
+        projectId: freshTarget.id,
+        toolSteps: [],
+        ...initialTurnModelIdentity,
+      };
       setStreaming({
         active: true,
         projectId: freshTarget.id,
@@ -3584,10 +3684,11 @@ export const OpenDesignApp: React.FC<{
           baseBeforeRun,
         });
         completedProject = outcome.completedProject;
+        let sawFinalTerminalEvent = outcome.sawTerminalEvent;
 
         // If stream closed prematurely (e.g. transient proxy timeout) while server run is still alive, re-attach once
         if (
-          !outcome.sawTerminalEvent &&
+          !sawFinalTerminalEvent &&
           outcome.runId &&
           !userRequestedStopRef.current &&
           !pageUnloadingRef.current
@@ -3607,8 +3708,41 @@ export const OpenDesignApp: React.FC<{
               pendingUser,
               baseBeforeRun,
               resumed: true,
+              initialToolSteps: liveStreamMetaRef.current.toolSteps,
             });
             completedProject = retryOutcome.completedProject;
+            sawFinalTerminalEvent = retryOutcome.sawTerminalEvent;
+          }
+        }
+
+        if (
+          !sawFinalTerminalEvent &&
+          !userRequestedStopRef.current &&
+          !pageUnloadingRef.current
+        ) {
+          const latestRes = await fetch(`/api/projects/${encodeURIComponent(freshTarget.id)}`, {
+            cache: 'no-store',
+          }).catch(() => null);
+          if (latestRes?.status === 401) {
+            handleUnauthorized();
+            return null;
+          }
+          const latestJson = latestRes?.ok
+            ? ((await latestRes.json().catch(() => null)) as { project?: ProjectRecord } | null)
+            : null;
+          if (
+            latestJson?.project &&
+            latestJson.project.messages.length > baseBeforeRun.messages.length
+          ) {
+            const refreshed = latestJson.project;
+            updateProjectsState((prev) =>
+              prev.map((p) => (p.id === refreshed.id ? refreshed : p))
+            );
+            completedProject = refreshed;
+          } else {
+            const dropMsg = '响应流连接意外断开｜已保留当前进度，请检查网络或服务状态后点击重试。';
+            appendErrorTurnForProject(freshTarget.id, runStage, pendingUser, dropMsg);
+            notify(dropMsg.split('｜')[0]);
           }
         }
       } catch (err) {
@@ -3630,6 +3764,7 @@ export const OpenDesignApp: React.FC<{
           abortControllerRef.current = null;
           activeRunIdRef.current = null;
           userRequestedStopRef.current = false;
+          liveStreamMetaRef.current = { active: false, toolSteps: [] };
           streamingTextStoreRef.current?.reset();
           setStreaming(EMPTY_STREAMING);
         }
@@ -3651,6 +3786,7 @@ export const OpenDesignApp: React.FC<{
       handleUnauthorized,
       hydrateSummaryProject,
       notify,
+      updateProjectsState,
     ]
   );
 

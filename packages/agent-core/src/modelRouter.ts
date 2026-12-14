@@ -413,6 +413,12 @@ export function formatModelErrorForUser(
       hint: '请检查网络代理、TLS 证书或自定义 Base URL 是否可正常访问。',
     };
   }
+  if (/工具参数未完整结束|truncated tool|incomplete tool/i.test(lower)) {
+    return {
+      error: '模型输出的工具参数未完整结束（可能触及输出长度上限或 JSON 被截断）',
+      hint: '请精简本轮修改范围后点击「重试」，或在「模型配置」中切换输出上限更高的模型。',
+    };
+  }
   return {
     error: (bestMessage || (statusCode ? `模型接口请求失败 (HTTP ${statusCode})` : '模型接口调用失败')).slice(0, 220),
     hint: '可点击下方「重试」或打开「模型配置」运行连通性测试排查。',
@@ -426,6 +432,83 @@ export interface ResolveCloudModelOptions {
    * reasoning chunks, and streaming tool-call argument chunks).
    */
   onStreamActivity?: () => void;
+}
+
+/**
+ * Per-step reasoning metadata captured from an OpenAI-compatible SSE/JSON response,
+ * keyed by `tool_calls[].id` so multi-step tool loops preserve empty-string `reasoning_content: ""`
+ * fields AND opaque OpenRouter `reasoning_details` blocks (e.g. Gemini/Anthropic thought signatures).
+ */
+export interface OpenAiCapturedStepReasoning {
+  sawReasoningField: boolean;
+  reasoningText: string;
+  reasoningDetails: Record<string, unknown>[];
+}
+
+/**
+ * Merges streaming OpenRouter-compatible `reasoning_details` delta arrays into consolidated
+ * message-level blocks (`reasoning.text`, `reasoning.summary`, `reasoning.encrypted`, etc.)
+ * preserving `signature`, `data`, `id`, `format`, and `index` fields verbatim for step echo-back.
+ */
+export function accumulateOpenAiReasoningDetails(
+  target: Record<string, unknown>[],
+  incoming: unknown
+): void {
+  if (!Array.isArray(incoming)) return;
+  for (const item of incoming) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const src = item as Record<string, unknown>;
+    const srcType = typeof src.type === 'string' ? src.type : undefined;
+    const srcIndex = typeof src.index === 'number' ? src.index : undefined;
+    const srcId = typeof src.id === 'string' && src.id ? src.id : undefined;
+
+    if (
+      srcType === 'reasoning.text' ||
+      srcType === 'reasoning.summary' ||
+      srcType === 'reasoning.encrypted'
+    ) {
+      let existing: Record<string, unknown> | undefined;
+      for (let i = target.length - 1; i >= 0; i -= 1) {
+        const candidate = target[i];
+        if (candidate.type !== srcType) continue;
+        if (srcIndex !== undefined) {
+          if (candidate.index !== srcIndex) continue;
+        } else if (i !== target.length - 1) {
+          continue;
+        }
+        if (
+          srcId &&
+          typeof candidate.id === 'string' &&
+          candidate.id &&
+          candidate.id !== srcId
+        ) {
+          continue;
+        }
+        existing = candidate;
+        break;
+      }
+
+      if (existing) {
+        const valueKey =
+          srcType === 'reasoning.text'
+            ? 'text'
+            : srcType === 'reasoning.summary'
+              ? 'summary'
+              : 'data';
+        if (typeof src[valueKey] === 'string' && (src[valueKey] as string).length > 0) {
+          const prev = typeof existing[valueKey] === 'string' ? (existing[valueKey] as string) : '';
+          existing[valueKey] = prev + (src[valueKey] as string);
+        }
+        for (const [k, v] of Object.entries(src)) {
+          if (k === valueKey || v === undefined || v === null || v === '') continue;
+          existing[k] = v;
+        }
+        continue;
+      }
+    }
+
+    target.push({ ...src });
+  }
 }
 
 /**
@@ -478,14 +561,24 @@ export function extractOpenAiReasoningText(node: unknown): string {
   return '';
 }
 
+function hasExplicitReasoningField(node: unknown): boolean {
+  if (!node || typeof node !== 'object') return false;
+  const obj = node as Record<string, unknown>;
+  if (typeof obj.reasoning_content === 'string') return true;
+  if (typeof obj.reasoning === 'string') return true;
+  if (Array.isArray(obj.reasoning_details) && obj.reasoning_details.length > 0) return true;
+  return false;
+}
+
 /**
- * Safely echoes `reasoning_content` onto active-turn `assistant` tool-call messages for
- * OpenAI-compatible gateways (e.g. `deepseek-reasoner` / OpenRouter / custom compatible gateways)
+ * Safely echoes `reasoning_content` (and OpenRouter `reasoning` / `reasoning_details` blocks)
+ * onto active-turn `assistant` tool-call messages for OpenAI-compatible gateways
+ * (e.g. `deepseek-reasoner` / OpenRouter / Kimi / custom compatible gateways)
  * during multi-step tool-calling loops within a single user turn:
  * - Strictly no-ops when targeting native `api.openai.com` so strict OpenAI validation never breaks.
  * - Never pollutes historical turns prior to the latest `user` message.
- * - Only attaches `reasoning_content` when the active turn produced reasoning (or the model is an
- *   explicit DeepSeek reasoner model requiring `reasoning_content` on every tool-call step).
+ * - Preserves both empty-string `reasoning_content: ""` steps and encrypted `reasoning_details`
+ *   thought signatures (e.g. Gemini 2.5/3 & Claude Thinking via OpenRouter).
  */
 export function injectOpenAiCompatibleReasoningMessages(
   rawBodyJson: string,
@@ -494,6 +587,7 @@ export function injectOpenAiCompatibleReasoningMessages(
     provider: CloudAiProviderId;
     modelId: string;
     isNativeOpenAi: boolean;
+    capturedByToolCallId?: ReadonlyMap<string, OpenAiCapturedStepReasoning>;
   }
 ): string {
   if (opts.isNativeOpenAi || !rawBodyJson) {
@@ -528,6 +622,7 @@ export function injectOpenAiCompatibleReasoningMessages(
     hasReasoningPart: boolean;
     reasoningText: string;
     firstToolCallId?: string;
+    allToolCallIds: string[];
   }> = [];
 
   for (let i = lastUserPromptIdx + 1; i < prompt.length; i += 1) {
@@ -536,18 +631,23 @@ export function injectOpenAiCompatibleReasoningMessages(
     let hasReasoningPart = false;
     let reasoningText = '';
     let firstToolCallId: string | undefined;
+    const allToolCallIds: string[] = [];
     for (const part of msg.content) {
       if (part.type === 'reasoning') {
         hasReasoningPart = true;
         reasoningText += part.text;
-      } else if (part.type === 'tool-call' && !firstToolCallId) {
-        firstToolCallId = part.toolCallId;
+      } else if (part.type === 'tool-call') {
+        if (!firstToolCallId) {
+          firstToolCallId = part.toolCallId;
+        }
+        allToolCallIds.push(part.toolCallId);
       }
     }
     activeTurnPromptAssistants.push({
       hasReasoningPart,
       reasoningText,
       firstToolCallId,
+      allToolCallIds,
     });
   }
 
@@ -555,11 +655,19 @@ export function injectOpenAiCompatibleReasoningMessages(
     return rawBodyJson;
   }
 
-  const isExplicitDeepSeekReasoner = /(?:^|\/)(deepseek-reasoner|deepseek-r1)(?:$|:|-)/i.test(
-    opts.modelId || ''
+  const isExplicitReasonerModel =
+    /(?:^|\/)(deepseek-reasoner|deepseek-r1|kimi-k2-thinking)(?:$|:|-)/i.test(opts.modelId || '');
+  const hasCapturedTurnReasoning = activeTurnPromptAssistants.some((a) =>
+    a.allToolCallIds.some((tcId) => {
+      const cap = opts.capturedByToolCallId?.get(tcId);
+      return Boolean(
+        cap && (cap.sawReasoningField || cap.reasoningText.length > 0 || cap.reasoningDetails.length > 0)
+      );
+    })
   );
   const turnHasAnyReasoning =
-    isExplicitDeepSeekReasoner ||
+    isExplicitReasonerModel ||
+    hasCapturedTurnReasoning ||
     activeTurnPromptAssistants.some((a) => a.hasReasoningPart && a.reasoningText.length > 0);
 
   if (!turnHasAnyReasoning) {
@@ -597,9 +705,35 @@ export function injectOpenAiCompatibleReasoningMessages(
         ? activeTurnPromptAssistants.find((a) => a.firstToolCallId === firstTcId)
         : undefined) ?? activeTurnPromptAssistants[currentOrdinal];
 
-    if (matched !== undefined && msgObj.reasoning_content === undefined) {
-      msgObj.reasoning_content = matched.reasoningText;
-      modified = true;
+    let captured: OpenAiCapturedStepReasoning | undefined;
+    if (opts.capturedByToolCallId) {
+      for (const tc of toolCalls) {
+        const tcId = typeof (tc as { id?: unknown })?.id === 'string' ? (tc as { id: string }).id : '';
+        if (tcId && opts.capturedByToolCallId.has(tcId)) {
+          captured = opts.capturedByToolCallId.get(tcId);
+          break;
+        }
+      }
+    }
+
+    if (matched !== undefined || captured !== undefined) {
+      const effectiveText = matched?.reasoningText || captured?.reasoningText || '';
+      if (msgObj.reasoning_content === undefined) {
+        msgObj.reasoning_content = effectiveText;
+        modified = true;
+      }
+      if (captured && captured.reasoningDetails.length > 0 && msgObj.reasoning_details === undefined) {
+        msgObj.reasoning_details = captured.reasoningDetails.map((d) => ({ ...d }));
+        modified = true;
+      }
+      if (
+        opts.provider === 'openrouter' &&
+        effectiveText.length > 0 &&
+        msgObj.reasoning === undefined
+      ) {
+        msgObj.reasoning = effectiveText;
+        modified = true;
+      }
     }
   }
 
@@ -638,7 +772,9 @@ export function wrapFetchWithStreamActivity(
 interface OpenAiReasoningCallContext {
   prompt: LanguageModelV1CallOptions['prompt'];
   isStreaming: boolean;
+  capturedByToolCallId: Map<string, OpenAiCapturedStepReasoning>;
   emitReasoningDelta: (delta: string) => void;
+  emitEarlyToolCallStart?: (toolCallId: string, toolName: string) => void;
   flushSseHook?: () => void;
 }
 
@@ -659,6 +795,28 @@ function tapSseResponseForReasoning(
   let lineBuf = '';
   let dataLines: string[] = [];
   let flushed = false;
+  let sawReasoningField = false;
+  let reasoningTextAcc = '';
+  const reasoningDetailsAcc: Record<string, unknown>[] = [];
+  const stepToolCallIds = new Set<string>();
+  const announcedEarlyToolIds = new Set<string>();
+
+  const syncCapturedReasoningForStep = () => {
+    if (
+      stepToolCallIds.size === 0 ||
+      (!sawReasoningField && reasoningTextAcc.length === 0 && reasoningDetailsAcc.length === 0)
+    ) {
+      return;
+    }
+    const snapshot: OpenAiCapturedStepReasoning = {
+      sawReasoningField,
+      reasoningText: reasoningTextAcc,
+      reasoningDetails: reasoningDetailsAcc.map((d) => ({ ...d })),
+    };
+    for (const tcId of stepToolCallIds) {
+      callCtx.capturedByToolCallId.set(tcId, snapshot);
+    }
+  };
 
   const dispatchSseEvent = () => {
     if (dataLines.length === 0) return;
@@ -670,9 +828,43 @@ function tapSseResponseForReasoning(
         choices?: Array<{ delta?: unknown }>;
       };
       const delta = parsed?.choices?.[0]?.delta;
-      const rText = extractOpenAiReasoningText(delta);
-      if (rText) {
-        callCtx.emitReasoningDelta(rText);
+      if (delta && typeof delta === 'object') {
+        const deltaObj = delta as Record<string, unknown>;
+        if (hasExplicitReasoningField(deltaObj)) {
+          sawReasoningField = true;
+        }
+        accumulateOpenAiReasoningDetails(reasoningDetailsAcc, deltaObj.reasoning_details);
+        const rText = extractOpenAiReasoningText(deltaObj);
+        if (rText) {
+          reasoningTextAcc += rText;
+          callCtx.emitReasoningDelta(rText);
+        }
+        if (Array.isArray(deltaObj.tool_calls)) {
+          for (const rawTc of deltaObj.tool_calls) {
+            if (!rawTc || typeof rawTc !== 'object') continue;
+            const tc = rawTc as {
+              id?: unknown;
+              function?: { name?: unknown; arguments?: unknown } | null;
+            };
+            const tcId = typeof tc.id === 'string' && tc.id ? tc.id : undefined;
+            if (tcId) {
+              stepToolCallIds.add(tcId);
+              const fnName =
+                typeof tc.function?.name === 'string' && tc.function.name
+                  ? tc.function.name
+                  : undefined;
+              const fnArgs =
+                typeof tc.function?.arguments === 'string' ? tc.function.arguments : '';
+              // @ai-sdk/openai skips emitting `tool-call-delta` on the initial chunk when `arguments` is `""`.
+              // Emitting a 0-char `tool-call-delta` here lets AI SDK fire `tool-call-streaming-start` immediately!
+              if (fnName && fnArgs.length === 0 && !announcedEarlyToolIds.has(tcId)) {
+                announcedEarlyToolIds.add(tcId);
+                callCtx.emitEarlyToolCallStart?.(tcId, fnName);
+              }
+            }
+          }
+        }
+        syncCapturedReasoningForStep();
       }
     } catch {
       // ignore non-JSON frames
@@ -719,6 +911,7 @@ function tapSseResponseForReasoning(
         lineBuf = '';
       }
       dispatchSseEvent();
+      syncCapturedReasoningForStep();
     }
   };
 
@@ -769,7 +962,10 @@ function createOpenAiCompatibleFetch(
     const callCtx = openAiReasoningCallStorage.getStore();
     let effectiveInit = init;
     if (callCtx && typeof init?.body === 'string') {
-      const updatedBody = injectOpenAiCompatibleReasoningMessages(init.body, callCtx.prompt, opts);
+      const updatedBody = injectOpenAiCompatibleReasoningMessages(init.body, callCtx.prompt, {
+        ...opts,
+        capturedByToolCallId: callCtx.capturedByToolCallId,
+      });
       if (updatedBody !== init.body) {
         effectiveInit = { ...init, body: updatedBody };
       }
@@ -783,6 +979,7 @@ function createOpenAiCompatibleFetch(
 }
 
 function wrapOpenAiCompatibleLanguageModel(baseModel: LanguageModelV1): LanguageModelV1 {
+  const capturedByToolCallId = new Map<string, OpenAiCapturedStepReasoning>();
   return {
     specificationVersion: baseModel.specificationVersion,
     provider: baseModel.provider,
@@ -800,41 +997,74 @@ function wrapOpenAiCompatibleLanguageModel(baseModel: LanguageModelV1): Language
       const callCtx: OpenAiReasoningCallContext = {
         prompt: options.prompt,
         isStreaming: false,
+        capturedByToolCallId,
         emitReasoningDelta: () => {},
       };
       const result = await openAiReasoningCallStorage.run(callCtx, () =>
         baseModel.doGenerate(options)
       );
-      if (!result.reasoning) {
-        const rawBody = result.rawResponse?.body as
-          | { choices?: Array<{ message?: unknown }> }
-          | undefined;
-        const extracted = extractOpenAiReasoningText(rawBody?.choices?.[0]?.message);
-        if (extracted) {
-          return { ...result, reasoning: extracted };
+      const rawBody = result.rawResponse?.body as
+        | { choices?: Array<{ message?: unknown }> }
+        | undefined;
+      const rawMsg = rawBody?.choices?.[0]?.message;
+      const extracted = extractOpenAiReasoningText(rawMsg);
+      if (rawMsg && typeof rawMsg === 'object') {
+        const msgObj = rawMsg as Record<string, unknown>;
+        const details: Record<string, unknown>[] = [];
+        accumulateOpenAiReasoningDetails(details, msgObj.reasoning_details);
+        const sawField = hasExplicitReasoningField(msgObj);
+        if (Array.isArray(msgObj.tool_calls) && (sawField || extracted || details.length > 0)) {
+          const snap: OpenAiCapturedStepReasoning = {
+            sawReasoningField: sawField,
+            reasoningText: extracted,
+            reasoningDetails: details,
+          };
+          for (const tc of msgObj.tool_calls) {
+            const tcId = typeof (tc as { id?: unknown })?.id === 'string' ? (tc as { id: string }).id : '';
+            if (tcId) capturedByToolCallId.set(tcId, snap);
+          }
         }
+      }
+      if (!result.reasoning && extracted) {
+        return { ...result, reasoning: extracted };
       }
       return result;
     },
     async doStream(options: LanguageModelV1CallOptions) {
-      const bufferedReasoning: string[] = [];
+      const bufferedParts: LanguageModelV1StreamPart[] = [];
       let liveController: ReadableStreamDefaultController<LanguageModelV1StreamPart> | null = null;
       let streamClosed = false;
+
+      const enqueueAuxPart = (part: LanguageModelV1StreamPart) => {
+        if (streamClosed) return;
+        if (liveController) {
+          try {
+            liveController.enqueue(part);
+          } catch {
+            // controller already closed or cancelled
+          }
+        } else {
+          bufferedParts.push(part);
+        }
+      };
 
       const callCtx: OpenAiReasoningCallContext = {
         prompt: options.prompt,
         isStreaming: true,
+        capturedByToolCallId,
         emitReasoningDelta: (delta: string) => {
-          if (!delta || streamClosed) return;
-          if (liveController) {
-            try {
-              liveController.enqueue({ type: 'reasoning', textDelta: delta });
-            } catch {
-              // controller already closed or cancelled
-            }
-          } else {
-            bufferedReasoning.push(delta);
-          }
+          if (!delta) return;
+          enqueueAuxPart({ type: 'reasoning', textDelta: delta });
+        },
+        emitEarlyToolCallStart: (toolCallId: string, toolName: string) => {
+          if (!toolCallId || !toolName) return;
+          enqueueAuxPart({
+            type: 'tool-call-delta',
+            toolCallType: 'function',
+            toolCallId,
+            toolName,
+            argsTextDelta: '',
+          });
         },
       };
 
@@ -846,10 +1076,10 @@ function wrapOpenAiCompatibleLanguageModel(baseModel: LanguageModelV1): Language
       const mergedStream = new ReadableStream<LanguageModelV1StreamPart>({
         start(controller) {
           liveController = controller;
-          while (bufferedReasoning.length > 0) {
-            const delta = bufferedReasoning.shift();
-            if (delta) {
-              controller.enqueue({ type: 'reasoning', textDelta: delta });
+          while (bufferedParts.length > 0) {
+            const part = bufferedParts.shift();
+            if (part) {
+              controller.enqueue(part);
             }
           }
 
