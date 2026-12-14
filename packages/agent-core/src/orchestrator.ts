@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { streamText, tool, type CoreMessage } from 'ai';
 import { z } from 'zod';
 import {
@@ -2204,6 +2205,61 @@ export async function executeExtractDesignSystemFromUrlTool(
 }
 
 /**
+ * Human-friendly localized tool progress label shown immediately when `tool-call-streaming-start`
+ * fires (while the model is still streaming large JSON arguments such as 40KB `write_html`,
+ * `patch_html`, or multi-screen `generate_wireframe_sketch` elements), before `tool.execute` runs.
+ */
+export function getStreamingToolStartLabel(
+  toolName: string,
+  stage: StageMode,
+  locale: UiLocale = 'zh'
+): string {
+  const isEn = locale === 'en';
+  switch (toolName) {
+    case 'write_html':
+      return isEn ? 'Authoring HTML screen...' : '正在编写页面源码...';
+    case 'patch_html':
+      return isEn ? 'Preparing HTML patch...' : '正在准备页面局部修改...';
+    case 'read_html':
+      return isEn ? 'Reading screen HTML...' : '正在读取页面源码...';
+    case 'delete_html':
+      return isEn ? 'Deleting screen...' : '正在准备删除页面...';
+    case 'rename_screen':
+      return isEn ? 'Renaming screen...' : '正在准备重命名页面...';
+    case 'reorder_screens':
+      return isEn ? 'Reordering screens...' : '正在调整页面顺序...';
+    case 'set_prototype_architecture':
+      return isEn ? 'Updating prototype architecture...' : '正在更新页面架构策略...';
+    case 'generate_wireframe_sketch':
+      return isEn ? 'Drawing wireframe sketch...' : '正在绘制线框草图...';
+    case 'update_product_graph':
+      return isEn ? 'Updating product brief & directions...' : '正在更新想法方案与产品图谱...';
+    case 'create_design_system':
+      return isEn ? 'Creating custom design system...' : '正在构建自定义视觉设计规范...';
+    case 'update_design_system':
+      return isEn ? 'Updating custom design system...' : '正在更新自定义视觉规范...';
+    case 'emit_genui_decision':
+      return stage === 'idea'
+        ? isEn
+          ? 'Generating product feature checklist...'
+          : '正在生成产品功能清单...'
+        : isEn
+          ? 'Generating decision card...'
+          : '正在生成决策确认卡...';
+    case 'propose_stage_action':
+      return isEn ? 'Preparing cross-stage handoff...' : '正在生成跨阶段执行建议...';
+    case 'run_design_review':
+      return isEn ? 'Running design review...' : '正在执行设计审查...';
+    case 'resolve_critiques':
+      return isEn ? 'Resolving design review items...' : '正在同步审查意见状态...';
+    case 'resolve_comments':
+      return isEn ? 'Resolving canvas comments...' : '正在同步画布批注状态...';
+    default:
+      return isEn ? 'Running design tool...' : '正在执行设计工具...';
+  }
+}
+
+/**
  * Streaming Cloud Design Agent Orchestrator (SSE-ready).
  * Supports multi-turn memory, zero-template blank-canvas creation, freeform AI Excalidraw wireframe
  * generation, real pixel-accurate DrawOverlay snapshots, vision capability detection with automatic
@@ -2215,12 +2271,18 @@ export async function streamCloudDesignAgent(
   emit: (event: AgentStreamEvent) => void,
   signal?: AbortSignal,
   resolvedModelOverride?: ResolvedModel,
-  actor?: VersionActorInfo
+  actor?: VersionActorInfo,
+  onActivity?: () => void
 ): Promise<AgentRunResponse> {
+  const pingActivity = () => {
+    if (!signal?.aborted) {
+      onActivity?.();
+    }
+  };
   // Strictly require a real configured cloud LLM or authorized local CLI — never fabricate mock output.
   const resolvedModel: ResolvedModelTarget | null = resolvedModelOverride
     ? { kind: 'cloud', ...resolvedModelOverride }
-    : resolveModelRuntime(request.byok);
+    : resolveModelRuntime(request.byok, { onStreamActivity: pingActivity });
   if (!resolvedModel) {
     if (isLocalCliProvider(request.byok?.provider)) {
       const policy = getLocalCliAccessPolicy();
@@ -2272,6 +2334,47 @@ export async function streamCloudDesignAgent(
   const localizeStepText = (txt: string): string =>
     runLocale === 'en' ? translateUiText(normalizeLegacyIdeaTraceLabel(txt), 'en') : txt;
 
+  const activeToolCallIdStorage = new AsyncLocalStorage<string | undefined>();
+  const pendingStreamingToolSteps = new Map<
+    string,
+    { step: AgentToolStepRecord; startMs: number }
+  >();
+  const seenOrExecutedToolCallIds = new Set<string>();
+
+  const announceStreamingToolStart = (toolCallId: string, toolName: string) => {
+    if (!toolCallId || !toolName) return;
+    if (seenOrExecutedToolCallIds.has(toolCallId) || pendingStreamingToolSteps.has(toolCallId)) {
+      return;
+    }
+    const startMs = Date.now();
+    const step: AgentToolStepRecord = {
+      id: `tool-${startMs}-${Math.random().toString(36).slice(2, 6)}`,
+      name: toolName,
+      label: getStreamingToolStartLabel(toolName, stage, runLocale),
+      status: 'running',
+    };
+    toolSteps.push(step);
+    pendingStreamingToolSteps.set(toolCallId, { step, startMs });
+    emit({ type: 'tool_start', step: { ...step } });
+  };
+
+  const finalizeUnclaimedStreamingToolStep = (
+    toolCallId: string,
+    outcome?: { isError?: boolean; detail?: string; suppressBroadcast?: boolean }
+  ) => {
+    const pending = pendingStreamingToolSteps.get(toolCallId);
+    if (!pending) return;
+    pendingStreamingToolSteps.delete(toolCallId);
+    pending.step.status = outcome?.isError ? 'error' : 'done';
+    pending.step.durationMs = Date.now() - pending.startMs;
+    if (outcome?.detail) {
+      pending.step.detail = localizeStepText(outcome.detail);
+    }
+    if (!outcome?.suppressBroadcast) {
+      emit({ type: 'tool_done', step: { ...pending.step } });
+    }
+  };
+
   const runToolStep = async <T>(
     name: string,
     label: string,
@@ -2279,18 +2382,44 @@ export async function streamCloudDesignAgent(
     detail?: string,
     resolveDoneLabel?: (result: T) => string | undefined
   ): Promise<T> => {
-    const start = Date.now();
-    const step: AgentToolStepRecord = {
-      id: `tool-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      name,
-      label: localizeStepText(label),
-      status: 'running',
-      detail: detail ? localizeStepText(detail) : detail,
-    };
-    toolSteps.push(step);
-    emit({ type: 'tool_start', step: { ...step } });
+    pingActivity();
+    const activeTcId = activeToolCallIdStorage.getStore();
+    const preStarted =
+      activeTcId && pendingStreamingToolSteps.get(activeTcId)?.step.name === name
+        ? pendingStreamingToolSteps.get(activeTcId)
+        : undefined;
+    if (activeTcId && preStarted) {
+      pendingStreamingToolSteps.delete(activeTcId);
+    }
+
+    const start = preStarted ? preStarted.startMs : Date.now();
+    const localizedLabel = localizeStepText(label);
+    const localizedDetail = detail ? localizeStepText(detail) : detail;
+    const step: AgentToolStepRecord = preStarted
+      ? preStarted.step
+      : {
+          id: `tool-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          name,
+          label: localizedLabel,
+          status: 'running',
+          detail: localizedDetail,
+        };
+
+    if (preStarted) {
+      const changed = step.label !== localizedLabel || step.detail !== localizedDetail;
+      step.label = localizedLabel;
+      step.detail = localizedDetail;
+      if (changed) {
+        emit({ type: 'tool_start', step: { ...step } });
+      }
+    } else {
+      toolSteps.push(step);
+      emit({ type: 'tool_start', step: { ...step } });
+    }
+
     try {
       const result = await fn();
+      pingActivity();
       const refinedLabel = resolveDoneLabel?.(result);
       if (refinedLabel) {
         step.label = localizeStepText(refinedLabel);
@@ -4002,7 +4131,57 @@ export async function streamCloudDesignAgent(
       const scoped: Record<string, (typeof allTools)[keyof typeof allTools]> = {};
       for (const [k, v] of Object.entries(allTools)) {
         if (allowed.has(k)) {
-          scoped[k] = v;
+          const origExecute = v.execute;
+          scoped[k] = origExecute
+            ? ({
+                ...v,
+                // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                execute: async (args: any, execOptions?: any) => {
+                  const tcId =
+                    typeof execOptions?.toolCallId === 'string' && execOptions.toolCallId
+                      ? execOptions.toolCallId
+                      : undefined;
+                  if (tcId) {
+                    seenOrExecutedToolCallIds.add(tcId);
+                  }
+                  return activeToolCallIdStorage.run(tcId, async () => {
+                    let toolRes: unknown;
+                    let threwErr: unknown;
+                    let didThrow = false;
+                    try {
+                      toolRes = await (origExecute as (a: any, o?: any) => Promise<unknown>)(
+                        args,
+                        execOptions
+                      );
+                      return toolRes;
+                    } catch (err) {
+                      didThrow = true;
+                      threwErr = err;
+                      throw err;
+                    } finally {
+                      if (tcId && pendingStreamingToolSteps.has(tcId)) {
+                        const resObj =
+                          toolRes && typeof toolRes === 'object'
+                            ? (toolRes as { ok?: unknown; error?: unknown })
+                            : undefined;
+                        const earlyFailed = didThrow || resObj?.ok === false;
+                        const errDetail = didThrow
+                          ? threwErr instanceof Error
+                            ? threwErr.message
+                            : String(threwErr)
+                          : typeof resObj?.error === 'string'
+                            ? resObj.error
+                            : undefined;
+                        finalizeUnclaimedStreamingToolStep(tcId, {
+                          isError: earlyFailed,
+                          detail: errDetail,
+                        });
+                      }
+                    }
+                  });
+                },
+              } as (typeof allTools)[keyof typeof allTools])
+            : v;
         }
       }
       return scoped;
@@ -4059,6 +4238,7 @@ export async function streamCloudDesignAgent(
         const mcpServer = await startLocalMcpServer(stageToolDefs, {
           signal,
           onToolBoundary: markToolBoundary,
+          onActivity: pingActivity,
         });
         try {
           const textPrompt = parts
@@ -4090,6 +4270,7 @@ export async function streamCloudDesignAgent(
               emit({ type: 'thinking_delta', delta });
             },
             onToolBoundary: markToolBoundary,
+            onActivity: pingActivity,
           });
           if (cliResult.modelUsed && resolvedModel.modelId === 'default') {
             effectiveModelUsed = cliResult.modelUsed;
@@ -4125,40 +4306,59 @@ export async function streamCloudDesignAgent(
         system: systemPrompt,
         messages: [...historyMessages, { role: 'user', content: parts }],
         maxSteps: isMultiScreenProtoRun ? 18 : 10,
+        toolCallStreaming: true,
         abortSignal: signal,
         tools: buildTools(),
       });
 
       let stepUsageCaptured = false;
-      for await (const part of result.fullStream) {
-        if (signal?.aborted) break;
-        if (part.type === 'tool-call' || part.type === 'tool-result') {
-          markToolBoundary();
-        } else if (part.type === 'text-delta') {
-          const filtered = prefixFilter.push(part.textDelta);
-          if (filtered) emitFilteredText(filtered);
-        } else if (part.type === 'reasoning') {
-          thinkingAcc += part.textDelta;
-          emit({ type: 'thinking_delta', delta: part.textDelta });
-        } else if (part.type === 'step-finish' && part.usage) {
-          const pt = Number(part.usage.promptTokens);
-          const ct = Number(part.usage.completionTokens);
-          const tt = Number(part.usage.totalTokens);
-          if (Number.isFinite(pt) && pt > 0) promptTokensAcc += pt;
-          if (Number.isFinite(ct) && ct > 0) completionTokensAcc += ct;
-          if (Number.isFinite(tt) && tt > 0) {
-            totalTokensAcc += tt;
-            stepUsageCaptured = true;
-          } else if (
-            (Number.isFinite(pt) && pt > 0) ||
-            (Number.isFinite(ct) && ct > 0)
-          ) {
-            totalTokensAcc += (Number.isFinite(pt) && pt > 0 ? pt : 0) + (Number.isFinite(ct) && ct > 0 ? ct : 0);
-            stepUsageCaptured = true;
+      try {
+        for await (const part of result.fullStream) {
+          if (signal?.aborted) break;
+          if (part.type !== 'error') {
+            pingActivity();
           }
-        } else if (part.type === 'error') {
-          throw part.error instanceof Error ? part.error : new Error(String(part.error));
+          if (part.type === 'tool-call-streaming-start') {
+            markToolBoundary();
+            announceStreamingToolStart(part.toolCallId, part.toolName);
+          } else if (part.type === 'tool-call-delta') {
+            // Keep feeding watchdog via pingActivity() while large tool JSON payloads stream
+          } else if (part.type === 'tool-call' || part.type === 'tool-result') {
+            markToolBoundary();
+          } else if (part.type === 'text-delta') {
+            const filtered = prefixFilter.push(part.textDelta);
+            if (filtered) emitFilteredText(filtered);
+          } else if (part.type === 'reasoning') {
+            thinkingAcc += part.textDelta;
+            emit({ type: 'thinking_delta', delta: part.textDelta });
+          } else if (part.type === 'step-finish' && part.usage) {
+            const pt = Number(part.usage.promptTokens);
+            const ct = Number(part.usage.completionTokens);
+            const tt = Number(part.usage.totalTokens);
+            if (Number.isFinite(pt) && pt > 0) promptTokensAcc += pt;
+            if (Number.isFinite(ct) && ct > 0) completionTokensAcc += ct;
+            if (Number.isFinite(tt) && tt > 0) {
+              totalTokensAcc += tt;
+              stepUsageCaptured = true;
+            } else if (
+              (Number.isFinite(pt) && pt > 0) ||
+              (Number.isFinite(ct) && ct > 0)
+            ) {
+              totalTokensAcc += (Number.isFinite(pt) && pt > 0 ? pt : 0) + (Number.isFinite(ct) && ct > 0 ? ct : 0);
+              stepUsageCaptured = true;
+            }
+          } else if (part.type === 'error') {
+            throw part.error instanceof Error ? part.error : new Error(String(part.error));
+          }
         }
+      } finally {
+        for (const remainingTcId of Array.from(pendingStreamingToolSteps.keys())) {
+          finalizeUnclaimedStreamingToolStep(remainingTcId, {
+            isError: true,
+            suppressBroadcast: Boolean(signal?.aborted),
+          });
+        }
+        seenOrExecutedToolCallIds.clear();
       }
       if (!stepUsageCaptured && !signal?.aborted) {
         try {

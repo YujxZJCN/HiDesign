@@ -36,6 +36,7 @@ import {
   updateProjectAtomic,
 } from '@hidesign/db';
 import {
+  DEFAULT_AGENT_STREAM_IDLE_TIMEOUT_MS,
   extractCliTokenUsage,
   resetAgentRunManagerForTests,
   resolveAgentStreamIdleTimeoutMs,
@@ -998,6 +999,8 @@ test('Phase 1.3b: runManager idle watchdog releases hung locks, local CLI token 
     await saveProject(proj);
 
     // 1. Streaming idle watchdog terminates hung upstream stream & releases 409 lock
+    assert.equal(DEFAULT_AGENT_STREAM_IDLE_TIMEOUT_MS, 300_000);
+    assert.equal(resolveAgentStreamIdleTimeoutMs(undefined, {}), 300_000);
     assert.equal(
       resolveAgentStreamIdleTimeoutMs(undefined, { HIDESIGN_AGENT_STREAM_IDLE_TIMEOUT_MS: '180' }),
       180

@@ -285,11 +285,11 @@ export interface StartAgentRunOptions {
   executeRun?: typeof streamCloudDesignAgent;
   /** Optional override for isolated test journal directory */
   journalDataRoot?: string;
-  /** Optional stream idle watchdog timeout in milliseconds (defaults to HIDESIGN_AGENT_STREAM_IDLE_TIMEOUT_MS or 120_000ms) */
+  /** Optional stream idle watchdog timeout in milliseconds (defaults to HIDESIGN_AGENT_STREAM_IDLE_TIMEOUT_MS or 300_000ms) */
   idleTimeoutMs?: number;
 }
 
-export const DEFAULT_AGENT_STREAM_IDLE_TIMEOUT_MS = 120_000;
+export const DEFAULT_AGENT_STREAM_IDLE_TIMEOUT_MS = 300_000;
 
 export function resolveAgentStreamIdleTimeoutMs(
   overrideMs?: number,
@@ -375,6 +375,12 @@ export function startAgentRun(options: StartAgentRunOptions): {
   };
   entry.abortController.signal.addEventListener('abort', clearWatchdog, { once: true });
 
+  const finalizeInFlightToolSteps = () => {
+    entry.toolSteps = entry.toolSteps.map((s) =>
+      s.status === 'running' ? { ...s, status: 'error' } : s
+    );
+  };
+
   const armWatchdog = () => {
     clearWatchdog();
     if (idleTimeoutMs <= 0 || entry.status !== 'running') return;
@@ -388,6 +394,7 @@ export function startAgentRun(options: StartAgentRunOptions): {
           : `模型响应流超过 ${secs} 秒无新事件，已自动熔断并释放项目运行锁｜请点击重试再次生成。`;
       entry.completedAt = Date.now();
       entry.updatedAt = entry.completedAt;
+      finalizeInFlightToolSteps();
       entry.status = 'error';
       entry.error = timeoutMsg;
       entry.errorCode = 'MODEL_ERROR';
@@ -406,38 +413,59 @@ export function startAgentRun(options: StartAgentRunOptions): {
     }
   };
 
+  /**
+   * Lightweight liveness heartbeat decoupled from UI SSE broadcasts:
+   * resets the idle watchdog on raw HTTP stream bytes, tool-call argument deltas,
+   * reasoning deltas, and local CLI / MCP stream activity without spamming UI frames.
+   */
+  const onActivity = () => {
+    if (timedOutByWatchdog || entry.status !== 'running') return;
+    armWatchdog();
+    entry.updatedAt = Date.now();
+  };
+
+  const onEvent = (ev: AgentStreamEvent) => {
+    if (timedOutByWatchdog || ev.type === 'done') return;
+    onActivity();
+    if (ev.type === 'thinking_delta') {
+      entry.thinking += ev.delta;
+    } else if (ev.type === 'tool_start') {
+      if (entry.toolSteps.some((s) => s.id === ev.step.id)) {
+        entry.toolSteps = entry.toolSteps.map((s) =>
+          s.id === ev.step.id ? { ...ev.step } : s
+        );
+      } else {
+        entry.toolSteps.push({ ...ev.step });
+      }
+    } else if (ev.type === 'tool_done') {
+      if (entry.toolSteps.some((s) => s.id === ev.step.id)) {
+        entry.toolSteps = entry.toolSteps.map((s) =>
+          s.id === ev.step.id ? { ...ev.step } : s
+        );
+      } else {
+        entry.toolSteps.push({ ...ev.step });
+      }
+    } else if (ev.type === 'text_delta') {
+      entry.text += ev.delta;
+    } else if (ev.type === 'project_update') {
+      entry.latestProject = ev.project;
+    } else if (ev.type === 'catalog_update') {
+      entry.latestCatalog = ev.catalog;
+    }
+    broadcast(entry, ev);
+  };
+
   void (async () => {
     armWatchdog();
     try {
       const result = await runner(
         options.project,
         options.request,
-        (ev) => {
-          if (timedOutByWatchdog || ev.type === 'done') return;
-          armWatchdog();
-          entry.updatedAt = Date.now();
-          if (ev.type === 'thinking_delta') {
-            entry.thinking += ev.delta;
-          } else if (ev.type === 'tool_start') {
-            if (!entry.toolSteps.some((s) => s.id === ev.step.id)) {
-              entry.toolSteps.push({ ...ev.step });
-            }
-          } else if (ev.type === 'tool_done') {
-            entry.toolSteps = entry.toolSteps.map((s) =>
-              s.id === ev.step.id ? { ...ev.step } : s
-            );
-          } else if (ev.type === 'text_delta') {
-            entry.text += ev.delta;
-          } else if (ev.type === 'project_update') {
-            entry.latestProject = ev.project;
-          } else if (ev.type === 'catalog_update') {
-            entry.latestCatalog = ev.catalog;
-          }
-          broadcast(entry, ev);
-        },
+        onEvent,
         entry.abortController.signal,
         undefined,
-        options.actor
+        options.actor,
+        onActivity
       );
 
       clearWatchdog();
@@ -492,6 +520,7 @@ export function startAgentRun(options: StartAgentRunOptions): {
       const errorCode: 'MODEL_NOT_CONFIGURED' | 'MODEL_ERROR' =
         err instanceof ModelNotConfiguredError ? 'MODEL_NOT_CONFIGURED' : 'MODEL_ERROR';
       const errorMessage = err instanceof Error ? err.message : String(err);
+      finalizeInFlightToolSteps();
       entry.status = 'error';
       entry.error = errorMessage;
       entry.errorCode = errorCode;

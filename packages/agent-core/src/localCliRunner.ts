@@ -63,6 +63,7 @@ export interface LocalCliAgentStreamOptions {
   onTextDelta: (delta: string) => void;
   onThinkingDelta: (delta: string) => void;
   onToolBoundary?: () => void;
+  onActivity?: () => void;
 }
 
 export interface LocalCliTextOptions {
@@ -73,6 +74,7 @@ export interface LocalCliTextOptions {
   images?: LocalCliImageInput[];
   signal?: AbortSignal;
   timeoutMs?: number;
+  onActivity?: () => void;
 }
 
 export interface CliTokenUsage {
@@ -356,6 +358,7 @@ async function runCodexAppServerStream(
   if (opts.signal?.aborted) {
     throw createAbortError();
   }
+  opts.onActivity?.();
 
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hidesign-codex-run-'));
   let child: ChildProcess | null = null;
@@ -398,6 +401,7 @@ async function runCodexAppServerStream(
     const env = await buildLiveSanitizedCliEnv({
       HIDESIGN_LOCAL_MCP_TOKEN: opts.mcpServer.token,
     });
+    opts.onActivity?.();
 
     child = spawn(binary, args, {
       cwd: tempDir,
@@ -410,6 +414,9 @@ async function runCodexAppServerStream(
 
     const stderrChunks: string[] = [];
     child.stderr?.on('data', (chunk: Buffer) => {
+      if (chunk.length > 0) {
+        opts.onActivity?.();
+      }
       if (stderrChunks.length < 40) {
         stderrChunks.push(chunk.toString('utf8'));
       }
@@ -625,6 +632,9 @@ async function runCodexAppServerStream(
 
     let stdoutBuf = '';
     child.stdout?.on('data', (chunk: Buffer) => {
+      if (chunk.length > 0) {
+        opts.onActivity?.();
+      }
       stdoutBuf += chunk.toString('utf8');
       let nlIdx: number;
       while ((nlIdx = stdoutBuf.indexOf('\n')) !== -1) {
@@ -753,11 +763,13 @@ async function runClaudeStreamJson(opts: {
   onTextDelta?: (delta: string) => void;
   onThinkingDelta?: (delta: string) => void;
   onToolBoundary?: () => void;
+  onActivity?: () => void;
 }): Promise<LocalCliRunResult> {
   const binary = await requireLocalCliBinary('local-claude');
   if (opts.signal?.aborted) {
     throw createAbortError();
   }
+  opts.onActivity?.();
 
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hidesign-claude-run-'));
   let child: ChildProcess | null = null;
@@ -820,6 +832,7 @@ async function runClaudeStreamJson(opts: {
     }
 
     const env = await buildLiveSanitizedCliEnv();
+    opts.onActivity?.();
     child = spawn(binary, args, {
       cwd: tempDir,
       env,
@@ -873,6 +886,9 @@ async function runClaudeStreamJson(opts: {
     };
 
     child.stderr?.on('data', (chunk: Buffer) => {
+      if (chunk.length > 0) {
+        opts.onActivity?.();
+      }
       if (stderrChunks.length < 40) {
         stderrChunks.push(chunk.toString('utf8'));
       }
@@ -981,6 +997,9 @@ async function runClaudeStreamJson(opts: {
     };
 
     child.stdout?.on('data', (chunk: Buffer) => {
+      if (chunk.length > 0) {
+        opts.onActivity?.();
+      }
       stdoutBuf += chunk.toString('utf8');
       let nlIdx: number;
       while ((nlIdx = stdoutBuf.indexOf('\n')) !== -1) {
@@ -1074,6 +1093,7 @@ async function runCodexExecSingleTurn(opts: LocalCliTextOptions): Promise<LocalC
   if (opts.signal?.aborted) {
     throw createAbortError();
   }
+  opts.onActivity?.();
 
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hidesign-codex-exec-'));
   let child: ChildProcess | null = null;
@@ -1106,6 +1126,7 @@ async function runCodexExecSingleTurn(opts: LocalCliTextOptions): Promise<LocalC
     args.push('--', '-');
 
     const env = await buildLiveSanitizedCliEnv();
+    opts.onActivity?.();
     child = spawn(binary, args, {
       cwd: tempDir,
       env,
@@ -1253,6 +1274,7 @@ export async function runLocalCliAgentStream(
     onTextDelta: opts.onTextDelta,
     onThinkingDelta: opts.onThinkingDelta,
     onToolBoundary: opts.onToolBoundary,
+    onActivity: opts.onActivity,
   });
 }
 

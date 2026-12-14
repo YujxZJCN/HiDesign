@@ -49,6 +49,7 @@ import {
   sanitizeAssistantReply,
   STAGE_META,
   stripLeakedStagePrefix,
+  type ActiveAgentPendingUser,
   type AgentToolStepRecord,
   type AiProviderId,
   type AssetCatalog,
@@ -61,7 +62,113 @@ import {
   type StageMode,
   type StageSyncSource,
   type StageWorkflowSummary,
+  type UiLocale,
 } from '@hidesign/shared';
+
+export interface ErrorTurnPartialProgress {
+  thinking?: string;
+  toolSteps?: AgentToolStepRecord[];
+  agentBadge?: string;
+  modelUsed?: string;
+}
+
+export function resolveErrorTurnModelIdentity(opts: {
+  provider?: AiProviderId | null;
+  model?: string | null;
+  isConfigured?: boolean;
+  errorCode?: 'MODEL_NOT_CONFIGURED' | 'MODEL_ERROR';
+  locale?: UiLocale;
+}): { agentBadge?: string; modelUsed?: string } {
+  if (opts.errorCode === 'MODEL_NOT_CONFIGURED' || opts.isConfigured === false) {
+    return {};
+  }
+  const provider = opts.provider;
+  if (!provider) return {};
+  const rawModel = (opts.model || '').trim();
+  const agentBadge = isLocalCliProvider(provider)
+    ? `HiDesign (${getAiProviderShortTag(provider, opts.locale)})`
+    : `HiDesign (${provider})`;
+  const modelUsed =
+    rawModel && rawModel.toLowerCase() !== LOCAL_CLI_DEFAULT_MODEL
+      ? rawModel
+      : formatModelDisplayLabel(provider, rawModel, opts.locale);
+  return {
+    agentBadge,
+    ...(modelUsed ? { modelUsed } : {}),
+  };
+}
+
+export function appendErrorTurnToMessages(
+  existingMessages: ProjectRecord['messages'],
+  opts: {
+    runStage: StageMode;
+    pending: ActiveAgentPendingUser;
+    errMsg: string;
+    errCode?: 'MODEL_NOT_CONFIGURED' | 'MODEL_ERROR';
+    nowIso?: string;
+    userId?: string;
+    assistantId?: string;
+    partial?: ErrorTurnPartialProgress;
+  }
+): ProjectRecord['messages'] {
+  const now = opts.nowIso || new Date().toISOString();
+  const errCode = opts.errCode || 'MODEL_ERROR';
+  const last = existingMessages[existingMessages.length - 1];
+  const needsUserEcho = !(
+    last &&
+    last.role === 'user' &&
+    last.content === opts.pending.prompt
+  );
+  const normalizedSteps =
+    opts.partial?.toolSteps && opts.partial.toolSteps.length > 0
+      ? opts.partial.toolSteps.map((step) =>
+          step.status === 'running' ? { ...step, status: 'error' as const } : { ...step }
+        )
+      : undefined;
+  const preservedThinking = opts.partial?.thinking ? opts.partial.thinking : undefined;
+
+  return [
+    ...existingMessages,
+    ...(needsUserEcho
+      ? [
+          {
+            id: opts.userId || `msg-u-err-${Date.now()}`,
+            role: 'user' as const,
+            stage: opts.runStage,
+            content: opts.pending.prompt,
+            ...(opts.pending.displayPrompt ? { displayContent: opts.pending.displayPrompt } : {}),
+            ...(opts.pending.attachments && opts.pending.attachments.length > 0
+              ? {
+                  attachments: opts.pending.attachments.map((a) => ({
+                    name: a.name,
+                    dataUrl: a.dataUrl,
+                  })),
+                }
+              : {}),
+            quotedContext: opts.pending.quotedContext,
+            contextRefs: opts.pending.contextRefs,
+            createdAt: now,
+          },
+        ]
+      : []),
+    {
+      id: opts.assistantId || `msg-a-err-${Date.now() + 1}`,
+      role: 'assistant' as const,
+      stage: opts.runStage,
+      ...(opts.partial?.agentBadge ? { agentBadge: opts.partial.agentBadge } : {}),
+      content: '',
+      ...(preservedThinking ? { thinking: preservedThinking } : {}),
+      ...(normalizedSteps ? { toolSteps: normalizedSteps } : {}),
+      ...(opts.partial?.modelUsed ? { modelUsed: opts.partial.modelUsed } : {}),
+      error: opts.errMsg,
+      errorCode: errCode,
+      retryPrompt: opts.pending.prompt,
+      ...(opts.pending.syncSource ? { retrySyncSource: opts.pending.syncSource } : {}),
+      ...(opts.pending.displayPrompt ? { retryDisplayContent: opts.pending.displayPrompt } : {}),
+      createdAt: now,
+    },
+  ];
+}
 
 export interface StreamingTextSnapshot {
   thinking: string;
@@ -444,7 +551,11 @@ const CommittedChatMessages: React.FC<{
                   m.toolSteps.length > 4 ? (
                     <details className="group/steps border-l border-black/[0.1] pl-3 py-0.5 text-[11.5px] text-[#68665f]">
                       <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 hover:text-[#181715]">
-                        <Check className="h-3 w-3 shrink-0 text-[#57554e]" />
+                        {m.toolSteps.some((s) => s.status === 'error') ? (
+                          <AlertCircle className="h-3 w-3 shrink-0 text-red-600" />
+                        ) : (
+                          <Check className="h-3 w-3 shrink-0 text-[#57554e]" />
+                        )}
                         <span>
                           {isEn
                             ? `Completed ${m.toolSteps.length} ${m.toolSteps.length === 1 ? 'step' : 'steps'}`
@@ -460,7 +571,11 @@ const CommittedChatMessages: React.FC<{
                         {m.toolSteps.map((step) => (
                           <div key={step.id} className="flex items-center justify-between gap-2">
                             <div className="flex min-w-0 items-center gap-1.5">
-                              <Check className="h-3 w-3 shrink-0 text-[#575652]" />
+                              {step.status === 'error' ? (
+                                <AlertCircle className="h-3 w-3 shrink-0 text-red-600" />
+                              ) : (
+                                <Check className="h-3 w-3 shrink-0 text-[#575652]" />
+                              )}
                               <span className="truncate">
                                 <RawText>{t(normalizeLegacyIdeaTraceLabel(step.label))}</RawText>
                               </span>
@@ -482,7 +597,11 @@ const CommittedChatMessages: React.FC<{
                           className="flex items-center justify-between gap-2 text-[11.5px] text-[#666560]"
                         >
                           <div className="flex min-w-0 items-center gap-1.5">
-                            <Check className="h-3 w-3 shrink-0 text-[#575652]" />
+                            {step.status === 'error' ? (
+                              <AlertCircle className="h-3 w-3 shrink-0 text-red-600" />
+                            ) : (
+                              <Check className="h-3 w-3 shrink-0 text-[#575652]" />
+                            )}
                             <span className="truncate">
                               <RawText>{t(normalizeLegacyIdeaTraceLabel(step.label))}</RawText>
                             </span>

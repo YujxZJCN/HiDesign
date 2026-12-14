@@ -1,7 +1,13 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createAnthropic } from '@ai-sdk/anthropic';
 import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { createOpenAI } from '@ai-sdk/openai';
-import { generateText, type LanguageModelV1 } from 'ai';
+import {
+  generateText,
+  type LanguageModelV1,
+  type LanguageModelV1CallOptions,
+  type LanguageModelV1StreamPart,
+} from 'ai';
 import {
   getAiProviderLabel,
   isLocalCliProvider,
@@ -413,7 +419,492 @@ export function formatModelErrorForUser(
   };
 }
 
-export function resolveCloudModel(byok?: ByokProviderConfig): ResolvedModel | null {
+export interface ResolveCloudModelOptions {
+  /**
+   * Optional lightweight liveness callback invoked when upstream HTTP response headers arrive
+   * and on every non-empty raw response body byte chunk (including SSE keep-alive comments,
+   * reasoning chunks, and streaming tool-call argument chunks).
+   */
+  onStreamActivity?: () => void;
+}
+
+/**
+ * Returns true when the effective OpenAI base URL targets native `api.openai.com`
+ * (or subdomains of `api.openai.com`), whose strict schema validator rejects non-standard fields
+ * like `reasoning_content` on input `assistant` messages.
+ */
+export function isNativeOpenAiEndpoint(baseUrl?: string | null): boolean {
+  const trimmed = (baseUrl || '').trim();
+  if (!trimmed) return true;
+  try {
+    const host = new URL(trimmed).hostname
+      .toLowerCase()
+      .replace(/^\[|\]$/g, '')
+      .replace(/\.+$/, '');
+    return host === 'api.openai.com' || host.endsWith('.api.openai.com');
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Extracts reasoning/thinking text from an OpenAI-compatible `delta` or `message` object
+ * across DeepSeek (`reasoning_content`), OpenRouter (`reasoning` / `reasoning_details`),
+ * and third-party OpenAI-compatible gateways (SiliconFlow, vLLM, SGLang, Ark, DashScope, Moonshot, LiteLLM).
+ */
+export function extractOpenAiReasoningText(node: unknown): string {
+  if (!node || typeof node !== 'object') return '';
+  const obj = node as Record<string, unknown>;
+  if (typeof obj.reasoning_content === 'string' && obj.reasoning_content.length > 0) {
+    return obj.reasoning_content;
+  }
+  if (typeof obj.reasoning === 'string' && obj.reasoning.length > 0) {
+    return obj.reasoning;
+  }
+  if (Array.isArray(obj.reasoning_details)) {
+    let acc = '';
+    for (const item of obj.reasoning_details) {
+      if (item && typeof item === 'object') {
+        const detail = item as Record<string, unknown>;
+        if (typeof detail.text === 'string') {
+          acc += detail.text;
+        } else if (typeof detail.summary === 'string') {
+          acc += detail.summary;
+        }
+      }
+    }
+    return acc;
+  }
+  return '';
+}
+
+/**
+ * Safely echoes `reasoning_content` onto active-turn `assistant` tool-call messages for
+ * OpenAI-compatible gateways (e.g. `deepseek-reasoner` / OpenRouter / custom compatible gateways)
+ * during multi-step tool-calling loops within a single user turn:
+ * - Strictly no-ops when targeting native `api.openai.com` so strict OpenAI validation never breaks.
+ * - Never pollutes historical turns prior to the latest `user` message.
+ * - Only attaches `reasoning_content` when the active turn produced reasoning (or the model is an
+ *   explicit DeepSeek reasoner model requiring `reasoning_content` on every tool-call step).
+ */
+export function injectOpenAiCompatibleReasoningMessages(
+  rawBodyJson: string,
+  prompt: LanguageModelV1CallOptions['prompt'],
+  opts: {
+    provider: CloudAiProviderId;
+    modelId: string;
+    isNativeOpenAi: boolean;
+  }
+): string {
+  if (opts.isNativeOpenAi || !rawBodyJson) {
+    return rawBodyJson;
+  }
+
+  let parsedBody: Record<string, unknown>;
+  try {
+    const raw = JSON.parse(rawBodyJson) as unknown;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return rawBodyJson;
+    }
+    parsedBody = raw as Record<string, unknown>;
+  } catch {
+    return rawBodyJson;
+  }
+
+  const bodyMessages = parsedBody.messages;
+  if (!Array.isArray(bodyMessages) || bodyMessages.length === 0) {
+    return rawBodyJson;
+  }
+
+  let lastUserPromptIdx = -1;
+  for (let i = prompt.length - 1; i >= 0; i -= 1) {
+    if (prompt[i]?.role === 'user') {
+      lastUserPromptIdx = i;
+      break;
+    }
+  }
+
+  const activeTurnPromptAssistants: Array<{
+    hasReasoningPart: boolean;
+    reasoningText: string;
+    firstToolCallId?: string;
+  }> = [];
+
+  for (let i = lastUserPromptIdx + 1; i < prompt.length; i += 1) {
+    const msg = prompt[i];
+    if (!msg || msg.role !== 'assistant' || !Array.isArray(msg.content)) continue;
+    let hasReasoningPart = false;
+    let reasoningText = '';
+    let firstToolCallId: string | undefined;
+    for (const part of msg.content) {
+      if (part.type === 'reasoning') {
+        hasReasoningPart = true;
+        reasoningText += part.text;
+      } else if (part.type === 'tool-call' && !firstToolCallId) {
+        firstToolCallId = part.toolCallId;
+      }
+    }
+    activeTurnPromptAssistants.push({
+      hasReasoningPart,
+      reasoningText,
+      firstToolCallId,
+    });
+  }
+
+  if (activeTurnPromptAssistants.length === 0) {
+    return rawBodyJson;
+  }
+
+  const isExplicitDeepSeekReasoner = /(?:^|\/)(deepseek-reasoner|deepseek-r1)(?:$|:|-)/i.test(
+    opts.modelId || ''
+  );
+  const turnHasAnyReasoning =
+    isExplicitDeepSeekReasoner ||
+    activeTurnPromptAssistants.some((a) => a.hasReasoningPart && a.reasoningText.length > 0);
+
+  if (!turnHasAnyReasoning) {
+    return rawBodyJson;
+  }
+
+  let lastUserBodyIdx = -1;
+  for (let i = bodyMessages.length - 1; i >= 0; i -= 1) {
+    const m = bodyMessages[i] as { role?: unknown } | undefined;
+    if (m && m.role === 'user') {
+      lastUserBodyIdx = i;
+      break;
+    }
+  }
+
+  let modified = false;
+  let activeAssistantCursor = 0;
+  for (let i = lastUserBodyIdx + 1; i < bodyMessages.length; i += 1) {
+    const m = bodyMessages[i];
+    if (!m || typeof m !== 'object' || Array.isArray(m)) continue;
+    const msgObj = m as Record<string, unknown>;
+    if (msgObj.role !== 'assistant') continue;
+
+    const currentOrdinal = activeAssistantCursor;
+    activeAssistantCursor += 1;
+
+    const toolCalls = Array.isArray(msgObj.tool_calls) ? msgObj.tool_calls : null;
+    if (!toolCalls || toolCalls.length === 0) continue;
+
+    const firstTc = toolCalls[0] as { id?: unknown } | undefined;
+    const firstTcId = typeof firstTc?.id === 'string' ? firstTc.id : undefined;
+
+    const matched =
+      (firstTcId
+        ? activeTurnPromptAssistants.find((a) => a.firstToolCallId === firstTcId)
+        : undefined) ?? activeTurnPromptAssistants[currentOrdinal];
+
+    if (matched !== undefined && msgObj.reasoning_content === undefined) {
+      msgObj.reasoning_content = matched.reasoningText;
+      modified = true;
+    }
+  }
+
+  return modified ? JSON.stringify(parsedBody) : rawBodyJson;
+}
+
+export function wrapFetchWithStreamActivity(
+  baseFetch: typeof globalThis.fetch,
+  onStreamActivity?: () => void
+): typeof globalThis.fetch {
+  if (!onStreamActivity) return baseFetch;
+  return (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const res = await baseFetch(input, init);
+    onStreamActivity();
+    if (!res.ok || !res.body) {
+      return res;
+    }
+    const instrumentedBody = res.body.pipeThrough(
+      new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, controller) {
+          if (chunk && chunk.byteLength > 0) {
+            onStreamActivity();
+          }
+          controller.enqueue(chunk);
+        },
+      })
+    );
+    return new Response(instrumentedBody, {
+      status: res.status,
+      statusText: res.statusText,
+      headers: res.headers,
+    });
+  }) as typeof globalThis.fetch;
+}
+
+interface OpenAiReasoningCallContext {
+  prompt: LanguageModelV1CallOptions['prompt'];
+  isStreaming: boolean;
+  emitReasoningDelta: (delta: string) => void;
+  flushSseHook?: () => void;
+}
+
+const openAiReasoningCallStorage = new AsyncLocalStorage<OpenAiReasoningCallContext>();
+
+function tapSseResponseForReasoning(
+  res: Response,
+  callCtx: OpenAiReasoningCallContext
+): Response {
+  if (!res.ok || !res.body) return res;
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  if (contentType && !contentType.includes('text/event-stream')) {
+    return res;
+  }
+
+  const decoder = new TextDecoder('utf-8');
+  let carryCr = false;
+  let lineBuf = '';
+  let dataLines: string[] = [];
+  let flushed = false;
+
+  const dispatchSseEvent = () => {
+    if (dataLines.length === 0) return;
+    const payload = dataLines.join('\n');
+    dataLines = [];
+    if (!payload || payload === '[DONE]') return;
+    try {
+      const parsed = JSON.parse(payload) as {
+        choices?: Array<{ delta?: unknown }>;
+      };
+      const delta = parsed?.choices?.[0]?.delta;
+      const rText = extractOpenAiReasoningText(delta);
+      if (rText) {
+        callCtx.emitReasoningDelta(rText);
+      }
+    } catch {
+      // ignore non-JSON frames
+    }
+  };
+
+  const processLine = (line: string) => {
+    if (line === '') {
+      dispatchSseEvent();
+      return;
+    }
+    if (line.startsWith(':')) return;
+    if (line.startsWith('data:')) {
+      const val = line[5] === ' ' ? line.slice(6) : line.slice(5);
+      dataLines.push(val);
+    }
+  };
+
+  const feedText = (rawText: string, isFinal: boolean) => {
+    let text = rawText;
+    if (carryCr) {
+      carryCr = false;
+      if (text.startsWith('\n')) {
+        text = text.slice(1);
+      }
+      processLine(lineBuf);
+      lineBuf = '';
+    }
+    if (!isFinal && text.endsWith('\r')) {
+      carryCr = true;
+      text = text.slice(0, -1);
+    }
+    const normalized = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    lineBuf += normalized;
+    let nlIdx: number;
+    while ((nlIdx = lineBuf.indexOf('\n')) !== -1) {
+      const line = lineBuf.slice(0, nlIdx);
+      lineBuf = lineBuf.slice(nlIdx + 1);
+      processLine(line);
+    }
+    if (isFinal) {
+      if (lineBuf.length > 0) {
+        processLine(lineBuf);
+        lineBuf = '';
+      }
+      dispatchSseEvent();
+    }
+  };
+
+  const flushRemaining = () => {
+    if (flushed) return;
+    flushed = true;
+    const tail = decoder.decode();
+    feedText(tail, true);
+  };
+  callCtx.flushSseHook = flushRemaining;
+
+  const tappedBody = res.body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        if (chunk && chunk.byteLength > 0) {
+          const decoded = decoder.decode(chunk, { stream: true });
+          if (decoded) {
+            feedText(decoded, false);
+          }
+        }
+        controller.enqueue(chunk);
+      },
+      flush() {
+        flushRemaining();
+      },
+    })
+  );
+
+  return new Response(tappedBody, {
+    status: res.status,
+    statusText: res.statusText,
+    headers: res.headers,
+  });
+}
+
+function createOpenAiCompatibleFetch(
+  baseFetch: typeof globalThis.fetch,
+  opts: {
+    provider: CloudAiProviderId;
+    modelId: string;
+    isNativeOpenAi: boolean;
+  }
+): typeof globalThis.fetch {
+  if (opts.isNativeOpenAi) {
+    return baseFetch;
+  }
+  return (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const callCtx = openAiReasoningCallStorage.getStore();
+    let effectiveInit = init;
+    if (callCtx && typeof init?.body === 'string') {
+      const updatedBody = injectOpenAiCompatibleReasoningMessages(init.body, callCtx.prompt, opts);
+      if (updatedBody !== init.body) {
+        effectiveInit = { ...init, body: updatedBody };
+      }
+    }
+    const res = await baseFetch(input, effectiveInit);
+    if (callCtx?.isStreaming) {
+      return tapSseResponseForReasoning(res, callCtx);
+    }
+    return res;
+  }) as typeof globalThis.fetch;
+}
+
+function wrapOpenAiCompatibleLanguageModel(baseModel: LanguageModelV1): LanguageModelV1 {
+  return {
+    specificationVersion: baseModel.specificationVersion,
+    provider: baseModel.provider,
+    modelId: baseModel.modelId,
+    get defaultObjectGenerationMode() {
+      return baseModel.defaultObjectGenerationMode;
+    },
+    get supportsImageUrls() {
+      return baseModel.supportsImageUrls;
+    },
+    get supportsStructuredOutputs() {
+      return baseModel.supportsStructuredOutputs;
+    },
+    async doGenerate(options: LanguageModelV1CallOptions) {
+      const callCtx: OpenAiReasoningCallContext = {
+        prompt: options.prompt,
+        isStreaming: false,
+        emitReasoningDelta: () => {},
+      };
+      const result = await openAiReasoningCallStorage.run(callCtx, () =>
+        baseModel.doGenerate(options)
+      );
+      if (!result.reasoning) {
+        const rawBody = result.rawResponse?.body as
+          | { choices?: Array<{ message?: unknown }> }
+          | undefined;
+        const extracted = extractOpenAiReasoningText(rawBody?.choices?.[0]?.message);
+        if (extracted) {
+          return { ...result, reasoning: extracted };
+        }
+      }
+      return result;
+    },
+    async doStream(options: LanguageModelV1CallOptions) {
+      const bufferedReasoning: string[] = [];
+      let liveController: ReadableStreamDefaultController<LanguageModelV1StreamPart> | null = null;
+      let streamClosed = false;
+
+      const callCtx: OpenAiReasoningCallContext = {
+        prompt: options.prompt,
+        isStreaming: true,
+        emitReasoningDelta: (delta: string) => {
+          if (!delta || streamClosed) return;
+          if (liveController) {
+            try {
+              liveController.enqueue({ type: 'reasoning', textDelta: delta });
+            } catch {
+              // controller already closed or cancelled
+            }
+          } else {
+            bufferedReasoning.push(delta);
+          }
+        },
+      };
+
+      const baseResult = await openAiReasoningCallStorage.run(callCtx, () =>
+        baseModel.doStream(options)
+      );
+
+      const reader = baseResult.stream.getReader();
+      const mergedStream = new ReadableStream<LanguageModelV1StreamPart>({
+        start(controller) {
+          liveController = controller;
+          while (bufferedReasoning.length > 0) {
+            const delta = bufferedReasoning.shift();
+            if (delta) {
+              controller.enqueue({ type: 'reasoning', textDelta: delta });
+            }
+          }
+
+          void (async () => {
+            try {
+              while (true) {
+                const { done, value } = await reader.read();
+                if (done) {
+                  callCtx.flushSseHook?.();
+                  streamClosed = true;
+                  liveController = null;
+                  try {
+                    controller.close();
+                  } catch {
+                    // already closed
+                  }
+                  break;
+                }
+                if (value.type === 'finish') {
+                  callCtx.flushSseHook?.();
+                }
+                if (!streamClosed) {
+                  controller.enqueue(value);
+                }
+              }
+            } catch (err) {
+              streamClosed = true;
+              liveController = null;
+              try {
+                controller.error(err);
+              } catch {
+                // already closed/cancelled
+              }
+            }
+          })();
+        },
+        async cancel(reason) {
+          streamClosed = true;
+          liveController = null;
+          await reader.cancel(reason).catch(() => undefined);
+        },
+      });
+
+      return {
+        ...baseResult,
+        stream: mergedStream,
+      };
+    },
+  };
+}
+
+export function resolveCloudModel(
+  byok?: ByokProviderConfig,
+  options?: ResolveCloudModelOptions
+): ResolvedModel | null {
   const rawProvider: AiProviderId =
     byok?.provider ||
     (process.env.AI_DEFAULT_PROVIDER as AiProviderId | undefined) ||
@@ -433,7 +924,7 @@ export function resolveCloudModel(byok?: ByokProviderConfig): ResolvedModel | nu
         : provider === 'google'
           ? process.env.GOOGLE_GENERATIVE_AI_API_KEY
           : provider === 'deepseek'
-            ? process.env.DEEPSEEK_API_KEY
+             ? process.env.DEEPSEEK_API_KEY
             : process.env.OPENAI_API_KEY)?.trim() ||
     '';
 
@@ -457,7 +948,8 @@ export function resolveCloudModel(byok?: ByokProviderConfig): ResolvedModel | nu
 
   const modelId = byok?.model?.trim() || defaultModels[provider];
   const visionSupported = isVisionCapableModel(provider, modelId, byok?.visionSupported);
-  const modelFetch = safeBaseUrl ? createSafeByokFetch() : defaultResilientOutboundFetch;
+  const baseOutboundFetch = safeBaseUrl ? createSafeByokFetch() : defaultResilientOutboundFetch;
+  const modelFetch = wrapFetchWithStreamActivity(baseOutboundFetch, options?.onStreamActivity);
 
   if (provider === 'anthropic') {
     const anthropic = createAnthropic({
@@ -478,38 +970,64 @@ export function resolveCloudModel(byok?: ByokProviderConfig): ResolvedModel | nu
   }
 
   if (provider === 'openrouter') {
+    const effectiveBaseUrl = safeBaseUrl || 'https://openrouter.ai/api/v1';
+    const isNativeOpenAi = isNativeOpenAiEndpoint(effectiveBaseUrl);
     const openrouter = createOpenAI({
       apiKey,
-      baseURL: safeBaseUrl || 'https://openrouter.ai/api/v1',
+      baseURL: effectiveBaseUrl,
       compatibility: 'compatible',
-      fetch: modelFetch,
+      fetch: createOpenAiCompatibleFetch(modelFetch, { provider, modelId, isNativeOpenAi }),
     });
-    return { model: openrouter(modelId), provider, modelId, visionSupported };
+    const baseModel = openrouter(modelId);
+    return {
+      model: isNativeOpenAi ? baseModel : wrapOpenAiCompatibleLanguageModel(baseModel),
+      provider,
+      modelId,
+      visionSupported,
+    };
   }
 
   if (provider === 'deepseek') {
+    const effectiveBaseUrl = safeBaseUrl || 'https://api.deepseek.com/v1';
+    const isNativeOpenAi = isNativeOpenAiEndpoint(effectiveBaseUrl);
     const deepseek = createOpenAI({
       apiKey,
-      baseURL: safeBaseUrl || 'https://api.deepseek.com/v1',
+      baseURL: effectiveBaseUrl,
       compatibility: 'compatible',
-      fetch: modelFetch,
+      fetch: createOpenAiCompatibleFetch(modelFetch, { provider, modelId, isNativeOpenAi }),
     });
-    return { model: deepseek(modelId), provider, modelId, visionSupported };
+    const baseModel = deepseek(modelId);
+    return {
+      model: isNativeOpenAi ? baseModel : wrapOpenAiCompatibleLanguageModel(baseModel),
+      provider,
+      modelId,
+      visionSupported,
+    };
   }
 
+  const isNativeOpenAi = isNativeOpenAiEndpoint(safeBaseUrl);
   const openai = createOpenAI({
     apiKey,
     ...(safeBaseUrl ? { baseURL: safeBaseUrl } : {}),
-    fetch: modelFetch,
+    fetch: createOpenAiCompatibleFetch(modelFetch, { provider, modelId, isNativeOpenAi }),
   });
-  return { model: openai(modelId), provider, modelId, visionSupported };
+  const baseModel = openai(modelId);
+  return {
+    model: isNativeOpenAi ? baseModel : wrapOpenAiCompatibleLanguageModel(baseModel),
+    provider,
+    modelId,
+    visionSupported,
+  };
 }
 
 /**
  * Resolves either a configured cloud API model OR an authorized local CLI runtime
  * (`local-codex` / `local-claude`) subject to local-only / non-multitenant security gating.
  */
-export function resolveModelRuntime(byok?: ByokProviderConfig): ResolvedModelTarget | null {
+export function resolveModelRuntime(
+  byok?: ByokProviderConfig,
+  options?: ResolveCloudModelOptions
+): ResolvedModelTarget | null {
   if (byok && isLocalCliProvider(byok.provider)) {
     const policy = getLocalCliAccessPolicy();
     if (!policy.allowed) return null;
@@ -525,7 +1043,7 @@ export function resolveModelRuntime(byok?: ByokProviderConfig): ResolvedModelTar
     };
   }
 
-  const cloud = resolveCloudModel(byok);
+  const cloud = resolveCloudModel(byok, options);
   if (!cloud) return null;
   return { kind: 'cloud', ...cloud };
 }
