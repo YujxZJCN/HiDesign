@@ -11,12 +11,14 @@ import {
   extractLiveSketchElements,
   formatAntiSlopWarningsForAgent,
   formatIdeaFeatureActionLabel,
+  formatModelDisplayLabel,
   getAiProviderShortTag,
   getArtifactVersionKey,
   getEffectiveIdeaScope,
   getWireframeTemplatePreset,
   isLocalCliProvider,
   lintPrototypeAntiSlop,
+  LOCAL_CLI_DEFAULT_MODEL,
   markPrototypeSynced,
   markSketchSyncedWithIdea,
   normalizeLegacyIdeaTraceLabel,
@@ -4207,7 +4209,11 @@ export async function streamCloudDesignAgent(
       }));
     };
 
-    let effectiveModelUsed = resolvedModel.modelId;
+    let effectiveModelUsed =
+      resolvedModel.kind === 'local-cli' &&
+      resolvedModel.modelId.toLowerCase() === LOCAL_CLI_DEFAULT_MODEL
+        ? formatModelDisplayLabel(resolvedModel.provider, resolvedModel.modelId, runLocale)
+        : resolvedModel.modelId;
     let promptTokensAcc = 0;
     let completionTokensAcc = 0;
     let totalTokensAcc = 0;
@@ -4279,7 +4285,11 @@ export async function streamCloudDesignAgent(
             onToolBoundary: markToolBoundary,
             onActivity: pingActivity,
           });
-          if (cliResult.modelUsed && resolvedModel.modelId === 'default') {
+          if (
+            cliResult.modelUsed &&
+            cliResult.modelUsed.toLowerCase() !== LOCAL_CLI_DEFAULT_MODEL &&
+            resolvedModel.modelId.toLowerCase() === LOCAL_CLI_DEFAULT_MODEL
+          ) {
             effectiveModelUsed = cliResult.modelUsed;
           }
           if (cliResult.tokenUsage && cliResult.tokenUsage.totalTokens > 0) {
@@ -4340,21 +4350,41 @@ export async function streamCloudDesignAgent(
           } else if (part.type === 'reasoning') {
             thinkingAcc += part.textDelta;
             emit({ type: 'thinking_delta', delta: part.textDelta });
-          } else if (part.type === 'step-finish' && part.usage) {
-            const pt = Number(part.usage.promptTokens);
-            const ct = Number(part.usage.completionTokens);
-            const tt = Number(part.usage.totalTokens);
-            if (Number.isFinite(pt) && pt > 0) promptTokensAcc += pt;
-            if (Number.isFinite(ct) && ct > 0) completionTokensAcc += ct;
-            if (Number.isFinite(tt) && tt > 0) {
-              totalTokensAcc += tt;
-              stepUsageCaptured = true;
-            } else if (
-              (Number.isFinite(pt) && pt > 0) ||
-              (Number.isFinite(ct) && ct > 0)
-            ) {
-              totalTokensAcc += (Number.isFinite(pt) && pt > 0 ? pt : 0) + (Number.isFinite(ct) && ct > 0 ? ct : 0);
-              stepUsageCaptured = true;
+          } else if (part.type === 'step-finish') {
+            for (const [remainingTcId, pendingEntry] of Array.from(
+              pendingStreamingToolSteps.entries()
+            )) {
+              if (!signal?.aborted) {
+                unclaimedTruncatedTools.push(pendingEntry.step.name);
+              }
+              finalizeUnclaimedStreamingToolStep(remainingTcId, {
+                isError: true,
+                detail:
+                  !signal?.aborted
+                    ? '工具参数输出未完整结束（可能触及模型输出长度上限）'
+                    : undefined,
+                suppressBroadcast: Boolean(signal?.aborted),
+              });
+            }
+            seenOrExecutedToolCallIds.clear();
+            if (part.usage) {
+              const pt = Number(part.usage.promptTokens);
+              const ct = Number(part.usage.completionTokens);
+              const tt = Number(part.usage.totalTokens);
+              if (Number.isFinite(pt) && pt > 0) promptTokensAcc += pt;
+              if (Number.isFinite(ct) && ct > 0) completionTokensAcc += ct;
+              if (Number.isFinite(tt) && tt > 0) {
+                totalTokensAcc += tt;
+                stepUsageCaptured = true;
+              } else if (
+                (Number.isFinite(pt) && pt > 0) ||
+                (Number.isFinite(ct) && ct > 0)
+              ) {
+                totalTokensAcc +=
+                  (Number.isFinite(pt) && pt > 0 ? pt : 0) +
+                  (Number.isFinite(ct) && ct > 0 ? ct : 0);
+                stepUsageCaptured = true;
+              }
             }
           } else if (part.type === 'error') {
             throw part.error instanceof Error ? part.error : new Error(String(part.error));
@@ -4387,7 +4417,14 @@ export async function streamCloudDesignAgent(
       if (!signal?.aborted && unclaimedTruncatedTools.length > 0) {
         const tailBeforeCheck = prefixFilter.flush();
         if (tailBeforeCheck) emitFilteredText(tailBeforeCheck);
-        if (actionsTaken.length === 0 && !textAcc.trim()) {
+        const hasValidFallbackHtml =
+          stage === 'prototype' &&
+          Boolean(textAcc.trim()) &&
+          (() => {
+            const candidate = extractHtmlBlock(textAcc);
+            return Boolean(candidate && !auditPrototypeHtml(candidate, next.files).syntaxError);
+          })();
+        if (actionsTaken.length === 0 && !hasValidFallbackHtml) {
           throw new Error('模型输出的工具参数未完整结束（可能触及输出长度上限或 JSON 被截断）');
         }
         actionsTaken.push(

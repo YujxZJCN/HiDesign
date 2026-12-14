@@ -580,6 +580,24 @@ function hasExplicitReasoningField(node: unknown): boolean {
  * - Preserves both empty-string `reasoning_content: ""` steps and encrypted `reasoning_details`
  *   thought signatures (e.g. Gemini 2.5/3 & Claude Thinking via OpenRouter).
  */
+function countActiveTurnPromptAssistants(prompt: LanguageModelV1CallOptions['prompt']): number {
+  let lastUserIdx = -1;
+  for (let i = prompt.length - 1; i >= 0; i -= 1) {
+    if (prompt[i]?.role === 'user') {
+      lastUserIdx = i;
+      break;
+    }
+  }
+  let count = 0;
+  for (let i = lastUserIdx + 1; i < prompt.length; i += 1) {
+    const msg = prompt[i];
+    if (msg && msg.role === 'assistant' && Array.isArray(msg.content)) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
 export function injectOpenAiCompatibleReasoningMessages(
   rawBodyJson: string,
   prompt: LanguageModelV1CallOptions['prompt'],
@@ -588,6 +606,7 @@ export function injectOpenAiCompatibleReasoningMessages(
     modelId: string;
     isNativeOpenAi: boolean;
     capturedByToolCallId?: ReadonlyMap<string, OpenAiCapturedStepReasoning>;
+    capturedByStepOrdinal?: ReadonlyMap<number, OpenAiCapturedStepReasoning>;
   }
 ): string {
   if (opts.isNativeOpenAi || !rawBodyJson) {
@@ -657,14 +676,21 @@ export function injectOpenAiCompatibleReasoningMessages(
 
   const isExplicitReasonerModel =
     /(?:^|\/)(deepseek-reasoner|deepseek-r1|kimi-k2-thinking)(?:$|:|-)/i.test(opts.modelId || '');
-  const hasCapturedTurnReasoning = activeTurnPromptAssistants.some((a) =>
-    a.allToolCallIds.some((tcId) => {
-      const cap = opts.capturedByToolCallId?.get(tcId);
-      return Boolean(
-        cap && (cap.sawReasoningField || cap.reasoningText.length > 0 || cap.reasoningDetails.length > 0)
-      );
-    })
-  );
+  const hasCapturedStepOrdinalReasoning = opts.capturedByStepOrdinal
+    ? Array.from(opts.capturedByStepOrdinal.values()).some((cap) =>
+        Boolean(cap.sawReasoningField || cap.reasoningText.length > 0 || cap.reasoningDetails.length > 0)
+      )
+    : false;
+  const hasCapturedTurnReasoning =
+    hasCapturedStepOrdinalReasoning ||
+    activeTurnPromptAssistants.some((a) =>
+      a.allToolCallIds.some((tcId) => {
+        const cap = opts.capturedByToolCallId?.get(tcId);
+        return Boolean(
+          cap && (cap.sawReasoningField || cap.reasoningText.length > 0 || cap.reasoningDetails.length > 0)
+        );
+      })
+    );
   const turnHasAnyReasoning =
     isExplicitReasonerModel ||
     hasCapturedTurnReasoning ||
@@ -680,6 +706,13 @@ export function injectOpenAiCompatibleReasoningMessages(
     if (m && m.role === 'user') {
       lastUserBodyIdx = i;
       break;
+    }
+  }
+
+  const firstTcIdCounts = new Map<string, number>();
+  for (const a of activeTurnPromptAssistants) {
+    if (a.firstToolCallId) {
+      firstTcIdCounts.set(a.firstToolCallId, (firstTcIdCounts.get(a.firstToolCallId) || 0) + 1);
     }
   }
 
@@ -699,14 +732,16 @@ export function injectOpenAiCompatibleReasoningMessages(
 
     const firstTc = toolCalls[0] as { id?: unknown } | undefined;
     const firstTcId = typeof firstTc?.id === 'string' ? firstTc.id : undefined;
+    const hasUniqueFirstTcId = Boolean(firstTcId && firstTcIdCounts.get(firstTcId) === 1);
 
     const matched =
-      (firstTcId
+      (hasUniqueFirstTcId
         ? activeTurnPromptAssistants.find((a) => a.firstToolCallId === firstTcId)
         : undefined) ?? activeTurnPromptAssistants[currentOrdinal];
 
-    let captured: OpenAiCapturedStepReasoning | undefined;
-    if (opts.capturedByToolCallId) {
+    let captured: OpenAiCapturedStepReasoning | undefined =
+      opts.capturedByStepOrdinal?.get(currentOrdinal);
+    if (!captured && opts.capturedByToolCallId && (hasUniqueFirstTcId || !opts.capturedByStepOrdinal)) {
       for (const tc of toolCalls) {
         const tcId = typeof (tc as { id?: unknown })?.id === 'string' ? (tc as { id: string }).id : '';
         if (tcId && opts.capturedByToolCallId.has(tcId)) {
@@ -771,8 +806,10 @@ export function wrapFetchWithStreamActivity(
 
 interface OpenAiReasoningCallContext {
   prompt: LanguageModelV1CallOptions['prompt'];
+  stepOrdinal: number;
   isStreaming: boolean;
   capturedByToolCallId: Map<string, OpenAiCapturedStepReasoning>;
+  capturedByStepOrdinal: Map<number, OpenAiCapturedStepReasoning>;
   emitReasoningDelta: (delta: string) => void;
   emitEarlyToolCallStart?: (toolCallId: string, toolName: string) => void;
   flushSseHook?: () => void;
@@ -813,6 +850,7 @@ function tapSseResponseForReasoning(
       reasoningText: reasoningTextAcc,
       reasoningDetails: reasoningDetailsAcc.map((d) => ({ ...d })),
     };
+    callCtx.capturedByStepOrdinal.set(callCtx.stepOrdinal, snapshot);
     for (const tcId of stepToolCallIds) {
       callCtx.capturedByToolCallId.set(tcId, snapshot);
     }
@@ -965,6 +1003,7 @@ function createOpenAiCompatibleFetch(
       const updatedBody = injectOpenAiCompatibleReasoningMessages(init.body, callCtx.prompt, {
         ...opts,
         capturedByToolCallId: callCtx.capturedByToolCallId,
+        capturedByStepOrdinal: callCtx.capturedByStepOrdinal,
       });
       if (updatedBody !== init.body) {
         effectiveInit = { ...init, body: updatedBody };
@@ -980,6 +1019,7 @@ function createOpenAiCompatibleFetch(
 
 function wrapOpenAiCompatibleLanguageModel(baseModel: LanguageModelV1): LanguageModelV1 {
   const capturedByToolCallId = new Map<string, OpenAiCapturedStepReasoning>();
+  const capturedByStepOrdinal = new Map<number, OpenAiCapturedStepReasoning>();
   return {
     specificationVersion: baseModel.specificationVersion,
     provider: baseModel.provider,
@@ -994,10 +1034,13 @@ function wrapOpenAiCompatibleLanguageModel(baseModel: LanguageModelV1): Language
       return baseModel.supportsStructuredOutputs;
     },
     async doGenerate(options: LanguageModelV1CallOptions) {
+      const stepOrdinal = countActiveTurnPromptAssistants(options.prompt);
       const callCtx: OpenAiReasoningCallContext = {
         prompt: options.prompt,
+        stepOrdinal,
         isStreaming: false,
         capturedByToolCallId,
+        capturedByStepOrdinal,
         emitReasoningDelta: () => {},
       };
       const result = await openAiReasoningCallStorage.run(callCtx, () =>
@@ -1019,6 +1062,7 @@ function wrapOpenAiCompatibleLanguageModel(baseModel: LanguageModelV1): Language
             reasoningText: extracted,
             reasoningDetails: details,
           };
+          capturedByStepOrdinal.set(stepOrdinal, snap);
           for (const tc of msgObj.tool_calls) {
             const tcId = typeof (tc as { id?: unknown })?.id === 'string' ? (tc as { id: string }).id : '';
             if (tcId) capturedByToolCallId.set(tcId, snap);
@@ -1031,6 +1075,7 @@ function wrapOpenAiCompatibleLanguageModel(baseModel: LanguageModelV1): Language
       return result;
     },
     async doStream(options: LanguageModelV1CallOptions) {
+      const stepOrdinal = countActiveTurnPromptAssistants(options.prompt);
       const bufferedParts: LanguageModelV1StreamPart[] = [];
       let liveController: ReadableStreamDefaultController<LanguageModelV1StreamPart> | null = null;
       let streamClosed = false;
@@ -1050,8 +1095,10 @@ function wrapOpenAiCompatibleLanguageModel(baseModel: LanguageModelV1): Language
 
       const callCtx: OpenAiReasoningCallContext = {
         prompt: options.prompt,
+        stepOrdinal,
         isStreaming: true,
         capturedByToolCallId,
+        capturedByStepOrdinal,
         emitReasoningDelta: (delta: string) => {
           if (!delta) return;
           enqueueAuxPart({ type: 'reasoning', textDelta: delta });

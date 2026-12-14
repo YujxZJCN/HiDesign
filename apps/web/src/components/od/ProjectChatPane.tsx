@@ -170,6 +170,45 @@ export function appendErrorTurnToMessages(
   ];
 }
 
+/**
+ * Preserves ephemeral client-side error turns (and their paired user prompt) when a
+ * `listSummaryOnly` project stub hydrates full `messages` from disk or refreshes in background,
+ * preventing async summary hydration from clobbering recovered mid-stream error turns.
+ */
+export function preserveEphemeralErrorTurnsOnHydrate(
+  hydratedMessages: ProjectRecord['messages'],
+  localMessages?: ProjectRecord['messages']
+): ProjectRecord['messages'] {
+  if (!localMessages || localMessages.length === 0) {
+    return hydratedMessages;
+  }
+  const hydratedIds = new Set(hydratedMessages.map((m) => m.id));
+  const hasMissingLocalError = localMessages.some(
+    (m) => m.role === 'assistant' && Boolean(m.error) && !hydratedIds.has(m.id)
+  );
+  if (!hasMissingLocalError) {
+    return hydratedMessages;
+  }
+  const merged = [...hydratedMessages];
+  for (let i = 0; i < localMessages.length; i += 1) {
+    const m = localMessages[i];
+    if (m.role !== 'assistant' || !m.error || hydratedIds.has(m.id)) {
+      continue;
+    }
+    const prevLocal = i > 0 ? localMessages[i - 1] : undefined;
+    if (prevLocal && prevLocal.role === 'user' && !hydratedIds.has(prevLocal.id)) {
+      const lastMerged = merged[merged.length - 1];
+      if (!(lastMerged && lastMerged.role === 'user' && lastMerged.content === prevLocal.content)) {
+        merged.push(prevLocal);
+      }
+      hydratedIds.add(prevLocal.id);
+    }
+    merged.push(m);
+    hydratedIds.add(m.id);
+  }
+  return merged;
+}
+
 export interface StreamingTextSnapshot {
   thinking: string;
   text: string;
