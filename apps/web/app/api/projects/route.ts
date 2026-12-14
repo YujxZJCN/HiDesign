@@ -1,11 +1,13 @@
 import { NextResponse } from 'next/server';
 import {
   createNewProject,
+  listProjectSummaries,
   listProjects,
   resolveRequestUser,
 } from '@hidesign/db';
 import {
   stripHistoricalVersionContent,
+  stripProjectForListSummary,
   type StageMode,
 } from '@hidesign/shared';
 import { checkWorkspacePermission } from '../../../src/lib/authz';
@@ -16,8 +18,17 @@ export async function GET(request: Request) {
   try {
     const user = await resolveRequestUser(request);
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    const searchParams = new URL(request.url).searchParams;
+    const summary = searchParams.get('summary') === '1';
+    if (summary) {
+      const summaries = await listProjectSummaries(user.workspaceId);
+      return NextResponse.json({
+        projects: summaries.map(stripProjectForListSummary),
+        summaries,
+      });
+    }
     const projects = await listProjects(user.workspaceId);
-    const lite = new URL(request.url).searchParams.get('lite') === '1';
+    const lite = searchParams.get('lite') === '1';
     return NextResponse.json({
       projects: lite ? projects.map(stripHistoricalVersionContent) : projects,
     });

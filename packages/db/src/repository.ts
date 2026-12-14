@@ -7,7 +7,10 @@ import {
   normalizeProjectScreens,
   normalizeProjectWireframeCompat,
   sanitizeProjectSketchMetadata,
+  stripProjectForListSummary,
+  toProjectListSummary,
   type ProjectCommentRecord,
+  type ProjectListSummary,
   type ProjectRecord,
 } from '@hidesign/shared';
 import { getPgDb } from './pgClient';
@@ -647,49 +650,146 @@ if (
   }
 }
 
+function sha256ContentHex(content: string | Buffer): string {
+  return crypto.createHash('sha256').update(content).digest('hex');
+}
+
+const s3ConfirmedObjectSha256 = new Map<string, string>();
+const s3ConfirmedRelPathsByProject = new Map<string, Set<string>>();
+
+export function resetS3SyncHashCacheForTests(): void {
+  s3ConfirmedObjectSha256.clear();
+  s3ConfirmedRelPathsByProject.clear();
+}
+
+export interface IncrementalS3SyncPlan {
+  uploads: Array<{ relPath: string; objectKey: string; content: string; sha256: string }>;
+  skippedPaths: string[];
+  orphanKeys: string[];
+}
+
+/**
+ * Computes an incremental SHA-256 diff plan for S3/R2/MinIO artifact mirroring so unchanged
+ * HTML/asset files are never redundantly re-uploaded on metadata edits, chat turns, or single-page saves.
+ * Relies strictly on confirmed S3 object SHA-256 hashes so in-place mutations of `project.files`
+ * before `saveProject(project)` can never falsely skip an unmirrored upload.
+ */
+export function computeIncrementalS3SyncPlan(params: {
+  workspaceId: string;
+  projectId: string;
+  currentFiles: Record<string, string>;
+  previousFilePaths?: Iterable<string>;
+  confirmedRelPaths?: Iterable<string>;
+  confirmedObjectHashes?: ReadonlyMap<string, string>;
+  hashNamespace?: string;
+}): IncrementalS3SyncPlan {
+  const ns = params.hashNamespace ? `${params.hashNamespace}|` : '';
+  const currentEntries = Object.entries(params.currentFiles || {});
+  const currentKeys = new Set(currentEntries.map(([k]) => k));
+  const uploads: IncrementalS3SyncPlan['uploads'] = [];
+  const skippedPaths: string[] = [];
+
+  for (const [relPath, content] of currentEntries) {
+    const objectKey = `${params.workspaceId}/${params.projectId}/${relPath}`;
+    const cacheKey = `${ns}${objectKey}`;
+    const nextSha = sha256ContentHex(content || '');
+    const confirmedSha = params.confirmedObjectHashes?.get(cacheKey);
+    if (confirmedSha !== undefined && confirmedSha === nextSha) {
+      skippedPaths.push(relPath);
+    } else {
+      uploads.push({ relPath, objectKey, content, sha256: nextSha });
+    }
+  }
+
+  const candidateOldPaths = new Set<string>();
+  if (params.previousFilePaths) {
+    for (const p of params.previousFilePaths) candidateOldPaths.add(p);
+  }
+  if (params.confirmedRelPaths) {
+    for (const p of params.confirmedRelPaths) candidateOldPaths.add(p);
+  }
+
+  const orphanKeys: string[] = [];
+  for (const oldPath of candidateOldPaths) {
+    if (!currentKeys.has(oldPath)) {
+      orphanKeys.push(`${params.workspaceId}/${params.projectId}/${oldPath}`);
+    }
+  }
+
+  return { uploads, skippedPaths, orphanKeys };
+}
+
 /**
  * Write-through S3/R2/MinIO mirror for project artifacts when S3 env vars are configured.
- * Uploads current files with inferred Content-Type and deletes removed/renamed orphan keys.
+ * Uploads ONLY changed/new files via SHA-256 comparison and deletes removed/renamed orphan keys.
  */
 async function syncRemoteBlobsIfConfigured(
   project: ProjectRecord,
-  previousFilePaths?: Iterable<string>
+  previousFilePaths?: Iterable<string>,
+  _previousFiles?: Record<string, string>
 ): Promise<void> {
-  if (!(process.env.S3_ENDPOINT || '').trim()) return;
+  const endpoint = (process.env.S3_ENDPOINT || '').trim();
+  if (!endpoint) return;
   const blob = createBlobStorage();
   if (blob.kind !== 's3') return;
-  const currentKeys = new Set(Object.keys(project.files || {}));
-  const uploadPromises = Object.entries(project.files || {}).map(([relPath, content]) =>
-    blob.putObject(
-      `${project.workspaceId}/${project.id}/${relPath}`,
-      content,
-      inferBlobContentType(relPath)
-    )
-  );
-  const orphanDeletePromises: Promise<unknown>[] = [];
-  if (previousFilePaths) {
-    for (const oldPath of previousFilePaths) {
-      if (!currentKeys.has(oldPath)) {
-        const orphanKey = `${project.workspaceId}/${project.id}/${oldPath}`;
-        orphanDeletePromises.push(
-          blob.deleteObject(orphanKey).catch((err) => {
-            console.warn(`[storage] Failed to delete orphan S3 object "${orphanKey}":`, err);
-          })
-        );
-      }
-    }
+  const bucket = (process.env.S3_BUCKET || '').trim();
+  const hashNamespace = `${endpoint}|${bucket}`;
+  const projKey = `${hashNamespace}|${project.workspaceId}/${project.id}`;
+  let confirmedSet = s3ConfirmedRelPathsByProject.get(projKey);
+  if (!confirmedSet) {
+    confirmedSet = new Set<string>();
+    s3ConfirmedRelPathsByProject.set(projKey, confirmedSet);
   }
+
+  const plan = computeIncrementalS3SyncPlan({
+    workspaceId: project.workspaceId,
+    projectId: project.id,
+    currentFiles: project.files || {},
+    previousFilePaths,
+    confirmedRelPaths: confirmedSet,
+    confirmedObjectHashes: s3ConfirmedObjectSha256,
+    hashNamespace,
+  });
+
+  const uploadPromises = plan.uploads.map(async (item) => {
+    const cacheKey = `${hashNamespace}|${item.objectKey}`;
+    try {
+      await blob.putObject(item.objectKey, item.content, inferBlobContentType(item.relPath));
+      s3ConfirmedObjectSha256.set(cacheKey, item.sha256);
+      confirmedSet!.add(item.relPath);
+    } catch (err) {
+      s3ConfirmedObjectSha256.delete(cacheKey);
+      throw err;
+    }
+  });
+
+  const orphanDeletePromises = plan.orphanKeys.map(async (orphanKey) => {
+    s3ConfirmedObjectSha256.delete(`${hashNamespace}|${orphanKey}`);
+    const prefix = `${project.workspaceId}/${project.id}/`;
+    if (orphanKey.startsWith(prefix)) {
+      confirmedSet!.delete(orphanKey.slice(prefix.length));
+    }
+    await blob.deleteObject(orphanKey).catch((err) => {
+      console.warn(`[storage] Failed to delete orphan S3 object "${orphanKey}":`, err);
+    });
+  });
+
   await Promise.all([...uploadPromises, ...orphanDeletePromises]);
 }
 
 async function deleteProjectBlobsBestEffort(project: Pick<ProjectRecord, 'id' | 'workspaceId' | 'files'>): Promise<void> {
   const blob = createBlobStorage();
   if (blob.kind === 's3') {
+    const endpoint = (process.env.S3_ENDPOINT || '').trim();
+    const bucket = (process.env.S3_BUCKET || '').trim();
+    const hashNamespace = `${endpoint}|${bucket}`;
     const fileKeys = Object.keys(project.files || {});
     await Promise.all(
-      fileKeys.map((relPath) =>
-        blob.deleteObject(`${project.workspaceId}/${project.id}/${relPath}`).catch(() => undefined)
-      )
+      fileKeys.map((relPath) => {
+        const objectKey = `${project.workspaceId}/${project.id}/${relPath}`;
+        s3ConfirmedObjectSha256.delete(`${hashNamespace}|${objectKey}`);
+        return blob.deleteObject(objectKey).catch(() => undefined);
+      })
     );
     return;
   }
@@ -703,8 +803,10 @@ async function deleteProjectBlobsBestEffort(project: Pick<ProjectRecord, 'id' | 
 function normalizeLoadedProject(project: ProjectRecord): ProjectRecord {
   const cached = normalizedProjectCache.get(project);
   if (cached) return cached;
-  const normalized = normalizeProjectScreens(
-    normalizeProjectWireframeCompat(sanitizeProjectSketchMetadata(project))
+  const normalized = stripTransientListSummaryFields(
+    normalizeProjectScreens(
+      normalizeProjectWireframeCompat(sanitizeProjectSketchMetadata(project))
+    )
   );
   normalizedProjectCache.set(project, normalized);
   normalizedProjectCache.set(normalized, normalized);
@@ -729,6 +831,16 @@ export async function listProjects(workspaceId?: string): Promise<ProjectRecord[
     (p) => (p.workspaceId || DEFAULT_WORKSPACE_ID) === ws || (ws === DEFAULT_WORKSPACE_ID && p.workspaceId === 'ws-default')
   );
   return scoped.map((p) => normalizeLoadedProject(p));
+}
+
+export async function listProjectSummaries(workspaceId?: string): Promise<ProjectListSummary[]> {
+  const projects = await listProjects(workspaceId);
+  return projects.map((p) => toProjectListSummary(p));
+}
+
+export async function listProjectsForCards(workspaceId?: string): Promise<ProjectRecord[]> {
+  const summaries = await listProjectSummaries(workspaceId);
+  return summaries.map((s) => stripProjectForListSummary(s));
 }
 
 export async function getProjectById(
@@ -830,9 +942,22 @@ export async function getProjectByShareSlug(
   return normalizeLoadedProject(found);
 }
 
+function stripTransientListSummaryFields(record: ProjectRecord): ProjectRecord {
+  if (record.listSummaryOnly === undefined && record.screenCount === undefined) {
+    return record;
+  }
+  const { listSummaryOnly: _summaryOnly, screenCount: _screenCount, ...clean } = record;
+  return clean;
+}
+
 export async function saveProject(project: ProjectRecord): Promise<ProjectRecord> {
-  const normalized = normalizeProjectScreens(
-    normalizeProjectWireframeCompat(sanitizeProjectSketchMetadata(project))
+  if (project.listSummaryOnly) {
+    throw new Error('Refusing to persist unhydrated listSummaryOnly ProjectRecord shell');
+  }
+  const normalized = stripTransientListSummaryFields(
+    normalizeProjectScreens(
+      normalizeProjectWireframeCompat(sanitizeProjectSketchMetadata(project))
+    )
   );
   const next: ProjectRecord = {
     ...normalized,
@@ -843,6 +968,7 @@ export async function saveProject(project: ProjectRecord): Promise<ProjectRecord
   const pgDb = getPgDb();
   if (pgDb) {
     let previousFilePaths: string[] | undefined;
+    let previousPgFiles: Record<string, string> | undefined;
     if (createBlobStorage().kind === 's3') {
       const prevRows = await pgDb
         .select({ stateJson: schema.projects.stateJson })
@@ -852,6 +978,7 @@ export async function saveProject(project: ProjectRecord): Promise<ProjectRecord
       const prevState = prevRows[0]?.stateJson as ProjectRecord | undefined;
       if (prevState?.files) {
         previousFilePaths = Object.keys(prevState.files);
+        previousPgFiles = { ...prevState.files };
       }
     }
     await pgDb
@@ -883,17 +1010,20 @@ export async function saveProject(project: ProjectRecord): Promise<ProjectRecord
           updatedAt: new Date(next.updatedAt),
         },
       });
-    await syncRemoteBlobsIfConfigured(next, previousFilePaths);
+    await syncRemoteBlobsIfConfigured(next, previousFilePaths, previousPgFiles);
     return next;
   }
 
   const targetState = getProjectStoreState();
   let previousFilePaths: string[] | undefined;
+  let previousLocalFiles: Record<string, string> | undefined;
   await withStoreLock(targetState, async () => {
     const store = await readStoreRaw(targetState);
     const idx = store.projects.findIndex((p) => p.id === next.id);
     if (idx >= 0) {
-      previousFilePaths = Object.keys(store.projects[idx]?.files || {});
+      const prevFiles = store.projects[idx]?.files;
+      previousFilePaths = Object.keys(prevFiles || {});
+      previousLocalFiles = prevFiles ? { ...prevFiles } : undefined;
       store.projects[idx] = next;
     } else {
       store.projects.unshift(next);
@@ -901,7 +1031,7 @@ export async function saveProject(project: ProjectRecord): Promise<ProjectRecord
     await commitStoreMutation(targetState, store);
   });
 
-  await syncRemoteBlobsIfConfigured(next, previousFilePaths);
+  await syncRemoteBlobsIfConfigured(next, previousFilePaths, previousLocalFiles);
   return next;
 }
 
@@ -918,6 +1048,7 @@ export async function updateProjectAtomic(
   const pgDb = getPgDb();
   if (pgDb) {
     let previousFilePaths: string[] | undefined;
+    let previousPgFiles: Record<string, string> | undefined;
     let wrotePgUpdate = false;
     const savedPg = await pgDb.transaction(async (tx) => {
       const whereClause = workspaceId
@@ -933,12 +1064,15 @@ export async function updateProjectAtomic(
       if (!foundPg) return null;
       const existing = normalizeLoadedProject(foundPg);
       previousFilePaths = Object.keys(existing.files || {});
+      previousPgFiles = existing.files ? { ...existing.files } : undefined;
       const rawMutated = updater(existing);
       if (rawMutated === existing) {
         return existing;
       }
-      const mutated = normalizeProjectScreens(
-        normalizeProjectWireframeCompat(sanitizeProjectSketchMetadata(rawMutated))
+      const mutated = stripTransientListSummaryFields(
+        normalizeProjectScreens(
+          normalizeProjectWireframeCompat(sanitizeProjectSketchMetadata(rawMutated))
+        )
       );
       const next: ProjectRecord = {
         ...mutated,
@@ -965,7 +1099,7 @@ export async function updateProjectAtomic(
       return next;
     });
     if (savedPg && wrotePgUpdate) {
-      await syncRemoteBlobsIfConfigured(savedPg, previousFilePaths);
+      await syncRemoteBlobsIfConfigured(savedPg, previousFilePaths, previousPgFiles);
     }
     return savedPg;
   }
@@ -974,6 +1108,7 @@ export async function updateProjectAtomic(
   let saved: ProjectRecord | null = null;
   let wroteUpdate = false;
   let previousFilePaths: string[] | undefined;
+  let previousLocalFiles: Record<string, string> | undefined;
   await withStoreLock(targetState, async () => {
     const store = await readStoreRaw(targetState);
     const idx = store.projects.findIndex((p) => p.id === projectId);
@@ -987,13 +1122,16 @@ export async function updateProjectAtomic(
       return;
     }
     previousFilePaths = Object.keys(existing.files || {});
+    previousLocalFiles = existing.files ? { ...existing.files } : undefined;
     const rawMutated = updater(existing);
     if (rawMutated === existing) {
       saved = existing;
       return;
     }
-    const mutated = normalizeProjectScreens(
-      normalizeProjectWireframeCompat(sanitizeProjectSketchMetadata(rawMutated))
+    const mutated = stripTransientListSummaryFields(
+      normalizeProjectScreens(
+        normalizeProjectWireframeCompat(sanitizeProjectSketchMetadata(rawMutated))
+      )
     );
     const next: ProjectRecord = {
       ...mutated,
@@ -1009,7 +1147,7 @@ export async function updateProjectAtomic(
   });
 
   if (saved && wroteUpdate) {
-    await syncRemoteBlobsIfConfigured(saved, previousFilePaths);
+    await syncRemoteBlobsIfConfigured(saved, previousFilePaths, previousLocalFiles);
   }
   return saved;
 }

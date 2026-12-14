@@ -635,6 +635,26 @@ export const ModelSettingsModal: React.FC<{
               {savedModels.map((m) => {
                 const isActive = m.id === vaultStatus.activeModelId;
                 const mIsLocal = isLocalCliProvider(m.provider);
+                const hasSameModelCollision =
+                  !mIsLocal &&
+                  savedModels.some(
+                    (other) =>
+                      other.id !== m.id &&
+                      other.provider === m.provider &&
+                      other.model === m.model
+                  );
+                let gatewaySuffix = '';
+                if (hasSameModelCollision) {
+                  if (m.baseUrl) {
+                    try {
+                      gatewaySuffix = ` (${new URL(m.baseUrl).host})`;
+                    } catch {
+                      gatewaySuffix = ` (${m.baseUrl})`;
+                    }
+                  } else {
+                    gatewaySuffix = locale === 'en' ? ' (Official)' : ' (官方直连)';
+                  }
+                }
                 return (
                   <div
                     key={m.id}
@@ -664,10 +684,10 @@ export const ModelSettingsModal: React.FC<{
                       }}
                       className="flex min-w-0 items-center gap-1.5 text-left disabled:cursor-default"
                     >
-                      <span className="max-w-[150px] truncate font-mono text-[11px]">
+                      <span className="max-w-[185px] truncate font-mono text-[11px]">
                         {mIsLocal && m.model === LOCAL_CLI_DEFAULT_MODEL
                           ? tx('默认模型', 'Default model')
-                          : <RawText>{formatModelDisplayLabel(m.provider, m.model, locale)}</RawText>}
+                          : <RawText>{`${formatModelDisplayLabel(m.provider, m.model, locale)}${gatewaySuffix}`}</RawText>}
                       </span>
                       <span className="shrink-0 text-[10px] opacity-65">
                         {getAiProviderShortTag(m.provider, locale)}

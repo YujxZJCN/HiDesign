@@ -48,6 +48,39 @@ export function checkWorkspacePermission(
   );
 }
 
+/**
+ * Returns true if a client request body includes a non-empty `byok` payload attempting
+ * to override the workspace's server-managed model vault / gateway policy.
+ */
+export function hasRequestByokOverride(rawByok: unknown): boolean {
+  if (rawByok === undefined || rawByok === null) return false;
+  if (typeof rawByok !== 'object' || Array.isArray(rawByok)) return true;
+  const obj = rawByok as Record<string, unknown>;
+  return Boolean(
+    (typeof obj.provider === 'string' && obj.provider.trim()) ||
+      (typeof obj.model === 'string' && obj.model.trim()) ||
+      (typeof obj.apiKey === 'string' && obj.apiKey.trim()) ||
+      (typeof obj.baseUrl === 'string' && obj.baseUrl.trim()) ||
+      obj.visionSupported !== undefined
+  );
+}
+
+/**
+ * Blocks members without `vault:manage` (e.g. `editor` / `viewer` in `accounts` mode)
+ * from injecting `body.byok` to bypass the workspace's configured model gateway.
+ */
+export function checkRequestByokPermission(
+  user: AuthUser,
+  rawByok: unknown
+): NextResponse | null {
+  if (!hasRequestByokOverride(rawByok)) return null;
+  return checkWorkspacePermission(
+    user,
+    'vault:manage',
+    '当前角色无权通过请求体覆盖工作空间模型配置与网关策略，请联系空间所有者或管理员在密钥保险箱中统一配置'
+  );
+}
+
 export function buildServerVersionActor(
   user: AuthUser,
   authMode: AuthMode

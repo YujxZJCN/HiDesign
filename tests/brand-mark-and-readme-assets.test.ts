@@ -186,66 +186,82 @@ test('apple-icon.png, logo SVGs, live Studio screenshots, and English README anc
     );
   }
 
-  await assert.rejects(
-    fs.stat(path.join(REPO_ROOT, 'README.zh-CN.md')),
-    'README.zh-CN.md should not exist when keeping an English-only README'
-  );
+  const zhStat = await fs.stat(path.join(REPO_ROOT, 'README.zh-CN.md'));
+  assert.ok(zhStat.isFile(), 'README.zh-CN.md must exist alongside README.md');
 
   const referencedAssets = new Set<string>();
-  const readmeRel = 'README.md';
-  const md = await fs.readFile(path.join(REPO_ROOT, readmeRel), 'utf8');
-  assert.equal(
-    /[\u4e00-\u9fff]/.test(md),
-    false,
-    'README.md must remain English-only with zero CJK characters'
-  );
-  assert.ok(
-    md.includes('src="./docs/assets/demo-en.gif"'),
-    `${readmeRel} must embed the autoplaying ./docs/assets/demo-en.gif hero walkthrough`
-  );
-  for (const shotName of [
+  const requiredShots = [
     './docs/assets/idea-en.png',
     './docs/assets/sketch-en.png',
     './docs/assets/prototype-en.png',
     './docs/assets/design-systems-en.png',
     './docs/assets/versions-review-en.png',
     './docs/assets/models-en.png',
-  ]) {
-    assert.ok(
-      md.includes(`<a href="${shotName}">`),
-      `${readmeRel} must wrap ${shotName} in a click-to-zoom link`
-    );
-  }
-  assert.ok(md.includes('## Contributing'), `${readmeRel} must contain "## Contributing"`);
-  assert.ok(
-    md.includes('assets/design-systems/<slug>/'),
-    `${readmeRel} must document assets/design-systems/<slug>/`
-  );
-  assert.ok(
-    md.includes('designSystemTaxonomy.ts') && md.includes('i18nCatalog.ts'),
-    `${readmeRel} must document category taxonomy and bilingual tag mapping files`
-  );
-
-  const slugs = new Set(
-    [...md.matchAll(/^#{1,6}\s+(.+)$/gm)].map((m) => toGithubHeadingSlug(m[1]))
-  );
-  const refs = [
-    ...[...md.matchAll(/(?:href|src|srcset)="([^"]+)"/g)].map((m) => m[1]),
-    ...[...md.matchAll(/\]\(([^)]+)\)/g)].map((m) => m[1]),
   ];
-  for (const ref of refs) {
-    if (/^https?:\/\//.test(ref)) continue;
-    if (ref.startsWith('#')) {
-      assert.ok(slugs.has(ref.slice(1)), `Broken heading anchor "${ref}" in ${readmeRel}`);
+
+  for (const readmeRel of ['README.md', 'README.zh-CN.md'] as const) {
+    const md = await fs.readFile(path.join(REPO_ROOT, readmeRel), 'utf8');
+    if (readmeRel === 'README.md') {
+      assert.ok(
+        md.includes('<a href="./README.zh-CN.md">简体中文</a>'),
+        'README.md must cross-link to ./README.zh-CN.md at the top'
+      );
+      const withoutLangSwitcher = md.replace('<a href="./README.zh-CN.md">简体中文</a>', '');
+      assert.equal(
+        /[\u4e00-\u9fff]/.test(withoutLangSwitcher),
+        false,
+        'README.md must remain English-only outside the ./README.zh-CN.md language switcher link'
+      );
+      assert.ok(md.includes('## Contributing'), 'README.md must contain "## Contributing"');
     } else {
-      const cleanRel = ref.split('#')[0];
-      if (cleanRel) {
-        const absRef = path.resolve(REPO_ROOT, cleanRel);
-        const st = await fs.stat(absRef);
-        assert.ok(st.isFile(), `Missing local asset "${cleanRel}" referenced in ${readmeRel}`);
-        const relFromRepo = path.relative(REPO_ROOT, absRef).replaceAll(path.sep, '/');
-        if (relFromRepo.startsWith('docs/assets/')) {
-          referencedAssets.add(relFromRepo);
+      assert.ok(
+        md.includes('<a href="./README.md">English</a>'),
+        'README.zh-CN.md must cross-link back to ./README.md at the top'
+      );
+      assert.ok(/[\u4e00-\u9fff]/.test(md), 'README.zh-CN.md must contain Chinese documentation');
+      assert.ok(md.includes('## 参与贡献'), 'README.zh-CN.md must contain "## 参与贡献"');
+    }
+
+    assert.ok(
+      md.includes('src="./docs/assets/demo-en.gif"'),
+      `${readmeRel} must embed the autoplaying ./docs/assets/demo-en.gif hero walkthrough`
+    );
+    for (const shotName of requiredShots) {
+      assert.ok(
+        md.includes(`<a href="${shotName}">`),
+        `${readmeRel} must wrap ${shotName} in a click-to-zoom link`
+      );
+    }
+    assert.ok(
+      md.includes('assets/design-systems/<slug>/'),
+      `${readmeRel} must document assets/design-systems/<slug>/`
+    );
+    assert.ok(
+      md.includes('designSystemTaxonomy.ts') && md.includes('i18nCatalog.ts'),
+      `${readmeRel} must document category taxonomy and bilingual tag mapping files`
+    );
+
+    const slugs = new Set(
+      [...md.matchAll(/^#{1,6}\s+(.+)$/gm)].map((m) => toGithubHeadingSlug(m[1]))
+    );
+    const refs = [
+      ...[...md.matchAll(/(?:href|src|srcset)="([^"]+)"/g)].map((m) => m[1]),
+      ...[...md.matchAll(/\]\(([^)]+)\)/g)].map((m) => m[1]),
+    ];
+    for (const ref of refs) {
+      if (/^https?:\/\//.test(ref)) continue;
+      if (ref.startsWith('#')) {
+        assert.ok(slugs.has(ref.slice(1)), `Broken heading anchor "${ref}" in ${readmeRel}`);
+      } else {
+        const cleanRel = ref.split('#')[0];
+        if (cleanRel) {
+          const absRef = path.resolve(REPO_ROOT, cleanRel);
+          const st = await fs.stat(absRef);
+          assert.ok(st.isFile(), `Missing local asset "${cleanRel}" referenced in ${readmeRel}`);
+          const relFromRepo = path.relative(REPO_ROOT, absRef).replaceAll(path.sep, '/');
+          if (relFromRepo.startsWith('docs/assets/')) {
+            referencedAssets.add(relFromRepo);
+          }
         }
       }
     }

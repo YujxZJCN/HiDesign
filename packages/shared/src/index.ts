@@ -361,6 +361,10 @@ export interface ProjectRecord {
   sketchSceneJson: string;
   activeScreenFilePath: string;
   files: Record<string, string>;
+  /** Total prototype screen count preserved when non-cover screens are omitted in list summaries */
+  screenCount?: number;
+  /** True when loaded via lightweight `ProjectListSummary` (`?summary=1`) prior to full hydration */
+  listSummaryOnly?: boolean;
   versions: ArtifactVersionRecord[];
   /** Tracks the active baseline version ID per artifact key ('sketch' or filePath e.g. 'index.html') */
   activeVersionByKey?: Record<string, string>;
@@ -371,6 +375,27 @@ export interface ProjectRecord {
   stageSync?: StageSyncState;
   shareSlug: string;
   /** Explicit opt-in flag for public share links; defaults to false (private) when unset */
+  shareEnabled?: boolean;
+  updatedAt: string;
+}
+
+/**
+ * Lightweight project card summary for Home / Project List surfaces (`GET /api/projects?summary=1`),
+ * omitting chat history, Base64 attachments, historical versions, comments, and non-cover files.
+ */
+export interface ProjectListSummary {
+  id: string;
+  workspaceId: string;
+  name: string;
+  slug: string;
+  activeStage: StageMode;
+  activeScreenFilePath: string;
+  screenCount: number;
+  coverFilePath: string;
+  coverHtml: string;
+  sketchSceneJson: string;
+  productGraph: ProductGraph;
+  shareSlug: string;
   shareEnabled?: boolean;
   updatedAt: string;
 }
@@ -1065,5 +1090,6 @@ export * from './permissions';
 export * from './collabCrdt';
 export * from './mentions';
 export * from './ideaFeatureCopy';
+export * from './showcaseBlueprints';
 export * from './i18n';
 export * from './i18nCatalog';

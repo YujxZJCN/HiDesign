@@ -4094,6 +4094,11 @@ export async function streamCloudDesignAgent(
           if (cliResult.modelUsed && resolvedModel.modelId === 'default') {
             effectiveModelUsed = cliResult.modelUsed;
           }
+          if (cliResult.tokenUsage && cliResult.tokenUsage.totalTokens > 0) {
+            promptTokensAcc += cliResult.tokenUsage.promptTokens;
+            completionTokensAcc += cliResult.tokenUsage.completionTokens;
+            totalTokensAcc += cliResult.tokenUsage.totalTokens;
+          }
         } finally {
           await mcpServer.close();
         }

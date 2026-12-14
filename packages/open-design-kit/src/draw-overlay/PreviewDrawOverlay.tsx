@@ -125,6 +125,9 @@ export type DrawOverlayMark = DrawRectMark | DrawStrokeMark | DrawArrowMark | Dr
 
 export interface RegionInspectionResult {
   elements: InspectedRegionElement[];
+  /** Clean true-pixel viewport base image captured inside the sandboxed iframe before host mark overlay */
+  viewportScreenshotBase64?: string;
+  /** Pre-composited screenshot fallback */
   screenshotBase64?: string;
 }
 
@@ -156,12 +159,149 @@ export interface PreviewDrawOverlayProps {
   children: React.ReactNode;
 }
 
+export function drawAnnotationMarksOnCanvas(
+  ctx: CanvasRenderingContext2D,
+  marks: readonly DrawOverlayMark[],
+  width: number,
+  height: number
+): void {
+  for (const m of marks) {
+    if (m.kind === 'box') {
+      const bx = m.x * width;
+      const by = m.y * height;
+      const bw = m.width * width;
+      const bh = m.height * height;
+      ctx.fillStyle = 'rgba(225, 29, 72, 0.1)';
+      ctx.fillRect(bx, by, bw, bh);
+      ctx.save();
+      ctx.setLineDash([6, 4]);
+      ctx.strokeStyle = '#e11d48';
+      ctx.lineWidth = 2.5;
+      ctx.strokeRect(bx, by, bw, bh);
+      ctx.restore();
+    } else if (m.kind === 'pen' && m.points.length > 1) {
+      ctx.strokeStyle = '#e11d48';
+      ctx.lineWidth = 3;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(m.points[0].x * width, m.points[0].y * height);
+      for (let i = 1; i < m.points.length; i++) {
+        ctx.lineTo(m.points[i].x * width, m.points[i].y * height);
+      }
+      ctx.stroke();
+    } else if (m.kind === 'arrow') {
+      const ax1 = m.x1 * width;
+      const ay1 = m.y1 * height;
+      const ax2 = m.x2 * width;
+      const ay2 = m.y2 * height;
+      const angle = Math.atan2(ay2 - ay1, ax2 - ax1);
+      const headLen = 13;
+      ctx.strokeStyle = '#e11d48';
+      ctx.fillStyle = '#e11d48';
+      ctx.lineWidth = 2.75;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(ax1, ay1);
+      ctx.lineTo(ax2, ay2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(ax2, ay2);
+      ctx.lineTo(
+        ax2 - headLen * Math.cos(angle - Math.PI / 6),
+        ay2 - headLen * Math.sin(angle - Math.PI / 6)
+      );
+      ctx.lineTo(
+        ax2 - headLen * Math.cos(angle + Math.PI / 6),
+        ay2 - headLen * Math.sin(angle + Math.PI / 6)
+      );
+      ctx.closePath();
+      ctx.fill();
+    } else if (m.kind === 'text') {
+      const tx = m.x * width;
+      const ty = m.y * height;
+      ctx.font = 'bold 13px sans-serif';
+      const metrics = ctx.measureText(m.text);
+      const padX = 8;
+      ctx.fillStyle = '#141413';
+      ctx.fillRect(tx, ty - 14, metrics.width + padX * 2, 24);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(m.text, tx + padX, ty + 2);
+    }
+  }
+}
+
+/**
+ * Composites user annotation marks over a true-pixel viewport base image returned by the
+ * sandboxed iframe. Resolves `undefined` safely on timeout or decode error so callers fall
+ * back seamlessly without blocking annotation submission.
+ */
+export function compositeAnnotationOnViewportPng(opts: {
+  viewportScreenshotBase64?: string;
+  marks: readonly DrawOverlayMark[];
+  width?: number;
+  height?: number;
+  timeoutMs?: number;
+}): Promise<string | undefined> {
+  const baseUrl = (opts.viewportScreenshotBase64 || '').trim();
+  if (
+    !baseUrl ||
+    !baseUrl.startsWith('data:image/') ||
+    typeof document === 'undefined' ||
+    typeof Image === 'undefined'
+  ) {
+    return Promise.resolve(undefined);
+  }
+  const timeoutMs = Math.max(80, opts.timeoutMs ?? 650);
+  return new Promise<string | undefined>((resolve) => {
+    let settled = false;
+    const finish = (val: string | undefined) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(val);
+    };
+    const timer = setTimeout(() => finish(undefined), timeoutMs);
+    try {
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const naturalW = img.naturalWidth || img.width || 0;
+          const naturalH = img.naturalHeight || img.height || 0;
+          const baseW = naturalW > 0 ? naturalW : Math.max(1, Math.round(opts.width || 960));
+          const baseH = naturalH > 0 ? naturalH : Math.max(1, Math.round(opts.height || 600));
+          const scale = baseW > 1100 ? 1100 / baseW : 1;
+          const cw = Math.max(1, Math.round(baseW * scale));
+          const ch = Math.max(1, Math.round(baseH * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = cw;
+          canvas.height = ch;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            finish(undefined);
+            return;
+          }
+          ctx.drawImage(img, 0, 0, cw, ch);
+          drawAnnotationMarksOnCanvas(ctx, opts.marks, cw, ch);
+          finish(canvas.toDataURL('image/png'));
+        } catch {
+          finish(undefined);
+        }
+      };
+      img.onerror = () => finish(undefined);
+      img.src = baseUrl;
+    } catch {
+      finish(undefined);
+    }
+  });
+}
+
 /**
  * Generates an annotated PNG visual layout map combining the user's drawn marks (boxes,
  * strokes, text labels) and the live DOM element bounding boxes inspected inside the iframe,
  * safe across cross-origin / null-origin sandboxed iframes without triggering SecurityError.
  */
-function renderAnnotationSnapshotPng(
+export function renderAnnotationSnapshotPng(
   marks: DrawOverlayMark[],
   targetedElements: InspectedRegionElement[],
   width = 960,
@@ -216,64 +356,7 @@ function renderAnnotationSnapshotPng(
     }
 
     // Draw user annotation marks in crimson
-    for (const m of marks) {
-      if (m.kind === 'box') {
-        const bx = m.x * width;
-        const by = m.y * height;
-        const bw = m.width * width;
-        const bh = m.height * height;
-        ctx.fillStyle = 'rgba(225, 29, 72, 0.1)';
-        ctx.fillRect(bx, by, bw, bh);
-        ctx.save();
-        ctx.setLineDash([6, 4]);
-        ctx.strokeStyle = '#e11d48';
-        ctx.lineWidth = 2.5;
-        ctx.strokeRect(bx, by, bw, bh);
-        ctx.restore();
-      } else if (m.kind === 'pen' && m.points.length > 1) {
-        ctx.strokeStyle = '#e11d48';
-        ctx.lineWidth = 3;
-        ctx.lineCap = 'round';
-        ctx.lineJoin = 'round';
-        ctx.beginPath();
-        ctx.moveTo(m.points[0].x * width, m.points[0].y * height);
-        for (let i = 1; i < m.points.length; i++) {
-          ctx.lineTo(m.points[i].x * width, m.points[i].y * height);
-        }
-        ctx.stroke();
-      } else if (m.kind === 'arrow') {
-        const ax1 = m.x1 * width;
-        const ay1 = m.y1 * height;
-        const ax2 = m.x2 * width;
-        const ay2 = m.y2 * height;
-        const angle = Math.atan2(ay2 - ay1, ax2 - ax1);
-        const headLen = 13;
-        ctx.strokeStyle = '#e11d48';
-        ctx.fillStyle = '#e11d48';
-        ctx.lineWidth = 2.75;
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.moveTo(ax1, ay1);
-        ctx.lineTo(ax2, ay2);
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.moveTo(ax2, ay2);
-        ctx.lineTo(ax2 - headLen * Math.cos(angle - Math.PI / 6), ay2 - headLen * Math.sin(angle - Math.PI / 6));
-        ctx.lineTo(ax2 - headLen * Math.cos(angle + Math.PI / 6), ay2 - headLen * Math.sin(angle + Math.PI / 6));
-        ctx.closePath();
-        ctx.fill();
-      } else if (m.kind === 'text') {
-        const tx = m.x * width;
-        const ty = m.y * height;
-        ctx.font = 'bold 13px sans-serif';
-        const metrics = ctx.measureText(m.text);
-        const padX = 8;
-        ctx.fillStyle = '#141413';
-        ctx.fillRect(tx, ty - 14, metrics.width + padX * 2, 24);
-        ctx.fillStyle = '#ffffff';
-        ctx.fillText(m.text, tx + padX, ty + 2);
-      }
-    }
+    drawAnnotationMarksOnCanvas(ctx, marks, width, height);
 
     return canvas.toDataURL('image/png');
   } catch {
@@ -933,25 +1016,38 @@ export const PreviewDrawOverlay: React.FC<PreviewDrawOverlayProps> = ({
     try {
       const bounds = computeUnionBounds();
       let targetedElements: InspectedRegionElement[] = [];
-      let realPixelScreenshot: string | undefined;
+      let viewportBaseScreenshot: string | undefined;
+      let preCompositedScreenshot: string | undefined;
       if (onInspectRegion) {
         try {
-          const inspected = await onInspectRegion({ bounds, marks });
+          const inspected = await Promise.race<RegionInspectionResult>([
+            onInspectRegion({ bounds, marks }),
+            new Promise<RegionInspectionResult>((resolve) =>
+              setTimeout(() => resolve({ elements: [] }), 2200)
+            ),
+          ]);
           targetedElements = inspected.elements || [];
-          realPixelScreenshot = inspected.screenshotBase64;
+          viewportBaseScreenshot = inspected.viewportScreenshotBase64;
+          preCompositedScreenshot = inspected.screenshotBase64;
         } catch {
           targetedElements = [];
         }
       }
       const rect = containerRef.current?.getBoundingClientRect();
+      const snapWidth = Math.round(rect?.width || 960);
+      const snapHeight = Math.round(rect?.height || 600);
+      const hostComposited = viewportBaseScreenshot
+        ? await compositeAnnotationOnViewportPng({
+            viewportScreenshotBase64: viewportBaseScreenshot,
+            marks,
+            width: snapWidth,
+            height: snapHeight,
+          })
+        : undefined;
       const screenshotBase64 =
-        realPixelScreenshot ||
-        renderAnnotationSnapshotPng(
-          marks,
-          targetedElements,
-          Math.round(rect?.width || 960),
-          Math.round(rect?.height || 600)
-        );
+        hostComposited ||
+        preCompositedScreenshot ||
+        renderAnnotationSnapshotPng(marks, targetedElements, snapWidth, snapHeight);
 
       const submission: DrawAnnotationSubmission = {
         tool,

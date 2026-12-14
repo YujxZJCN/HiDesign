@@ -1961,10 +1961,29 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
                 <div className="space-y-0.5">
                   {configuredModels.map((m) => {
                     const active = m.id === resolvedActiveId;
-                    const itemLabel =
+                    const baseLabel =
                       isLocalCliProvider(m.provider) && m.model === LOCAL_CLI_DEFAULT_MODEL
                         ? tx('默认模型', 'Default Model')
                         : formatModelDisplayLabel(m.provider, m.model, locale);
+                    const hasSameModelCollision = configuredModels.some(
+                      (other) =>
+                        other.id !== m.id &&
+                        other.provider === m.provider &&
+                        other.model === m.model
+                    );
+                    let gatewaySuffix = '';
+                    if (hasSameModelCollision) {
+                      if (m.baseUrl) {
+                        try {
+                          gatewaySuffix = ` (${new URL(m.baseUrl).host})`;
+                        } catch {
+                          gatewaySuffix = ` (${m.baseUrl})`;
+                        }
+                      } else {
+                        gatewaySuffix = isEn ? ' (Official)' : ' (官方直连)';
+                      }
+                    }
+                    const itemLabel = `${baseLabel}${gatewaySuffix}`;
                     return (
                       <button
                         key={m.id}

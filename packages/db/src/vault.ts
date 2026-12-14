@@ -79,12 +79,61 @@ function isKeylessStoredSecret(provider: AiProviderId, encryptedApiKey?: string)
   );
 }
 
-function makeModelProfileId(provider: AiProviderId, model: string): string {
-  return `${provider}::${model.trim()}`;
+export function normalizeModelProfileBaseUrl(baseUrl?: string): string {
+  return (baseUrl || '').trim().replace(/\/+$/, '').toLowerCase();
+}
+
+export function makeModelProfileId(
+  provider: AiProviderId,
+  model: string,
+  baseUrl?: string
+): string {
+  const baseId = `${provider}::${model.trim()}`;
+  if (isLocalCliProvider(provider)) return baseId;
+  const normalizedBase = normalizeModelProfileBaseUrl(baseUrl);
+  if (!normalizedBase) return baseId;
+  if (normalizedBase === 'official') return `${baseId}::official`;
+  const shortHash = crypto
+    .createHash('sha256')
+    .update(normalizedBase)
+    .digest('hex')
+    .slice(0, 8);
+  return `${baseId}::${shortHash}`;
+}
+
+function matchesProfileEndpoint(
+  p: Pick<StoredModelProfile, 'provider' | 'model' | 'baseUrl'>,
+  provider: AiProviderId,
+  model: string,
+  baseUrl?: string
+): boolean {
+  if (p.provider !== provider || p.model.trim() !== model.trim()) return false;
+  if (isLocalCliProvider(provider)) return true;
+  return normalizeModelProfileBaseUrl(p.baseUrl) === normalizeModelProfileBaseUrl(baseUrl);
+}
+
+function findProfileByModelId(
+  profiles: StoredModelProfile[],
+  modelId: string
+): StoredModelProfile | undefined {
+  const trimmedId = (modelId || '').trim();
+  if (!trimmedId) return undefined;
+  const exact = profiles.find((p) => p.id === trimmedId);
+  if (exact) return exact;
+  // Also match canonical baseUrl-hashed ID against legacy 2-segment stored profiles
+  const byHashed = profiles.find(
+    (p) => makeModelProfileId(p.provider, p.model, p.baseUrl) === trimmedId
+  );
+  if (byHashed) return byHashed;
+  // Legacy 2-segment ID fallback (`provider::model`)
+  const parts = trimmedId.split('::');
+  if (parts.length === 2) {
+    return profiles.find((p) => p.provider === parts[0] && p.model.trim() === parts[1].trim());
+  }
+  return undefined;
 }
 
 export function getNormalizedStoredProfiles(entry: StoredVaultEntry): StoredModelProfile[] {
-  const activeId = makeModelProfileId(entry.provider, entry.model);
   const baseList: StoredModelProfile[] = Array.isArray(entry.profiles)
     ? entry.profiles.filter(
         (p) =>
@@ -98,33 +147,82 @@ export function getNormalizedStoredProfiles(entry: StoredVaultEntry): StoredMode
     : [];
 
   const activeIsLocal = isLocalCliProvider(entry.provider);
+  const activeModel = entry.model.trim();
+  const activeBaseUrl = activeIsLocal ? undefined : entry.baseUrl?.trim() || undefined;
+
+  // Normalize stored profiles while preserving distinct IDs across different baseUrls
+  const normalizedList: StoredModelProfile[] = [];
+  const usedIds = new Set<string>();
+
+  for (const p of baseList) {
+    const local = isLocalCliProvider(p.provider);
+    const cleanModel = p.model.trim();
+    const cleanBaseUrl = local ? undefined : p.baseUrl?.trim() || undefined;
+    const legacyId = `${p.provider}::${cleanModel}`;
+
+    // Check if an already-normalized entry matches this exact (provider, model, baseUrl)
+    const existingSameIdx = normalizedList.findIndex((item) =>
+      matchesProfileEndpoint(item, p.provider, cleanModel, cleanBaseUrl)
+    );
+    if (existingSameIdx >= 0) {
+      const keepId = normalizedList[existingSameIdx].id;
+      normalizedList[existingSameIdx] = {
+        ...p,
+        id: keepId,
+        model: cleanModel,
+        baseUrl: cleanBaseUrl,
+        encryptedApiKey: local ? KEYLESS_LOCAL_AUTH_MARKER : p.encryptedApiKey,
+        keyPreview: local ? LOCAL_CLI_KEY_PREVIEW : p.keyPreview,
+      };
+      continue;
+    }
+
+    const candidateId =
+      typeof p.id === 'string' && p.id.startsWith(`${legacyId}`) && !usedIds.has(p.id)
+        ? p.id
+        : !usedIds.has(legacyId)
+          ? legacyId
+          : makeModelProfileId(p.provider, cleanModel, cleanBaseUrl || 'official');
+    usedIds.add(candidateId);
+    normalizedList.push({
+      ...p,
+      id: candidateId,
+      model: cleanModel,
+      baseUrl: cleanBaseUrl,
+      encryptedApiKey: local ? KEYLESS_LOCAL_AUTH_MARKER : p.encryptedApiKey,
+      keyPreview: local ? LOCAL_CLI_KEY_PREVIEW : p.keyPreview,
+    });
+  }
+
+  const matchedActiveIdx = normalizedList.findIndex((item) =>
+    matchesProfileEndpoint(item, entry.provider, activeModel, activeBaseUrl)
+  );
+  const legacyActiveId = `${entry.provider}::${activeModel}`;
+  const activeId =
+    matchedActiveIdx >= 0
+      ? normalizedList[matchedActiveIdx].id
+      : !usedIds.has(legacyActiveId)
+        ? legacyActiveId
+        : makeModelProfileId(entry.provider, activeModel, activeBaseUrl || 'official');
+
   const activeProfile: StoredModelProfile = {
     id: activeId,
     provider: entry.provider,
-    model: entry.model.trim(),
-    baseUrl: activeIsLocal ? undefined : entry.baseUrl,
+    model: activeModel,
+    baseUrl: activeBaseUrl,
     encryptedApiKey: activeIsLocal ? KEYLESS_LOCAL_AUTH_MARKER : entry.encryptedApiKey,
     keyPreview: activeIsLocal ? LOCAL_CLI_KEY_PREVIEW : entry.keyPreview,
     visionSupported: entry.visionSupported,
     updatedAt: entry.updatedAt,
   };
 
-  const dedup = new Map<string, StoredModelProfile>();
-  for (const p of baseList) {
-    const id = makeModelProfileId(p.provider, p.model);
-    const local = isLocalCliProvider(p.provider);
-    dedup.set(id, {
-      ...p,
-      id,
-      model: p.model.trim(),
-      baseUrl: local ? undefined : p.baseUrl,
-      encryptedApiKey: local ? KEYLESS_LOCAL_AUTH_MARKER : p.encryptedApiKey,
-      keyPreview: local ? LOCAL_CLI_KEY_PREVIEW : p.keyPreview,
-    });
+  if (matchedActiveIdx >= 0) {
+    normalizedList[matchedActiveIdx] = activeProfile;
+  } else {
+    normalizedList.unshift(activeProfile);
   }
-  dedup.set(activeId, activeProfile);
 
-  return Array.from(dedup.values()).sort((a, b) => {
+  return normalizedList.sort((a, b) => {
     if (a.id === activeId) return -1;
     if (b.id === activeId) return 1;
     return b.updatedAt.localeCompare(a.updatedAt);
@@ -146,7 +244,10 @@ function toPublicSavedModel(p: StoredModelProfile): SavedModelProfile {
 
 export function buildVaultStatusFromEntry(entry: StoredVaultEntry): ByokVaultStatus {
   const profiles = getNormalizedStoredProfiles(entry);
-  const activeModelId = makeModelProfileId(entry.provider, entry.model);
+  const activeProfile = profiles.find((p) =>
+    matchesProfileEndpoint(p, entry.provider, entry.model, entry.baseUrl)
+  );
+  const activeModelId = activeProfile?.id || `${entry.provider}::${entry.model.trim()}`;
   return {
     configured: true,
     provider: entry.provider,
@@ -204,8 +305,19 @@ export function computeNextVaultEntryOnSave(
   const visionOverride =
     typeof cfg.visionSupported === 'boolean' ? cfg.visionSupported : undefined;
   const existingProfiles = existing ? getNormalizedStoredProfiles(existing) : [];
-  const targetId = makeModelProfileId(cfg.provider, model);
   const baseUrl = isLocal ? undefined : cfg.baseUrl?.trim() || undefined;
+  const legacyId = `${cfg.provider}::${model}`;
+  const exactEndpointMatch = existingProfiles.find((p) =>
+    matchesProfileEndpoint(p, cfg.provider, model, baseUrl)
+  );
+  const legacyIdOccupiedByOtherGateway = existingProfiles.some(
+    (p) => p.id === legacyId && !matchesProfileEndpoint(p, cfg.provider, model, baseUrl)
+  );
+  const targetId = exactEndpointMatch
+    ? exactEndpointMatch.id
+    : legacyIdOccupiedByOtherGateway
+      ? makeModelProfileId(cfg.provider, model, baseUrl || 'official')
+      : legacyId;
 
   let encryptedApiKey: string;
   let keyPreview: string;
@@ -219,14 +331,24 @@ export function computeNextVaultEntryOnSave(
       (p) => !isKeylessStoredSecret(p.provider, p.encryptedApiKey)
     );
     const matchedProfile = existingCloudProfiles.find((p) => p.id === targetId);
-    const sameProviderProfile = existingCloudProfiles.find((p) => p.provider === cfg.provider);
+    const sameBaseUrlProfile = baseUrl
+      ? existingCloudProfiles.find(
+          (p) => normalizeModelProfileBaseUrl(p.baseUrl) === normalizeModelProfileBaseUrl(baseUrl)
+        )
+      : undefined;
+    const sameProviderProfile = existingCloudProfiles.find(
+      (p) =>
+        p.provider === cfg.provider &&
+        normalizeModelProfileBaseUrl(p.baseUrl) === normalizeModelProfileBaseUrl(baseUrl)
+    ) || existingCloudProfiles.find((p) => p.provider === cfg.provider);
     const fallbackCloudEntry =
       existing && !isKeylessStoredSecret(existing.provider, existing.encryptedApiKey)
         ? existing
         : existingCloudProfiles[0];
-    const canReuseCrossProviderProxyKey = Boolean(baseUrl && fallbackCloudEntry);
+    const canReuseCrossProviderProxyKey = Boolean(baseUrl && (sameBaseUrlProfile || fallbackCloudEntry));
     const fallbackSource =
       matchedProfile ||
+      sameBaseUrlProfile ||
       sameProviderProfile ||
       (canReuseCrossProviderProxyKey ? fallbackCloudEntry : undefined);
 
@@ -275,7 +397,7 @@ export function computeNextVaultEntryOnActivate(
 ): StoredVaultEntry | null {
   if (!existing) return null;
   const profiles = getNormalizedStoredProfiles(existing);
-  const target = profiles.find((p) => p.id === modelId);
+  const target = findProfileByModelId(profiles, modelId);
   if (!target) return null;
 
   const updatedTarget: StoredModelProfile = { ...target, updatedAt: nowIso };
@@ -288,7 +410,7 @@ export function computeNextVaultEntryOnActivate(
     keyPreview: updatedTarget.keyPreview,
     visionSupported: updatedTarget.visionSupported,
     updatedAt: nowIso,
-    profiles: [updatedTarget, ...profiles.filter((p) => p.id !== modelId)],
+    profiles: [updatedTarget, ...profiles.filter((p) => p.id !== target.id)],
   };
 }
 
@@ -300,12 +422,19 @@ export function computeNextVaultEntryOnDeleteModel(
 ): StoredVaultEntry | null {
   if (!existing) return null;
   const profiles = getNormalizedStoredProfiles(existing);
-  const remaining = profiles.filter((p) => p.id !== modelId);
+  const target = findProfileByModelId(profiles, modelId);
+  if (!target) {
+    return existing;
+  }
+  const remaining = profiles.filter((p) => p.id !== target.id);
   if (remaining.length === 0) return null;
 
-  const activeId = makeModelProfileId(existing.provider, existing.model);
+  const activeProfile = profiles.find((p) =>
+    matchesProfileEndpoint(p, existing.provider, existing.model, existing.baseUrl)
+  );
+  const activeId = activeProfile?.id || `${existing.provider}::${existing.model.trim()}`;
   const nextActive =
-    activeId === modelId ? remaining[0] : remaining.find((p) => p.id === activeId) || remaining[0];
+    activeId === target.id ? remaining[0] : remaining.find((p) => p.id === activeId) || remaining[0];
   return {
     workspaceId,
     provider: nextActive.provider,
@@ -321,18 +450,36 @@ export function computeNextVaultEntryOnDeleteModel(
 
 export function resolveByokConfigFromEntry(
   entry: StoredVaultEntry,
-  target?: { provider?: AiProviderId; model?: string }
+  target?: { provider?: AiProviderId; model?: string; baseUrl?: string }
 ): ByokProviderConfig | undefined {
   try {
     let source: StoredModelProfile | StoredVaultEntry = entry;
     if (target?.provider) {
       const profiles = getNormalizedStoredProfiles(entry);
-      const exact = target.model?.trim()
-        ? profiles.find((p) => p.id === makeModelProfileId(target.provider!, target.model!))
+      const exactEndpoint =
+        target.model?.trim() && target.baseUrl !== undefined
+          ? profiles.find((p) =>
+              matchesProfileEndpoint(p, target.provider!, target.model!, target.baseUrl)
+            )
+          : undefined;
+      const exactModel = target.model?.trim()
+        ? profiles.find(
+            (p) => p.provider === target.provider && p.model.trim() === target.model!.trim()
+          )
         : undefined;
-      const sameProvider = profiles.find((p) => p.provider === target.provider);
-      if (exact) {
-        source = exact;
+      const sameProvider =
+        target.baseUrl !== undefined
+          ? profiles.find(
+              (p) =>
+                p.provider === target.provider &&
+                normalizeModelProfileBaseUrl(p.baseUrl) ===
+                  normalizeModelProfileBaseUrl(target.baseUrl)
+            ) || profiles.find((p) => p.provider === target.provider)
+          : profiles.find((p) => p.provider === target.provider);
+      if (exactEndpoint) {
+        source = exactEndpoint;
+      } else if (exactModel) {
+        source = exactModel;
       } else if (sameProvider) {
         source = sameProvider;
       } else if (!isLocalCliProvider(target.provider) && isLocalCliProvider(source.provider)) {
@@ -654,7 +801,7 @@ export async function getWorkspaceByokStatus(workspaceId: string): Promise<ByokV
 
 export async function getWorkspaceByokConfig(
   workspaceId: string,
-  target?: { provider?: AiProviderId; model?: string }
+  target?: { provider?: AiProviderId; model?: string; baseUrl?: string }
 ): Promise<ByokProviderConfig | undefined> {
   const pgDb = getPgDb();
   if (pgDb) {

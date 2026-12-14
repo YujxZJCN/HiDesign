@@ -3,44 +3,13 @@ import { checkRateLimit } from '@hidesign/agent-core';
 import { getAuthMode, requestPasswordReset } from '@hidesign/db';
 import { handleAuthRouteError } from '../../../../src/lib/authz';
 import { extractClientIp } from '../../../../src/lib/requestClientIp';
+import { resolveSafeAppOrigin } from '../../../../src/lib/requestOrigin';
 
 export const dynamic = 'force-dynamic';
 
 function getForgotPasswordRateLimitPerMin(): number {
   const parsed = Number(process.env.HIDESIGN_AUTH_RATE_LIMIT_PER_MIN || 5);
   return Number.isFinite(parsed) && parsed > 0 ? Math.min(Math.floor(parsed), 10) : 5;
-}
-
-function resolveRequestOrigin(request: Request): string | undefined {
-  const trustProxy = Boolean(
-    (process.env.HIDESIGN_TRUST_PROXY_USER_HEADER || '').trim() ||
-      /^(1|true|yes|on)$/i.test((process.env.HIDESIGN_TRUST_PROXY || '').trim())
-  );
-  const host =
-    (trustProxy ? request.headers.get('x-forwarded-host')?.split(',')[0]?.trim() : undefined) ||
-    request.headers.get('host')?.trim();
-  const proto =
-    (trustProxy ? request.headers.get('x-forwarded-proto')?.split(',')[0]?.trim() : undefined) ||
-    (request.url.startsWith('https://') ? 'https' : 'http');
-
-  // Guard against Origin header poisoning: only accept Origin if its host matches the request's actual Host
-  const origin = request.headers.get('origin')?.trim();
-  if (origin && /^https?:\/\//i.test(origin)) {
-    try {
-      const parsed = new URL(origin);
-      if (!host || parsed.host.toLowerCase() === host.toLowerCase()) {
-        return parsed.origin;
-      }
-    } catch {
-      // ignore malformed Origin header
-    }
-  }
-  if (host) return `${proto}://${host}`;
-  try {
-    return new URL(request.url).origin;
-  } catch {
-    return undefined;
-  }
 }
 
 export async function POST(request: Request) {
@@ -88,7 +57,7 @@ export async function POST(request: Request) {
 
     const result = await requestPasswordReset({
       email: body.email || '',
-      appOrigin: resolveRequestOrigin(request),
+      appOrigin: resolveSafeAppOrigin(request),
     });
 
     return NextResponse.json(result, { headers: { 'Cache-Control': 'no-store' } });

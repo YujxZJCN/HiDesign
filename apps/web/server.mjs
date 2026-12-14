@@ -161,10 +161,18 @@ if (
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-function parseCliArgs(argv) {
-  let dev = process.env.NODE_ENV !== 'production';
-  let port = Number(process.env.PORT || 3000);
-  let hostname = process.env.HOSTNAME || '0.0.0.0';
+export function resolveDefaultServerHostname(env = process.env) {
+  const explicitHost = (env.HOSTNAME || '').trim();
+  if (explicitHost) return explicitHost;
+  const rawMode = (env.HIDESIGN_AUTH_MODE || 'none').trim().toLowerCase();
+  const isAuthenticatedMode = rawMode === 'password' || rawMode === 'accounts';
+  return isAuthenticatedMode ? '0.0.0.0' : '127.0.0.1';
+}
+
+export function parseCliArgs(argv, env = process.env) {
+  let dev = env.NODE_ENV !== 'production';
+  let port = Number(env.PORT || 3000);
+  let hostname = resolveDefaultServerHostname(env);
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -180,26 +188,95 @@ function parseCliArgs(argv) {
   return { dev, port, hostname };
 }
 
-function isOriginAllowedForUpgrade(req) {
-  const origin = req.headers.origin;
-  if (!origin) return true; // Non-browser WS clients or same-origin tools without Origin header
-  const host = req.headers.host;
+const WRITE_HTTP_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+function extractAllowedHostsForHttp(req, env = process.env) {
   const trustProxy = Boolean(
-    (process.env.HIDESIGN_TRUST_PROXY_USER_HEADER || '').trim() ||
-      /^(1|true|yes|on)$/i.test((process.env.HIDESIGN_TRUST_PROXY || '').trim())
+    (env.HIDESIGN_TRUST_PROXY_USER_HEADER || '').trim() ||
+      /^(1|true|yes|on)$/i.test((env.HIDESIGN_TRUST_PROXY || '').trim())
   );
   const forwardedHost = trustProxy
     ? String(req.headers['x-forwarded-host'] || '')
         .split(',')[0]
         .trim()
     : '';
-  if (!host && !forwardedHost) return false;
+  const host = String(req.headers.host || '').trim();
+  const allowed = new Set();
+  const primary = forwardedHost || host;
+  if (primary) allowed.add(primary.toLowerCase());
+  for (const cfgKey of ['HIDESIGN_APP_URL', 'NEXT_PUBLIC_APP_URL']) {
+    const val = String(env[cfgKey] || '').trim();
+    if (val && /^https?:\/\//i.test(val)) {
+      try {
+        allowed.add(new URL(val).host.toLowerCase());
+      } catch {
+        // ignore malformed URL env
+      }
+    }
+  }
+  return allowed;
+}
+
+export function isSameOriginHttpWriteAllowed(req, env = process.env) {
+  const method = String(req.method || 'GET').toUpperCase();
+  if (!WRITE_HTTP_METHODS.has(method)) return true;
+
+  let pathname = '/';
+  try {
+    pathname = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`).pathname;
+  } catch {
+    return false;
+  }
+  if (pathname !== '/api' && !pathname.startsWith('/api/')) return true;
+
+  const allowedHosts = extractAllowedHostsForHttp(req, env);
+  const rawOrigin = req.headers.origin;
+  if (rawOrigin !== undefined) {
+    const origin = String(rawOrigin).trim();
+    if (!origin || origin.toLowerCase() === 'null' || !/^https?:\/\//i.test(origin)) {
+      return false;
+    }
+    try {
+      const parsed = new URL(origin);
+      return allowedHosts.size > 0 && allowedHosts.has(parsed.host.toLowerCase());
+    } catch {
+      return false;
+    }
+  }
+
+  const rawReferer = req.headers.referer;
+  if (rawReferer !== undefined && String(rawReferer).trim() !== '') {
+    try {
+      const parsed = new URL(String(rawReferer).trim());
+      if (!/^https?:$/i.test(parsed.protocol)) return false;
+      return allowedHosts.size > 0 && allowedHosts.has(parsed.host.toLowerCase());
+    } catch {
+      return false;
+    }
+  }
+
+  const secFetchSite = String(req.headers['sec-fetch-site'] || '')
+    .trim()
+    .toLowerCase();
+  if (secFetchSite && secFetchSite !== 'same-origin' && secFetchSite !== 'none') {
+    return false;
+  }
+
+  return true;
+}
+
+export function isOriginAllowedForUpgrade(req, env = process.env) {
+  const rawOrigin = req.headers.origin;
+  if (rawOrigin === undefined) return true; // Non-browser WS clients without Origin header
+  const origin = String(rawOrigin).trim();
+  if (!origin || origin.toLowerCase() === 'null' || !/^https?:\/\//i.test(origin)) {
+    return false;
+  }
+  const allowedHosts = extractAllowedHostsForHttp(req, env);
+  if (allowedHosts.size === 0) return false;
   try {
     const parsedOrigin = new URL(origin);
-    const originHost = parsedOrigin.host.toLowerCase();
-    if (host && originHost === host.toLowerCase()) return true;
-    if (forwardedHost && originHost === forwardedHost.toLowerCase()) return true;
-    return false;
+    return allowedHosts.has(parsedOrigin.host.toLowerCase());
   } catch {
     return false;
   }
@@ -234,6 +311,19 @@ async function main() {
   }
 
   const server = http.createServer((req, res) => {
+    if (!isSameOriginHttpWriteAllowed(req)) {
+      res.writeHead(403, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+      });
+      res.end(
+        JSON.stringify({
+          error: '跨站请求已被安全策略拦截（Origin/Host 不同源）',
+          code: 'CSRF_ORIGIN_MISMATCH',
+        })
+      );
+      return;
+    }
     void handle(req, res);
   });
 
@@ -421,7 +511,12 @@ async function main() {
   process.on('SIGINT', shutdown);
 }
 
-main().catch((err) => {
-  console.error('Failed to start HiDesign server:', err);
-  process.exit(1);
-});
+const isMainModule =
+  Boolean(process.argv[1]) && path.resolve(process.argv[1]) === path.resolve(__filename);
+
+if (isMainModule) {
+  main().catch((err) => {
+    console.error('Failed to start HiDesign server:', err);
+    process.exit(1);
+  });
+}

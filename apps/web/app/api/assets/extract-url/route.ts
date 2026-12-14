@@ -17,7 +17,10 @@ import {
   isLocalCliProvider,
   type ExtractWebsiteDesignSystemRequest,
 } from '@hidesign/shared';
-import { checkWorkspacePermission } from '../../../../src/lib/authz';
+import {
+  checkRequestByokPermission,
+  checkWorkspacePermission,
+} from '../../../../src/lib/authz';
 
 export const dynamic = 'force-dynamic';
 
@@ -63,6 +66,9 @@ export async function POST(request: Request) {
     } catch {
       return NextResponse.json({ error: 'Invalid JSON request body' }, { status: 400 });
     }
+
+    const byokDenied = checkRequestByokPermission(user, body.byok);
+    if (byokDenied) return byokDenied;
 
     if (!body.url?.trim()) {
       return NextResponse.json({ error: '请输入要提炼设计规范的网站网址' }, { status: 400 });

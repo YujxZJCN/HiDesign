@@ -85,24 +85,44 @@ export const ProjectThumbnailCover: React.FC<ProjectThumbnailCoverProps> = React
   const isPrototypeCover = coverKind === 'prototype';
 
   useEffect(() => {
-    if (!isPrototypeCover || isNearViewport) return;
+    if (!isPrototypeCover) {
+      setIsNearViewport(false);
+      return;
+    }
     const el = containerRef.current;
     if (!el || typeof IntersectionObserver === 'undefined') {
       setIsNearViewport(true);
       return;
     }
+    let unloadTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearUnloadTimer = () => {
+      if (unloadTimer !== null) {
+        clearTimeout(unloadTimer);
+        unloadTimer = null;
+      }
+    };
     const io = new IntersectionObserver(
       (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
+        const anyVisible = entries.some((entry) => entry.isIntersecting);
+        if (anyVisible) {
+          clearUnloadTimer();
           setIsNearViewport(true);
-          io.disconnect();
+        } else if (entries.length > 0) {
+          clearUnloadTimer();
+          unloadTimer = setTimeout(() => {
+            unloadTimer = null;
+            setIsNearViewport(false);
+          }, 150);
         }
       },
       { rootMargin: '240px' }
     );
     io.observe(el);
-    return () => io.disconnect();
-  }, [isPrototypeCover, isNearViewport]);
+    return () => {
+      clearUnloadTimer();
+      io.disconnect();
+    };
+  }, [isPrototypeCover]);
 
   useIsomorphicLayoutEffect(() => {
     if (!isPrototypeCover) return;

@@ -4,6 +4,7 @@ import type {
   GenUIDecisionSurface,
   ProductGraph,
   ProjectCommentRecord,
+  ProjectListSummary,
   ProjectRecord,
   PrototypeConfig,
   ScreenSpec,
@@ -3377,4 +3378,132 @@ export function stripHistoricalVersionContent(project: ProjectRecord): ProjectRe
     result,
   });
   return result;
+}
+
+function resolveCoverFileEntry(project: ProjectRecord): { coverFilePath: string; coverHtml: string } {
+  const files = project.files || {};
+  if (project.activeScreenFilePath && files[project.activeScreenFilePath]) {
+    return {
+      coverFilePath: project.activeScreenFilePath,
+      coverHtml: files[project.activeScreenFilePath],
+    };
+  }
+  if (files['index.html']) {
+    return { coverFilePath: 'index.html', coverHtml: files['index.html'] };
+  }
+  const firstHtml = Object.entries(files).find(([fp]) => /\.html?$/i.test(fp));
+  if (firstHtml) {
+    return { coverFilePath: firstHtml[0], coverHtml: firstHtml[1] };
+  }
+  const firstAny = Object.entries(files)[0];
+  if (firstAny) {
+    return { coverFilePath: firstAny[0], coverHtml: firstAny[1] };
+  }
+  return { coverFilePath: project.activeScreenFilePath || 'index.html', coverHtml: '' };
+}
+
+function stripExcalidrawEmbeddedFilesForSummary(sketchSceneJson?: string): string {
+  if (!sketchSceneJson || !sketchSceneJson.trim()) return '';
+  try {
+    const parsed = JSON.parse(sketchSceneJson) as Record<string, unknown>;
+    if (parsed && typeof parsed === 'object' && parsed.files && Object.keys(parsed.files as object).length > 0) {
+      return JSON.stringify({ ...parsed, files: {} });
+    }
+    return sketchSceneJson;
+  } catch {
+    return sketchSceneJson;
+  }
+}
+
+function buildSummaryProductGraph(graph: ProductGraph): ProductGraph {
+  const brief = (graph.brief || '').length > 420 ? `${graph.brief.slice(0, 420)}…` : graph.brief || '';
+  return {
+    ...graph,
+    brief,
+    tensionCards: (graph.tensionCards || []).slice(0, 4).map((t) => ({
+      ...t,
+      tagline: (t.tagline || '').slice(0, 180),
+      differentiator: (t.differentiator || '').slice(0, 180),
+    })),
+    genuiSurfaces: (graph.genuiSurfaces || []).slice(0, 1).map((s) => ({
+      ...s,
+      description: s.description ? s.description.slice(0, 180) : undefined,
+      options: (s.options || []).slice(0, 4).map((o) => ({
+        id: o.id,
+        label: o.label,
+      })),
+    })),
+  };
+}
+
+/**
+ * Projects a full `ProjectRecord` down to a lightweight `ProjectListSummary` for Home / List cards.
+ * Eliminates 100% of chat turns, Base64 image attachments, historical versions, comments, critiques,
+ * secondary prototype screens, and inactive-stage sketch payloads.
+ */
+export function toProjectListSummary(project: ProjectRecord): ProjectListSummary {
+  const fileKeys = Object.keys(project.files || {});
+  const screenCount =
+    project.listSummaryOnly &&
+    typeof project.screenCount === 'number' &&
+    project.screenCount >= fileKeys.length
+      ? project.screenCount
+      : fileKeys.length;
+  const { coverFilePath, coverHtml } = resolveCoverFileEntry(project);
+  const needCoverHtml = project.activeStage === 'prototype';
+  const needSketchPreview = project.activeStage === 'sketch';
+
+  return {
+    id: project.id,
+    workspaceId: project.workspaceId,
+    name: project.name,
+    slug: project.slug,
+    activeStage: project.activeStage,
+    activeScreenFilePath: coverFilePath,
+    screenCount,
+    coverFilePath,
+    coverHtml: needCoverHtml ? coverHtml : '',
+    sketchSceneJson: needSketchPreview
+      ? stripExcalidrawEmbeddedFilesForSummary(project.sketchSceneJson)
+      : '',
+    productGraph: buildSummaryProductGraph(project.productGraph),
+    shareSlug: project.shareSlug,
+    shareEnabled: project.shareEnabled,
+    updatedAt: project.updatedAt,
+  };
+}
+
+/**
+ * Converts a `ProjectListSummary` (or full `ProjectRecord`) into a `ProjectRecord`-compatible
+ * lightweight card shell (`listSummaryOnly: true`) that `EntryHomeView` & `ProjectThumbnailCover`
+ * can render directly before full on-open hydration.
+ */
+export function stripProjectForListSummary(
+  source: ProjectRecord | ProjectListSummary
+): ProjectRecord {
+  const summary = 'coverFilePath' in source ? source : toProjectListSummary(source);
+  const files: Record<string, string> =
+    summary.coverHtml && summary.coverFilePath
+      ? { [summary.coverFilePath]: summary.coverHtml }
+      : {};
+  return {
+    id: summary.id,
+    workspaceId: summary.workspaceId,
+    name: summary.name,
+    slug: summary.slug,
+    activeStage: summary.activeStage,
+    productGraph: summary.productGraph,
+    sketchSceneJson: summary.sketchSceneJson,
+    activeScreenFilePath: summary.activeScreenFilePath,
+    files,
+    screenCount: summary.screenCount,
+    listSummaryOnly: true,
+    versions: [],
+    comments: [],
+    critiques: [],
+    messages: [],
+    shareSlug: summary.shareSlug,
+    shareEnabled: summary.shareEnabled,
+    updatedAt: summary.updatedAt,
+  };
 }

@@ -131,22 +131,43 @@ export async function requestPasswordReset(
   }
 
   if (matchedUser) {
-    const delivery = await sendPasswordResetEmail(
-      {
-        to: matchedUser.email,
-        userName: matchedUser.name,
-        resetUrl,
-        expiresInMinutes: PASSWORD_RESET_TTL_MINUTES,
-      },
-      env
-    );
-    if (!delivery.ok) {
-      throw new AuthActionError(
-        `密码重置邮件发送失败：${delivery.error || '邮件服务不可用'}`,
-        502,
-        'EMAIL_DELIVERY_FAILED'
-      );
+    const mailPayload = {
+      to: matchedUser.email,
+      userName: matchedUser.name,
+      resetUrl,
+      expiresInMinutes: PASSWORD_RESET_TTL_MINUTES,
+    };
+    if (caps.mode === 'local-outbox') {
+      // Local disk outbox (<1ms) is awaited so local/dev inspection is immediate,
+      // but errors NEVER surface as HTTP 502 to avoid status-code account enumeration.
+      const delivery = await sendPasswordResetEmail(mailPayload, env).catch((err) => ({
+        ok: false as const,
+        mode: caps.mode,
+        error: err instanceof Error ? err.message : String(err),
+      }));
+      if (!delivery.ok) {
+        console.warn(
+          `[auth] Failed to record password reset email in local outbox: ${delivery.error || 'unknown error'}`
+        );
+      }
+    } else {
+      // Dispatch external SMTP / Resend delivery asynchronously so network RTT and upstream
+      // 5xx failures create neither a timing side-channel nor a 502 enumeration oracle.
+      void sendPasswordResetEmail(mailPayload, env)
+        .then((delivery) => {
+          if (!delivery.ok) {
+            console.warn(
+              `[auth] Background password reset email delivery failed: ${delivery.error || 'unknown error'}`
+            );
+          }
+        })
+        .catch((err) => {
+          console.warn('[auth] Background password reset email threw unexpectedly:', err);
+        });
     }
+  } else {
+    // Perform uniform dummy token hash computation when email is unknown
+    sha256Token(`${email}:${tokenHash}`);
   }
 
   return {

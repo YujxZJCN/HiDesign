@@ -1,3 +1,4 @@
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { resolveDataRoot } from '@hidesign/db';
@@ -106,13 +107,22 @@ async function readJournalEntries(customDataRoot?: string): Promise<JournalEntry
 
 async function writeJournalEntries(entries: JournalEntry[], customDataRoot?: string): Promise<void> {
   const filePath = getJournalFilePath(customDataRoot);
-  await fs.mkdir(path.dirname(filePath), { recursive: true, mode: 0o700 });
+  fsSync.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
   const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
-  await fs.writeFile(tmpPath, JSON.stringify({ runs: entries }, null, 2), {
-    encoding: 'utf8',
-    mode: 0o600,
-  });
-  await fs.rename(tmpPath, filePath);
+  try {
+    fsSync.writeFileSync(tmpPath, JSON.stringify({ runs: entries }, null, 2), {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
+    fsSync.renameSync(tmpPath, filePath);
+  } catch (err) {
+    try {
+      fsSync.unlinkSync(tmpPath);
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
 }
 
 function persistJournalFromMemory(customDataRoot?: string): Promise<void> {
@@ -275,6 +285,27 @@ export interface StartAgentRunOptions {
   executeRun?: typeof streamCloudDesignAgent;
   /** Optional override for isolated test journal directory */
   journalDataRoot?: string;
+  /** Optional stream idle watchdog timeout in milliseconds (defaults to HIDESIGN_AGENT_STREAM_IDLE_TIMEOUT_MS or 120_000ms) */
+  idleTimeoutMs?: number;
+}
+
+export const DEFAULT_AGENT_STREAM_IDLE_TIMEOUT_MS = 120_000;
+
+export function resolveAgentStreamIdleTimeoutMs(
+  overrideMs?: number,
+  env: NodeJS.ProcessEnv = process.env
+): number {
+  if (typeof overrideMs === 'number' && Number.isFinite(overrideMs)) {
+    return overrideMs <= 0 ? 0 : Math.max(50, Math.floor(overrideMs));
+  }
+  const raw = (env.HIDESIGN_AGENT_STREAM_IDLE_TIMEOUT_MS || '').trim();
+  if (raw !== '') {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed)) {
+      return parsed <= 0 ? 0 : Math.max(50, Math.floor(parsed));
+    }
+  }
+  return DEFAULT_AGENT_STREAM_IDLE_TIMEOUT_MS;
 }
 
 /**
@@ -332,14 +363,58 @@ export function startAgentRun(options: StartAgentRunOptions): {
   void persistJournalFromMemory(options.journalDataRoot);
 
   const runner = options.executeRun || streamCloudDesignAgent;
+  const idleTimeoutMs = resolveAgentStreamIdleTimeoutMs(options.idleTimeoutMs);
+  let watchdogTimer: ReturnType<typeof setTimeout> | undefined;
+  let timedOutByWatchdog = false;
+
+  const clearWatchdog = () => {
+    if (watchdogTimer) {
+      clearTimeout(watchdogTimer);
+      watchdogTimer = undefined;
+    }
+  };
+  entry.abortController.signal.addEventListener('abort', clearWatchdog, { once: true });
+
+  const armWatchdog = () => {
+    clearWatchdog();
+    if (idleTimeoutMs <= 0 || entry.status !== 'running') return;
+    watchdogTimer = setTimeout(() => {
+      if (entry.status !== 'running') return;
+      timedOutByWatchdog = true;
+      const secs = Math.max(1, Math.round(idleTimeoutMs / 1000));
+      const timeoutMsg =
+        options.request.locale === 'en'
+          ? `Model stream stayed idle for ${secs}s and was automatically terminated to release the project lock｜Click Retry to run again.`
+          : `模型响应流超过 ${secs} 秒无新事件，已自动熔断并释放项目运行锁｜请点击重试再次生成。`;
+      entry.completedAt = Date.now();
+      entry.updatedAt = entry.completedAt;
+      entry.status = 'error';
+      entry.error = timeoutMsg;
+      entry.errorCode = 'MODEL_ERROR';
+      entry.unacknowledged = entry.subscribers.size === 0;
+      try {
+        entry.abortController.abort(new Error(timeoutMsg));
+      } catch {
+        // ignore abort error
+      }
+      void persistJournalFromMemory(options.journalDataRoot);
+      broadcast(entry, { type: 'error', code: 'MODEL_ERROR', message: timeoutMsg });
+      entry.subscribers.clear();
+    }, idleTimeoutMs);
+    if (typeof watchdogTimer.unref === 'function') {
+      watchdogTimer.unref();
+    }
+  };
 
   void (async () => {
+    armWatchdog();
     try {
       const result = await runner(
         options.project,
         options.request,
         (ev) => {
-          if (ev.type === 'done') return;
+          if (timedOutByWatchdog || ev.type === 'done') return;
+          armWatchdog();
           entry.updatedAt = Date.now();
           if (ev.type === 'thinking_delta') {
             entry.thinking += ev.delta;
@@ -364,6 +439,11 @@ export function startAgentRun(options: StartAgentRunOptions): {
         undefined,
         options.actor
       );
+
+      clearWatchdog();
+      if (timedOutByWatchdog) {
+        return;
+      }
 
       if (entry.abortController.signal.aborted) {
         entry.status = 'aborted';
@@ -395,6 +475,10 @@ export function startAgentRun(options: StartAgentRunOptions): {
       broadcast(entry, { type: 'done', response: finalResponse });
       entry.subscribers.clear();
     } catch (err) {
+      clearWatchdog();
+      if (timedOutByWatchdog) {
+        return;
+      }
       entry.completedAt = Date.now();
       entry.updatedAt = entry.completedAt;
       if (entry.abortController.signal.aborted) {
@@ -416,6 +500,8 @@ export function startAgentRun(options: StartAgentRunOptions): {
 
       broadcast(entry, { type: 'error', code: errorCode, message: errorMessage });
       entry.subscribers.clear();
+    } finally {
+      clearWatchdog();
     }
   })();
 

@@ -246,7 +246,13 @@ export function findHeadlessBrowserBinary(
     return null;
   }
 
-  const explicit = (overridePath || env.HIDESIGN_BROWSER_PATH || '').trim();
+  const explicit = (
+    overridePath ||
+    env.HIDESIGN_BROWSER_PATH ||
+    env.CHROMIUM_PATH ||
+    env.PUPPETEER_EXECUTABLE_PATH ||
+    ''
+  ).trim();
   if (explicit) {
     if (isExecutableFileSync(explicit)) {
       return { executablePath: explicit, browserName: path.basename(explicit) };
@@ -1665,6 +1671,7 @@ export async function captureRenderedWebsiteDesign(
       '--no-first-run',
       '--no-default-browser-check',
       '--disable-gpu',
+      '--disable-dev-shm-usage',
       '--disable-extensions',
       '--disable-default-apps',
       '--disable-background-networking',
@@ -1677,8 +1684,15 @@ export async function captureRenderedWebsiteDesign(
       '--force-device-scale-factor=1',
       '--disable-blink-features=AutomationControlled',
     ];
-    if (process.platform === 'linux' && typeof process.getuid === 'function' && process.getuid() === 0) {
-      args.push('--no-sandbox');
+    const runningInLinuxContainer =
+      process.platform === 'linux' &&
+      ((typeof process.getuid === 'function' && process.getuid() === 0) ||
+        /^(1|true|yes|on)$/i.test((process.env.HIDESIGN_BROWSER_NO_SANDBOX || '').trim()) ||
+        Boolean((process.env.KUBERNETES_SERVICE_HOST || '').trim()) ||
+        fsSync.existsSync('/.dockerenv') ||
+        fsSync.existsSync('/run/.containerenv'));
+    if (runningInLinuxContainer) {
+      args.push('--no-sandbox', '--disable-setuid-sandbox');
     }
     args.push('about:blank');
 

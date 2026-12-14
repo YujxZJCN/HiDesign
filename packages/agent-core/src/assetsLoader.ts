@@ -501,6 +501,9 @@ export async function createCustomDesignSystem(
           timeoutMs: 60_000,
         });
         generatedText = cliRes.text || '';
+        if (cliRes.tokenUsage && cliRes.tokenUsage.totalTokens > 0) {
+          reportedTokens = cliRes.tokenUsage.totalTokens;
+        }
       } else {
         const userContent: Array<{ type: 'text'; text: string } | { type: 'image'; image: string }> = [
           { type: 'text', text: enrichmentPrompt },

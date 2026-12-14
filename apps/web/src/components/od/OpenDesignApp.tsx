@@ -126,6 +126,10 @@ import {
 import { ProjectRightWorkspace } from './ProjectRightWorkspace';
 import { preloadSketchCanvasModule } from './SketchCanvasHost';
 import { SKETCH_PREVIEW_PREPAINT_SCRIPT } from '../../lib/sketchPreviewCache';
+import {
+  rasterizeSketchSceneToPngDataUrl,
+  shouldAutoRasterizeSketchForRun,
+} from '../../lib/sketchRasterizer';
 import type { ProjectWorkspaceBootstrap } from '../../lib/workspaceBootstrapTypes';
 import {
   CreateDesignSystemModal,
@@ -587,6 +591,10 @@ export const OpenDesignApp: React.FC<{
   );
   const [byok, setByok] = useState<ByokProviderConfig>(() =>
     buildByokFromVault(initialBootstrap?.vaultStatus)
+  );
+  const [creatingShowcase, setCreatingShowcase] = useState(false);
+  const hydratingSummaryPromisesRef = useRef<Map<string, Promise<ProjectRecord | null>>>(
+    new Map()
   );
 
   // Streaming chat + QueuedSendStack + QuoteBar + Resumable Run Tracking
@@ -1235,7 +1243,7 @@ export const OpenDesignApp: React.FC<{
         const serverRuns = Array.isArray(runsJson?.runs) ? runsJson!.runs! : [];
         const serverShuffleJobs = Array.isArray(runsJson?.shuffleJobs) ? runsJson!.shuffleJobs! : [];
 
-        const pRes = await fetch('/api/projects?lite=1', { cache: 'no-store' });
+        const pRes = await fetch('/api/projects?lite=1&summary=1', { cache: 'no-store' });
         if (loadEpoch !== workspaceLoadEpochRef.current) return;
         if (pRes.status === 401) {
           handleUnauthorized();
@@ -1254,10 +1262,25 @@ export const OpenDesignApp: React.FC<{
             );
             const mergeProjectRecord = (serverProj: ProjectRecord): ProjectRecord => {
               const existing = projectsRef.current.find((p) => p.id === serverProj.id);
-              const normalizedServer = preserveHydratedVersionContents(
-                existing,
-                normalizeProjectScreens(normalizeProjectWireframeCompat(serverProj))
-              );
+              if (serverProj.listSummaryOnly && existing && !existing.listSummaryOnly) {
+                const keepHydrated: ProjectRecord = {
+                  ...existing,
+                  name: serverProj.name,
+                  shareEnabled: serverProj.shareEnabled,
+                  shareSlug: serverProj.shareSlug,
+                  screenCount:
+                    serverProj.screenCount ?? Object.keys(existing.files || {}).length,
+                };
+                const notices = terminalNoticeRuns.filter((r) => r.projectId === keepHydrated.id);
+                if (notices.length === 0) return keepHydrated;
+                serverProj = keepHydrated;
+              }
+              const normalizedServer = serverProj.listSummaryOnly
+                ? serverProj
+                : preserveHydratedVersionContents(
+                    existing,
+                    normalizeProjectScreens(normalizeProjectWireframeCompat(serverProj))
+                  );
               const baseProj =
                 backgroundOnly && existing
                   ? locallyMutatedProjectIdsRef.current.has(normalizedServer.id)
@@ -1372,7 +1395,7 @@ export const OpenDesignApp: React.FC<{
 
             const projectsWithNotices = nextProjects.map(mergeProjectRecord);
             for (const sp of nextProjects) {
-              if (!locallyMutatedProjectIdsRef.current.has(sp.id)) {
+              if (!sp.listSummaryOnly && !locallyMutatedProjectIdsRef.current.has(sp.id)) {
                 lastPersistedSketchByProjectRef.current.set(sp.id, sp.sketchSceneJson || '');
               }
             }
@@ -1916,6 +1939,73 @@ export const OpenDesignApp: React.FC<{
     [updateProjectsState]
   );
 
+  const hydrateSummaryProject = useCallback(
+    async (projectId: string): Promise<ProjectRecord | null> => {
+      if (!projectId) return null;
+      const current = projectsRef.current.find((p) => p.id === projectId);
+      if (current && !current.listSummaryOnly) {
+        return current;
+      }
+      const inFlight = hydratingSummaryPromisesRef.current.get(projectId);
+      if (inFlight) {
+        return inFlight;
+      }
+      const loadEpoch = workspaceLoadEpochRef.current;
+      const seqAtStart = projectMutationSeqRef.current.get(projectId) || 0;
+      let task: Promise<ProjectRecord | null> | undefined;
+      task = (async (): Promise<ProjectRecord | null> => {
+        try {
+          const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}?lite=1`, {
+            cache: 'no-store',
+          });
+          if (res.status === 401) {
+            handleUnauthorized();
+            return null;
+          }
+          const latestBeforeApply = projectsRef.current.find((p) => p.id === projectId) || current;
+          if (!res.ok) return latestBeforeApply || null;
+          const json = (await res.json().catch(() => null)) as { project?: ProjectRecord } | null;
+          if (!json?.project || loadEpoch !== workspaceLoadEpochRef.current) {
+            return latestBeforeApply || null;
+          }
+          const hydrated = normalizeProjectScreens(normalizeProjectWireframeCompat(json.project));
+          if (!locallyMutatedProjectIdsRef.current.has(projectId)) {
+            lastPersistedSketchByProjectRef.current.set(projectId, hydrated.sketchSceneJson || '');
+          }
+          const mutatedDuringFetch =
+            (projectMutationSeqRef.current.get(projectId) || 0) !== seqAtStart;
+          let resolvedRecord: ProjectRecord = { ...hydrated, listSummaryOnly: false };
+          updateProjectsState((prev) =>
+            prev.map((p) => {
+              if (p.id !== projectId) return p;
+              const mergedCandidate: ProjectRecord = mutatedDuringFetch
+                ? {
+                    ...hydrated,
+                    name: p.name,
+                    activeStage: p.activeStage,
+                    listSummaryOnly: false,
+                  }
+                : { ...hydrated, listSummaryOnly: false };
+              const nextProj = preserveHydratedVersionContents(p, mergedCandidate);
+              resolvedRecord = nextProj;
+              return nextProj;
+            })
+          );
+          return resolvedRecord;
+        } catch {
+          return projectsRef.current.find((p) => p.id === projectId) || current || null;
+        } finally {
+          if (hydratingSummaryPromisesRef.current.get(projectId) === task) {
+            hydratingSummaryPromisesRef.current.delete(projectId);
+          }
+        }
+      })();
+      hydratingSummaryPromisesRef.current.set(projectId, task);
+      return task;
+    },
+    [handleUnauthorized, updateProjectsState]
+  );
+
   const openProjectTab = useCallback(
     (projectId: string) => {
       if (activeProjectIdRef.current && activeProjectIdRef.current !== projectId) {
@@ -1928,9 +2018,21 @@ export const OpenDesignApp: React.FC<{
       setCritiqueOpen(false);
       setVersionsOpen(false);
       syncUrlPath(`/p/${encodeURIComponent(projectId)}`);
+      const existing = projectsRef.current.find((p) => p.id === projectId);
+      if (!existing || existing.listSummaryOnly) {
+        void hydrateSummaryProject(projectId);
+      }
     },
-    [flushSyncLocalDrafts, syncUrlPath]
+    [flushSyncLocalDrafts, hydrateSummaryProject, syncUrlPath]
   );
+
+  useEffect(() => {
+    if (activeView !== 'project' || !activeProjectId) return;
+    const active = projects.find((p) => p.id === activeProjectId);
+    if (active?.listSummaryOnly) {
+      void hydrateSummaryProject(activeProjectId);
+    }
+  }, [activeView, activeProjectId, projects, hydrateSummaryProject]);
 
   const goHomeView = useCallback(
     (sec: HomeSection = 'home') => {
@@ -2041,6 +2143,7 @@ export const OpenDesignApp: React.FC<{
     (payload: WorkspaceStateSyncPayload) => {
       if (payload.workspaceSwitched) {
         workspaceLoadEpochRef.current += 1;
+        hydratingSummaryPromisesRef.current.clear();
         locallyMutatedProjectIdsRef.current.clear();
         projectMutationSeqRef.current.clear();
         abortControllerRef.current?.abort();
@@ -2470,8 +2573,34 @@ export const OpenDesignApp: React.FC<{
         explicitBaseBrief?: string;
       }
     ): Promise<{ ok: boolean; project: ProjectRecord | null }> => {
-      const latest = projectsRef.current.find((p) => p.id === projectId);
+      let latest = projectsRef.current.find((p) => p.id === projectId);
       if (!latest) return { ok: false, project: null };
+      if (latest.listSummaryOnly) {
+        const SUMMARY_SAFE_SCALAR_KEYS = new Set<string>(['name', 'activeStage']);
+        const hasForcedNonScalar =
+          Boolean(opts?.forceFileContents && Object.keys(opts.forceFileContents).length > 0) ||
+          Boolean(opts?.backupServerBeforeOverwrite) ||
+          Boolean(opts?.restoredFilePaths && opts.restoredFilePaths.length > 0) ||
+          Boolean(opts?.replaceSketchScene) ||
+          Boolean(opts?.forceKeys?.some((k) => !SUMMARY_SAFE_SCALAR_KEYS.has(String(k))));
+        let requiresHydration = hasForcedNonScalar;
+        if (!requiresHydration) {
+          const trialUpdated = updater(latest);
+          const trialPatch = computeProjectPatch(latest, trialUpdated);
+          requiresHydration = Object.keys(trialPatch).some(
+            (k) => !SUMMARY_SAFE_SCALAR_KEYS.has(k)
+          );
+        }
+        if (requiresHydration) {
+          const hydrated = await hydrateSummaryProject(projectId);
+          const refreshed = projectsRef.current.find((p) => p.id === projectId) || hydrated;
+          if (!refreshed || refreshed.listSummaryOnly) {
+            notify('项目完整内容仍在加载，请稍候再试');
+            return { ok: false, project: latest };
+          }
+          latest = refreshed;
+        }
+      }
       const updated = updater(latest);
       const patch = computeProjectPatch(latest, updated);
       if (opts?.explicitBaseFiles && 'files' in patch) {
@@ -2543,7 +2672,7 @@ export const OpenDesignApp: React.FC<{
       });
       return { ok: res.ok, project: res.project || (res.ok ? updated : latest) };
     },
-    [canWriteProject, notify, sendProjectPatch, updateProjectsState]
+    [canWriteProject, hydrateSummaryProject, notify, sendProjectPatch, updateProjectsState]
   );
 
   // Project CRUD: Rename, Duplicate, Delete
@@ -3274,10 +3403,32 @@ export const OpenDesignApp: React.FC<{
       // so the server ALWAYS reads the user's latest edits rather than stale pre-flush disk state.
       await flushPendingLocalChanges();
 
-      const freshTarget =
+      let freshTarget =
         projectsRef.current.find((p) => p.id === targetProject.id) || targetProject;
+      if (freshTarget.listSummaryOnly) {
+        freshTarget = (await hydrateSummaryProject(freshTarget.id)) || freshTarget;
+      }
       const baseBeforeRun: ProjectRecord = JSON.parse(JSON.stringify(freshTarget));
       const runStage: StageMode = opts.stageOverride || freshTarget.activeStage;
+      let effectiveSketchPngBase64 = opts.sketchPngBase64;
+      if (!effectiveSketchPngBase64) {
+        const wfAtSend = evaluateStageWorkflow(freshTarget);
+        if (
+          shouldAutoRasterizeSketchForRun({
+            existingSketchPngBase64: opts.sketchPngBase64,
+            sketchSceneJson: freshTarget.sketchSceneJson,
+            stage: runStage,
+            syncSource: opts.syncSource,
+            contextRefs: opts.contextRefs,
+            hasPrototypeFiles: wfAtSend.hasPrototype,
+            sketchStaleFromIdea: wfAtSend.sketchStaleFromIdea,
+          })
+        ) {
+          effectiveSketchPngBase64 = await rasterizeSketchSceneToPngDataUrl(
+            freshTarget.sketchSceneJson
+          );
+        }
+      }
       const pendingUser: ActiveAgentPendingUser = {
         prompt: opts.prompt,
         displayPrompt: opts.displayContent,
@@ -3320,7 +3471,7 @@ export const OpenDesignApp: React.FC<{
                     viewport: prototypeViewportRef.current,
                   }
                 : undefined,
-            sketchPngBase64: opts.sketchPngBase64,
+            sketchPngBase64: effectiveSketchPngBase64,
             referenceImages: opts.referenceImages,
             contextRefs: opts.contextRefs,
             quotedContext: opts.quotedContext,
@@ -3333,7 +3484,7 @@ export const OpenDesignApp: React.FC<{
                   targetedElements: opts.annotation.targetedElements,
                 }
               : undefined,
-            byok: byok.apiKey.trim() ? byok : undefined,
+            byok: canManageVault && byok.apiKey.trim() ? byok : undefined,
           }),
         });
 
@@ -3435,10 +3586,12 @@ export const OpenDesignApp: React.FC<{
       appendErrorTurnForProject,
       attachToAgentRun,
       byok,
+      canManageVault,
       canWriteProject,
       consumeAgentSseResponse,
       flushPendingLocalChanges,
       handleUnauthorized,
+      hydrateSummaryProject,
       notify,
     ]
   );
@@ -3503,6 +3656,46 @@ export const OpenDesignApp: React.FC<{
       }
     },
     [handleUnauthorized, notify, openProjectTab, runAgentStream, updateProjectsState]
+  );
+
+  const handleCreateShowcase = useCallback(
+    async (slug?: string) => {
+      if (!canWriteProject || creatingShowcase) return;
+      setCreatingShowcase(true);
+      try {
+        const res = await fetch('/api/projects/showcase?lite=1', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ slug, locale: localeRef.current }),
+        });
+        if (res.status === 401) {
+          handleUnauthorized();
+          return;
+        }
+        const json = (await res.json().catch(() => ({}))) as {
+          project?: ProjectRecord;
+          error?: string;
+        };
+        if (res.ok && json.project) {
+          lastPersistedSketchByProjectRef.current.set(
+            json.project.id,
+            json.project.sketchSceneJson || ''
+          );
+          updateProjectsState((prev) => [json.project!, ...prev]);
+          openProjectTab(json.project.id);
+          notify(
+            localeRef.current === 'en'
+              ? `Loaded interactive showcase "${json.project.name}"`
+              : `已载入三阶段交互示范「${json.project.name}」`
+          );
+        } else {
+          notify(json.error || '载入交互示范失败');
+        }
+      } finally {
+        setCreatingShowcase(false);
+      }
+    },
+    [canWriteProject, creatingShowcase, handleUnauthorized, notify, openProjectTab, updateProjectsState]
   );
 
   const handleCreateCanvasComment = useCallback(
@@ -6146,7 +6339,7 @@ export const OpenDesignApp: React.FC<{
             body: JSON.stringify({
               tensionId,
               previousTitles,
-              byok: currByok.apiKey.trim() ? currByok : undefined,
+              byok: canManageVault && currByok.apiKey.trim() ? currByok : undefined,
               ...(collabClientIdRef.current ? { collabClientId: collabClientIdRef.current } : {}),
             }),
           }
@@ -6207,6 +6400,7 @@ export const OpenDesignApp: React.FC<{
     },
     [
       attachToShuffleJob,
+      canManageVault,
       canWriteProject,
       flushPendingLocalChanges,
       handleUnauthorized,
@@ -6689,6 +6883,8 @@ export const OpenDesignApp: React.FC<{
               subscriptions={dsSubscriptions}
               syncingSubscriptions={syncingSubscriptions}
               onOpenModelSettings={handleOpenModelSettings}
+              onCreateShowcase={handleCreateShowcase}
+              creatingShowcase={creatingShowcase}
               canWriteProject={canWriteProject}
               canDeleteProject={canDeleteProject}
               canWriteDesignSystem={canWriteDesignSystem}
@@ -7223,7 +7419,7 @@ export const OpenDesignApp: React.FC<{
 
           <CreateDesignSystemModal
             open={createDsOpen}
-            byok={byok}
+            byok={canManageVault ? byok : undefined}
             onCreated={(item, nextCatalog) => {
               if (nextCatalog) {
                 setCatalog(nextCatalog);
@@ -7244,7 +7440,7 @@ export const OpenDesignApp: React.FC<{
 
           <ExtractUrlDesignSystemModal
             open={extractUrlDsOpen}
-            byok={byok}
+            byok={canManageVault ? byok : undefined}
             isLiveModel={isLiveModel}
             applyActionLabel={
               visibleActiveProject

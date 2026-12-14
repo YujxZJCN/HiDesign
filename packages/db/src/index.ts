@@ -9,6 +9,7 @@ export * from './usage';
 export * from './customDesignSystems';
 export * from './designSystemSubscriptions';
 export * from './repository';
+export * from './showcaseProjects';
 export * from './mailer';
 export * from './passwordReset';
 export * from './notifications';
