@@ -79,6 +79,8 @@ export function createAgentRunSseResponse(opts: {
             projectId: snapshot.projectId,
             stage: snapshot.stage,
             startedAt: snapshot.startedAt,
+            ...(snapshot.agentBadge ? { agentBadge: snapshot.agentBadge } : {}),
+            ...(snapshot.modelUsed ? { modelUsed: snapshot.modelUsed } : {}),
           } satisfies AgentStreamEvent)}\n\n`
         );
         // If anything already accumulated between startAgentRun and stream start, sync snapshot immediately
@@ -114,6 +116,8 @@ export function createAgentRunSseResponse(opts: {
           type: 'error',
           code: snapshot.errorCode || 'MODEL_ERROR',
           message: snapshot.error || '生成意外中断',
+          ...(snapshot.agentBadge ? { agentBadge: snapshot.agentBadge } : {}),
+          ...(snapshot.modelUsed ? { modelUsed: snapshot.modelUsed } : {}),
         });
         return;
       }

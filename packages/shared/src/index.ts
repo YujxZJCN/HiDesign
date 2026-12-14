@@ -650,6 +650,8 @@ export interface ActiveAgentRunSnapshot {
   thinking: string;
   toolSteps: AgentToolStepRecord[];
   text: string;
+  agentBadge?: string;
+  modelUsed?: string;
   baseProject?: ProjectRecord;
   latestProject?: ProjectRecord;
   latestCatalog?: AssetCatalog;
@@ -659,7 +661,15 @@ export interface ActiveAgentRunSnapshot {
 }
 
 export type AgentStreamEvent =
-  | { type: 'run_started'; runId: string; projectId: string; stage: StageMode; startedAt: number }
+  | {
+      type: 'run_started';
+      runId: string;
+      projectId: string;
+      stage: StageMode;
+      startedAt: number;
+      agentBadge?: string;
+      modelUsed?: string;
+    }
   | { type: 'run_snapshot'; snapshot: ActiveAgentRunSnapshot }
   | { type: 'thinking_delta'; delta: string }
   | { type: 'tool_start'; step: AgentToolStepRecord }
@@ -674,7 +684,13 @@ export type AgentStreamEvent =
     }
   | { type: 'done'; response: AgentRunResponse }
   | { type: 'aborted'; runId: string }
-  | { type: 'error'; message: string; code?: 'MODEL_NOT_CONFIGURED' | 'MODEL_ERROR' };
+  | {
+      type: 'error';
+      message: string;
+      code?: 'MODEL_NOT_CONFIGURED' | 'MODEL_ERROR';
+      agentBadge?: string;
+      modelUsed?: string;
+    };
 
 export interface CreateCustomDesignSystemRequest {
   /** Clone an existing built-in or custom design system into a new editable custom copy */

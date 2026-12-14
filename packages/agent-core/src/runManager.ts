@@ -2,19 +2,24 @@ import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { resolveDataRoot } from '@hidesign/db';
-import type {
-  ActiveAgentPendingUser,
-  ActiveAgentRunSnapshot,
-  AgentRunLifecycleStatus,
-  AgentRunRequest,
-  AgentRunResponse,
-  AgentStreamEvent,
-  AgentToolStepRecord,
-  AssetCatalog,
-  ProjectRecord,
-  StageMode,
-  VersionActorInfo,
+import {
+  formatModelDisplayLabel,
+  getAiProviderShortTag,
+  LOCAL_CLI_DEFAULT_MODEL,
+  normalizeUiLocale,
+  type ActiveAgentPendingUser,
+  type ActiveAgentRunSnapshot,
+  type AgentRunLifecycleStatus,
+  type AgentRunRequest,
+  type AgentRunResponse,
+  type AgentStreamEvent,
+  type AgentToolStepRecord,
+  type AssetCatalog,
+  type ProjectRecord,
+  type StageMode,
+  type VersionActorInfo,
 } from '@hidesign/shared';
+import { resolveModelRuntime } from './modelRouter';
 import { ModelNotConfiguredError, streamCloudDesignAgent } from './orchestrator';
 
 const RUN_RETENTION_MS = 5 * 60 * 1000; // Keep terminal snapshots for 5m to bridge reload/reconnect gaps
@@ -26,6 +31,8 @@ interface JournalEntry {
   stage: StageMode;
   startedAt: number;
   bootId: string;
+  agentBadge?: string;
+  modelUsed?: string;
   pendingUser: Omit<ActiveAgentPendingUser, 'attachments'> & {
     attachments?: Array<{ id: string; name: string; size?: number }>;
   };
@@ -44,6 +51,8 @@ interface InternalAgentRun {
   thinking: string;
   toolSteps: AgentToolStepRecord[];
   text: string;
+  agentBadge?: string;
+  modelUsed?: string;
   baseProject?: ProjectRecord;
   latestProject?: ProjectRecord;
   latestCatalog?: AssetCatalog;
@@ -138,6 +147,8 @@ function persistJournalFromMemory(customDataRoot?: string): Promise<void> {
         stage: run.stage,
         startedAt: run.startedAt,
         bootId: store.bootId,
+        ...(run.agentBadge ? { agentBadge: run.agentBadge } : {}),
+        ...(run.modelUsed ? { modelUsed: run.modelUsed } : {}),
         pendingUser: {
           prompt: run.pendingUser.prompt,
           ...(run.pendingUser.displayPrompt ? { displayPrompt: run.pendingUser.displayPrompt } : {}),
@@ -204,6 +215,8 @@ async function hydrateOrphanedJournalRunsIfNeeded(customDataRoot?: string): Prom
         thinking: '',
         toolSteps: [],
         text: '',
+        ...(entry.agentBadge ? { agentBadge: entry.agentBadge } : {}),
+        ...(entry.modelUsed ? { modelUsed: entry.modelUsed } : {}),
         error: '服务重启导致本次生成中断｜你的原始提问已保留，点击「重试上一条」即可继续。',
         errorCode: 'MODEL_ERROR',
         unacknowledged: true,
@@ -251,6 +264,8 @@ function toSnapshot(
     thinking: run.thinking,
     toolSteps: run.toolSteps.map((s) => ({ ...s })),
     text: run.text,
+    ...(run.agentBadge ? { agentBadge: run.agentBadge } : {}),
+    ...(run.modelUsed ? { modelUsed: run.modelUsed } : {}),
     ...(includeProjects && run.baseProject ? { baseProject: run.baseProject } : {}),
     ...(includeProjects && run.latestProject ? { latestProject: run.latestProject } : {}),
     ...(includeProjects && run.latestCatalog ? { latestCatalog: run.latestCatalog } : {}),
@@ -308,6 +323,30 @@ export function resolveAgentStreamIdleTimeoutMs(
   return DEFAULT_AGENT_STREAM_IDLE_TIMEOUT_MS;
 }
 
+function resolveRunModelIdentitySnapshot(request: AgentRunRequest): {
+  agentBadge?: string;
+  modelUsed?: string;
+} {
+  const locale = normalizeUiLocale(request.locale);
+  try {
+    const resolved = resolveModelRuntime(request.byok);
+    if (resolved) {
+      const agentBadge =
+        resolved.kind === 'local-cli'
+          ? `HiDesign (${getAiProviderShortTag(resolved.provider, locale)})`
+          : `HiDesign (${resolved.provider})`;
+      const modelUsed =
+        resolved.kind === 'local-cli' && resolved.modelId.toLowerCase() === LOCAL_CLI_DEFAULT_MODEL
+          ? formatModelDisplayLabel(resolved.provider, resolved.modelId, locale)
+          : resolved.modelId;
+      return { agentBadge, modelUsed };
+    }
+  } catch {
+    // Fall back when custom executeRun tests omit or supply invalid BYOK
+  }
+  return {};
+}
+
 /**
  * Starts a cloud Agent run detached from any single HTTP request socket so browser reloads,
  * tab switches, or transient disconnects NEVER abort in-flight LLM generation.
@@ -341,6 +380,7 @@ export function startAgentRun(options: StartAgentRunOptions): {
     ...(options.request.quotedContext ? { quotedContext: options.request.quotedContext } : {}),
   };
 
+  const initialModelIdentity = resolveRunModelIdentitySnapshot(options.request);
   const entry: InternalAgentRun = {
     runId,
     projectId: options.project.id,
@@ -353,6 +393,7 @@ export function startAgentRun(options: StartAgentRunOptions): {
     thinking: '',
     toolSteps: [],
     text: '',
+    ...initialModelIdentity,
     baseProject: projectBeforeRun,
     unacknowledged: false,
     abortController: new AbortController(),
@@ -405,7 +446,13 @@ export function startAgentRun(options: StartAgentRunOptions): {
         // ignore abort error
       }
       void persistJournalFromMemory(options.journalDataRoot);
-      broadcast(entry, { type: 'error', code: 'MODEL_ERROR', message: timeoutMsg });
+      broadcast(entry, {
+        type: 'error',
+        code: 'MODEL_ERROR',
+        message: timeoutMsg,
+        ...(entry.agentBadge ? { agentBadge: entry.agentBadge } : {}),
+        ...(entry.modelUsed ? { modelUsed: entry.modelUsed } : {}),
+      });
       entry.subscribers.clear();
     }, idleTimeoutMs);
     if (typeof watchdogTimer.unref === 'function') {
@@ -492,6 +539,8 @@ export function startAgentRun(options: StartAgentRunOptions): {
       };
       entry.finalResponse = finalResponse;
       entry.latestProject = saved;
+      if (result.agentBadge) entry.agentBadge = result.agentBadge;
+      if (result.modelUsed) entry.modelUsed = result.modelUsed;
       if (result.catalog) {
         entry.latestCatalog = result.catalog;
       }
@@ -519,6 +568,10 @@ export function startAgentRun(options: StartAgentRunOptions): {
 
       const errorCode: 'MODEL_NOT_CONFIGURED' | 'MODEL_ERROR' =
         err instanceof ModelNotConfiguredError ? 'MODEL_NOT_CONFIGURED' : 'MODEL_ERROR';
+      if (errorCode === 'MODEL_NOT_CONFIGURED') {
+        entry.agentBadge = undefined;
+        entry.modelUsed = undefined;
+      }
       const errorMessage = err instanceof Error ? err.message : String(err);
       finalizeInFlightToolSteps();
       entry.status = 'error';
@@ -527,7 +580,13 @@ export function startAgentRun(options: StartAgentRunOptions): {
       entry.unacknowledged = entry.subscribers.size === 0;
       await persistJournalFromMemory(options.journalDataRoot);
 
-      broadcast(entry, { type: 'error', code: errorCode, message: errorMessage });
+      broadcast(entry, {
+        type: 'error',
+        code: errorCode,
+        message: errorMessage,
+        ...(entry.agentBadge ? { agentBadge: entry.agentBadge } : {}),
+        ...(entry.modelUsed ? { modelUsed: entry.modelUsed } : {}),
+      });
       entry.subscribers.clear();
     } finally {
       clearWatchdog();

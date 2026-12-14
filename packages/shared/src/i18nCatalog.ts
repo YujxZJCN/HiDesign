@@ -2631,4 +2631,16 @@ export const ZH_TO_EN_EXACT: Readonly<Record<string, string>> = {
   '正在同步审查意见状态...': 'Resolving design review items...',
   '正在同步画布批注状态...': 'Resolving canvas comments...',
   '正在执行设计工具...': 'Running design tool...',
+  '工具参数输出未完整结束（可能触及模型输出长度上限）':
+    'Tool arguments were truncated before completion (likely hit model max output tokens)',
+  '模型输出的工具参数未完整结束（可能触及输出长度上限或 JSON 被截断）':
+    'Model tool call arguments ended prematurely (likely hit max output length or truncated JSON)',
+  '请精简本轮修改范围后点击「重试」，或在「模型配置」中切换输出上限更高的模型。':
+    'Try narrowing the scope of this change and click Retry, or switch to a model with a higher output limit in Model Settings.',
+  '响应流连接意外断开': 'Stream connection closed unexpectedly',
+  '已保留当前进度，请检查网络或服务状态后点击重试。':
+    'Current progress has been preserved. Check your network or server status and click Retry.',
+  '重连流意外断开': 'Reconnected stream closed unexpectedly',
+  '已保留当前进度，请刷新页面或点击重试。':
+    'Current progress has been preserved. Reload the page or click Retry.',
 };

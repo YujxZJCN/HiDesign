@@ -16,6 +16,7 @@ import {
 } from '@hidesign/shared';
 import { createNewProject, flushPendingProjectStoreWrites, saveProject } from '@hidesign/db';
 import {
+  accumulateOpenAiReasoningDetails,
   buildConversationHistory,
   clearLocalCliRuntimeCacheForTests,
   DEFAULT_AGENT_STREAM_IDLE_TIMEOUT_MS,
@@ -23,6 +24,7 @@ import {
   getStreamingToolStartLabel,
   injectOpenAiCompatibleReasoningMessages,
   isNativeOpenAiEndpoint,
+  listWorkspaceAgentRuns,
   resetAgentRunManagerForTests,
   resolveAgentStreamIdleTimeoutMs,
   startAgentRun,
@@ -30,6 +32,7 @@ import {
   streamCloudDesignAgent,
   subscribeToAgentRun,
 } from '@hidesign/agent-core';
+import { createAgentRunSseResponse } from '../apps/web/src/lib/agentSseResponse.ts';
 import {
   appendErrorTurnToMessages,
   createStreamingTextStore,
@@ -1140,5 +1143,739 @@ test('5. appendErrorTurnToMessages / ProjectChatPane preserves accumulated think
     assert.match(html, /正在编写页面源码\.\.\./);
     assert.match(html, /网络连接中断：upstream Premature close/);
     assert.match(html, /重试上一条/);
+  });
+});
+
+test('6. parallel multi-tool call settles async tool 0 (done) vs parseToolCall-failed tool 1 (error) cleanly, and truncated max_tokens tool-call JSON rejects fake success', async () => {
+  await withIsolatedTempDataDir({ HIDESIGN_AUTH_MODE: 'none' }, async (tmpDir) => {
+    // 6A. Parallel interleaved tool calls: tool 0 (`create_design_system` doing async disk writes) succeeds,
+    // while tool 1 (`update_product_graph` with schema-invalid args) fails AI SDK `parseToolCall` before `tool.execute`.
+    const proj = await createNewProject('并行工具竞态回归', '验证并行 async 工具与 schema 报错收敛', {
+      workspaceId: 'ws-parallel-tools',
+      stage: 'idea',
+    });
+    await saveProject(proj);
+
+    const validCreateDsArgs = JSON.stringify({
+      name: '琥珀工坊视觉规范',
+      description: '暖调编辑风工作台规范',
+      styleMood: 'editorial',
+      backgroundColor: '#faf8f4',
+      textColor: '#191816',
+      accentColor: '#b45309',
+      applyToProject: true,
+    });
+    // Syntactically valid JSON (`isParsableJson === true` so @ai-sdk/openai / MockLanguageModel emits `tool-call`),
+    // but violates `emit_genui_decision` Zod schema (`prompt` must be string, `options` required array) -> fails in `parseToolCall`!
+    const schemaInvalidGenUiArgs = JSON.stringify({
+      prompt: 99999,
+      options: 'not-an-array',
+    });
+
+    const parallelFailureModel = new MockLanguageModelV1({
+      doStream: async () => ({
+        rawCall: { rawPrompt: null, rawSettings: {} },
+        stream: createDelayedChunkStream([
+          {
+            delayMs: 5,
+            part: {
+              type: 'tool-call-delta',
+              toolCallType: 'function',
+              toolCallId: 'call_parallel_0',
+              toolName: 'create_design_system',
+              argsTextDelta: validCreateDsArgs.slice(0, 40),
+            },
+          },
+          {
+            delayMs: 5,
+            part: {
+              type: 'tool-call-delta',
+              toolCallType: 'function',
+              toolCallId: 'call_parallel_1',
+              toolName: 'emit_genui_decision',
+              argsTextDelta: schemaInvalidGenUiArgs.slice(0, 15),
+            },
+          },
+          {
+            delayMs: 5,
+            part: {
+              type: 'tool-call-delta',
+              toolCallType: 'function',
+              toolCallId: 'call_parallel_0',
+              toolName: 'create_design_system',
+              argsTextDelta: validCreateDsArgs.slice(40),
+            },
+          },
+          {
+            delayMs: 5,
+            part: {
+              type: 'tool-call-delta',
+              toolCallType: 'function',
+              toolCallId: 'call_parallel_1',
+              toolName: 'emit_genui_decision',
+              argsTextDelta: schemaInvalidGenUiArgs.slice(15),
+            },
+          },
+          {
+            part: {
+              type: 'tool-call',
+              toolCallType: 'function',
+              toolCallId: 'call_parallel_0',
+              toolName: 'create_design_system',
+              args: validCreateDsArgs,
+            },
+          },
+          {
+            part: {
+              type: 'tool-call',
+              toolCallType: 'function',
+              toolCallId: 'call_parallel_1',
+              toolName: 'emit_genui_decision',
+              args: schemaInvalidGenUiArgs,
+            },
+          },
+          {
+            part: {
+              type: 'finish',
+              finishReason: 'tool-calls',
+              usage: { promptTokens: 90, completionTokens: 60 },
+            },
+          },
+        ]),
+      }),
+    });
+
+    const parallelEvents: AgentStreamEvent[] = [];
+    const started = startAgentRun({
+      project: proj,
+      request: { projectId: proj.id, stage: 'idea', prompt: '创建规范并发起功能确认' },
+      workspaceId: 'ws-parallel-tools',
+      journalDataRoot: tmpDir,
+      persistProject: async (_b, r) => r.project,
+      executeRun: (p, req, emit, signal, _override, actor, onActivity) =>
+        streamCloudDesignAgent(
+          p,
+          req,
+          emit,
+          signal,
+          { model: parallelFailureModel, provider: 'deepseek', modelId: 'deepseek-reasoner', visionSupported: false },
+          actor,
+          onActivity
+        ),
+    });
+
+    subscribeToAgentRun(started.run.runId, 'ws-parallel-tools', (ev) => parallelEvents.push(ev));
+    const parallelDeadline = Date.now() + 2500;
+    while (!parallelEvents.some((e) => e.type === 'error' || e.type === 'done') && Date.now() < parallelDeadline) {
+      await sleep(20);
+    }
+
+    assert.ok(parallelEvents.some((e) => e.type === 'error'));
+    const finalSub = subscribeToAgentRun(started.run.runId, 'ws-parallel-tools', () => {});
+    assert.ok(finalSub);
+    assert.equal(finalSub.snapshot.status, 'error');
+    const createDsStep = finalSub.snapshot.toolSteps.find((s) => s.name === 'create_design_system');
+    const badGenUiStep = finalSub.snapshot.toolSteps.find((s) => s.name === 'emit_genui_decision');
+    assert.ok(createDsStep, 'Tool 0 (create_design_system) must be recorded in snapshot.toolSteps');
+    assert.ok(badGenUiStep, 'Tool 1 (emit_genui_decision) must be recorded in snapshot.toolSteps');
+    assert.equal(
+      createDsStep.status,
+      'done',
+      'Async Tool 0 already running inside runToolStep must finish as status="done" before error snapshot finalizes'
+    );
+    assert.equal(
+      badGenUiStep.status,
+      'error',
+      'Tool 1 failing parseToolCall before tool.execute runs must finalize to status="error"'
+    );
+
+    // 6B. Truncated streaming tool-call JSON (`finishReason: 'length'` without a `tool-call` part) MUST NOT fabricate fake success!
+    const protoProj = await createNewProject('截断工具防伪成功', '测试 max_tokens JSON 截断', {
+      workspaceId: 'ws-parallel-tools',
+      stage: 'prototype',
+    });
+    await saveProject(protoProj);
+
+    const truncatedJsonModel = new MockLanguageModelV1({
+      doStream: async () => ({
+        rawCall: { rawPrompt: null, rawSettings: {} },
+        stream: createDelayedChunkStream([
+          {
+            part: {
+              type: 'reasoning',
+              textDelta: '准备输出 45KB 完整页面源码...',
+            },
+          },
+          {
+            delayMs: 10,
+            part: {
+              type: 'tool-call-delta',
+              toolCallType: 'function',
+              toolCallId: 'call_truncated_write',
+              toolName: 'write_html',
+              argsTextDelta: '{"filePath":"index.html","label":"截断页","html":"<!doctype html><html><body><div>未闭合',
+            },
+          },
+          {
+            delayMs: 10,
+            part: {
+              type: 'finish',
+              finishReason: 'length',
+              usage: { promptTokens: 200, completionTokens: 4096 },
+            },
+          },
+        ]),
+      }),
+    });
+
+    const truncEvents: AgentStreamEvent[] = [];
+    const truncRun = startAgentRun({
+      project: protoProj,
+      request: { projectId: protoProj.id, stage: 'prototype', prompt: '生成超大单页原型' },
+      workspaceId: 'ws-parallel-tools',
+      journalDataRoot: tmpDir,
+      persistProject: async (_b, r) => r.project,
+      executeRun: (p, req, emit, signal, _override, actor, onActivity) =>
+        streamCloudDesignAgent(
+          p,
+          req,
+          emit,
+          signal,
+          { model: truncatedJsonModel, provider: 'openrouter', modelId: 'deepseek/deepseek-r1', visionSupported: false },
+          actor,
+          onActivity
+        ),
+    });
+
+    subscribeToAgentRun(truncRun.run.runId, 'ws-parallel-tools', (ev) => truncEvents.push(ev));
+    const truncDeadline = Date.now() + 2000;
+    while (!truncEvents.some((e) => e.type === 'error' || e.type === 'done') && Date.now() < truncDeadline) {
+      await sleep(20);
+    }
+
+    assert.equal(
+      truncEvents.some((e) => e.type === 'done'),
+      false,
+      'Truncated write_html JSON with zero executed actions must NEVER report fake done success'
+    );
+    const truncErrEv = truncEvents.find(
+      (e): e is Extract<AgentStreamEvent, { type: 'error' }> => e.type === 'error'
+    );
+    assert.ok(truncErrEv);
+    assert.match(truncErrEv.message, /工具参数未完整结束/);
+    const truncSnap = subscribeToAgentRun(truncRun.run.runId, 'ws-parallel-tools', () => {});
+    assert.ok(truncSnap);
+    assert.equal(truncSnap.snapshot.thinking, '准备输出 45KB 完整页面源码...');
+    const truncWriteStep = truncSnap.snapshot.toolSteps.find((s) => s.name === 'write_html');
+    assert.ok(truncWriteStep);
+    assert.equal(truncWriteStep.status, 'error');
+    assert.match(truncWriteStep.detail || '', /未完整结束/);
+  });
+});
+
+test('7. OpenRouter reasoning_details encrypted signatures, empty-string reasoning_content multi-step echo, and immediate tool-call-streaming-start on initial empty arguments="" chunk', async () => {
+  // 7A. Unit verification on accumulateOpenAiReasoningDetails merging streamed text + preserving encrypted signature blocks
+  const mergedDetails: Record<string, unknown>[] = [];
+  accumulateOpenAiReasoningDetails(mergedDetails, [
+    { type: 'reasoning.text', text: '先分析栅格', index: 0, format: 'google-gemini-v1' },
+  ]);
+  accumulateOpenAiReasoningDetails(mergedDetails, [
+    { type: 'reasoning.text', text: '与色彩对比。', signature: 'sig_text_1', index: 0 },
+    { type: 'reasoning.encrypted', data: 'ENC_PART_A_', id: 'enc_1', index: 0, format: 'google-gemini-v1' },
+  ]);
+  accumulateOpenAiReasoningDetails(mergedDetails, [
+    { type: 'reasoning.encrypted', data: 'ENC_PART_B', id: 'enc_1', index: 0, format: 'google-gemini-v1' },
+  ]);
+  assert.equal(mergedDetails.length, 2);
+  assert.deepEqual(mergedDetails[0], {
+    type: 'reasoning.text',
+    text: '先分析栅格与色彩对比。',
+    signature: 'sig_text_1',
+    index: 0,
+    format: 'google-gemini-v1',
+  });
+  assert.deepEqual(mergedDetails[1], {
+    type: 'reasoning.encrypted',
+    data: 'ENC_PART_A_ENC_PART_B',
+    id: 'enc_1',
+    index: 0,
+    format: 'google-gemini-v1',
+  });
+
+  // 7B. Live HTTP OpenRouter / Kimi compatible gateway test verifying:
+  //  1) Initial `tool_calls` chunk with `arguments: ""` fires `tool_start` IMMEDIATELY before slow argument chunks arrive!
+  //  2) OpenRouter `reasoning_details` (`reasoning.text` + `reasoning.encrypted` signature) is echoed back verbatim on Step 1!
+  //  3) Empty-string `reasoning_content: ""` on Step 0 of a hybrid thinking model (`kimi-k2-thinking` / `custom-hybrid-chat`) is echoed as `reasoning_content: ""` on Step 1!
+  let sawToolStartDuringEmptyArgsPause = false;
+  let gatewayMode: 'openrouter-encrypted' | 'empty-reasoning-field' = 'openrouter-encrypted';
+  let activeRunIdForPauseProbe = '';
+
+  const advGateway = http.createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (c: Buffer) => chunks.push(c));
+    req.on('end', () => {
+      void (async () => {
+        const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+          messages?: Array<Record<string, unknown>>;
+        };
+        const messages = parsed.messages || [];
+        const hasToolResponse = messages.some((m) => m.role === 'tool');
+
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache',
+          Connection: 'keep-alive',
+        });
+
+        const htmlArgs = JSON.stringify({
+          filePath: 'index.html',
+          title: '签名回传验证页',
+          label: '签名验证首稿',
+          html: '<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"/><title>签名</title><style>body{background:#fff;color:#141413;line-height:1.6;}</style></head><body><main><h1>签名校验通过</h1></main></body></html>',
+        });
+
+        if (!hasToolResponse) {
+          if (gatewayMode === 'openrouter-encrypted') {
+            res.write(
+              `data: ${JSON.stringify({
+                id: 'or-1',
+                choices: [
+                  {
+                    index: 0,
+                    delta: {
+                      role: 'assistant',
+                      reasoning_details: [
+                        { type: 'reasoning.text', text: '使用加密签名推理块。', index: 0, format: 'google-gemini-v1' },
+                      ],
+                    },
+                  },
+                ],
+              })}\n\n`
+            );
+            res.write(
+              `data: ${JSON.stringify({
+                id: 'or-1',
+                choices: [
+                  {
+                    index: 0,
+                    delta: {
+                      reasoning_details: [
+                        { type: 'reasoning.encrypted', data: 'GEMINI_THOUGHT_SIG_XYZ', id: 'rs_sig_1', index: 0, format: 'google-gemini-v1' },
+                      ],
+                    },
+                  },
+                ],
+              })}\n\n`
+            );
+          } else {
+            // Hybrid thinking model emits explicit empty `reasoning_content: ""` before calling tool
+            res.write(
+              `data: ${JSON.stringify({
+                id: 'hyb-1',
+                choices: [{ index: 0, delta: { role: 'assistant', reasoning_content: '' } }],
+              })}\n\n`
+            );
+          }
+
+          // Standard OpenAI/OpenRouter/DeepSeek first tool_calls chunk with `arguments: ""`!
+          res.write(
+            `data: ${JSON.stringify({
+              id: 'tc-init',
+              choices: [
+                {
+                  index: 0,
+                  delta: {
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: `call_${gatewayMode}_0`,
+                        type: 'function',
+                        function: { name: 'write_html', arguments: '' },
+                      },
+                    ],
+                  },
+                },
+              ],
+            })}\n\n`
+          );
+
+          // Pause 70ms BEFORE streaming the first JSON character — verify `write_html` is ALREADY running in runManager!
+          await sleep(35);
+          if (activeRunIdForPauseProbe) {
+            const probe = subscribeToAgentRun(activeRunIdForPauseProbe, 'ws-adv-reasoning', () => {});
+            if (probe?.snapshot.toolSteps.some((s) => s.name === 'write_html' && s.status === 'running')) {
+              sawToolStartDuringEmptyArgsPause = true;
+            }
+            probe?.unsubscribe();
+          }
+          await sleep(35);
+
+          res.write(
+            `data: ${JSON.stringify({
+              id: 'tc-args',
+              choices: [
+                {
+                  index: 0,
+                  delta: {
+                    tool_calls: [{ index: 0, function: { arguments: htmlArgs } }],
+                  },
+                  finish_reason: 'tool_calls',
+                },
+              ],
+            })}\n\n`
+          );
+          res.write('data: [DONE]\n\n');
+          res.end();
+          return;
+        }
+
+        // Step 1: Strictly validate echoed fields on assistant tool_calls message!
+        const assistantToolMsg = messages.find(
+          (m) => m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length > 0
+        );
+        if (gatewayMode === 'openrouter-encrypted') {
+          const details = assistantToolMsg?.reasoning_details as Array<Record<string, unknown>> | undefined;
+          const hasEncryptedSig =
+            Array.isArray(details) &&
+            details.some(
+              (d) => d.type === 'reasoning.encrypted' && d.data === 'GEMINI_THOUGHT_SIG_XYZ'
+            );
+          if (!assistantToolMsg || !hasEncryptedSig || assistantToolMsg.reasoning !== '使用加密签名推理块。') {
+            res.write(
+              `data: ${JSON.stringify({
+                error: {
+                  message: `Missing OpenRouter reasoning_details signature on assistant message: ${JSON.stringify(
+                    assistantToolMsg
+                  )}`,
+                },
+              })}\n\n`
+            );
+            res.end();
+            return;
+          }
+        } else {
+          if (!assistantToolMsg || assistantToolMsg.reasoning_content !== '') {
+            res.write(
+              `data: ${JSON.stringify({
+                error: {
+                  message: `Missing empty-string reasoning_content on hybrid thinking assistant message: ${JSON.stringify(
+                    assistantToolMsg
+                  )}`,
+                },
+              })}\n\n`
+            );
+            res.end();
+            return;
+          }
+        }
+
+        res.write(
+          `data: ${JSON.stringify({
+            id: 'done-1',
+            choices: [{ index: 0, delta: { content: '多步签名与空推理回传验证成功。' }, finish_reason: 'stop' }],
+          })}\n\n`
+        );
+        res.write('data: [DONE]\n\n');
+        res.end();
+      })();
+    });
+  });
+
+  await new Promise<void>((resolve) => advGateway.listen(0, '127.0.0.1', () => resolve()));
+  const addr = advGateway.address();
+  assert.ok(addr && typeof addr !== 'string');
+  const advBaseUrl = `http://127.0.0.1:${addr.port}/v1`;
+
+  try {
+    await withIsolatedTempDataDir(
+      { HIDESIGN_AUTH_MODE: 'none', HIDESIGN_ALLOW_PRIVATE_BASE_URL: 'true' },
+      async (tmpDir) => {
+        for (const scenario of [
+          {
+            mode: 'openrouter-encrypted' as const,
+            provider: 'openrouter' as const,
+            model: 'google/gemini-2.5-pro',
+          },
+          {
+            mode: 'empty-reasoning-field' as const,
+            provider: 'openai' as const,
+            model: 'custom-hybrid-thinking-v1',
+          },
+        ]) {
+          gatewayMode = scenario.mode;
+          if (scenario.mode === 'openrouter-encrypted') {
+            sawToolStartDuringEmptyArgsPause = false;
+          }
+          const proj = await createNewProject(`高级推理-${scenario.mode}`, '测试加密签名与空推理回传', {
+            workspaceId: 'ws-adv-reasoning',
+            stage: 'prototype',
+          });
+          await saveProject(proj);
+
+          const events: AgentStreamEvent[] = [];
+          let doneEv: Extract<AgentStreamEvent, { type: 'done' }> | undefined;
+          const started = startAgentRun({
+            project: proj,
+            request: {
+              projectId: proj.id,
+              stage: 'prototype',
+              prompt: '生成签名验证页面',
+              byok: {
+                provider: scenario.provider,
+                model: scenario.model,
+                apiKey: 'sk-adv-test',
+                baseUrl: advBaseUrl,
+              },
+            },
+            workspaceId: 'ws-adv-reasoning',
+            journalDataRoot: tmpDir,
+            persistProject: async (_b, r) => r.project,
+          });
+          activeRunIdForPauseProbe = started.run.runId;
+
+          subscribeToAgentRun(started.run.runId, 'ws-adv-reasoning', (ev) => {
+            events.push(ev);
+            if (ev.type === 'done') doneEv = ev;
+          });
+
+          const deadline = Date.now() + 2500;
+          while (!doneEv && Date.now() < deadline) {
+            if (events.some((e) => e.type === 'error')) break;
+            await sleep(20);
+          }
+
+          assert.equal(
+            events.filter((e) => e.type === 'error').length,
+            0,
+            `Scenario ${scenario.mode} failed: ${JSON.stringify(events.filter((e) => e.type === 'error'))}`
+          );
+          assert.ok(doneEv, `Expected done event for ${scenario.mode}`);
+          assert.match(doneEv.response.reply, /多步签名与空推理回传验证成功/);
+        }
+
+        assert.equal(
+          sawToolStartDuringEmptyArgsPause,
+          true,
+          'Initial tool_calls chunk with arguments="" must immediately pre-announce running write_html before argument tokens arrive'
+        );
+      }
+    );
+  } finally {
+    await new Promise<void>((resolve) => advGateway.close(() => resolve()));
+  }
+});
+
+test('8. browser reload SSE attach mid-tool-call-delta followed by upstream error preserves pre+post-reload thinking, toolSteps, and server-stamped model identity (plus LiveStreamingTurn error icon SSR)', async () => {
+  await withIsolatedTempDataDir({ HIDESIGN_AUTH_MODE: 'none' }, async (tmpDir) => {
+    const proj = await createNewProject('刷新重连中途报错', '验证 attach run_snapshot + 后续流报错现场完整保留', {
+      workspaceId: 'ws-reload-err',
+      stage: 'prototype',
+    });
+    await saveProject(proj);
+
+    let releaseCrash!: () => void;
+    const crashGate = new Promise<void>((resolve) => {
+      releaseCrash = resolve;
+    });
+
+    const started = startAgentRun({
+      project: proj,
+      request: {
+        projectId: proj.id,
+        stage: 'prototype',
+        prompt: '生成多模块实时监控面板',
+        byok: {
+          provider: 'deepseek',
+          model: 'deepseek-reasoner',
+          apiKey: 'sk-reload-test',
+        },
+      },
+      workspaceId: 'ws-reload-err',
+      journalDataRoot: tmpDir,
+      persistProject: async (_b, r) => r.project,
+      executeRun: async (_p, _req, emit, _signal, _override, _actor, onActivity) => {
+        // Pre-reload progress
+        emit({ type: 'thinking_delta', delta: '【刷新前思路】已完成布局规划；' });
+        emit({
+          type: 'tool_start',
+          step: {
+            id: 'step-ctx-1',
+            name: 'load_context',
+            label: '读取设计规范「claude」与工艺细则',
+            status: 'done',
+            durationMs: 9,
+          },
+        });
+        emit({
+          type: 'tool_done',
+          step: {
+            id: 'step-ctx-1',
+            name: 'load_context',
+            label: '读取设计规范「claude」与工艺细则',
+            status: 'done',
+            durationMs: 9,
+          },
+        });
+        emit({
+          type: 'tool_start',
+          step: {
+            id: 'step-write-inflight',
+            name: 'write_html',
+            label: '正在编写页面源码...',
+            status: 'running',
+          },
+        });
+        onActivity?.();
+
+        // Wait until simulated reloaded browser tab attaches via createAgentRunSseResponse({ mode: 'attach' })
+        await crashGate;
+        await sleep(15);
+
+        // Post-reload progress followed by abrupt upstream crash
+        emit({ type: 'thinking_delta', delta: '【刷新后追加思路】流式接收第 32KB 时连接重置。' });
+        throw new Error('upstream connection reset by peer｜请稍后点击重试。');
+      },
+    });
+
+    // Wait for pre-reload state to be active in runManager
+    await sleep(30);
+    assert.equal(started.run.agentBadge, 'HiDesign (deepseek)');
+    assert.equal(started.run.modelUsed, 'deepseek-reasoner');
+
+    // Simulate browser reload attaching to `/api/agent/runs/[runId]/stream` via real `createAgentRunSseResponse`
+    const attachAbort = new AbortController();
+    const attachRes = createAgentRunSseResponse({
+      runId: started.run.runId,
+      workspaceId: 'ws-reload-err',
+      requestSignal: attachAbort.signal,
+      mode: 'attach',
+    });
+    assert.ok(attachRes && attachRes.body);
+
+    // Trigger post-reload delta + crash while reading the attached SSE stream
+    setTimeout(() => releaseCrash(), 20);
+
+    const sseReader = attachRes.body.getReader();
+    const sseDecoder = new TextDecoder();
+    let sseBuf = '';
+    const attachedEvents: AgentStreamEvent[] = [];
+    while (true) {
+      const { done, value } = await sseReader.read();
+      if (done) break;
+      sseBuf += sseDecoder.decode(value, { stream: true });
+      const frames = sseBuf.split('\n\n');
+      sseBuf = frames.pop() || '';
+      for (const f of frames) {
+        const line = f.split('\n').find((l) => l.startsWith('data: '));
+        if (line) {
+          attachedEvents.push(JSON.parse(line.slice(6)) as AgentStreamEvent);
+        }
+      }
+    }
+
+    const snapEv = attachedEvents.find(
+      (e): e is Extract<AgentStreamEvent, { type: 'run_snapshot' }> => e.type === 'run_snapshot'
+    );
+    assert.ok(snapEv, 'Reloaded client must receive initial run_snapshot');
+    assert.equal(snapEv.snapshot.agentBadge, 'HiDesign (deepseek)');
+    assert.equal(snapEv.snapshot.modelUsed, 'deepseek-reasoner');
+    assert.equal(snapEv.snapshot.thinking, '【刷新前思路】已完成布局规划；');
+    assert.equal(snapEv.snapshot.toolSteps.length, 2);
+    assert.equal(snapEv.snapshot.toolSteps[1].status, 'running');
+
+    // Feed `run_snapshot` -> post-reload `thinking_delta` -> `error` through the client store + `appendErrorTurnToMessages`
+    const clientStore = createStreamingTextStore();
+    clientStore.reset({ thinking: snapEv.snapshot.thinking, text: snapEv.snapshot.text });
+    let clientSteps = [...snapEv.snapshot.toolSteps];
+    let terminalErrEv: Extract<AgentStreamEvent, { type: 'error' }> | undefined;
+    for (const ev of attachedEvents) {
+      if (ev.type === 'thinking_delta') {
+        clientStore.appendThinking(ev.delta);
+      } else if (ev.type === 'tool_start' || ev.type === 'tool_done') {
+        clientSteps = clientSteps.some((s) => s.id === ev.step.id)
+          ? clientSteps.map((s) => (s.id === ev.step.id ? ev.step : s))
+          : [...clientSteps, ev.step];
+      } else if (ev.type === 'error') {
+        terminalErrEv = ev;
+      }
+    }
+
+    assert.ok(terminalErrEv, 'Reloaded client must receive terminal error event');
+    assert.equal(terminalErrEv.agentBadge, 'HiDesign (deepseek)');
+    assert.equal(terminalErrEv.modelUsed, 'deepseek-reasoner');
+    clientStore.flush();
+
+    const recoveredMsgs = appendErrorTurnToMessages(proj.messages, {
+      runStage: snapEv.snapshot.stage,
+      pending: snapEv.snapshot.pendingUser,
+      errMsg: terminalErrEv.message,
+      errCode: terminalErrEv.code,
+      partial: {
+        thinking: clientStore.getSnapshot().thinking,
+        toolSteps: clientSteps,
+        agentBadge: terminalErrEv.agentBadge,
+        modelUsed: terminalErrEv.modelUsed,
+      },
+    });
+    const errTurn = recoveredMsgs[recoveredMsgs.length - 1];
+    assert.equal(
+      errTurn.thinking,
+      '【刷新前思路】已完成布局规划；【刷新后追加思路】流式接收第 32KB 时连接重置。',
+      'Both pre-reload and post-reload thinking must be preserved seamlessly'
+    );
+    assert.equal(errTurn.agentBadge, 'HiDesign (deepseek)');
+    assert.equal(errTurn.modelUsed, 'deepseek-reasoner');
+    assert.equal(errTurn.toolSteps?.length, 2);
+    assert.equal(errTurn.toolSteps?.[0].status, 'done');
+    assert.equal(errTurn.toolSteps?.[1].status, 'error');
+
+    // Also verify LiveStreamingTurn SSR renders red AlertCircle (`text-red-600`) for a step with `status: 'error'` during an active multi-step stream
+    const liveHtml = renderToStaticMarkup(
+      React.createElement(
+        I18nProvider,
+        { initialLocale: 'zh' },
+        React.createElement(ProjectChatPane, {
+          project: proj,
+          stage: 'prototype',
+          workflow: evaluateStageWorkflow(proj),
+          activeFilePath: 'index.html',
+          catalog: null,
+          byok: { provider: 'deepseek', model: 'deepseek-reasoner', apiKey: 'vault-configured' },
+          streaming: {
+            active: true,
+            projectId: proj.id,
+            stage: 'prototype',
+            thinking: '正在继续第二步工具调用...',
+            toolSteps: [
+              { id: 's-err', name: 'patch_html', label: '正在准备页面局部修改...', status: 'error', durationMs: 14 },
+              { id: 's-run', name: 'write_html', label: '正在编写页面源码...', status: 'running' },
+            ],
+            text: '',
+            pendingUser: { prompt: '修复局部样式' },
+          },
+          queuedItems: [],
+          quotedContext: null,
+          onClearQuote: () => {},
+          onSetQuote: () => {},
+          onCollapse: () => {},
+          onSelectDesignSystem: () => {},
+          onOpenDesignSystemPreview: () => {},
+          onOpenCreateDesignSystem: () => {},
+          onRespondGenUI: () => {},
+          onSendMessage: async () => {},
+          onEnqueueMessage: () => {},
+          onRemoveQueuedItem: () => {},
+          onStopStreaming: () => {},
+          onRetryPrompt: () => {},
+          onSelectSavedModel: () => {},
+          onOpenModelSettings: () => {},
+        })
+      )
+    );
+    assert.match(liveHtml, /text-red-600/, 'LiveStreamingTurn must render error indicator for status="error" steps');
+
+    // Verify listWorkspaceAgentRuns clean check (no unacknowledged leftovers since subscriber was attached)
+    const remainingUnacked = await listWorkspaceAgentRuns('ws-reload-err', { journalDataRoot: tmpDir });
+    assert.equal(remainingUnacked.length, 0);
   });
 });
