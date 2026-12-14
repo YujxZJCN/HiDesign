@@ -83,7 +83,7 @@ interface JsonRpcRequest {
  */
 export async function startLocalMcpServer(
   tools: AgentToolDefinition[],
-  opts?: { onToolBoundary?: () => void; signal?: AbortSignal }
+  opts?: { onToolBoundary?: () => void; onActivity?: () => void; signal?: AbortSignal }
 ): Promise<RunningLocalMcpServer> {
   const token = crypto.randomBytes(32).toString('hex');
   const sessionId = `hidesign-${crypto.randomBytes(8).toString('hex')}`;
@@ -146,6 +146,8 @@ export async function startLocalMcpServer(
       return;
     }
 
+    opts?.onActivity?.();
+
     if (req.method === 'DELETE') {
       res.writeHead(200, { 'Cache-Control': 'no-store' });
       res.end();
@@ -174,6 +176,9 @@ export async function startLocalMcpServer(
 
     req.on('data', (chunk: Buffer) => {
       if (abortedTooLarge) return;
+      if (chunk.length > 0) {
+        opts?.onActivity?.();
+      }
       totalBytes += chunk.length;
       if (totalBytes > MAX_MCP_BODY_BYTES) {
         abortedTooLarge = true;
@@ -339,7 +344,9 @@ export async function startLocalMcpServer(
           }
 
           try {
+            opts?.onActivity?.();
             const output = await toolDef.execute(parsed.data);
+            opts?.onActivity?.();
             sendJson(res, 200, {
               jsonrpc: '2.0',
               id: msg.id,

@@ -74,6 +74,8 @@ import {
   type ActiveAgentPendingUser,
   type ActiveAgentRunSnapshot,
   type AgentStreamEvent,
+  type AgentToolStepRecord,
+  type AiProviderId,
   type AntiSlopFinding,
   type ApplyProjectPatchMergeSummary,
   type ArtifactVersionRecord,
@@ -116,9 +118,12 @@ import type { WorkspaceStateSyncPayload } from './AccountWorkspacePanel';
 import { WorkspaceChrome } from './WorkspaceChrome';
 import { EntryHomeView, type HomeSection } from './EntryHomeView';
 import {
+  appendErrorTurnToMessages,
   CHAT_PREPAINT_SCROLL_SCRIPT,
   createStreamingTextStore,
   ProjectChatPane,
+  resolveErrorTurnModelIdentity,
+  type ErrorTurnPartialProgress,
   type QueuedChatItem,
   type StreamingChatState,
   type StreamingTextStore,
@@ -265,6 +270,16 @@ const EMPTY_STREAMING: StreamingChatState = {
   toolSteps: [],
   text: '',
 };
+
+function upsertStreamingToolStep(
+  steps: AgentToolStepRecord[],
+  nextStep: AgentToolStepRecord
+): AgentToolStepRecord[] {
+  if (steps.some((s) => s.id === nextStep.id)) {
+    return steps.map((s) => (s.id === nextStep.id ? nextStep : s));
+  }
+  return [...steps, nextStep];
+}
 
 function escapeHtmlText(text: string): string {
   return String(text || '')
@@ -1103,6 +1118,7 @@ export const OpenDesignApp: React.FC<{
       let resolvedAuthMode: AuthMode = 'none';
       let resolvedUser: AuthUser | null = null;
       let resolvedWorkspacesCount = 0;
+      let resolvedVault: ByokVaultStatus | undefined;
       try {
         if (!backgroundOnly) {
           const [meRes, aRes] = await Promise.all([
@@ -1150,9 +1166,11 @@ export const OpenDesignApp: React.FC<{
             setWorkspaces(meJson.workspaces);
           }
           if (meJson.vault) {
+            resolvedVault = meJson.vault;
             setVaultStatus(meJson.vault);
             setByok(buildByokFromVault(meJson.vault));
           } else {
+            resolvedVault = { configured: false };
             setVaultStatus({ configured: false });
             setByok(DEFAULT_BYOK);
           }
@@ -1313,52 +1331,38 @@ export const OpenDesignApp: React.FC<{
               if (notices.length === 0) return baseProj;
               let msgs = [...baseProj.messages];
               for (const nr of notices) {
-                const last = msgs[msgs.length - 1];
-                const needsUserEcho = !(
-                  last &&
-                  last.role === 'user' &&
-                  last.content === nr.pendingUser.prompt
-                );
                 const ts = new Date(nr.updatedAt || Date.now()).toISOString();
-                msgs = [
-                  ...msgs,
-                  ...(needsUserEcho
-                    ? [
-                        {
-                          id: `msg-u-rec-${nr.runId}`,
-                          role: 'user' as const,
-                          stage: nr.stage,
-                          content: nr.pendingUser.prompt,
-                          ...(nr.pendingUser.displayPrompt
-                            ? { displayContent: nr.pendingUser.displayPrompt }
-                            : {}),
-                          quotedContext: nr.pendingUser.quotedContext,
-                          contextRefs: nr.pendingUser.contextRefs,
-                          createdAt: ts,
-                        },
-                      ]
-                    : []),
-                  {
-                    id: `msg-a-rec-${nr.runId}`,
-                    role: 'assistant' as const,
-                    stage: nr.stage,
-                    content: '',
-                    error:
-                      nr.error ||
-                      (localeRef.current === 'en'
-                        ? 'Previous generation was interrupted during reload｜Click Retry below to resend.'
-                        : '上次生成在刷新期间中断｜点击下方按钮可重新发送。'),
-                    errorCode: nr.errorCode || 'MODEL_ERROR',
-                    retryPrompt: nr.pendingUser.prompt,
-                    ...(nr.pendingUser.syncSource
-                      ? { retrySyncSource: nr.pendingUser.syncSource }
-                      : {}),
-                    ...(nr.pendingUser.displayPrompt
-                      ? { retryDisplayContent: nr.pendingUser.displayPrompt }
-                      : {}),
-                    createdAt: ts,
+                const errCode = nr.errorCode || 'MODEL_ERROR';
+                const effectiveProvider = resolvedVault?.provider || byokRef.current.provider;
+                const effectiveModel = resolvedVault?.model || byokRef.current.model;
+                const isConfigured = Boolean(
+                  resolvedVault?.configured || byokRef.current.apiKey.trim()
+                );
+                const modelIdentity = resolveErrorTurnModelIdentity({
+                  provider: effectiveProvider,
+                  model: effectiveModel,
+                  isConfigured,
+                  errorCode: errCode,
+                  locale: localeRef.current,
+                });
+                msgs = appendErrorTurnToMessages(msgs, {
+                  runStage: nr.stage,
+                  pending: nr.pendingUser,
+                  errMsg:
+                    nr.error ||
+                    (localeRef.current === 'en'
+                      ? 'Previous generation was interrupted during reload｜Click Retry below to resend.'
+                      : '上次生成在刷新期间中断｜点击下方按钮可重新发送。'),
+                  errCode,
+                  nowIso: ts,
+                  userId: `msg-u-rec-${nr.runId}`,
+                  assistantId: `msg-a-rec-${nr.runId}`,
+                  partial: {
+                    thinking: nr.thinking || undefined,
+                    toolSteps: nr.toolSteps,
+                    ...modelIdentity,
                   },
-                ];
+                });
               }
               return { ...baseProj, messages: msgs };
             };
@@ -2806,50 +2810,72 @@ export const OpenDesignApp: React.FC<{
     [canDeleteProject, closeProjectTab, handleUnauthorized, notify, updateProjectsState]
   );
 
+  const streamingStateRef = useRef<StreamingChatState>(streaming);
+  streamingStateRef.current = streaming;
+  const preferInlineByokForTurn = Boolean(
+    canManageVault && (isLocalCliProvider(byok.provider) || byok.apiKey.trim())
+  );
+  const activeModelIdentityRef = useRef<{
+    provider?: AiProviderId;
+    model?: string;
+    isConfigured: boolean;
+  }>({
+    provider: vaultStatus.provider || byok.provider,
+    model: vaultStatus.model || byok.model,
+    isConfigured: isLiveModel,
+  });
+  activeModelIdentityRef.current = {
+    provider: preferInlineByokForTurn ? byok.provider : vaultStatus.provider || byok.provider,
+    model: preferInlineByokForTurn ? byok.model : vaultStatus.model || byok.model,
+    isConfigured: Boolean(preferInlineByokForTurn || isLiveModel),
+  };
+
   const appendErrorTurnForProject = useCallback(
     (
       projectId: string,
       runStage: StageMode,
       pending: ActiveAgentPendingUser,
       errMsg: string,
-      errCode: 'MODEL_NOT_CONFIGURED' | 'MODEL_ERROR' = 'MODEL_ERROR'
+      errCode: 'MODEL_NOT_CONFIGURED' | 'MODEL_ERROR' = 'MODEL_ERROR',
+      partialOverride?: ErrorTurnPartialProgress
     ) => {
+      streamingTextStoreRef.current?.flush();
+      const liveStreamSnap = streamingStateRef.current;
+      const isMatchingLiveStream =
+        liveStreamSnap.active && liveStreamSnap.projectId === projectId;
+      const liveThinking = isMatchingLiveStream
+        ? streamingTextStoreRef.current?.getSnapshot().thinking || liveStreamSnap.thinking
+        : '';
+      const liveSteps = isMatchingLiveStream ? liveStreamSnap.toolSteps : [];
+      const modelIdentity = resolveErrorTurnModelIdentity({
+        ...activeModelIdentityRef.current,
+        errorCode: errCode,
+        locale: localeRef.current,
+      });
+      const mergedPartial: ErrorTurnPartialProgress = {
+        thinking: partialOverride?.thinking ?? liveThinking,
+        toolSteps:
+          partialOverride?.toolSteps && partialOverride.toolSteps.length > 0
+            ? partialOverride.toolSteps
+            : liveSteps,
+        agentBadge: partialOverride?.agentBadge ?? modelIdentity.agentBadge,
+        modelUsed: partialOverride?.modelUsed ?? modelIdentity.modelUsed,
+      };
       const now = new Date().toISOString();
       updateProjectsState((prev) =>
         prev.map((p) => {
           if (p.id !== projectId) return p;
-          const last = p.messages[p.messages.length - 1];
-          const needsUserEcho = !(last && last.role === 'user' && last.content === pending.prompt);
-          const nextMsgs = [
-            ...p.messages,
-            ...(needsUserEcho
-              ? [
-                  {
-                    id: `msg-u-err-${Date.now()}`,
-                    role: 'user' as const,
-                    stage: runStage,
-                    content: pending.prompt,
-                    ...(pending.displayPrompt ? { displayContent: pending.displayPrompt } : {}),
-                    quotedContext: pending.quotedContext,
-                    contextRefs: pending.contextRefs,
-                    createdAt: now,
-                  },
-                ]
-              : []),
-            {
-              id: `msg-a-err-${Date.now() + 1}`,
-              role: 'assistant' as const,
-              stage: runStage,
-              content: '',
-              error: errMsg,
-              errorCode: errCode,
-              retryPrompt: pending.prompt,
-              ...(pending.syncSource ? { retrySyncSource: pending.syncSource } : {}),
-              ...(pending.displayPrompt ? { retryDisplayContent: pending.displayPrompt } : {}),
-              createdAt: now,
-            },
-          ];
-          return { ...p, messages: nextMsgs };
+          return {
+            ...p,
+            messages: appendErrorTurnToMessages(p.messages, {
+              runStage,
+              pending,
+              errMsg,
+              errCode,
+              nowIso: now,
+              partial: mergedPartial,
+            }),
+          };
         })
       );
     },
@@ -2865,6 +2891,7 @@ export const OpenDesignApp: React.FC<{
         pendingUser: ActiveAgentPendingUser;
         baseBeforeRun?: ProjectRecord;
         resumed?: boolean;
+        initialToolSteps?: AgentToolStepRecord[];
       }
     ): Promise<{
       completedProject: ProjectRecord | null;
@@ -2874,6 +2901,9 @@ export const OpenDesignApp: React.FC<{
       let completedProject: ProjectRecord | null = null;
       let sawTerminalEvent = false;
       let lastAppliedAgentBase = ctx.baseBeforeRun;
+      let liveToolSteps: AgentToolStepRecord[] = ctx.initialToolSteps
+        ? [...ctx.initialToolSteps]
+        : [];
       let currentRunId: string | null = res.headers.get('X-HiDesign-Run-Id') || activeRunIdRef.current;
       if (currentRunId) {
         activeRunIdRef.current = currentRunId;
@@ -2919,6 +2949,7 @@ export const OpenDesignApp: React.FC<{
             const snap = ev.snapshot;
             currentRunId = snap.runId;
             activeRunIdRef.current = snap.runId;
+            liveToolSteps = [...snap.toolSteps];
             if (snap.baseProject) {
               lastAppliedAgentBase = snap.baseProject;
             }
@@ -2980,16 +3011,16 @@ export const OpenDesignApp: React.FC<{
               setStreaming((prev) => (prev.hasThinking ? prev : { ...prev, hasThinking: true }));
             }
           } else if (ev.type === 'tool_start') {
+            liveToolSteps = upsertStreamingToolStep(liveToolSteps, ev.step);
             setStreaming((prev) => ({
               ...prev,
-              toolSteps: prev.toolSteps.some((s) => s.id === ev.step.id)
-                ? prev.toolSteps
-                : [...prev.toolSteps, ev.step],
+              toolSteps: upsertStreamingToolStep(prev.toolSteps, ev.step),
             }));
           } else if (ev.type === 'tool_done') {
+            liveToolSteps = upsertStreamingToolStep(liveToolSteps, ev.step);
             setStreaming((prev) => ({
               ...prev,
-              toolSteps: prev.toolSteps.map((s) => (s.id === ev.step.id ? ev.step : s)),
+              toolSteps: upsertStreamingToolStep(prev.toolSteps, ev.step),
             }));
           } else if (ev.type === 'text_delta') {
             if (ev.delta) {
@@ -3068,12 +3099,18 @@ export const OpenDesignApp: React.FC<{
             notify('已停止当前生成');
           } else if (ev.type === 'error') {
             sawTerminalEvent = true;
+            streamingTextStoreRef.current?.flush();
+            const accumulatedThinking = streamingTextStoreRef.current?.getSnapshot().thinking || '';
             appendErrorTurnForProject(
               ctx.projectId,
               ctx.runStage,
               ctx.pendingUser,
               ev.message,
-              ev.code || 'MODEL_ERROR'
+              ev.code || 'MODEL_ERROR',
+              {
+                thinking: accumulatedThinking,
+                toolSteps: liveToolSteps,
+              }
             );
             notify(`执行失败：${ev.message.split('｜')[0]}`);
           }
@@ -3189,7 +3226,12 @@ export const OpenDesignApp: React.FC<{
               snapshot.projectId,
               snapshot.stage,
               snapshot.pendingUser,
-              `重连进行中的任务失败 (HTTP ${res.status})｜请点击重试继续生成。`
+              `重连进行中的任务失败 (HTTP ${res.status})｜请点击重试继续生成。`,
+              'MODEL_ERROR',
+              {
+                thinking: snapshot.thinking,
+                toolSteps: snapshot.toolSteps,
+              }
             );
           }
           return null;
@@ -3200,6 +3242,7 @@ export const OpenDesignApp: React.FC<{
           runStage: snapshot.stage,
           pendingUser: snapshot.pendingUser,
           resumed: true,
+          initialToolSteps: snapshot.toolSteps,
         });
         completedProject = outcome.completedProject;
 
@@ -3233,8 +3276,23 @@ export const OpenDesignApp: React.FC<{
             notify('已停止当前生成');
           }
         } else {
+          streamingTextStoreRef.current?.flush();
           const errMsg = `重连流中断：${err instanceof Error ? err.message : String(err)}｜请刷新页面或点击重试。`;
-          appendErrorTurnForProject(snapshot.projectId, snapshot.stage, snapshot.pendingUser, errMsg);
+          appendErrorTurnForProject(
+            snapshot.projectId,
+            snapshot.stage,
+            snapshot.pendingUser,
+            errMsg,
+            'MODEL_ERROR',
+            {
+              thinking:
+                streamingTextStoreRef.current?.getSnapshot().thinking || snapshot.thinking,
+              toolSteps:
+                streamingStateRef.current.toolSteps.length > 0
+                  ? streamingStateRef.current.toolSteps
+                  : snapshot.toolSteps,
+            }
+          );
           notify(errMsg.split('｜')[0]);
         }
       } finally {
