@@ -20,6 +20,7 @@ import {
   buildConversationHistory,
   clearLocalCliRuntimeCacheForTests,
   DEFAULT_AGENT_STREAM_IDLE_TIMEOUT_MS,
+  detectSingleLocalCliRuntime,
   extractOpenAiReasoningText,
   getStreamingToolStartLabel,
   injectOpenAiCompatibleReasoningMessages,
@@ -202,7 +203,10 @@ test('1. runManager defaults idle timeout to 300_000ms, decouples onActivity() f
 
     const hungEvents: AgentStreamEvent[] = [];
     subscribeToAgentRun(hungStarted.run.runId, 'ws-heartbeat', (ev) => hungEvents.push(ev));
-    await sleep(160);
+    const hungDeadline = Date.now() + 1500;
+    while (!hungEvents.some((e) => e.type === 'error') && Date.now() < hungDeadline) {
+      await sleep(20);
+    }
 
     assert.ok(
       hungEvents.some(
@@ -357,16 +361,22 @@ test('2. orchestrator toolCallStreaming: pre-announces running progress on tool-
       }
     });
 
-    // Check mid-stream (at ~85ms, while args are still halfway through streaming!)
-    await sleep(85);
-    const midSnap = subscribeToAgentRun(started.run.runId, 'ws-toolstream', () => {});
-    assert.ok(midSnap);
-    const runningWriteStep = midSnap.snapshot.toolSteps.find((s) => s.name === 'write_html');
-    if (runningWriteStep) {
-      sawRunningStepMidStream = runningWriteStep.status === 'running';
-      midStreamStepLabel = runningWriteStep.label;
+    // Poll mid-stream until write_html pre-announces as running (before argument slices finish streaming)
+    const midStreamDeadline = Date.now() + 1200;
+    while (!sawRunningStepMidStream && !finalDoneEvent && Date.now() < midStreamDeadline) {
+      if (receivedEvents.some((e) => e.type === 'error')) break;
+      const midSnap = subscribeToAgentRun(started.run.runId, 'ws-toolstream', () => {});
+      assert.ok(midSnap);
+      const runningWriteStep = midSnap.snapshot.toolSteps.find((s) => s.name === 'write_html');
+      if (runningWriteStep && runningWriteStep.status === 'running') {
+        sawRunningStepMidStream = true;
+        midStreamStepLabel = runningWriteStep.label;
+      }
+      midSnap.unsubscribe();
+      if (!sawRunningStepMidStream) {
+        await sleep(15);
+      }
     }
-    midSnap.unsubscribe();
 
     // Wait for full completion
     const deadline = Date.now() + 2500;
@@ -935,8 +945,8 @@ process.stdin.resume();
 process.stdin.on('data', () => {});
 process.stdin.on('end', async () => {
   process.stderr.write('[claude-progress] booted\\n');
-  for (let i = 0; i < 14; i += 1) {
-    await new Promise((r) => setTimeout(r, 110));
+  for (let i = 0; i < 20; i += 1) {
+    await new Promise((r) => setTimeout(r, 90));
     process.stderr.write('[claude-progress] step ' + i + '\\n');
   }
   console.log(JSON.stringify({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: '本地 CLI 长耗时任务顺利完成。' } } }));
@@ -948,6 +958,11 @@ process.stdin.on('end', async () => {
       );
       process.env.HIDESIGN_CLAUDE_BIN = fakeClaudeBin;
       clearLocalCliRuntimeCacheForTests();
+      // Pre-verify CLI runtime detection (also warms macOS AMFI/syspolicyd CDHash cache on the new temp executable inode
+      // so the subsequent sub-second idleTimeoutMs test measures real stream liveness rather than cold-inode AMFI scan delay)
+      const detectedCli = await detectSingleLocalCliRuntime('local-claude');
+      assert.equal(detectedCli.installed, true);
+      assert.equal(detectedCli.authenticated, true);
 
       const proj = await createNewProject('本地 CLI 保活测试', '测试 CLI stderr/stdout 流喂狗', {
         workspaceId: 'ws-cli-watchdog',
@@ -963,13 +978,15 @@ process.stdin.on('end', async () => {
           projectId: proj.id,
           stage: 'idea',
           prompt: '梳理产品简报',
+          locale: 'en',
           byok: { provider: 'local-claude', model: 'default', apiKey: '' },
         },
         workspaceId: 'ws-cli-watchdog',
-        idleTimeoutMs: 1100, // 1100ms watchdog vs ~2200ms total CLI execution kept alive by 110ms stderr chunks!
+        idleTimeoutMs: 850, // 850ms watchdog vs ~1850ms (>2.1x) CLI execution kept alive by 90ms stderr chunks!
         journalDataRoot: tmpDir,
         persistProject: async (_b, r) => r.project,
       });
+      assert.equal(started.run.agentBadge, 'HiDesign (Claude Local)');
 
       subscribeToAgentRun(started.run.runId, 'ws-cli-watchdog', (ev) => {
         cliEvents.push(ev);
@@ -990,6 +1007,8 @@ process.stdin.on('end', async () => {
         )}`
       );
       assert.ok(cliDone);
+      assert.equal(cliDone.response.agentBadge, 'HiDesign (Claude Local)');
+      assert.equal(CJK_RE.test(cliDone.response.agentBadge || ''), false);
       assert.match(cliDone.response.reply, /本地 CLI 长耗时任务顺利完成/);
     }
   );

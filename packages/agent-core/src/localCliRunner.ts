@@ -408,6 +408,9 @@ async function runCodexAppServerStream(
       env,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
+    child.once('spawn', () => {
+      opts.onActivity?.();
+    });
     child.stdin?.on('error', () => {
       // Ignore EPIPE when child exits before stdin write drains
     });
@@ -838,6 +841,9 @@ async function runClaudeStreamJson(opts: {
       env,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
+    child.once('spawn', () => {
+      opts.onActivity?.();
+    });
     child.stdin?.on('error', () => {
       // Ignore EPIPE if child exits before stdin finishes draining
     });
@@ -862,7 +868,9 @@ async function runClaudeStreamJson(opts: {
       },
     })}\n`;
 
-    child.stdin?.end(inputLine);
+    child.stdin?.end(inputLine, () => {
+      opts.onActivity?.();
+    });
 
     let stdoutBuf = '';
     const stderrChunks: string[] = [];
@@ -1132,6 +1140,9 @@ async function runCodexExecSingleTurn(opts: LocalCliTextOptions): Promise<LocalC
       env,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
+    child.once('spawn', () => {
+      opts.onActivity?.();
+    });
     child.stdin?.on('error', () => {
       // Ignore EPIPE if child exits before stdin drains
     });
@@ -1139,7 +1150,9 @@ async function runCodexExecSingleTurn(opts: LocalCliTextOptions): Promise<LocalC
     const fullPrompt = opts.systemPrompt?.trim()
       ? `${opts.systemPrompt.trim()}\n\n${opts.prompt}`
       : opts.prompt;
-    child.stdin?.end(fullPrompt);
+    child.stdin?.end(fullPrompt, () => {
+      opts.onActivity?.();
+    });
 
     let stdoutBuf = '';
     const stderrChunks: string[] = [];
@@ -1149,6 +1162,9 @@ async function runCodexExecSingleTurn(opts: LocalCliTextOptions): Promise<LocalC
     let execUsage: CliTokenUsage | undefined;
 
     child.stderr?.on('data', (chunk: Buffer) => {
+      if (chunk.length > 0) {
+        opts.onActivity?.();
+      }
       if (stderrChunks.length < 40) {
         stderrChunks.push(chunk.toString('utf8'));
       }
@@ -1186,6 +1202,9 @@ async function runCodexExecSingleTurn(opts: LocalCliTextOptions): Promise<LocalC
     };
 
     child.stdout?.on('data', (chunk: Buffer) => {
+      if (chunk.length > 0) {
+        opts.onActivity?.();
+      }
       stdoutBuf += chunk.toString('utf8');
       let nlIdx: number;
       while ((nlIdx = stdoutBuf.indexOf('\n')) !== -1) {
@@ -1296,5 +1315,6 @@ export async function generateLocalCliText(
     streaming: false,
     signal: opts.signal,
     timeoutMs: opts.timeoutMs,
+    onActivity: opts.onActivity,
   });
 }
