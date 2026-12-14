@@ -37,6 +37,7 @@ import { createAgentRunSseResponse } from '../apps/web/src/lib/agentSseResponse.
 import {
   appendErrorTurnToMessages,
   createStreamingTextStore,
+  preserveEphemeralErrorTurnsOnHydrate,
   ProjectChatPane,
   resolveErrorTurnModelIdentity,
 } from '../apps/web/src/components/od/ProjectChatPane.tsx';
@@ -1008,7 +1009,9 @@ process.stdin.on('end', async () => {
       );
       assert.ok(cliDone);
       assert.equal(cliDone.response.agentBadge, 'HiDesign (Claude Local)');
+      assert.equal(cliDone.response.modelUsed, 'Claude Local');
       assert.equal(CJK_RE.test(cliDone.response.agentBadge || ''), false);
+      assert.equal(CJK_RE.test(cliDone.response.modelUsed || ''), false);
       assert.match(cliDone.response.reply, /本地 CLI 长耗时任务顺利完成/);
     }
   );
@@ -1897,4 +1900,484 @@ test('8. browser reload SSE attach mid-tool-call-delta followed by upstream erro
     const remainingUnacked = await listWorkspaceAgentRuns('ws-reload-err', { journalDataRoot: tmpDir });
     assert.equal(remainingUnacked.length, 0);
   });
+});
+
+test('9. regression hardening: preamble text + max_tokens truncated tool JSON rejects fake success, duplicate static "call_0" tool IDs preserve per-step reasoning signatures & step-2 streaming/truncation, and summary hydration preserves recovered error turns', async () => {
+  await withIsolatedTempDataDir(
+    { HIDESIGN_AUTH_MODE: 'none', HIDESIGN_ALLOW_PRIVATE_BASE_URL: 'true' },
+    async (tmpDir) => {
+      // 9A. Preamble text ("好的，立即为您生成...") + max_tokens truncated write_html JSON MUST reject fake success!
+      const preambleProj = await createNewProject('导语加截断防伪成功', '测试有导语时的 max_tokens 工具截断', {
+        workspaceId: 'ws-reg-9',
+        stage: 'prototype',
+      });
+      await saveProject(preambleProj);
+
+      const preambleTruncModel = new MockLanguageModelV1({
+        doStream: async () => ({
+          rawCall: { rawPrompt: null, rawSettings: {} },
+          stream: createDelayedChunkStream([
+            {
+              part: {
+                type: 'reasoning',
+                textDelta: '先输出一句礼貌导语，再调用 write_html 输出完整页面。',
+              },
+            },
+            {
+              part: {
+                type: 'text-delta',
+                textDelta: '好的，我现在立即为您构建现代化数据看板首页：',
+              },
+            },
+            {
+              delayMs: 5,
+              part: {
+                type: 'tool-call-delta',
+                toolCallType: 'function',
+                toolCallId: 'call_preamble_trunc',
+                toolName: 'write_html',
+                argsTextDelta:
+                  '{"filePath":"index.html","label":"截断看板","html":"<!doctype html><html><body><section>未闭合',
+              },
+            },
+            {
+              delayMs: 5,
+              part: {
+                type: 'finish',
+                finishReason: 'length',
+                usage: { promptTokens: 180, completionTokens: 4096 },
+              },
+            },
+          ]),
+        }),
+      });
+
+      const preambleEvents: AgentStreamEvent[] = [];
+      const preambleRun = startAgentRun({
+        project: preambleProj,
+        request: { projectId: preambleProj.id, stage: 'prototype', prompt: '生成数据看板首页' },
+        workspaceId: 'ws-reg-9',
+        journalDataRoot: tmpDir,
+        persistProject: async (_b, r) => r.project,
+        executeRun: (p, req, emit, signal, _override, actor, onActivity) =>
+          streamCloudDesignAgent(
+            p,
+            req,
+            emit,
+            signal,
+            {
+              model: preambleTruncModel,
+              provider: 'openrouter',
+              modelId: 'anthropic/claude-sonnet-4',
+              visionSupported: true,
+            },
+            actor,
+            onActivity
+          ),
+      });
+
+      subscribeToAgentRun(preambleRun.run.runId, 'ws-reg-9', (ev) => preambleEvents.push(ev));
+      const preambleDeadline = Date.now() + 2000;
+      while (
+        !preambleEvents.some((e) => e.type === 'error' || e.type === 'done') &&
+        Date.now() < preambleDeadline
+      ) {
+        await sleep(15);
+      }
+
+      assert.equal(
+        preambleEvents.some((e) => e.type === 'done'),
+        false,
+        'Pre-tool preamble text + truncated write_html JSON with zero actions must NEVER falsely succeed'
+      );
+      const preambleErr = preambleEvents.find(
+        (e): e is Extract<AgentStreamEvent, { type: 'error' }> => e.type === 'error'
+      );
+      assert.ok(preambleErr);
+      assert.match(preambleErr.message, /工具参数未完整结束/);
+
+      // 9B. 3-step OpenAI-compatible SSE gateway reusing static tool_calls[0].id = "call_0" across Step 0 (read_html)
+      // and Step 1 (write_html): must keep Step 0 & Step 1 encrypted signatures distinct AND pre-announce Step 1!
+      let staticIdStepCounter = 0;
+      let sawStep1WriteRunningWithDuplicateCall0 = false;
+      let activeDupRunId = '';
+      let truncateOnStep1 = false;
+
+      const duplicateIdGateway = http.createServer((req, res) => {
+        const chunks: Buffer[] = [];
+        req.on('data', (c: Buffer) => chunks.push(c));
+        req.on('end', () => {
+          void (async () => {
+            const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+              messages?: Array<Record<string, unknown>>;
+            };
+            const messages = parsed.messages || [];
+            const toolResponses = messages.filter((m) => m.role === 'tool');
+            staticIdStepCounter += 1;
+
+            res.writeHead(200, {
+              'Content-Type': 'text/event-stream; charset=utf-8',
+              'Cache-Control': 'no-cache',
+              Connection: 'keep-alive',
+            });
+
+            if (toolResponses.length === 0) {
+              // Step 0: read_html using static id "call_0" + encrypted signature SIG_STEP_0
+              res.write(
+                `data: ${JSON.stringify({
+                  id: 'dup-0',
+                  choices: [
+                    {
+                      index: 0,
+                      delta: {
+                        role: 'assistant',
+                        reasoning_details: [
+                          { type: 'reasoning.text', text: '第一步读取现有首页。', index: 0 },
+                          { type: 'reasoning.encrypted', data: 'SIG_STEP_0', id: 'enc_0', index: 0 },
+                        ],
+                      },
+                    },
+                  ],
+                })}\n\n`
+              );
+              res.write(
+                `data: ${JSON.stringify({
+                  id: 'dup-0-tc',
+                  choices: [
+                    {
+                      index: 0,
+                      delta: {
+                        tool_calls: [
+                          {
+                            index: 0,
+                            id: 'call_0',
+                            type: 'function',
+                            function: { name: 'read_html', arguments: '{"filePath":"index.html"}' },
+                          },
+                        ],
+                      },
+                      finish_reason: 'tool_calls',
+                    },
+                  ],
+                })}\n\n`
+              );
+              res.write('data: [DONE]\n\n');
+              res.end();
+              return;
+            }
+
+            if (toolResponses.length === 1) {
+              // Step 1: ALSO reuses static id "call_0" for write_html + distinct encrypted signature SIG_STEP_1!
+              res.write(
+                `data: ${JSON.stringify({
+                  id: 'dup-1',
+                  choices: [
+                    {
+                      index: 0,
+                      delta: {
+                        role: 'assistant',
+                        content: '已读取页面，现在写入更新：',
+                        reasoning_details: [
+                          { type: 'reasoning.text', text: '第二步写入新版首页。', index: 0 },
+                          { type: 'reasoning.encrypted', data: 'SIG_STEP_1', id: 'enc_1', index: 0 },
+                        ],
+                      },
+                    },
+                  ],
+                })}\n\n`
+              );
+              res.write(
+                `data: ${JSON.stringify({
+                  id: 'dup-1-tc-init',
+                  choices: [
+                    {
+                      index: 0,
+                      delta: {
+                        tool_calls: [
+                          {
+                            index: 0,
+                            id: 'call_0',
+                            type: 'function',
+                            function: { name: 'write_html', arguments: '' },
+                          },
+                        ],
+                      },
+                    },
+                  ],
+                })}\n\n`
+              );
+              await sleep(30);
+              if (activeDupRunId) {
+                const probe = subscribeToAgentRun(activeDupRunId, 'ws-reg-9', () => {});
+                if (probe?.snapshot.toolSteps.some((s) => s.name === 'write_html' && s.status === 'running')) {
+                  sawStep1WriteRunningWithDuplicateCall0 = true;
+                }
+                probe?.unsubscribe();
+              }
+              if (truncateOnStep1) {
+                res.write(
+                  `data: ${JSON.stringify({
+                    id: 'dup-1-trunc',
+                    choices: [
+                      {
+                        index: 0,
+                        delta: {
+                          tool_calls: [
+                            {
+                              index: 0,
+                              function: { arguments: '{"filePath":"index.html","html":"<!doctype html><div' },
+                            },
+                          ],
+                        },
+                        finish_reason: 'length',
+                      },
+                    ],
+                  })}\n\n`
+                );
+                res.write('data: [DONE]\n\n');
+                res.end();
+                return;
+              }
+              const fullHtmlArgs = JSON.stringify({
+                filePath: 'index.html',
+                title: '多步同ID验证页',
+                label: '多步同ID更新',
+                html: '<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"/><title>同ID</title><style>body{background:#fff;color:#141413;line-height:1.6;}</style></head><body><main><h1>多步同 ID 签名无串扰</h1></main></body></html>',
+              });
+              res.write(
+                `data: ${JSON.stringify({
+                  id: 'dup-1-tc-args',
+                  choices: [
+                    {
+                      index: 0,
+                      delta: {
+                        tool_calls: [{ index: 0, function: { arguments: fullHtmlArgs } }],
+                      },
+                      finish_reason: 'tool_calls',
+                    },
+                  ],
+                })}\n\n`
+              );
+              res.write('data: [DONE]\n\n');
+              res.end();
+              return;
+            }
+
+            // Step 2: Validate that Step 0 AND Step 1 assistant tool_calls messages each carry their OWN signature & text!
+            const assistantToolMsgs = messages.filter(
+              (m) => m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length > 0
+            );
+            const step0Details = assistantToolMsgs[0]?.reasoning_details as
+              | Array<Record<string, unknown>>
+              | undefined;
+            const step1Details = assistantToolMsgs[1]?.reasoning_details as
+              | Array<Record<string, unknown>>
+              | undefined;
+            const step0Ok =
+              assistantToolMsgs[0]?.reasoning_content === '第一步读取现有首页。' &&
+              Array.isArray(step0Details) &&
+              step0Details.some((d) => d.type === 'reasoning.encrypted' && d.data === 'SIG_STEP_0');
+            const step1Ok =
+              assistantToolMsgs[1]?.reasoning_content === '第二步写入新版首页。' &&
+              Array.isArray(step1Details) &&
+              step1Details.some((d) => d.type === 'reasoning.encrypted' && d.data === 'SIG_STEP_1');
+
+            if (!step0Ok || !step1Ok) {
+              res.write(
+                `data: ${JSON.stringify({
+                  error: {
+                    message: `Cross-step duplicate toolCallId clobbered reasoning signatures: ${JSON.stringify(
+                      assistantToolMsgs
+                    )}`,
+                  },
+                })}\n\n`
+              );
+              res.end();
+              return;
+            }
+
+            res.write(
+              `data: ${JSON.stringify({
+                id: 'dup-2-done',
+                choices: [{ index: 0, delta: { content: '三步重复 call_0 验证通过。' }, finish_reason: 'stop' }],
+              })}\n\n`
+            );
+            res.write('data: [DONE]\n\n');
+            res.end();
+          })();
+        });
+      });
+
+      await new Promise<void>((resolve) => duplicateIdGateway.listen(0, '127.0.0.1', () => resolve()));
+      const dupAddr = duplicateIdGateway.address();
+      assert.ok(dupAddr && typeof dupAddr !== 'string');
+      const dupBaseUrl = `http://127.0.0.1:${dupAddr.port}/v1`;
+
+      try {
+        const dupProj = await createNewProject('多步重复call_0测试', '验证签名隔离与第二步流式状态', {
+          workspaceId: 'ws-reg-9',
+          stage: 'prototype',
+        });
+        dupProj.files['index.html'] = '<!doctype html><html><body><h1>旧版</h1></body></html>';
+        await saveProject(dupProj);
+
+        const dupEvents: AgentStreamEvent[] = [];
+        const dupRun = startAgentRun({
+          project: dupProj,
+          request: {
+            projectId: dupProj.id,
+            stage: 'prototype',
+            prompt: '读取并改写首页',
+            byok: {
+              provider: 'openrouter',
+              model: 'google/gemini-2.5-pro',
+              apiKey: 'sk-dup-test',
+              baseUrl: dupBaseUrl,
+            },
+          },
+          workspaceId: 'ws-reg-9',
+          journalDataRoot: tmpDir,
+          persistProject: async (_b, r) => r.project,
+        });
+        activeDupRunId = dupRun.run.runId;
+        subscribeToAgentRun(dupRun.run.runId, 'ws-reg-9', (ev) => dupEvents.push(ev));
+
+        const dupDeadline = Date.now() + 3000;
+        while (!dupEvents.some((e) => e.type === 'done' || e.type === 'error') && Date.now() < dupDeadline) {
+          await sleep(20);
+        }
+
+        assert.equal(
+          dupEvents.filter((e) => e.type === 'error').length,
+          0,
+          `3-step duplicate call_0 run failed: ${JSON.stringify(dupEvents.filter((e) => e.type === 'error'))}`
+        );
+        assert.ok(staticIdStepCounter >= 3);
+        assert.equal(
+          sawStep1WriteRunningWithDuplicateCall0,
+          true,
+          'Step 1 reusing static "call_0" must still pre-announce write_html as status="running"'
+        );
+
+        // Sub-case: Step 0 read_html ("call_0") -> Step 1 write_html ("call_0") truncated by max_tokens MUST error!
+        truncateOnStep1 = true;
+        const dupTruncEvents: AgentStreamEvent[] = [];
+        const dupTruncRun = startAgentRun({
+          project: dupProj,
+          request: {
+            projectId: dupProj.id,
+            stage: 'prototype',
+            prompt: '读取并输出超大首页',
+            byok: {
+              provider: 'openrouter',
+              model: 'google/gemini-2.5-pro',
+              apiKey: 'sk-dup-test',
+              baseUrl: dupBaseUrl,
+            },
+          },
+          workspaceId: 'ws-reg-9',
+          journalDataRoot: tmpDir,
+          persistProject: async (_b, r) => r.project,
+        });
+        activeDupRunId = dupTruncRun.run.runId;
+        subscribeToAgentRun(dupTruncRun.run.runId, 'ws-reg-9', (ev) => dupTruncEvents.push(ev));
+
+        const dupTruncDeadline = Date.now() + 3000;
+        while (
+          !dupTruncEvents.some((e) => e.type === 'done' || e.type === 'error') &&
+          Date.now() < dupTruncDeadline
+        ) {
+          await sleep(20);
+        }
+        assert.equal(
+          dupTruncEvents.some((e) => e.type === 'done'),
+          false,
+          'Step 1 truncated write_html reusing "call_0" after Step 0 read_html must NOT falsely succeed'
+        );
+        assert.ok(
+          dupTruncEvents.some((e) => e.type === 'error' && /工具参数未完整结束/.test(e.message))
+        );
+      } finally {
+        await new Promise<void>((resolve) => duplicateIdGateway.close(() => resolve()));
+      }
+
+      // 9C. Summary-first hydration (`preserveEphemeralErrorTurnsOnHydrate`) + paused-rAF `StreamingTextStore.flush()`
+      const origRaf = globalThis.requestAnimationFrame;
+      const origCaf = globalThis.cancelAnimationFrame;
+      try {
+        // Simulate a backgrounded browser tab where requestAnimationFrame is queued and NOT yet fired
+        globalThis.requestAnimationFrame = (() => 42) as typeof globalThis.requestAnimationFrame;
+        globalThis.cancelAnimationFrame = (() => {}) as typeof globalThis.cancelAnimationFrame;
+
+        const rafPausedStore = createStreamingTextStore();
+        rafPausedStore.reset({ thinking: '【重连快照思路】' });
+        rafPausedStore.appendThinking('【后台标签页未触发rAF的新增思路】');
+        // Before flush(), rAF is paused so snapshot only holds initial reset text
+        assert.equal(rafPausedStore.getSnapshot().thinking, '【重连快照思路】');
+        rafPausedStore.flush();
+        assert.equal(
+          rafPausedStore.getSnapshot().thinking,
+          '【重连快照思路】【后台标签页未触发rAF的新增思路】',
+          'Explicit flush() before reading getSnapshot().thinking must capture paused-rAF deltas on premature EOF'
+        );
+      } finally {
+        globalThis.requestAnimationFrame = origRaf;
+        globalThis.cancelAnimationFrame = origCaf;
+      }
+
+      const summaryStubMessages = appendErrorTurnToMessages([], {
+        runStage: 'prototype',
+        pending: { prompt: '生成完整后台管理页' },
+        errMsg: '模型响应流超过 300 秒无新事件，已自动熔断并释放项目运行锁｜请点击重试再次生成。',
+        errCode: 'MODEL_ERROR',
+        userId: 'msg-u-rec-run-999',
+        assistantId: 'msg-a-rec-run-999',
+        partial: {
+          thinking: '刷新期间已累积的完整推理过程',
+          toolSteps: [
+            { id: 'st-1', name: 'write_html', label: '正在编写页面源码...', status: 'error' },
+          ],
+          agentBadge: 'HiDesign (deepseek)',
+          modelUsed: 'deepseek-reasoner',
+        },
+      });
+      const hydratedDiskMessages: ProjectRecord['messages'] = [
+        {
+          id: 'hist-u-1',
+          role: 'user',
+          stage: 'idea',
+          content: '历史第一轮需求',
+          createdAt: '2026-12-14T09:00:00.000Z',
+        },
+        {
+          id: 'hist-a-1',
+          role: 'assistant',
+          stage: 'idea',
+          content: '历史第一轮简报已就绪。',
+          createdAt: '2026-12-14T09:00:05.000Z',
+        },
+      ];
+
+      const preservedAfterHydrate = preserveEphemeralErrorTurnsOnHydrate(
+        hydratedDiskMessages,
+        summaryStubMessages
+      );
+      assert.equal(preservedAfterHydrate.length, 4);
+      assert.equal(preservedAfterHydrate[0].id, 'hist-u-1');
+      assert.equal(preservedAfterHydrate[1].id, 'hist-a-1');
+      assert.equal(preservedAfterHydrate[2].id, 'msg-u-rec-run-999');
+      assert.equal(preservedAfterHydrate[3].id, 'msg-a-rec-run-999');
+      assert.equal(preservedAfterHydrate[3].thinking, '刷新期间已累积的完整推理过程');
+      assert.equal(preservedAfterHydrate[3].agentBadge, 'HiDesign (deepseek)');
+      assert.equal(preservedAfterHydrate[3].modelUsed, 'deepseek-reasoner');
+      assert.equal(preservedAfterHydrate[3].toolSteps?.[0].status, 'error');
+
+      // Idempotency check: re-hydrating against already-merged messages never duplicates the error turn
+      const rehydrated = preserveEphemeralErrorTurnsOnHydrate(
+        hydratedDiskMessages,
+        preservedAfterHydrate
+      );
+      assert.equal(rehydrated.length, 4);
+    }
+  );
 });

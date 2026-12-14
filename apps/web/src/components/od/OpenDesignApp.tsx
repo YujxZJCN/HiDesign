@@ -121,6 +121,7 @@ import {
   appendErrorTurnToMessages,
   CHAT_PREPAINT_SCROLL_SCRIPT,
   createStreamingTextStore,
+  preserveEphemeralErrorTurnsOnHydrate,
   ProjectChatPane,
   resolveErrorTurnModelIdentity,
   type ErrorTurnPartialProgress,
@@ -1293,12 +1294,24 @@ export const OpenDesignApp: React.FC<{
                 if (notices.length === 0) return keepHydrated;
                 serverProj = keepHydrated;
               }
-              const normalizedServer = serverProj.listSummaryOnly
+              const normalizedServerRaw = serverProj.listSummaryOnly
                 ? serverProj
                 : preserveHydratedVersionContents(
                     existing,
                     normalizeProjectScreens(normalizeProjectWireframeCompat(serverProj))
                   );
+              const normalizedServer =
+                !serverProj.listSummaryOnly && existing
+                  ? (() => {
+                      const mergedMsgs = preserveEphemeralErrorTurnsOnHydrate(
+                        normalizedServerRaw.messages,
+                        existing.messages
+                      );
+                      return mergedMsgs === normalizedServerRaw.messages
+                        ? normalizedServerRaw
+                        : { ...normalizedServerRaw, messages: mergedMsgs };
+                    })()
+                  : normalizedServerRaw;
               const baseProj =
                 backgroundOnly && existing
                   ? locallyMutatedProjectIdsRef.current.has(normalizedServer.id)
@@ -1991,7 +2004,7 @@ export const OpenDesignApp: React.FC<{
           updateProjectsState((prev) =>
             prev.map((p) => {
               if (p.id !== projectId) return p;
-              const mergedCandidate: ProjectRecord = mutatedDuringFetch
+              const baseHydrated: ProjectRecord = mutatedDuringFetch
                 ? {
                     ...hydrated,
                     name: p.name,
@@ -1999,6 +2012,14 @@ export const OpenDesignApp: React.FC<{
                     listSummaryOnly: false,
                   }
                 : { ...hydrated, listSummaryOnly: false };
+              const mergedMessages = preserveEphemeralErrorTurnsOnHydrate(
+                baseHydrated.messages,
+                p.messages
+              );
+              const mergedCandidate: ProjectRecord =
+                mergedMessages === baseHydrated.messages
+                  ? baseHydrated
+                  : { ...baseHydrated, messages: mergedMessages };
               const nextProj = preserveHydratedVersionContents(p, mergedCandidate);
               resolvedRecord = nextProj;
               return nextProj;
@@ -3332,7 +3353,10 @@ export const OpenDesignApp: React.FC<{
             );
             completedProject = refreshed;
           } else {
+            streamingTextStoreRef.current?.flush();
             const dropMsg = '重连流意外断开｜已保留当前进度，请刷新页面或点击重试。';
+            const effectiveBadge = liveStreamMetaRef.current.agentBadge || snapshot.agentBadge;
+            const effectiveModel = liveStreamMetaRef.current.modelUsed || snapshot.modelUsed;
             appendErrorTurnForProject(
               snapshot.projectId,
               snapshot.stage,
@@ -3346,8 +3370,8 @@ export const OpenDesignApp: React.FC<{
                   liveStreamMetaRef.current.toolSteps.length > 0
                     ? liveStreamMetaRef.current.toolSteps
                     : snapshot.toolSteps,
-                ...(snapshot.agentBadge ? { agentBadge: snapshot.agentBadge } : {}),
-                ...(snapshot.modelUsed ? { modelUsed: snapshot.modelUsed } : {}),
+                ...(effectiveBadge ? { agentBadge: effectiveBadge } : {}),
+                ...(effectiveModel ? { modelUsed: effectiveModel } : {}),
               }
             );
             notify(dropMsg.split('｜')[0]);
@@ -3364,6 +3388,8 @@ export const OpenDesignApp: React.FC<{
         } else {
           streamingTextStoreRef.current?.flush();
           const errMsg = `重连流中断：${err instanceof Error ? err.message : String(err)}｜请刷新页面或点击重试。`;
+          const effectiveBadge = liveStreamMetaRef.current.agentBadge || snapshot.agentBadge;
+          const effectiveModel = liveStreamMetaRef.current.modelUsed || snapshot.modelUsed;
           appendErrorTurnForProject(
             snapshot.projectId,
             snapshot.stage,
@@ -3377,8 +3403,8 @@ export const OpenDesignApp: React.FC<{
                 liveStreamMetaRef.current.toolSteps.length > 0
                   ? liveStreamMetaRef.current.toolSteps
                   : snapshot.toolSteps,
-              ...(snapshot.agentBadge ? { agentBadge: snapshot.agentBadge } : {}),
-              ...(snapshot.modelUsed ? { modelUsed: snapshot.modelUsed } : {}),
+              ...(effectiveBadge ? { agentBadge: effectiveBadge } : {}),
+              ...(effectiveModel ? { modelUsed: effectiveModel } : {}),
             }
           );
           notify(errMsg.split('｜')[0]);
