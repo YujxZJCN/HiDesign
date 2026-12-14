@@ -13,6 +13,11 @@
 </p>
 
 <p align="center">
+  <strong>English</strong> ·
+  <a href="./README.zh-CN.md">简体中文</a>
+</p>
+
+<p align="center">
   <a href="#quickstart">Quickstart</a> ·
   <a href="#workflow">Workflow</a> ·
   <a href="#built-for-product-teams">For Teams</a> ·
@@ -41,15 +46,18 @@ Run locally in one line (**Node.js 22+** and **npm** — no Docker or external d
 git clone https://github.com/YujxZJCN/HiDesign.git && cd HiDesign && npm install && npm run dev
 ```
 
-Or run in an isolated **Docker** container in one line (no local Node.js setup required):
+Or run the prebuilt multi-arch **Docker** image (`linux/amd64` + `linux/arm64`) in one line — no local Node.js or build step required:
 
 ```bash
-git clone https://github.com/YujxZJCN/HiDesign.git && cd HiDesign && docker build -t hidesign . && docker run --rm -p 3000:3000 -v hidesign_data:/app/.hidesign-data hidesign
+docker run --rm -p 3000:3000 -v hidesign_data:/app/.hidesign-data ghcr.io/yujxzjcn/hidesign:latest
 ```
+
+*(Prefer building from local source? Run `git clone https://github.com/YujxZJCN/HiDesign.git && cd HiDesign && docker build -t hidesign . && docker run --rm -p 3000:3000 -v hidesign_data:/app/.hidesign-data hidesign`.)*
 
 Open `http://localhost:3000`:
 
-- Starts in single-user local mode (`HIDESIGN_AUTH_MODE=none`), storing projects and encrypted keys in `.hidesign-data/` (`0600` permissions, ignored by Git and Docker).
+- Starts in single-user local mode (`HIDESIGN_AUTH_MODE=none`, bound safely to `127.0.0.1` on host Node.js and `0.0.0.0` inside Docker), storing projects and encrypted keys in `.hidesign-data/` (`0600` permissions, ignored by Git and Docker).
+- **Try without an API key**: Click **Try 3-Stage Showcase (No Key)** on the home screen to load a complete interactive project (Product Brief & Directions, 3-screen Excalidraw flow, 3-page dual-theme 4-state HTML prototype, and multi-branch version history) immediately.
 - Automatically picks up a logged-in `codex` or `claude` CLI on your machine, or open **Model Settings** in the top bar to add a cloud API key.
 
 ## Workflow
@@ -152,7 +160,7 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-`docker-compose.yml` provisions PostgreSQL 16 (initialized from `packages/db/drizzle/*.sql`), MinIO, and `apps/web` on port `3000` with an isolated `hidesign_data` volume and `HIDESIGN_ENABLE_LOCAL_CLI=false`. PostgreSQL and MinIO bind to `127.0.0.1` by default.
+`docker-compose.yml` provisions PostgreSQL 16 (with automatic idempotent `db:migrate` on web startup), pinned MinIO object storage, and `apps/web` (non-root `node` user, `/api/health` container healthcheck, and headless Chromium + CJK fonts for live SPA design-system extraction) on port `3000` with an isolated `hidesign_data` volume and `HIDESIGN_ENABLE_LOCAL_CLI=false`. PostgreSQL and MinIO bind to `127.0.0.1` by default.
 
 <details>
 <summary>Auth modes, SSO, email, migrations & production notes</summary>

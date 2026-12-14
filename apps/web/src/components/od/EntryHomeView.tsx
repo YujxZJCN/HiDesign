@@ -92,6 +92,8 @@ interface EntryHomeViewProps {
   subscriptions?: DesignSystemSubscriptionRecord[];
   syncingSubscriptions?: boolean;
   onOpenModelSettings: () => void;
+  onCreateShowcase?: (slug?: string) => Promise<void>;
+  creatingShowcase?: boolean;
   canWriteProject?: boolean;
   canDeleteProject?: boolean;
   canWriteDesignSystem?: boolean;
@@ -186,6 +188,8 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
   subscriptions = [],
   syncingSubscriptions = false,
   onOpenModelSettings,
+  onCreateShowcase,
+  creatingShowcase = false,
   canWriteProject = true,
   canDeleteProject = true,
   canWriteDesignSystem = true,
@@ -522,7 +526,12 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
                       <span className="shrink-0">·</span>
                     </>
                   )}
-                  <span className="shrink-0">{Object.keys(proj.files).length} 页</span>
+                  <span className="shrink-0">
+                    {proj.listSummaryOnly && typeof proj.screenCount === 'number'
+                      ? proj.screenCount
+                      : Object.keys(proj.files).length}{' '}
+                    页
+                  </span>
                 </span>
                 <span className="shrink-0">{stageLabel(proj.activeStage)}</span>
               </div>
@@ -970,22 +979,43 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
                       content="未配置模型或本地 CLI 时仍可新建项目，直接手绘草图或编辑源码。"
                     />
                   </span>
-                  {canManageVault ? (
-                    <button
-                      type="button"
-                      onClick={onOpenModelSettings}
-                      className="font-medium text-[#181715] underline underline-offset-2 hover:opacity-75"
-                    >
-                      去配置
-                    </button>
-                  ) : (
-                    <span
-                      data-vault-readonly-hint="true"
-                      className="text-[11px] text-[#8e8c84]"
-                    >
-                      请联系空间管理员配置模型密钥
-                    </span>
-                  )}
+                  <div className="flex flex-wrap items-center gap-3">
+                    {canWriteProject && onCreateShowcase && (
+                      <button
+                        type="button"
+                        data-hidesign-showcase-cta="hero"
+                        disabled={creatingShowcase}
+                        onClick={() => void onCreateShowcase()}
+                        className="font-medium text-[#b84a27] underline underline-offset-2 transition hover:opacity-80 disabled:opacity-45"
+                      >
+                        <RawText>
+                          {isEn
+                            ? creatingShowcase
+                              ? 'Loading Showcase...'
+                              : 'Try 3-Stage Showcase (No Key)'
+                            : creatingShowcase
+                              ? '正在载入示范...'
+                              : '免配 Key 体验三阶段示范'}
+                        </RawText>
+                      </button>
+                    )}
+                    {canManageVault ? (
+                      <button
+                        type="button"
+                        onClick={onOpenModelSettings}
+                        className="font-medium text-[#181715] underline underline-offset-2 hover:opacity-75"
+                      >
+                        去配置
+                      </button>
+                    ) : (
+                      <span
+                        data-vault-readonly-hint="true"
+                        className="text-[11px] text-[#8e8c84]"
+                      >
+                        请联系空间管理员配置模型密钥
+                      </span>
+                    )}
+                  </div>
                 </div>
               )}
 
@@ -1025,15 +1055,36 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
             </div>
 
             <section className="mt-12 w-full border-t border-black/[0.07] pt-6">
-              <div className="mb-4 flex items-center justify-between">
+              <div className="mb-4 flex items-center justify-between gap-3">
                 <h2 className="text-[13px] font-medium text-[#141413]">最近项目</h2>
-                <button
-                  type="button"
-                  onClick={() => onChangeSection('projects')}
-                  className="text-[12px] text-[#8e8d87] transition hover:text-[#141413]"
-                >
-                  全部 {projects.length} 个
-                </button>
+                <div className="flex items-center gap-3">
+                  {canWriteProject && onCreateShowcase && projects.length > 0 && isLiveModel && (
+                    <button
+                      type="button"
+                      data-hidesign-showcase-cta="recent-header"
+                      disabled={creatingShowcase}
+                      onClick={() => void onCreateShowcase()}
+                      className="text-[12px] text-[#8e8d87] underline-offset-2 transition hover:text-[#141413] hover:underline disabled:opacity-45"
+                    >
+                      <RawText>
+                        {isEn
+                          ? creatingShowcase
+                            ? 'Loading Showcase...'
+                            : 'Try 3-Stage Showcase'
+                          : creatingShowcase
+                            ? '正在载入示范...'
+                            : '载入三阶段示范'}
+                      </RawText>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onChangeSection('projects')}
+                    className="text-[12px] text-[#8e8d87] transition hover:text-[#141413]"
+                  >
+                    全部 {projects.length} 个
+                  </button>
+                </div>
               </div>
 
               {projects.length === 0 ? (
@@ -1044,6 +1095,27 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
                       ? '在上方输入想法即可从零创建项目。'
                       : '当前空间暂无项目，可等待有编辑权限的成员创建后浏览与批注。'}
                   </p>
+                  {canWriteProject && onCreateShowcase && (
+                    <div className="mt-3.5 flex justify-center">
+                      <button
+                        type="button"
+                        data-hidesign-showcase-cta="home-empty"
+                        disabled={creatingShowcase}
+                        onClick={() => void onCreateShowcase()}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-[7px] border border-black/[0.14] bg-white px-3.5 text-[12px] font-medium text-[#181715] transition hover:border-black/[0.3] hover:bg-[#faf9f5] disabled:opacity-45"
+                      >
+                        <RawText>
+                          {isEn
+                            ? creatingShowcase
+                              ? 'Loading Showcase...'
+                              : 'Load 3-Stage Interactive Showcase'
+                            : creatingShowcase
+                              ? '正在载入示范...'
+                              : '载入三阶段交互示范'}
+                        </RawText>
+                      </button>
+                    </div>
+                  )}
                 </div>
               ) : (
                 <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
@@ -1089,14 +1161,35 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
                       : '当前空间暂无项目，可等待有编辑权限的成员创建后再浏览与批注。'}
                   </p>
                   {canWriteProject && (
-                    <button
-                      type="button"
-                      onClick={() => onChangeSection('home')}
-                      className="mt-4 inline-flex h-8 items-center gap-1.5 rounded-[7px] bg-[#181715] px-3.5 text-[12px] font-medium text-white transition hover:bg-[#2e2c29]"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      <span>去新建项目</span>
-                    </button>
+                    <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onChangeSection('home')}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-[7px] bg-[#181715] px-3.5 text-[12px] font-medium text-white transition hover:bg-[#2e2c29]"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        <span>去新建项目</span>
+                      </button>
+                      {onCreateShowcase && (
+                        <button
+                          type="button"
+                          data-hidesign-showcase-cta="projects-empty"
+                          disabled={creatingShowcase}
+                          onClick={() => void onCreateShowcase()}
+                          className="inline-flex h-8 items-center gap-1.5 rounded-[7px] border border-black/[0.14] bg-white px-3.5 text-[12px] font-medium text-[#181715] transition hover:border-black/[0.3] hover:bg-[#faf9f5] disabled:opacity-45"
+                        >
+                          <RawText>
+                            {isEn
+                              ? creatingShowcase
+                                ? 'Loading Showcase...'
+                                : 'Load 3-Stage Interactive Showcase'
+                              : creatingShowcase
+                                ? '正在载入示范...'
+                                : '载入三阶段交互示范'}
+                          </RawText>
+                        </button>
+                      )}
+                    </div>
                   )}
                 </div>
               )

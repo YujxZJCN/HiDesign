@@ -2845,11 +2845,17 @@ export async function extractDesignSystemFromWebsite(
         try {
           const cliRes = await runCli(canUseVision);
           rawText = cliRes.text || '';
+          if (cliRes.tokenUsage && cliRes.tokenUsage.totalTokens > 0) {
+            reportedTokens = cliRes.tokenUsage.totalTokens;
+          }
           usedVision = canUseVision;
         } catch (cliErr) {
           if (canUseVision && isImageUnsupportedError(cliErr)) {
             const retryRes = await runCli(false);
             rawText = retryRes.text || '';
+            if (retryRes.tokenUsage && retryRes.tokenUsage.totalTokens > 0) {
+              reportedTokens = retryRes.tokenUsage.totalTokens;
+            }
           } else {
             throw cliErr;
           }

@@ -140,13 +140,21 @@ async function withIsolatedEnv<T>(
   try {
     return await fn(tmpDir);
   } finally {
+    const flushPending = (
+      globalThis as { __hidesignFlushPendingProjectStoreWrites?: () => Promise<void> }
+    ).__hidesignFlushPendingProjectStoreWrites;
+    if (typeof flushPending === 'function') {
+      await flushPending().catch(() => undefined);
+    }
     resetRateLimitStoreForTests();
     clearRevokedSessionsForTests();
     for (const key of MANAGED_ENV_KEYS) {
       if (saved[key] === undefined) delete process.env[key];
       else process.env[key] = saved[key];
     }
-    await fs.rm(tmpDir, { recursive: true, force: true });
+    await fs
+      .rm(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 30 })
+      .catch(() => undefined);
   }
 }
 

@@ -23,7 +23,10 @@ import {
   type CreateCustomDesignSystemRequest,
   type UpdateCustomDesignSystemRequest,
 } from '@hidesign/shared';
-import { checkWorkspacePermission } from '../../../src/lib/authz';
+import {
+  checkRequestByokPermission,
+  checkWorkspacePermission,
+} from '../../../src/lib/authz';
 
 export const dynamic = 'force-dynamic';
 
@@ -161,6 +164,10 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Invalid JSON request body' }, { status: 400 });
     }
     const isClone = Boolean(body.cloneFromSlug?.trim());
+    if (!isClone) {
+      const byokDenied = checkRequestByokPermission(user, body.byok);
+      if (byokDenied) return byokDenied;
+    }
     if (!isClone && !body.name?.trim()) {
       return NextResponse.json({ error: '请填写品牌设计系统名称' }, { status: 400 });
     }

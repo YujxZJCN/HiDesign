@@ -749,49 +749,405 @@ function buildHiDesignRuntimeBridgeScript(
     }
   }
 
+  var VALID_XML_ATTR_RE = /^[A-Za-z_][A-Za-z0-9._-]*$/;
+  var CSS_URL_FN_RE = /url\\(\\s*(['"]?)([^)'"]*)\\1\\s*\\)/gi;
+  var CSS_IMPORT_RULE_RE = /@import\\s+(?:url\\([^)]*\\)|['"][^'"]*['"])[^;]*;/gi;
+  var SNAPSHOT_INLINE_PROPS = [
+    'display', 'position', 'top', 'right', 'bottom', 'left',
+    'width', 'height', 'min-width', 'min-height', 'max-width', 'max-height',
+    'margin', 'padding', 'box-sizing',
+    'flex', 'flex-direction', 'flex-wrap', 'justify-content', 'align-items', 'gap',
+    'grid-template-columns', 'grid-template-rows',
+    'background-color', 'background-image', 'background-size', 'background-position', 'background-repeat',
+    'color', 'border-top', 'border-right', 'border-bottom', 'border-left', 'border-radius',
+    'box-shadow', 'opacity', 'overflow', 'overflow-x', 'overflow-y',
+    'font-family', 'font-size', 'font-weight', 'font-style', 'line-height', 'letter-spacing',
+    'text-align', 'text-decoration', 'text-transform', 'white-space',
+    'transform', 'transform-origin', 'z-index', 'visibility',
+    'fill', 'stroke', 'stroke-width'
+  ];
+
+  function sanitizeCssForForeignObject(cssText) {
+    if (!cssText || typeof cssText !== 'string') return '';
+    return cssText
+      .replace(CSS_IMPORT_RULE_RE, '')
+      .replace(CSS_URL_FN_RE, function (full, _q, rawTarget) {
+        var target = (rawTarget || '').trim();
+        if (!target || target.charAt(0) === '#' || /^data:/i.test(target)) {
+          return full;
+        }
+        return 'none';
+      });
+  }
+
+  function collectAccessibleStylesheetRules() {
+    var chunks = [];
+    var hasInaccessibleExternalSheet = false;
+    var sheets = document.styleSheets;
+    if (!sheets) return { css: '', hasInaccessibleExternalSheet: false };
+    for (var i = 0; i < sheets.length; i++) {
+      var sheet = sheets[i];
+      if (!sheet) continue;
+      var owner = sheet.ownerNode;
+      if (owner && owner.nodeType === 1 && owner.getAttribute('data-od-edit-bridge') !== null) {
+        continue;
+      }
+      try {
+        var rules = sheet.cssRules;
+        if (!rules) continue;
+        // Capture external <link> sheets and runtime JS CSSOM sheets (e.g. Tailwind CDN insertRule)
+        var isLinkOwner = owner && owner.tagName && owner.tagName.toLowerCase() === 'link';
+        var isEmptyStyleOwner =
+          owner &&
+          owner.tagName &&
+          owner.tagName.toLowerCase() === 'style' &&
+          (!owner.textContent || owner.textContent.trim().length === 0) &&
+          rules.length > 0;
+        if (isLinkOwner || isEmptyStyleOwner) {
+          var buf = [];
+          for (var r = 0; r < rules.length; r++) {
+            buf.push(rules[r].cssText);
+          }
+          if (buf.length > 0) {
+            chunks.push(sanitizeCssForForeignObject(buf.join('\\n')));
+          }
+        }
+      } catch (e) {
+        hasInaccessibleExternalSheet = true;
+      }
+    }
+    return { css: chunks.join('\\n'), hasInaccessibleExternalSheet: hasInaccessibleExternalSheet };
+  }
+
+  function syncLiveStateAndSanitizeClone(liveRoot, cloneRoot, inlineComputedFallback, vw, vh) {
+    // 1. Strip all Comment nodes so "--" inside HTML comments never breaks XMLSerializer/SVG parser
+    try {
+      var walker = document.createTreeWalker(cloneRoot, 128 /* NodeFilter.SHOW_COMMENT */, null);
+      var comments = [];
+      var cNode;
+      while ((cNode = walker.nextNode())) {
+        comments.push(cNode);
+      }
+      for (var ci = 0; ci < comments.length; ci++) {
+        if (comments[ci].parentNode) comments[ci].parentNode.removeChild(comments[ci]);
+      }
+    } catch (e) {}
+
+    // 2. Pairwise sync live state (<canvas> bitmaps, form values, scroll offsets, Shadow DOM, optional computed styles)
+    var liveEls = liveRoot.querySelectorAll('*');
+    var cloneEls = cloneRoot.querySelectorAll('*');
+    var count = Math.min(liveEls.length, cloneEls.length);
+    var inlinedCount = 0;
+    var scrollContainers = [];
+    var shadowHosts = [];
+
+    for (var i = 0; i < count; i++) {
+      var liveEl = liveEls[i];
+      var cloneEl = cloneEls[i];
+      if (!liveEl || !cloneEl) continue;
+      var tag = (liveEl.tagName || '').toLowerCase();
+      if (!tag) continue;
+
+      if (tag === 'canvas' && cloneEl.parentNode) {
+        var cRect = liveEl.getBoundingClientRect();
+        var replacement = document.createElement('img');
+        var exportedData = '';
+        try {
+          if (liveEl.width > 0 && liveEl.height > 0) {
+            exportedData = liveEl.toDataURL('image/png');
+          }
+        } catch (err) {
+          exportedData = '';
+        }
+        if (exportedData && exportedData.indexOf('data:image/') === 0) {
+          replacement.setAttribute('src', exportedData);
+        } else {
+          replacement.style.background = 'rgba(20,20,19,0.05)';
+        }
+        replacement.style.width = Math.max(1, Math.round(cRect.width || liveEl.width || 100)) + 'px';
+        replacement.style.height = Math.max(1, Math.round(cRect.height || liveEl.height || 60)) + 'px';
+        replacement.style.display = window.getComputedStyle(liveEl).display === 'inline' ? 'inline-block' : 'block';
+        cloneEl.parentNode.replaceChild(replacement, cloneEl);
+        continue;
+      }
+
+      if (tag === 'input') {
+        var inType = (liveEl.getAttribute('type') || 'text').toLowerCase();
+        if (inType === 'checkbox' || inType === 'radio') {
+          if (liveEl.checked) cloneEl.setAttribute('checked', 'checked');
+          else cloneEl.removeAttribute('checked');
+        } else if (inType === 'password') {
+          cloneEl.setAttribute('value', liveEl.value ? '••••••••' : '');
+        } else if (typeof liveEl.value === 'string') {
+          cloneEl.setAttribute('value', liveEl.value);
+        }
+      } else if (tag === 'textarea') {
+        if (typeof liveEl.value === 'string') {
+          cloneEl.textContent = liveEl.value;
+        }
+      } else if (tag === 'select') {
+        var liveOpts = liveEl.options;
+        var cloneOpts = cloneEl.querySelectorAll('option');
+        if (liveOpts && cloneOpts.length === liveOpts.length) {
+          for (var oi = 0; oi < liveOpts.length; oi++) {
+            if (liveOpts[oi].selected) cloneOpts[oi].setAttribute('selected', 'selected');
+            else cloneOpts[oi].removeAttribute('selected');
+          }
+        }
+      }
+
+      if (
+        tag !== 'html' &&
+        tag !== 'body' &&
+        (liveEl.scrollTop > 0 || liveEl.scrollLeft > 0) &&
+        cloneEl.childNodes.length > 0
+      ) {
+        scrollContainers.push({
+          cloneEl: cloneEl,
+          scrollTop: liveEl.scrollTop,
+          scrollLeft: liveEl.scrollLeft,
+        });
+      }
+
+      if (liveEl.shadowRoot && shadowHosts.length < 60) {
+        shadowHosts.push({ liveEl: liveEl, cloneEl: cloneEl });
+      }
+
+      if (inlineComputedFallback && inlinedCount < 420 && tag !== 'style' && tag !== 'script' && tag !== 'head') {
+        var r = liveEl.getBoundingClientRect();
+        if (r.bottom >= -40 && r.top <= vh + 40 && r.right >= -40 && r.left <= vw + 40) {
+          try {
+            var comp = window.getComputedStyle(liveEl);
+            var inlinePairs = [];
+            for (var pi = 0; pi < SNAPSHOT_INLINE_PROPS.length; pi++) {
+              var prop = SNAPSHOT_INLINE_PROPS[pi];
+              var val = comp.getPropertyValue(prop);
+              if (val) {
+                inlinePairs.push(prop + ':' + sanitizeCssForForeignObject(val) + ';');
+              }
+            }
+            if (inlinePairs.length > 0) {
+              var prevStyle = sanitizeCssForForeignObject(cloneEl.getAttribute('style') || '');
+              cloneEl.setAttribute('style', inlinePairs.join('') + prevStyle);
+              inlinedCount++;
+            }
+          } catch (e) {}
+        }
+      }
+    }
+
+    for (var shi = 0; shi < shadowHosts.length; shi++) {
+      var sh = shadowHosts[shi];
+      try {
+        var sr = sh.liveEl.shadowRoot;
+        if (!sr) continue;
+        var lightChildren = [];
+        while (sh.cloneEl.firstChild) {
+          lightChildren.push(sh.cloneEl.removeChild(sh.cloneEl.firstChild));
+        }
+        var shadowContainer = document.createElement('div');
+        shadowContainer.setAttribute('data-od-shadow-flattened', 'true');
+        for (var sni = 0; sni < sr.childNodes.length; sni++) {
+          var sChild = sr.childNodes[sni];
+          if (sChild.nodeType === 8) continue;
+          var clonedShadowNode = sChild.cloneNode(true);
+          if (
+            clonedShadowNode.nodeType === 1 &&
+            (clonedShadowNode.tagName || '').toLowerCase() === 'style' &&
+            clonedShadowNode.textContent
+          ) {
+            clonedShadowNode.textContent = clonedShadowNode.textContent.replace(
+              /:host(?:\\(([^)]*)\\))?/g,
+              '[data-od-shadow-flattened="true"]$1'
+            );
+          }
+          shadowContainer.appendChild(clonedShadowNode);
+        }
+        syncLiveStateAndSanitizeClone(sr, shadowContainer, true, vw, vh);
+        var defaultSlot = shadowContainer.querySelector('slot:not([name])');
+        if (defaultSlot && defaultSlot.parentNode) {
+          for (var lci = 0; lci < lightChildren.length; lci++) {
+            defaultSlot.parentNode.insertBefore(lightChildren[lci], defaultSlot);
+          }
+          defaultSlot.parentNode.removeChild(defaultSlot);
+        }
+        sh.cloneEl.appendChild(shadowContainer);
+      } catch (e) {}
+    }
+
+    for (var sci = 0; sci < scrollContainers.length; sci++) {
+      var sc = scrollContainers[sci];
+      var wrap = document.createElement('div');
+      wrap.setAttribute(
+        'style',
+        'transform:translate(' + (-Math.round(sc.scrollLeft)) + 'px,' + (-Math.round(sc.scrollTop)) + 'px);width:100%;'
+      );
+      while (sc.cloneEl.firstChild) {
+        wrap.appendChild(sc.cloneEl.firstChild);
+      }
+      sc.cloneEl.appendChild(wrap);
+    }
+  }
+
+  function sanitizeClonedSubtreeForSvg(clone, keepFallbackOverlay) {
+    clone.setAttribute('xmlns', 'http://www.w3.org/1999/xhtml');
+    var stripSel = keepFallbackOverlay
+      ? 'script, link, audio, object, embed, [data-od-edit-bridge], [data-od-edit-guides-layer], #hidesign-sandbox-toast'
+      : 'script, link, audio, object, embed, [data-od-edit-bridge], [data-od-edit-guides-layer], #hidesign-runtime-state-overlay, #hidesign-sandbox-toast';
+    clone.querySelectorAll(stripSel).forEach(function (n) {
+      if (n.parentNode) n.parentNode.removeChild(n);
+    });
+
+    // Replace nested iframes/videos with sized neutral placeholders so layout stays intact without tainting
+    clone.querySelectorAll('iframe, video').forEach(function (media) {
+      if (!media.parentNode) return;
+      var box = document.createElement('div');
+      var wAttr = media.getAttribute('width');
+      var hAttr = media.getAttribute('height');
+      box.setAttribute(
+        'style',
+        (sanitizeCssForForeignObject(media.getAttribute('style') || '') +
+          ';background:rgba(20,20,19,0.06);' +
+          (wAttr && /^\\d+$/.test(wAttr) ? 'width:' + wAttr + 'px;' : '') +
+          (hAttr && /^\\d+$/.test(hAttr) ? 'height:' + hAttr + 'px;' : ''))
+      );
+      media.parentNode.replaceChild(box, media);
+    });
+
+    // Neutralize cross-origin external images & SVG external hrefs so canvas export never taints
+    clone.querySelectorAll('img, source').forEach(function (img) {
+      img.removeAttribute('srcset');
+      var src = (img.getAttribute('src') || '').trim();
+      if (src && !/^data:image\\//i.test(src)) {
+        img.removeAttribute('src');
+        if (img.style) {
+          img.style.background = img.style.background || 'rgba(20,20,19,0.06)';
+        }
+      }
+    });
+    clone.querySelectorAll('image, use').forEach(function (svgRef) {
+      var href = (svgRef.getAttribute('href') || svgRef.getAttribute('xlink:href') || '').trim();
+      if (href && href.charAt(0) !== '#' && !/^data:image\\//i.test(href)) {
+        svgRef.removeAttribute('href');
+        svgRef.removeAttribute('xlink:href');
+      }
+    });
+
+    // Sanitize <style> blocks and inline style attributes, and drop non-XML attribute names (@click, :class, etc.)
+    clone.querySelectorAll('style').forEach(function (stEl) {
+      if (stEl.textContent) {
+        stEl.textContent = sanitizeCssForForeignObject(stEl.textContent);
+      }
+    });
+
+    var allNodes = clone.querySelectorAll('*');
+    for (var ni = 0; ni < allNodes.length; ni++) {
+      var el = allNodes[ni];
+      var styleAttr = el.getAttribute('style');
+      if (styleAttr && (styleAttr.indexOf('url(') !== -1 || styleAttr.indexOf('@import') !== -1)) {
+        el.setAttribute('style', sanitizeCssForForeignObject(styleAttr));
+      }
+      var attrs = el.attributes;
+      if (!attrs) continue;
+      for (var ai = attrs.length - 1; ai >= 0; ai--) {
+        var attrName = attrs[ai].name;
+        if (!attrName) continue;
+        var isNamespacedOk =
+          attrName === 'xmlns' ||
+          attrName.indexOf('xmlns:') === 0 ||
+          attrName.indexOf('xml:') === 0 ||
+          attrName.indexOf('xlink:') === 0;
+        if (!isNamespacedOk && !VALID_XML_ATTR_RE.test(attrName)) {
+          el.removeAttribute(attrName);
+        }
+      }
+    }
+  }
+
+  function collectAllRootCustomProperties(cs) {
+    var map = Object.create(null);
+    for (var mi = 0; mi < MANAGED_TOKEN_KEYS.length; mi++) {
+      var mk = MANAGED_TOKEN_KEYS[mi];
+      var mv = cs.getPropertyValue(mk);
+      if (mv && mv.trim()) map[mk] = mv.trim();
+    }
+    try {
+      for (var ci = 0; ci < cs.length; ci++) {
+        var propName = cs[ci];
+        if (propName && propName.indexOf('--') === 0) {
+          var pv = cs.getPropertyValue(propName);
+          if (pv && pv.trim()) map[propName] = sanitizeCssForForeignObject(pv.trim());
+        }
+      }
+    } catch (e) {}
+    var keys = Object.keys(map);
+    var out = [];
+    for (var ki = 0; ki < keys.length; ki++) {
+      out.push(keys[ki] + ':' + map[keys[ki]] + ';');
+    }
+    return out.join('');
+  }
+
   function captureRenderedPixelPng(vw, vh, marks, done) {
     try {
+      var sheetInfo = collectAccessibleStylesheetRules();
       var clone = document.documentElement.cloneNode(true);
       var keepFallbackOverlay =
         currentViewState !== 'populated' &&
         document.documentElement.getAttribute('data-hidesign-state-native') === 'false';
-      var stripSel = keepFallbackOverlay
-        ? 'script, [data-od-edit-bridge], [data-od-edit-guides-layer], #hidesign-sandbox-toast'
-        : 'script, [data-od-edit-bridge], [data-od-edit-guides-layer], #hidesign-runtime-state-overlay, #hidesign-sandbox-toast';
-      clone.querySelectorAll(stripSel).forEach(function (n) {
-        if (n.parentNode) n.parentNode.removeChild(n);
-      });
-      // Neutralize cross-origin external images in clone so canvas export never taints
-      clone.querySelectorAll('img').forEach(function (img) {
-        var src = img.getAttribute('src') || '';
-        if (/^https?:\\/\\//i.test(src)) {
-          img.removeAttribute('src');
-          img.style.background = 'rgba(20,20,19,0.06)';
-        }
-      });
-      // Preserve ALL live computed CSS variables (tokens.css + Theme Polarity + Tweaks)
+
+      syncLiveStateAndSanitizeClone(
+        document.documentElement,
+        clone,
+        sheetInfo.hasInaccessibleExternalSheet,
+        vw,
+        vh
+      );
+      sanitizeClonedSubtreeForSvg(clone, keepFallbackOverlay);
+
       var cs = window.getComputedStyle(document.documentElement);
-      var rootCss = MANAGED_TOKEN_KEYS.map(function (k) {
-        var v = cs.getPropertyValue(k);
-        return v ? (k + ':' + v.trim() + ';') : '';
-      }).filter(Boolean).join('');
+      var bodyCs = document.body ? window.getComputedStyle(document.body) : null;
+      var rootCss = collectAllRootCustomProperties(cs);
+      var winScrollX = Math.max(0, Math.round(window.scrollX || window.pageXOffset || 0));
+      var winScrollY = Math.max(0, Math.round(window.scrollY || window.pageYOffset || 0));
+
       var head = clone.querySelector('head');
-      if (head && rootCss) {
-        var st = document.createElement('style');
-        st.textContent = ':root{' + rootCss + '} html,body{margin:0;overflow:hidden;width:' + vw + 'px;height:' + vh + 'px;}';
-        head.appendChild(st);
+      if (!head) {
+        head = document.createElement('head');
+        clone.insertBefore(head, clone.firstChild);
       }
-      var xhtml = new XMLSerializer().serializeToString(clone);
-      var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + vw + '" height="' + vh + '">' +
-        '<foreignObject width="100%" height="100%">' + xhtml + '</foreignObject></svg>';
+      if (sheetInfo.css) {
+        var inlinedSheetEl = document.createElement('style');
+        inlinedSheetEl.textContent = sheetInfo.css;
+        head.appendChild(inlinedSheetEl);
+      }
+      var snapStyleEl = document.createElement('style');
+      snapStyleEl.textContent =
+        (rootCss ? ':root{' + rootCss + '}' : '') +
+        '*,*::before,*::after{animation-play-state:paused!important;transition:none!important;}' +
+        'html{margin:0!important;padding:0!important;overflow:hidden!important;width:' + vw + 'px!important;height:' + vh + 'px!important;}' +
+        'body{margin:0;width:' + vw + 'px;min-height:' + vh + 'px;' +
+        (winScrollX || winScrollY
+          ? 'transform:translate(' + (-winScrollX) + 'px,' + (-winScrollY) + 'px);transform-origin:0 0;'
+          : '') +
+        '}';
+      head.appendChild(snapStyleEl);
+
+      var xhtml = new XMLSerializer()
+        .serializeToString(clone)
+        .replace(/[\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F\\uFFFE\\uFFFF]/g, '');
+      var svg =
+        '<svg xmlns="http://www.w3.org/2000/svg" width="' + vw + '" height="' + vh + '">' +
+        '<foreignObject x="0" y="0" width="100%" height="100%">' + xhtml + '</foreignObject></svg>';
+
       var img = new Image();
       var settled = false;
-      var finish = function (val) {
+      var finish = function (result) {
         if (settled) return;
         settled = true;
-        done(val);
+        done(result);
       };
-      setTimeout(function () { finish(undefined); }, 900);
+      setTimeout(function () { finish(undefined); }, 850);
       img.onload = function () {
         try {
           var scale = vw > 1100 ? 1100 / vw : 1;
@@ -802,14 +1158,25 @@ function buildHiDesignRuntimeBridgeScript(
           canvas.height = ch;
           var ctx = canvas.getContext('2d');
           if (!ctx) { finish(undefined); return; }
-          ctx.fillStyle = cs.getPropertyValue('--bg').trim() || '#ffffff';
+          var bgFill =
+            (bodyCs && bodyCs.backgroundColor && bodyCs.backgroundColor !== 'rgba(0, 0, 0, 0)' && bodyCs.backgroundColor !== 'transparent'
+              ? bodyCs.backgroundColor
+              : '') ||
+            cs.getPropertyValue('--bg').trim() ||
+            '#ffffff';
+          ctx.fillStyle = bgFill;
           ctx.fillRect(0, 0, cw, ch);
           ctx.drawImage(img, 0, 0, cw, ch);
+          var viewportBasePng = canvas.toDataURL('image/png');
           ctx.save();
           ctx.scale(scale, scale);
           drawMarksOnCanvas(ctx, marks, vw, vh);
           ctx.restore();
-          finish(canvas.toDataURL('image/png'));
+          var compositedPng = canvas.toDataURL('image/png');
+          finish({
+            viewportScreenshotBase64: viewportBasePng,
+            screenshotBase64: compositedPng,
+          });
         } catch (e) {
           finish(undefined);
         }
@@ -863,13 +1230,14 @@ function buildHiDesignRuntimeBridgeScript(
       return { id: h.id, tag: h.tag, text: h.text, htmlSnippet: h.htmlSnippet, rect: h.rect };
     });
 
-    captureRenderedPixelPng(vw, vh, marks, function (screenshotBase64) {
+    captureRenderedPixelPng(vw, vh, marks, function (captured) {
       postParent({
         type: 'HIDESIGN_REGION_INSPECTED',
         requestId: requestId,
         viewport: { width: vw, height: vh },
         elements: topElements,
-        screenshotBase64: screenshotBase64,
+        viewportScreenshotBase64: captured && captured.viewportScreenshotBase64 ? captured.viewportScreenshotBase64 : undefined,
+        screenshotBase64: captured && captured.screenshotBase64 ? captured.screenshotBase64 : undefined,
       });
     });
   }

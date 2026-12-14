@@ -21,6 +21,7 @@ import {
   stripHistoricalVersionContent,
 } from '@hidesign/shared';
 import { checkWorkspacePermission } from '../../../../../src/lib/authz';
+import { resolveSafeAppOrigin } from '../../../../../src/lib/requestOrigin';
 import {
   publishCollabCommentUpdate,
   publishRealtimeUserNotification,
@@ -169,10 +170,7 @@ export async function POST(
   });
 
   if (resolvedMentions.length > 0 && isAccountsMode) {
-    const originHeader = request.headers.get('origin') || '';
-    const appBase =
-      (process.env.HIDESIGN_APP_URL || '').trim().replace(/\/+$/, '') ||
-      (originHeader && /^https?:\/\//i.test(originHeader) ? originHeader.replace(/\/+$/, '') : '');
+    const appBase = resolveSafeAppOrigin(request) || '';
     const projectUrl = appBase ? `${appBase}/p/${encodeURIComponent(updated.id)}` : undefined;
     const createdNotifs = await createNotifications(
       resolvedMentions.map((m) => ({

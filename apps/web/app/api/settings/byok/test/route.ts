@@ -109,6 +109,7 @@ export async function POST(request: Request) {
     const saved = await getWorkspaceByokConfig(user.workspaceId, {
       provider: body.provider,
       model: body.model,
+      baseUrl: body.baseUrl,
     });
     const resolved = resolveEffectiveByokForTest(body, saved);
 

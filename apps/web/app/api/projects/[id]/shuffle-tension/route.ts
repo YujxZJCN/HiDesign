@@ -32,7 +32,10 @@ import {
   stripHistoricalVersionContent,
   type ByokProviderConfig,
 } from '@hidesign/shared';
-import { checkWorkspacePermission } from '../../../../../src/lib/authz';
+import {
+  checkRequestByokPermission,
+  checkWorkspacePermission,
+} from '../../../../../src/lib/authz';
 import { publishCollabProjectUpdate } from '../../../../../src/lib/collabHub';
 
 export const dynamic = 'force-dynamic';
@@ -126,6 +129,8 @@ export async function POST(
       byok?: Partial<ByokProviderConfig>;
       collabClientId?: string;
     };
+    const byokDenied = checkRequestByokPermission(user, body.byok);
+    if (byokDenied) return byokDenied;
     const senderClientId =
       typeof body.collabClientId === 'string'
         ? body.collabClientId.trim().slice(0, 80) || undefined

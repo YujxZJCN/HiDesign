@@ -25,8 +25,13 @@ import {
   type AgentRunRequest,
 } from '@hidesign/shared';
 import { createAgentRunSseResponse } from '../../../../src/lib/agentSseResponse';
-import { buildServerVersionActor, checkWorkspacePermission } from '../../../../src/lib/authz';
+import {
+  buildServerVersionActor,
+  checkRequestByokPermission,
+  checkWorkspacePermission,
+} from '../../../../src/lib/authz';
 import { publishCollabProjectUpdate } from '../../../../src/lib/collabHub';
+import { estimateIncrementalTurnTokens } from '../../../../src/lib/turnTokenMetering';
 
 export const dynamic = 'force-dynamic';
 
@@ -82,6 +87,9 @@ export async function POST(request: Request) {
     });
   }
   const body = rawBody as AgentRunRequest;
+  const byokDenied = checkRequestByokPermission(user, body.byok);
+  if (byokDenied) return byokDenied;
+
   const project = await getProjectById(body.projectId, user.workspaceId);
   if (!project) {
     return new Response(JSON.stringify({ error: 'Project not found' }), {
@@ -212,21 +220,10 @@ export async function POST(request: Request) {
     },
     onCompleted: async (result) => {
       const reportedTokens = result.tokenUsage?.totalTokens;
-      let meteredTokens: number;
-      if (typeof reportedTokens === 'number' && Number.isFinite(reportedTokens) && reportedTokens > 0) {
-        meteredTokens = Math.round(reportedTokens);
-      } else {
-        const artifactChars = Object.values(result.project?.files || {}).reduce(
-          (sum, html) => sum + (html?.length || 0),
-          0
-        );
-        const rawChars =
-          (effectiveRequest.prompt?.length || 0) +
-          (result.reply?.length || 0) +
-          (result.thinking?.length || 0) +
-          Math.min(artifactChars, 60_000);
-        meteredTokens = Math.max(1, Math.ceil(rawChars / 3.5));
-      }
+      const meteredTokens =
+        typeof reportedTokens === 'number' && Number.isFinite(reportedTokens) && reportedTokens > 0
+          ? Math.round(reportedTokens)
+          : estimateIncrementalTurnTokens(project, result, effectiveRequest);
       await recordPersistentWorkspaceUsage(user.workspaceId, meteredTokens).catch(() => undefined);
     },
   });

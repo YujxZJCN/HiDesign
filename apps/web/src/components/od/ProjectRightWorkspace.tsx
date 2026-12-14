@@ -3215,6 +3215,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
             type: 'HIDESIGN_REGION_INSPECTED';
             requestId?: string;
             elements?: InspectedRegionElement[];
+            viewportScreenshotBase64?: string;
             screenshotBase64?: string;
           }
         | {
@@ -3294,6 +3295,11 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
           regionInspectResolversRef.current.delete(msg.requestId);
           resolver({
             elements: Array.isArray(msg.elements) ? msg.elements : [],
+            viewportScreenshotBase64:
+              typeof msg.viewportScreenshotBase64 === 'string' &&
+              msg.viewportScreenshotBase64.startsWith('data:image/')
+                ? msg.viewportScreenshotBase64
+                : undefined,
             screenshotBase64:
               typeof msg.screenshotBase64 === 'string' && msg.screenshotBase64.startsWith('data:image/')
                 ? msg.screenshotBase64

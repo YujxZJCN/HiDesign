@@ -75,9 +75,87 @@ export interface LocalCliTextOptions {
   timeoutMs?: number;
 }
 
+export interface CliTokenUsage {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+}
+
 export interface LocalCliRunResult {
   text: string;
   modelUsed?: string;
+  tokenUsage?: CliTokenUsage;
+}
+
+function toNonNegInt(val: unknown): number {
+  const n = Number(val);
+  return Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
+}
+
+/**
+ * Normalizes real token usage payloads emitted by Claude Code (`stream-json` `usage` / `modelUsage`)
+ * and Codex CLI (`app-server` `thread/tokenUsage/updated` / `turn/completed` and `exec --json` `turn.completed`).
+ */
+export function extractCliTokenUsage(raw: unknown): CliTokenUsage | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+
+  if (obj.total && typeof obj.total === 'object' && !Array.isArray(obj.total)) {
+    const inner = extractCliTokenUsage(obj.total);
+    if (inner) return inner;
+  }
+  if (obj.last && typeof obj.last === 'object' && !Array.isArray(obj.last)) {
+    const inner = extractCliTokenUsage(obj.last);
+    if (inner) return inner;
+  }
+
+  const baseInput = toNonNegInt(
+    obj.input_tokens ?? obj.inputTokens ?? obj.prompt_tokens ?? obj.promptTokens
+  );
+  const cacheCreate = toNonNegInt(
+    obj.cache_creation_input_tokens ?? obj.cacheCreationInputTokens
+  );
+  const cacheRead = toNonNegInt(obj.cache_read_input_tokens ?? obj.cacheReadInputTokens);
+  const hasAnthropicCacheFields =
+    'cache_creation_input_tokens' in obj ||
+    'cacheCreationInputTokens' in obj ||
+    'cache_read_input_tokens' in obj ||
+    'cacheReadInputTokens' in obj;
+  const promptTokens = hasAnthropicCacheFields
+    ? baseInput + cacheCreate + cacheRead
+    : baseInput;
+
+  const baseOutput = toNonNegInt(
+    obj.output_tokens ?? obj.outputTokens ?? obj.completion_tokens ?? obj.completionTokens
+  );
+  const explicitTotal = toNonNegInt(obj.total_tokens ?? obj.totalTokens);
+  const summed = promptTokens + baseOutput;
+  const totalTokens = explicitTotal > 0 ? Math.max(explicitTotal, summed) : summed;
+
+  if (totalTokens <= 0) return undefined;
+  return {
+    promptTokens,
+    completionTokens: baseOutput,
+    totalTokens,
+  };
+}
+
+function extractClaudeModelUsageMap(rawModelUsage: unknown): CliTokenUsage | undefined {
+  if (!rawModelUsage || typeof rawModelUsage !== 'object' || Array.isArray(rawModelUsage)) {
+    return undefined;
+  }
+  let promptTokens = 0;
+  let completionTokens = 0;
+  let totalTokens = 0;
+  for (const entry of Object.values(rawModelUsage as Record<string, unknown>)) {
+    const parsed = extractCliTokenUsage(entry);
+    if (parsed) {
+      promptTokens += parsed.promptTokens;
+      completionTokens += parsed.completionTokens;
+      totalTokens += parsed.totalTokens;
+    }
+  }
+  return totalTokens > 0 ? { promptTokens, completionTokens, totalTokens } : undefined;
 }
 
 function createAbortError(message = 'Aborted'): Error {
@@ -389,6 +467,7 @@ async function runCodexAppServerStream(
     let accumulatedText = '';
     const streamedItemIds = new Set<string>();
     let lastProtocolError = '';
+    let latestCodexUsage: CliTokenUsage | undefined;
 
     let settleTurn!: (outcome: { ok: true } | { ok: false; error: Error }) => void;
     let turnSettled = false;
@@ -497,6 +576,14 @@ async function runCodexAppServerStream(
             emitText(itemText);
           }
         }
+      } else if (method === 'thread/tokenUsage/updated' || method === 'turn/tokenUsage/updated') {
+        const parsed =
+          extractCliTokenUsage(params.tokenUsage) ||
+          extractCliTokenUsage(params.usage) ||
+          extractCliTokenUsage(params);
+        if (parsed) {
+          latestCodexUsage = parsed;
+        }
       } else if (method === 'error') {
         const errObj = params.error as { message?: string } | undefined;
         const willRetry = Boolean(params.willRetry);
@@ -507,8 +594,16 @@ async function runCodexAppServerStream(
         }
       } else if (method === 'turn/completed') {
         const turn = params.turn as
-          | { status?: string; error?: { message?: string } | null }
+          | { status?: string; error?: { message?: string } | null; usage?: unknown; tokenUsage?: unknown }
           | undefined;
+        const turnUsage =
+          extractCliTokenUsage(turn?.usage) ||
+          extractCliTokenUsage(turn?.tokenUsage) ||
+          extractCliTokenUsage(params.usage) ||
+          extractCliTokenUsage(params.tokenUsage);
+        if (turnUsage) {
+          latestCodexUsage = turnUsage;
+        }
         const status = turn?.status || 'completed';
         if (status === 'failed') {
           const errMsg = turn?.error?.message || lastProtocolError || 'Codex turn failed';
@@ -630,6 +725,7 @@ async function runCodexAppServerStream(
       return {
         text: accumulatedText,
         modelUsed: resolvedModelName,
+        ...(latestCodexUsage ? { tokenUsage: latestCodexUsage } : {}),
       };
     } finally {
       opts.signal?.removeEventListener('abort', onAbort);
@@ -765,6 +861,10 @@ async function runClaudeStreamJson(opts: {
     let resultErrorMsg = '';
     let resultFallbackText = '';
     let mcpFailedNote = '';
+    let assistantTurnsPromptTokens = 0;
+    let assistantTurnsCompletionTokens = 0;
+    let assistantTurnsTotalTokens = 0;
+    let finalResultUsage: CliTokenUsage | undefined;
 
     const emitText = (delta: string) => {
       if (!delta) return;
@@ -821,12 +921,21 @@ async function runClaudeStreamJson(opts: {
         }
       } else if (msgType === 'assistant') {
         const inner = msg.message as
-          | { model?: string; content?: Array<Record<string, unknown>> }
+          | { model?: string; content?: Array<Record<string, unknown>>; usage?: unknown }
           | undefined;
         const isApiErr =
           Boolean(msg.is_api_error_message) ||
           Boolean(msg.error) ||
           inner?.model === '<synthetic>';
+
+        if (!isApiErr) {
+          const turnUsage = extractCliTokenUsage(inner?.usage ?? msg.usage);
+          if (turnUsage) {
+            assistantTurnsPromptTokens += turnUsage.promptTokens;
+            assistantTurnsCompletionTokens += turnUsage.completionTokens;
+            assistantTurnsTotalTokens += turnUsage.totalTokens;
+          }
+        }
 
         const textFromBlocks = Array.isArray(inner?.content)
           ? inner!.content
@@ -854,6 +963,11 @@ async function runClaudeStreamJson(opts: {
         // Reset per-assistant-turn partial flag so multi-step tool turns work cleanly
         sawPartialTextThisTurn = false;
       } else if (msgType === 'result') {
+        const parsedResultUsage =
+          extractClaudeModelUsageMap(msg.modelUsage) || extractCliTokenUsage(msg.usage);
+        if (parsedResultUsage) {
+          finalResultUsage = parsedResultUsage;
+        }
         const resStr = typeof msg.result === 'string' ? msg.result.trim() : '';
         if (msg.is_error) {
           resultErrorMsg = resStr || assistantErrorMsg || 'Claude Code 执行失败';
@@ -926,9 +1040,20 @@ async function runClaudeStreamJson(opts: {
         emitText(resultFallbackText);
       }
 
+      const resolvedClaudeUsage =
+        finalResultUsage ||
+        (assistantTurnsTotalTokens > 0
+          ? {
+              promptTokens: assistantTurnsPromptTokens,
+              completionTokens: assistantTurnsCompletionTokens,
+              totalTokens: assistantTurnsTotalTokens,
+            }
+          : undefined);
+
       return {
         text: accumulatedText,
         modelUsed: resolvedModelName,
+        ...(resolvedClaudeUsage ? { tokenUsage: resolvedClaudeUsage } : {}),
       };
     } finally {
       if (timeoutHandle) clearTimeout(timeoutHandle);
@@ -1000,6 +1125,7 @@ async function runCodexExecSingleTurn(opts: LocalCliTextOptions): Promise<LocalC
     const agentMessages: string[] = [];
     let protocolError = '';
     let sawTurnCompleted = false;
+    let execUsage: CliTokenUsage | undefined;
 
     child.stderr?.on('data', (chunk: Buffer) => {
       if (stderrChunks.length < 40) {
@@ -1024,6 +1150,10 @@ async function runCodexExecSingleTurn(opts: LocalCliTextOptions): Promise<LocalC
         }
       } else if (ev.type === 'turn.completed') {
         sawTurnCompleted = true;
+        const parsed = extractCliTokenUsage(ev.usage ?? ev.token_usage ?? ev.tokenUsage);
+        if (parsed) {
+          execUsage = parsed;
+        }
       } else if (ev.type === 'error' || ev.type === 'turn.failed') {
         const errObj = ev.error as { message?: string } | string | undefined;
         const msg =
@@ -1089,6 +1219,7 @@ async function runCodexExecSingleTurn(opts: LocalCliTextOptions): Promise<LocalC
       return {
         text: finalText,
         modelUsed: explicitModel,
+        ...(execUsage ? { tokenUsage: execUsage } : {}),
       };
     } finally {
       if (timeoutHandle) clearTimeout(timeoutHandle);
