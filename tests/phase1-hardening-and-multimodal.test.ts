@@ -1212,7 +1212,25 @@ test('Phase 1.4: /api/health, Docker/GHCR production contracts, and keyless 3-st
   assert.match(composeSrc, /minio\/mc:RELEASE\./);
   assert.match(composeSrc, /HOSTNAME:\s*0\.0\.0\.0/);
 
-  assert.match(ghcrSrc, /platforms:\s*linux\/amd64,linux\/arm64/);
+  assert.doesNotMatch(
+    ghcrSrc,
+    /setup-qemu-action/i,
+    'Multi-arch GHCR publish must use native parallel runners without QEMU emulation'
+  );
+  assert.match(ghcrSrc, /^concurrency:/m);
+  assert.match(ghcrSrc, /runner:\s*ubuntu-latest[\s\S]*?platform:\s*linux\/amd64/);
+  assert.match(ghcrSrc, /runner:\s*ubuntu-24\.04-arm[\s\S]*?platform:\s*linux\/arm64/);
+  assert.match(ghcrSrc, /push-by-digest=true/);
+  assert.match(ghcrSrc, /name-canonical=true/);
+  assert.match(ghcrSrc, /cache-from:\s*type=gha,scope=\$\{\{\s*matrix\.arch\s*\}\}/);
+  assert.match(ghcrSrc, /cache-to:\s*type=gha,mode=max,scope=\$\{\{\s*matrix\.arch\s*\}\}/);
+  assert.match(ghcrSrc, /needs:\s*build/);
+  assert.match(ghcrSrc, /docker buildx imagetools create/);
+  assert.match(ghcrSrc, /type=raw,value=latest,enable=\{\{is_default_branch\}\}/);
+  assert.match(ghcrSrc, /type=ref,event=branch/);
+  assert.match(ghcrSrc, /type=semver,pattern=\{\{version\}\}/);
+  assert.match(ghcrSrc, /type=semver,pattern=\{\{major\}\}\.\{\{minor\}\}/);
+  assert.match(ghcrSrc, /type=sha,prefix=sha-/);
   assert.match(ghcrSrc, /ghcr\.io/);
   assert.match(ghcrSrc, /packages:\s*write/);
 
