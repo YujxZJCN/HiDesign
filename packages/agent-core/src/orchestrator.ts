@@ -4680,7 +4680,7 @@ export async function streamCloudDesignAgent(
 
       const badgeLabel =
         resolvedModel.kind === 'local-cli'
-          ? `HiDesign (${getAiProviderShortTag(resolvedModel.provider)})`
+          ? `HiDesign (${getAiProviderShortTag(resolvedModel.provider, runLocale)})`
           : `HiDesign (${resolvedModel.provider})`;
       next.messages.push(
         {
