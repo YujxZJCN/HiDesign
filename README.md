@@ -46,7 +46,7 @@ Run locally in one line (**Node.js 22+** and **npm** — no Docker or external d
 git clone https://github.com/YujxZJCN/HiDesign.git && cd HiDesign && npm install && npm run dev
 ```
 
-Or run the prebuilt multi-arch **Docker** image (`linux/amd64` + `linux/arm64`) in one line — no local Node.js or build step required:
+Or run the prebuilt multi-arch **Docker** image (`linux/amd64` + `linux/arm64`) in one line — no local Node.js or build step required (`:latest` tracks the latest stable release, or specify `:<version>` such as `:0.2.0` to pin an exact release):
 
 ```bash
 docker run --rm -p 3000:3000 -v hidesign_data:/app/.hidesign-data ghcr.io/yujxzjcn/hidesign:latest
