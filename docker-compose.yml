@@ -51,6 +51,7 @@ services:
     restart: "no"
 
   web:
+    image: ${HIDESIGN_IMAGE:-ghcr.io/yujxzjcn/hidesign:latest}
     build: .
     ports:
       - "3000:3000"

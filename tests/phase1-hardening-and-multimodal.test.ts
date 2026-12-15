@@ -1229,11 +1229,14 @@ test('Phase 1.4: /api/health, Docker/GHCR production contracts, and keyless 3-st
   assert.match(ghcrSrc, /cache-to:\s*type=gha,mode=max,scope=\$\{\{\s*matrix\.arch\s*\}\}/);
   assert.match(ghcrSrc, /needs:\s*build/);
   assert.match(ghcrSrc, /docker buildx imagetools create/);
-  assert.match(ghcrSrc, /type=raw,value=latest,enable=\{\{is_default_branch\}\}/);
-  assert.match(ghcrSrc, /type=ref,event=branch/);
-  assert.match(ghcrSrc, /type=semver,pattern=\{\{version\}\}/);
-  assert.match(ghcrSrc, /type=semver,pattern=\{\{major\}\}\.\{\{minor\}\}/);
-  assert.match(ghcrSrc, /type=sha,prefix=sha-/);
+  assert.match(ghcrSrc, /tags:\s*\['v\*\.\*\.\*'\]/);
+  assert.doesNotMatch(ghcrSrc, /branches:\s*\[main\]/);
+  assert.doesNotMatch(ghcrSrc, /type=ref,event=branch/);
+  assert.doesNotMatch(ghcrSrc, /type=sha,prefix=sha-/);
+  assert.doesNotMatch(ghcrSrc, /pattern=\{\{major\}\}\.\{\{minor\}\}/);
+  assert.match(ghcrSrc, /type=raw,value=\$\{\{\s*steps\.release\.outputs\.version\s*\}\}/);
+  assert.match(ghcrSrc, /--tag "\$\{IMAGE_REPO\}:latest"/);
+  assert.match(ghcrSrc, /docker logout ghcr\.io/);
   assert.match(ghcrSrc, /ghcr\.io/);
   assert.match(ghcrSrc, /packages:\s*write/);
 
