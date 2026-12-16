@@ -2878,13 +2878,55 @@ test('Stage 3 empty prototype canvas enforces vertical flex-column alignment acr
   assert.match(enHtml, />Generate from Sketch<\/button>/);
   assertNoLeakedCjk('ProjectRightWorkspace(prototype-empty-4-screen-sketch)', enHtml);
 
-  // Offline / no-model state (renders InfoTip beside title) + hydration loading state in English
+  // Offline / no-model state (renders InfoTip beside title), 0-screen no-sketch state,
+  // upstream Idea drift state (4 CTAs), read-only viewer state, and hydration loading state
   const enOfflineHtml = renderWithLocale(
     'en',
     buildEmptyProtoProps({ isLiveModel: false })
   );
   assert.match(enOfflineHtml, />Configure Model or Local CLI<\/button>/);
   assertNoLeakedCjk('ProjectRightWorkspace(prototype-empty-offline-infotip)', enOfflineHtml);
+
+  const zeroSketchProj: ProjectRecord = {
+    ...blankProtoProject,
+    sketchSceneJson: '',
+  };
+  const enZeroSketchHtml = renderWithLocale(
+    'en',
+    buildEmptyProtoProps({
+      project: zeroSketchProj,
+      workflow: evaluateStageWorkflow(zeroSketchProj),
+    })
+  );
+  assert.match(enZeroSketchHtml, />Generate from Idea<\/button>/);
+  assert.match(enZeroSketchHtml, />Go to Sketch First<\/span>/);
+  assertNoLeakedCjk('ProjectRightWorkspace(prototype-empty-zero-sketch)', enZeroSketchHtml);
+
+  const wfStaleDrift = {
+    ...wfFourScreens,
+    hasSketch: true,
+    showSketchSyncBanner: true,
+    sketchIdeaChanges: ['产品简报'],
+  };
+  const zhDriftHtml = renderWithLocale('zh', buildEmptyProtoProps({ workflow: wfStaleDrift }));
+  const enDriftHtml = renderWithLocale('en', buildEmptyProtoProps({ workflow: wfStaleDrift }));
+  assert.match(zhDriftHtml, />跳过旧草图，按新想法生成首屏<\/button>/);
+  assert.match(zhDriftHtml, />按现有草图生成<\/button>/);
+  assert.match(enDriftHtml, />Skip stale sketch &amp; build from updated Idea<\/button>/);
+  assert.match(enDriftHtml, />Build from Sketch<\/button>/);
+  assert.match(enDriftHtml, />Update Sketch First<\/span>/);
+  assertNoLeakedCjk('ProjectRightWorkspace(prototype-empty-stale-drift)', enDriftHtml);
+
+  const enReadOnlyHtml = renderWithLocale(
+    'en',
+    buildEmptyProtoProps({ canWriteProject: false })
+  );
+  assert.match(
+    enReadOnlyHtml,
+    />No prototype screens yet\. Read-only viewers cannot create or generate screens\.<\/p>/
+  );
+  assert.doesNotMatch(enReadOnlyHtml, /data-hidesign-blank-arch=/);
+  assertNoLeakedCjk('ProjectRightWorkspace(prototype-empty-readonly)', enReadOnlyHtml);
 
   const hydratingSummaryProj: ProjectRecord = {
     ...blankProtoProject,
@@ -2906,31 +2948,46 @@ test('Stage 3 empty prototype canvas enforces vertical flex-column alignment acr
   assert.match(enHydratingHtml, />Loading screen\.\.\.<\/span>/);
   assertNoLeakedCjk('ProjectRightWorkspace(prototype-hydrating-target-screen)', enHydratingHtml);
 
-  // 2. Structural DOM contract in BOTH zh and en:
-  //    - [data-hidesign-prototype-empty-state="true"] MUST use `flex` + `flex-col` + `items-center`
+  // 2. Structural DOM contract in BOTH zh and en across all sub-variants:
+  //    - Outer scroll wrapper MUST use `overflow-y-auto` + `py-6` (never unscrollable `justify-center` clipping)
+  //    - [data-hidesign-prototype-empty-state="true"] MUST use `my-auto` + `flex` + `flex-col` + `items-center`
   //    - Neither the heading wrapper nor the architecture selector wrapper may use `inline-flex`
-  for (const [loc, html] of [
-    ['zh', zhHtml],
-    ['en', enHtml],
-    ['en-offline', enOfflineHtml],
+  //    - Every CTA button inside [data-hidesign-prototype-empty-ctas="true"] MUST use `inline-flex items-center justify-center` + `border`
+  //      so primary dark buttons and secondary bordered buttons share identical 33px box height
+  for (const [loc, html, expectArch] of [
+    ['zh', zhHtml, true],
+    ['en', enHtml, true],
+    ['en-offline', enOfflineHtml, true],
+    ['en-zero-sketch', enZeroSketchHtml, true],
+    ['zh-drift', zhDriftHtml, true],
+    ['en-drift', enDriftHtml, true],
+    ['en-readonly', enReadOnlyHtml, false],
   ] as const) {
-    const emptyCardOpenMatch =
-      /<div[^>]*data-hidesign-prototype-empty-state="true"[^>]*class="([^"]+)"/.exec(html);
+    const outerAndCardMatch =
+      /<div class="([^"]*)">\s*<div[^>]*data-hidesign-prototype-empty-state="true"[^>]*class="([^"]+)"/.exec(
+        html
+      );
     assert.ok(
-      emptyCardOpenMatch,
-      `[${loc}] missing data-hidesign-prototype-empty-state="true" container`
+      outerAndCardMatch,
+      `[${loc}] missing scroll wrapper + data-hidesign-prototype-empty-state="true" container`
     );
-    const cardClasses = emptyCardOpenMatch[1].split(/\s+/);
-    assert.equal(cardClasses.includes('flex'), true, `[${loc}] empty state card must be display:flex`);
+    const outerClasses = outerAndCardMatch[1].split(/\s+/);
     assert.equal(
-      cardClasses.includes('flex-col'),
+      outerClasses.includes('overflow-y-auto') &&
+        outerClasses.includes('py-6') &&
+        !outerClasses.includes('justify-center'),
       true,
-      `[${loc}] empty state card must stack children via flex-col`
+      `[${loc}] outer empty-state wrapper must use scroll-safe overflow-y-auto py-6 without clipping justify-center (got "${outerAndCardMatch[1]}")`
     );
+
+    const cardClasses = outerAndCardMatch[2].split(/\s+/);
     assert.equal(
-      cardClasses.includes('items-center'),
+      cardClasses.includes('my-auto') &&
+        cardClasses.includes('flex') &&
+        cardClasses.includes('flex-col') &&
+        cardClasses.includes('items-center'),
       true,
-      `[${loc}] empty state card must center children on cross-axis`
+      `[${loc}] empty state card must use my-auto flex flex-col items-center (got "${outerAndCardMatch[2]}")`
     );
 
     const h3WrapperMatch = /<div class="([^"]+)">\s*<h3[^>]*>(?:空白原型画布|Empty Prototype Canvas)<\/h3>/.exec(
@@ -2944,25 +3001,58 @@ test('Stage 3 empty prototype canvas enforces vertical flex-column alignment acr
       `[${loc}] title row wrapper must use block-level flex, never inline-flex (got "${h3WrapperMatch[1]}")`
     );
 
-    const archOuterMatch =
-      /<div class="([^"]+)">\s*<div role="group" aria-label="(?:原型页面架构|Prototype Architecture)"/.exec(
-        html
+    if (expectArch) {
+      const archOuterMatch =
+        /<div class="([^"]+)">\s*<div role="group" aria-label="(?:原型页面架构|Prototype Architecture)"/.exec(
+          html
+        );
+      assert.ok(archOuterMatch, `[${loc}] missing architecture segmented control outer wrapper`);
+      const archOuterTokens = archOuterMatch[1].split(/\s+/);
+      assert.equal(
+        archOuterTokens.includes('flex') &&
+          archOuterTokens.includes('flex-col') &&
+          !archOuterTokens.includes('inline-flex'),
+        true,
+        `[${loc}] architecture outer wrapper must use flex flex-col, never inline-flex (got "${archOuterMatch[1]}")`
       );
-    assert.ok(archOuterMatch, `[${loc}] missing architecture segmented control outer wrapper`);
-    const archOuterTokens = archOuterMatch[1].split(/\s+/);
-    assert.equal(
-      archOuterTokens.includes('flex') &&
-        archOuterTokens.includes('flex-col') &&
-        !archOuterTokens.includes('inline-flex'),
-      true,
-      `[${loc}] architecture outer wrapper must use flex flex-col, never inline-flex (got "${archOuterMatch[1]}")`
-    );
+    }
+
+    const ctaRowMatch =
+      /<div[^>]*data-hidesign-prototype-empty-ctas="true"[^>]*>([\s\S]*?)<\/div>/.exec(html);
+    assert.ok(ctaRowMatch, `[${loc}] missing data-hidesign-prototype-empty-ctas="true" container`);
+    const ctaBtnClassMatches = [...ctaRowMatch[1].matchAll(/<button[^>]*class="([^"]+)"/g)];
+    assert.ok(ctaBtnClassMatches.length >= 1, `[${loc}] expected at least 1 CTA button`);
+    for (const m of ctaBtnClassMatches) {
+      const btnTokens = m[1].split(/\s+/);
+      assert.equal(
+        btnTokens.includes('inline-flex') &&
+          btnTokens.includes('items-center') &&
+          btnTokens.includes('justify-center') &&
+          btnTokens.includes('border'),
+        true,
+        `[${loc}] every empty-state CTA button must include inline-flex items-center justify-center border for uniform height parity (got "${m[1]}")`
+      );
+    }
   }
 
+  // Verify offline InfoTip in ProjectRightWorkspace Stage 3 empty state uses side="top" so its popover
+  // opens into clear canvas space above the heading rather than occluding the segmented control below.
+  const rightWorkspaceSrc = await fs.readFile(
+    path.resolve(process.cwd(), 'apps/web/src/components/od/ProjectRightWorkspace.tsx'),
+    'utf8'
+  );
+  assert.match(
+    rightWorkspaceSrc,
+    /<InfoTip\s+size="xs"\s+side="top"\s+label="空白原型说明"/,
+    'Stage 3 empty prototype InfoTip must specify side="top" to avoid covering the architecture segmented selector'
+  );
+
   // 3. Codebase-wide TypeScript JSX AST invariant:
-  //    (a) Never combine `mx-auto` with inline-level display (`inline-flex`, `inline-block`, `inline-grid`, `inline`, `<span>`)
-  //    (b) Never place `div.inline-flex` / `div.inline-block` / `div.inline-grid` inside a non-flex/non-grid block container
-  //        alongside another inline-level sibling where short CJK text can collide on the same horizontal line.
+  //    (a) Never combine `mx-auto` with inline-level display (`inline-flex`, `inline-block`, `inline-grid`, `inline`, `<span>`, or inline-root custom components)
+  //    (b) Never place `inline-*` elements or inline-root custom components (`InfoTip`, `LanguageSwitcher`, `Link`) inside a non-flex/non-grid block container
+  //        alongside another inline-level sibling where short CJK text can collide on the same horizontal line, and never place 2+ non-full-width inline children
+  //        directly inside a non-flex/non-grid `space-y-*` vertical stack container.
+  //    (c) Never use `space-y-*` on a `<label>` outside a `flex`/`grid` parent unless the `<label>` explicitly sets `block`/`flex`/`grid`.
   const collectTsxFiles = async (dir: string, acc: string[] = []): Promise<string[]> => {
     const entries = await fs.readdir(dir, { withFileTypes: true });
     for (const ent of entries) {
@@ -2981,6 +3071,20 @@ test('Stage 3 empty prototype canvas enforces vertical flex-column alignment acr
     ...(await collectTsxFiles(path.join(repoRoot, 'apps/web/src'))),
     ...(await collectTsxFiles(path.join(repoRoot, 'packages/open-design-kit/src'))),
   ];
+
+  const INLINE_INTRINSIC_TAGS = new Set([
+    'span',
+    'button',
+    'a',
+    'label',
+    'strong',
+    'em',
+    'b',
+    'i',
+    'small',
+    'code',
+  ]);
+  const INLINE_ROOT_COMPONENTS = new Set(['InfoTip', 'LanguageSwitcher', 'Link']);
 
   const getJsxClassAttr = (opening: import('typescript').JsxOpeningLikeElement): string => {
     for (const prop of opening.attributes.properties) {
@@ -3030,12 +3134,18 @@ test('Stage 3 empty prototype canvas enforces vertical flex-column alignment acr
     const sf = ts.createSourceFile(file, src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
     const rel = path.relative(repoRoot, file);
 
-    const visit = (node: import('typescript').Node) => {
+    const visit = (node: import('typescript').Node, parentIsFlexOrGrid = false) => {
       if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
         const opening = ts.isJsxElement(node) ? node.openingElement : node;
         const tag = opening.tagName.getText();
         const cls = getJsxClassAttr(opening);
-        const tokens = cls.split(/[\s"`${}?:]+/);
+        const tokens = cls.split(/[\s"`${}?:]+/).filter(Boolean);
+        const isFlexOrGrid =
+          tokens.includes('flex') ||
+          tokens.includes('grid') ||
+          tokens.includes('inline-flex') ||
+          tokens.includes('inline-grid');
+        const hasSpaceY = tokens.some((tok) => tok.startsWith('space-y-'));
 
         if (
           tokens.includes('mx-auto') &&
@@ -3046,36 +3156,34 @@ test('Stage 3 empty prototype canvas enforces vertical flex-column alignment acr
             tokens.includes('inline-block') ||
             tokens.includes('inline-grid') ||
             tokens.includes('inline') ||
-            tag === 'span')
+            tag === 'span' ||
+            INLINE_ROOT_COMPONENTS.has(tag))
         ) {
           const pos = sf.getLineAndCharacterOfPosition(opening.getStart());
-          violations.push(`${rel}:${pos.line + 1} combines mx-auto with inline box <${tag} className="${cls}">`);
+          violations.push(
+            `${rel}:${pos.line + 1} combines mx-auto with inline box <${tag} className="${cls}">`
+          );
         }
 
         if (
-          ts.isJsxElement(node) &&
-          /^[a-z]+$/.test(tag) &&
-          !tokens.includes('flex') &&
-          !tokens.includes('grid') &&
-          !tokens.includes('inline-flex') &&
-          !tokens.includes('inline-grid')
+          tag === 'label' &&
+          hasSpaceY &&
+          !tokens.includes('block') &&
+          !isFlexOrGrid &&
+          !parentIsFlexOrGrid
         ) {
+          const pos = sf.getLineAndCharacterOfPosition(opening.getStart());
+          violations.push(
+            `${rel}:${pos.line + 1} non-block <label className="${cls}"> uses space-y-* outside flex/grid parent`
+          );
+        }
+
+        if (ts.isJsxElement(node) && /^[a-z]+$/.test(tag) && !isFlexOrGrid) {
           const direct = collectDirectJsxElements(node.children);
-          const inlineDivCount = direct.filter((el) => {
+          const inlineDivOrComponentCount = direct.filter((el) => {
             const op = ts.isJsxElement(el) ? el.openingElement : el;
             const childTag = op.tagName.getText();
-            const childTokens = getJsxClassAttr(op).split(/[\s"`${}?:]+/);
-            return (
-              childTag === 'div' &&
-              (childTokens.includes('inline-flex') ||
-                childTokens.includes('inline-block') ||
-                childTokens.includes('inline-grid'))
-            );
-          }).length;
-          const totalInlineSiblings = direct.filter((el) => {
-            const op = ts.isJsxElement(el) ? el.openingElement : el;
-            const childTag = op.tagName.getText();
-            const childTokens = getJsxClassAttr(op).split(/[\s"`${}?:]+/);
+            const childTokens = getJsxClassAttr(op).split(/[\s"`${}?:]+/).filter(Boolean);
             if (
               childTokens.includes('flex') ||
               childTokens.includes('grid') ||
@@ -3085,25 +3193,58 @@ test('Stage 3 empty prototype canvas enforces vertical flex-column alignment acr
               return false;
             }
             return (
+              (childTag === 'div' &&
+                (childTokens.includes('inline-flex') ||
+                  childTokens.includes('inline-block') ||
+                  childTokens.includes('inline-grid'))) ||
+              (hasSpaceY && INLINE_ROOT_COMPONENTS.has(childTag))
+            );
+          }).length;
+
+          const nonFullWidthInlineSiblings = direct.filter((el) => {
+            const op = ts.isJsxElement(el) ? el.openingElement : el;
+            const childTag = op.tagName.getText();
+            const childTokens = getJsxClassAttr(op).split(/[\s"`${}?:]+/).filter(Boolean);
+            if (
+              childTokens.includes('flex') ||
+              childTokens.includes('grid') ||
+              childTokens.includes('block') ||
+              childTokens.includes('hidden') ||
+              childTokens.includes('w-full')
+            ) {
+              return false;
+            }
+            return (
               childTokens.includes('inline-flex') ||
               childTokens.includes('inline-block') ||
               childTokens.includes('inline-grid') ||
               childTokens.includes('inline') ||
-              ['span', 'button', 'a', 'label'].includes(childTag)
+              INLINE_INTRINSIC_TAGS.has(childTag) ||
+              INLINE_ROOT_COMPONENTS.has(childTag)
             );
           }).length;
 
-          if (inlineDivCount >= 1 && totalInlineSiblings >= 2) {
+          if (
+            (inlineDivOrComponentCount >= 1 && nonFullWidthInlineSiblings >= 2) ||
+            (hasSpaceY && nonFullWidthInlineSiblings >= 2)
+          ) {
             const pos = sf.getLineAndCharacterOfPosition(opening.getStart());
             violations.push(
-              `${rel}:${pos.line + 1} block <${tag}> contains div.inline-* alongside inline siblings (risk of CJK inline collision)`
+              `${rel}:${pos.line + 1} block <${tag}> contains inline siblings that can collide horizontally in CJK/bilingual layouts`
             );
           }
         }
+
+        if (ts.isJsxElement(node)) {
+          for (const ch of node.children) {
+            visit(ch, isFlexOrGrid);
+          }
+          return;
+        }
       }
-      ts.forEachChild(node, visit);
+      ts.forEachChild(node, (child) => visit(child, parentIsFlexOrGrid));
     };
-    visit(sf);
+    visit(sf, false);
   }
 
   assert.deepEqual(violations, []);
