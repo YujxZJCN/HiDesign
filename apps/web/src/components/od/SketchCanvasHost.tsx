@@ -55,8 +55,10 @@ export interface SketchCanvasHostProps
   projectId: string;
   /** Hydration-invariant semantic revision key so SSR raw skeletons and hydrated scenes share the same preview cache entry */
   previewRevision?: string;
-  /** Keeps the lightweight static host shell mounted while an unhydrated listSummaryOnly stub has omitted sketchSceneJson */
+  /** Keeps the lightweight static host shell mounted while an unhydrated listSummaryOnly stub hydrates */
   deferCanvasMount?: boolean;
+  /** Semantic element count fallback from summary metadata when sketchSceneJson was omitted on non-sketch summary shells */
+  summaryElementCount?: number;
 }
 
 function resolveSketchBgColor(appState: Record<string, unknown> | null | undefined): string {
@@ -68,6 +70,7 @@ export const SketchCanvasHost: React.FC<SketchCanvasHostProps> = React.memo(({
   projectId,
   previewRevision,
   deferCanvasMount = false,
+  summaryElementCount,
   scene,
   sceneRevision = '',
   onSave,
@@ -206,7 +209,9 @@ export const SketchCanvasHost: React.FC<SketchCanvasHostProps> = React.memo(({
     );
   }
 
-  const elementCount = countSemanticSketchElementsFromArray(scene.elements);
+  const liveElementCount = countSemanticSketchElementsFromArray(scene.elements);
+  const elementCount =
+    liveElementCount > 0 ? liveElementCount : (summaryElementCount ?? 0);
   const hasContent = elementCount > 0;
   const hostBgColor = resolveSketchBgColor(scene.appState);
 

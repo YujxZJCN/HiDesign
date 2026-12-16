@@ -413,7 +413,13 @@ export function evaluateStageWorkflow(project: ProjectRecord): StageWorkflowSumm
   const currentIdeaSnapshot = captureIdeaSnapshot(project.productGraph);
   const cleanSketchJson = sanitizeExcalidrawSceneJson(project.sketchSceneJson).json;
   const currentSketchRev = computeSketchContentRev(cleanSketchJson);
-  const sketchElementCount = countSemanticSketchElements(cleanSketchJson);
+  const loadedSketchElementCount = countSemanticSketchElements(cleanSketchJson);
+  const sketchElementCount =
+    isSummaryShell &&
+    loadedSketchElementCount === 0 &&
+    typeof project.sketchElementCountSummary === 'number'
+      ? project.sketchElementCountSummary
+      : loadedSketchElementCount;
   const loadedFileCount = Object.keys(project.files || {}).length;
   const prototypeScreenCount =
     isSummaryShell && typeof project.screenCount === 'number'
@@ -422,8 +428,8 @@ export function evaluateStageWorkflow(project: ProjectRecord): StageWorkflowSumm
 
   const ideaReady = (project.productGraph.tensionCards || []).length > 0;
   const hasSketch =
-    (sketchElementCount > 0 && currentSketchRev.length > 0) ||
-    Boolean(isSummaryShell && project.hasSketchSummary);
+    (loadedSketchElementCount > 0 && currentSketchRev.length > 0) ||
+    Boolean(isSummaryShell && (project.hasSketchSummary || sketchElementCount > 0));
   const hasPrototype = prototypeScreenCount > 0;
   const sync = isSummaryShell ? undefined : project.stageSync;
 
@@ -3463,14 +3469,33 @@ export function toProjectListSummary(project: ProjectRecord): ProjectListSummary
     project.messageCount >= loadedMsgCount
       ? project.messageCount
       : loadedMsgCount;
+  const loadedSketchCount =
+    project.sketchSceneJson && project.sketchSceneJson.trim()
+      ? countSanitizedSemanticSketchElements(project.sketchSceneJson)
+      : 0;
+  const sketchElementCount =
+    project.listSummaryOnly &&
+    typeof project.sketchElementCountSummary === 'number' &&
+    project.sketchElementCountSummary >= loadedSketchCount
+      ? project.sketchElementCountSummary
+      : loadedSketchCount;
   const hasSketch =
-    project.listSummaryOnly && typeof project.hasSketchSummary === 'boolean'
-      ? project.hasSketchSummary
-      : Boolean(
-          project.sketchSceneJson &&
-            project.sketchSceneJson.trim() &&
-            countSanitizedSemanticSketchElements(project.sketchSceneJson) > 0
-        );
+    sketchElementCount > 0 ||
+    Boolean(project.listSummaryOnly && project.hasSketchSummary === true);
+  const loadedVersionCount = (project.versions || []).length;
+  const versionCount =
+    project.listSummaryOnly &&
+    typeof project.versionCountSummary === 'number' &&
+    project.versionCountSummary >= loadedVersionCount
+      ? project.versionCountSummary
+      : loadedVersionCount;
+  const loadedOpenCritiqueCount = (project.critiques || []).filter((c) => !c.resolved).length;
+  const openCritiqueCount =
+    project.listSummaryOnly &&
+    typeof project.openCritiqueCountSummary === 'number' &&
+    project.openCritiqueCountSummary >= loadedOpenCritiqueCount
+      ? project.openCritiqueCountSummary
+      : loadedOpenCritiqueCount;
   const { coverFilePath, coverHtml } = resolveCoverFileEntry(project);
   const needCoverHtml = project.activeStage === 'prototype';
   const needSketchPreview = project.activeStage === 'sketch';
@@ -3485,6 +3510,9 @@ export function toProjectListSummary(project: ProjectRecord): ProjectListSummary
     screenCount,
     messageCount,
     hasSketch,
+    sketchElementCount,
+    versionCount,
+    openCritiqueCount,
     coverFilePath,
     coverHtml: needCoverHtml ? coverHtml : '',
     sketchSceneJson: needSketchPreview
@@ -3523,6 +3551,9 @@ export function stripProjectForListSummary(
     screenCount: summary.screenCount,
     messageCount: summary.messageCount,
     hasSketchSummary: summary.hasSketch,
+    sketchElementCountSummary: summary.sketchElementCount,
+    versionCountSummary: summary.versionCount,
+    openCritiqueCountSummary: summary.openCritiqueCount,
     listSummaryOnly: true,
     versions: [],
     comments: [],

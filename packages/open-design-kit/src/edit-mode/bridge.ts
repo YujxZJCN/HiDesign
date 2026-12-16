@@ -2541,8 +2541,37 @@ export function buildManualEditBridge(enabled: boolean): string {
         }
       } else {
         var selEl = findById(selId);
-        if (selEl && ev.data.scrollIntoView && typeof selEl.scrollIntoView === 'function') {
-          try { selEl.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } catch (e) {}
+        if (selEl && ev.data.scrollIntoView && typeof selEl.getBoundingClientRect === 'function') {
+          try {
+            var pNode = selEl.parentElement;
+            while (pNode && pNode !== document.body && pNode !== document.documentElement) {
+              var pcs = window.getComputedStyle ? window.getComputedStyle(pNode) : null;
+              var poy = pcs ? pcs.overflowY : '';
+              if (
+                (poy === 'auto' || poy === 'scroll' || poy === 'overlay') &&
+                pNode.scrollHeight > pNode.clientHeight + 2 &&
+                typeof pNode.getBoundingClientRect === 'function'
+              ) {
+                var pBox = pNode.getBoundingClientRect();
+                var sBox = selEl.getBoundingClientRect();
+                if (sBox.top < pBox.top + 12) {
+                  pNode.scrollTop = Math.max(0, pNode.scrollTop + (sBox.top - pBox.top) - 16);
+                } else if (sBox.bottom > pBox.bottom - 12) {
+                  pNode.scrollTop = Math.max(0, pNode.scrollTop + (sBox.bottom - pBox.bottom) + 16);
+                }
+              }
+              pNode = pNode.parentElement;
+            }
+            var vhNow = window.innerHeight || (document.documentElement && document.documentElement.clientHeight) || 0;
+            var sRect = selEl.getBoundingClientRect();
+            if (vhNow > 24 && (sRect.top < 16 || sRect.bottom > vhNow - 16)) {
+              var curWinY = window.scrollY || window.pageYOffset || 0;
+              var nextWinY = sRect.top < 16
+                ? Math.max(0, curWinY + sRect.top - 24)
+                : Math.max(0, curWinY + (sRect.bottom - vhNow) + 24);
+              window.scrollTo(0, nextWinY);
+            }
+          } catch (e) {}
         }
         renderSelectedChromeForCurrent();
         if (ev.data.emitSelect) {

@@ -702,6 +702,57 @@ function buildHiDesignRuntimeBridgeScript(
     return null;
   }
 
+  function scrollElementIntoIframeView(target, behavior, alignStart) {
+    if (!target || typeof target.getBoundingClientRect !== 'function') return false;
+    var rawVh = window.innerHeight || document.documentElement.clientHeight || 0;
+    var vh = Math.max(1, rawVh || 1);
+    var parent = target.parentElement;
+    while (parent && parent !== document.body && parent !== document.documentElement) {
+      try {
+        var cs = window.getComputedStyle(parent);
+        var oy = cs ? cs.overflowY : '';
+        if (
+          (oy === 'auto' || oy === 'scroll' || oy === 'overlay') &&
+          parent.scrollHeight > parent.clientHeight + 2 &&
+          typeof parent.getBoundingClientRect === 'function'
+        ) {
+          var pRect = parent.getBoundingClientRect();
+          var tRectInner = target.getBoundingClientRect();
+          if (alignStart || tRectInner.top < pRect.top + 20 || tRectInner.top > pRect.bottom - 36) {
+            var innerPad = alignStart ? 16 : Math.max(24, pRect.height * 0.32);
+            var nextInnerTop = Math.max(
+              0,
+              parent.scrollTop + (tRectInner.top - pRect.top) - innerPad
+            );
+            if (typeof parent.scrollTo === 'function') {
+              parent.scrollTo({ top: nextInnerTop, behavior: behavior });
+            } else {
+              parent.scrollTop = nextInnerTop;
+            }
+          }
+        }
+      } catch (e) {}
+      parent = parent.parentElement;
+    }
+
+    var rect = target.getBoundingClientRect();
+    if (alignStart || rect.top < 28 || rect.top > vh - 44) {
+      var curY =
+        window.scrollY ||
+        window.pageYOffset ||
+        (document.scrollingElement ? document.scrollingElement.scrollTop : 0) ||
+        0;
+      var topPad = alignStart ? 20 : Math.max(40, Math.min(180, vh * 0.3));
+      var desiredTop = Math.max(0, curY + rect.top - topPad);
+      try {
+        window.scrollTo({ top: desiredTop, behavior: behavior });
+      } catch (e) {
+        window.scrollTo(0, desiredTop);
+      }
+    }
+    return true;
+  }
+
   function scrollIframeToCommentAnchor(msg) {
     ensureStableIds();
     var rawVh = window.innerHeight || document.documentElement.clientHeight || 0;
@@ -723,47 +774,7 @@ function buildHiDesignRuntimeBridgeScript(
     var behavior = msg && msg.behavior === 'smooth' ? 'smooth' : 'instant';
     var target = findAnchorTargetElement(msg && msg.elementId, msg && msg.selector);
     if (target) {
-      var parent = target.parentElement;
-      while (parent && parent !== document.body && parent !== document.documentElement) {
-        try {
-          var cs = window.getComputedStyle(parent);
-          var oy = cs ? cs.overflowY : '';
-          if (
-            (oy === 'auto' || oy === 'scroll' || oy === 'overlay') &&
-            parent.scrollHeight > parent.clientHeight + 2
-          ) {
-            var pRect = parent.getBoundingClientRect();
-            var tRectInner = target.getBoundingClientRect();
-            if (tRectInner.top < pRect.top + 20 || tRectInner.top > pRect.bottom - 36) {
-              var nextInnerTop = Math.max(
-                0,
-                parent.scrollTop + (tRectInner.top - pRect.top) - Math.max(24, pRect.height * 0.32)
-              );
-              if (typeof parent.scrollTo === 'function') {
-                parent.scrollTo({ top: nextInnerTop, behavior: behavior });
-              } else {
-                parent.scrollTop = nextInnerTop;
-              }
-            }
-          }
-        } catch (e) {}
-        parent = parent.parentElement;
-      }
-
-      var rect = target.getBoundingClientRect();
-      if (rect.top < 28 || rect.top > vh - 44) {
-        var curY =
-          window.scrollY ||
-          window.pageYOffset ||
-          (document.scrollingElement ? document.scrollingElement.scrollTop : 0) ||
-          0;
-        var desiredTop = Math.max(0, curY + rect.top - Math.max(40, Math.min(180, vh * 0.3)));
-        try {
-          window.scrollTo({ top: desiredTop, behavior: behavior });
-        } catch (e) {
-          window.scrollTo(0, desiredTop);
-        }
-      }
+      scrollElementIntoIframeView(target, behavior, false);
     } else if (msg && typeof msg.yPct === 'number' && isFinite(msg.yPct)) {
       var docEl = document.scrollingElement || document.documentElement || document.body;
       var totalH = docEl ? Math.max(vh, docEl.scrollHeight || vh) : vh;
@@ -1406,9 +1417,11 @@ function buildHiDesignRuntimeBridgeScript(
         hash: navState.hash,
       });
       if (navState.hash && navState.hash.length > 1) {
-        var targetNode = document.getElementById(navState.hash.slice(1));
-        if (targetNode && typeof targetNode.scrollIntoView === 'function') {
-          try { targetNode.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (e) {}
+        var rawNavHashId = navState.hash.slice(1);
+        try { rawNavHashId = decodeURIComponent(rawNavHashId); } catch (e) {}
+        var targetNode = document.getElementById(rawNavHashId);
+        if (targetNode) {
+          scrollElementIntoIframeView(targetNode, 'smooth', true);
         }
       }
     }
@@ -1783,9 +1796,11 @@ function buildHiDesignRuntimeBridgeScript(
       if (rawHref.charAt(0) === '#') {
         e.preventDefault();
         if (rawHref.length > 1) {
-          var anchorTarget = document.getElementById(rawHref.slice(1));
-          if (anchorTarget && typeof anchorTarget.scrollIntoView === 'function') {
-            anchorTarget.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          var rawAnchorId = rawHref.slice(1);
+          try { rawAnchorId = decodeURIComponent(rawAnchorId); } catch (err) {}
+          var anchorTarget = document.getElementById(rawAnchorId);
+          if (anchorTarget) {
+            scrollElementIntoIframeView(anchorTarget, 'smooth', true);
           }
         }
         return;
@@ -1815,6 +1830,14 @@ function buildHiDesignRuntimeBridgeScript(
     } else {
       document.documentElement.setAttribute('data-hidesign-state-native', 'true');
       reportStateCapabilities();
+      if (navState.hash && navState.hash.length > 1 && typeof document.getElementById === 'function') {
+        var initHashId = navState.hash.slice(1);
+        try { initHashId = decodeURIComponent(initHashId); } catch (e) {}
+        var initHashTarget = document.getElementById(initHashId);
+        if (initHashTarget) {
+          scrollElementIntoIframeView(initHashTarget, 'instant', true);
+        }
+      }
       scheduleAnchorSync();
     }
   }

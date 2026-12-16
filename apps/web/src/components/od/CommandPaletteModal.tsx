@@ -334,7 +334,9 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                 group: '当前项目',
                 label: '设计审查清单',
                 hint: activeProject.listSummaryOnly
-                  ? undefined
+                  ? typeof activeProject.openCritiqueCountSummary === 'number'
+                    ? `${activeProject.openCritiqueCountSummary} 待处理`
+                    : undefined
                   : `${activeProject.critiques.filter((c) => !c.resolved).length} 待处理`,
                 icon: <MessageSquareWarning className="h-3.5 w-3.5" />,
                 run: onToggleCritique,
@@ -348,7 +350,9 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                 group: '当前项目',
                 label: '版本树与快照',
                 hint: activeProject.listSummaryOnly
-                  ? undefined
+                  ? typeof activeProject.versionCountSummary === 'number'
+                    ? `${activeProject.versionCountSummary} 个快照`
+                    : undefined
                   : `${activeProject.versions.length} 个快照`,
                 icon: <GitBranch className="h-3.5 w-3.5" />,
                 run: onToggleVersions,
