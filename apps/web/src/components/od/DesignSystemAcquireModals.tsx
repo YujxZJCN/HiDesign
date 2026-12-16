@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { wrapDesignSystemSpecimenSrcDoc } from '../../lib/versionPreviewDoc';
 import {
   AlertCircle,
   AlertTriangle,
@@ -493,13 +494,15 @@ export const ExtractUrlDesignSystemModal: React.FC<{
 
   const previewHtml = useMemo(() => {
     if (!draft) return '';
-    return buildCustomSpecimenHtml({
-      name: draft.name.trim() || (isEn ? 'Extracted Design System' : '网址提炼规范'),
-      category: draft.category.trim() || '品牌定制',
-      description: draft.description,
-      tokensCss: liveTokensCss || draft.tokensCss,
-      locale,
-    });
+    return wrapDesignSystemSpecimenSrcDoc(
+      buildCustomSpecimenHtml({
+        name: draft.name.trim() || (isEn ? 'Extracted Design System' : '网址提炼规范'),
+        category: draft.category.trim() || '品牌定制',
+        description: draft.description,
+        tokensCss: liveTokensCss || draft.tokensCss,
+        locale,
+      })
+    );
   }, [draft, liveTokensCss, locale, isEn]);
 
   if (!open) return null;

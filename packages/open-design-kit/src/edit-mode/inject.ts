@@ -77,12 +77,16 @@ const HIDESIGN_TOKEN_ALIASES_STYLE = `<style data-od-sandbox-shim id="hidesign-t
 
 const HIDESIGN_RUNTIME_BRIDGE_STYLE = `
 <style data-od-sandbox-shim>
-  /* Declarative-first business state slots: ONLY hide inactive slots so active slots keep their exact author display (flex/grid/block) */
-  html:not([data-hidesign-state]) [data-hidesign-state-view]:not([data-hidesign-state-view="populated"]),
-  html[data-hidesign-state="populated"] [data-hidesign-state-view]:not([data-hidesign-state-view="populated"]),
-  html[data-hidesign-state="empty"][data-hidesign-state-native="true"] [data-hidesign-state-view]:not([data-hidesign-state-view="empty"]),
-  html[data-hidesign-state="loading"][data-hidesign-state-native="true"] [data-hidesign-state-view]:not([data-hidesign-state-view="loading"]),
-  html[data-hidesign-state="error"][data-hidesign-state-native="true"] [data-hidesign-state-view]:not([data-hidesign-state-view="error"]),
+  /* Declarative-first business state slots: ONLY hide inactive slots so active slots keep their exact author display (flex/grid/block),
+     while preserving author sub-panel / business empty states when sibling [data-hidesign-state-view="populated"] is explicitly [hidden]. */
+  [data-hidesign-state-view][hidden] {
+    display: none !important;
+  }
+  html:not([data-hidesign-state]) :not(:has(> [data-hidesign-state-view="populated"][hidden])) > [data-hidesign-state-view]:not([data-hidesign-state-view="populated"]),
+  html[data-hidesign-state="populated"] :not(:has(> [data-hidesign-state-view="populated"][hidden])) > [data-hidesign-state-view]:not([data-hidesign-state-view="populated"]),
+  html[data-hidesign-state="empty"][data-hidesign-state-native="true"] :has(> [data-hidesign-state-view="empty"]:not([hidden])) > [data-hidesign-state-view]:not([data-hidesign-state-view="empty"]),
+  html[data-hidesign-state="loading"][data-hidesign-state-native="true"] :has(> [data-hidesign-state-view="loading"]:not([hidden])) > [data-hidesign-state-view]:not([data-hidesign-state-view="loading"]),
+  html[data-hidesign-state="error"][data-hidesign-state-native="true"] :has(> [data-hidesign-state-view="error"]:not([hidden])) > [data-hidesign-state-view]:not([data-hidesign-state-view="error"]),
   html[data-hidesign-state="empty"][data-hidesign-state-native="false"] [data-hidesign-state-view],
   html[data-hidesign-state="loading"][data-hidesign-state-native="false"] [data-hidesign-state-view],
   html[data-hidesign-state="error"][data-hidesign-state-native="false"] [data-hidesign-state-view] {
@@ -151,30 +155,25 @@ const HIDESIGN_RUNTIME_BRIDGE_STYLE = `
 </style>
 `;
 
-function buildHiDesignRuntimeBridgeScript(
-  initialFilePath: string,
-  parentOrigin: string,
-  initialQuery: string,
-  initialHash: string,
-  initialStore: Record<string, unknown>,
-  initialCollabPointerTracking = true,
-  initialLocale: 'zh' | 'en' = 'zh'
+function buildHiDesignCoreBootstrapBody(
+  safeFile: string,
+  safeOrigin: string,
+  safeQuery: string,
+  safeHash: string,
+  safeStore: string
 ): string {
-  const safeFile = JSON.stringify(initialFilePath || 'index.html');
-  const safeOrigin = JSON.stringify(parentOrigin || '*');
-  const safeQuery = JSON.stringify(initialQuery || '');
-  const safeHash = JSON.stringify(initialHash || '');
-  const safeStore = JSON.stringify(initialStore || {}).replace(/</g, '\\u003c');
-  const safeManagedKeys = JSON.stringify(INJECT_MANAGED_TOKEN_KEYS);
-  const safeLocale = JSON.stringify(initialLocale === 'en' ? 'en' : 'zh');
-
   return `
-<script data-od-sandbox-shim>
-(function () {
+  var bootEnv = (typeof window !== 'undefined' && window.__HD_BOOT_ENV__ && typeof window.__HD_BOOT_ENV__ === 'object')
+    ? window.__HD_BOOT_ENV__
+    : null;
   var ACTIVE_FILE = ${safeFile};
   var PARENT_ORIGIN = ${safeOrigin};
-  var MANAGED_TOKEN_KEYS = ${safeManagedKeys};
-  var currentLocale = ${safeLocale};
+  var LS_PREFIX = '__hd_ls__:';
+  var SS_PREFIX = '__hd_ss__:';
+
+  function isInternalStorageKey(k) {
+    return typeof k === 'string' && (k.indexOf(LS_PREFIX) === 0 || k.indexOf(SS_PREFIX) === 0);
+  }
 
   function postParent(payload) {
     if (!window.parent || window.parent === window || typeof window.parent.postMessage !== 'function') {
@@ -187,9 +186,9 @@ function buildHiDesignRuntimeBridgeScript(
     }
   }
 
-  // Safely wrap History pushState/replaceState so sandboxed srcdoc prototypes never throw SecurityError
+  // Safely wrap History pushState/replaceState BEFORE any author script so sandboxed srcdoc prototypes never throw SecurityError
   try {
-    if (window.history) {
+    if (window.history && !window.history.__hdGuarded) {
       var origPush = window.history.pushState;
       var origReplace = window.history.replaceState;
       if (typeof origPush === 'function') {
@@ -202,17 +201,138 @@ function buildHiDesignRuntimeBridgeScript(
           try { return origReplace.apply(window.history, arguments); } catch (e) { return undefined; }
         };
       }
+      try { window.history.__hdGuarded = true; } catch (_) {}
     }
   } catch (e) {}
 
-  // Cross-page navigation & sandbox-safe in-memory store bridge (keeps allow-same-origin disabled)
   var navState = {
     screen: ACTIVE_FILE,
-    query: ${safeQuery},
-    hash: ${safeHash},
+    query: bootEnv && typeof bootEnv.query === 'string' ? bootEnv.query : ${safeQuery},
+    hash: bootEnv && typeof bootEnv.hash === 'string' ? bootEnv.hash : ${safeHash},
   };
-  var sharedStore = ${safeStore};
+  var initialRawStore = (bootEnv && bootEnv.store && typeof bootEnv.store === 'object')
+    ? bootEnv.store
+    : ${safeStore};
+  var sharedStore = Object.assign({}, initialRawStore || {});
   var storeListeners = [];
+  var shimmedStorages = [];
+
+  // Polyfill opaque-origin localStorage, sessionStorage & document.cookie BEFORE any author <script> runs
+  // (keeping allow-same-origin disabled for security while syncing storage across multi-page sandbox flows)
+  try {
+    function makeSyncedMemStorage(prefix) {
+      var mem = Object.create(null);
+      function hydrateFromShared() {
+        mem = Object.create(null);
+        var keys = Object.keys(sharedStore);
+        for (var i = 0; i < keys.length; i++) {
+          var fk = keys[i];
+          if (fk.indexOf(prefix) === 0 && sharedStore[fk] !== undefined && sharedStore[fk] !== null) {
+            mem[fk.slice(prefix.length)] = String(sharedStore[fk]);
+          }
+        }
+      }
+      hydrateFromShared();
+      var api = {
+        getItem: function (k) {
+          var sk = String(k);
+          return Object.prototype.hasOwnProperty.call(mem, sk) ? mem[sk] : null;
+        },
+        setItem: function (k, v) {
+          var sk = String(k);
+          var sv = String(v);
+          mem[sk] = sv;
+          sharedStore[prefix + sk] = sv;
+          postParent({ type: 'HIDESIGN_STORE_SET', key: prefix + sk, value: sv });
+        },
+        removeItem: function (k) {
+          var sk = String(k);
+          delete mem[sk];
+          delete sharedStore[prefix + sk];
+          postParent({ type: 'HIDESIGN_STORE_SET', key: prefix + sk, value: undefined });
+        },
+        clear: function () {
+          var oldKeys = Object.keys(mem);
+          mem = Object.create(null);
+          for (var i = 0; i < oldKeys.length; i++) {
+            var fk = prefix + oldKeys[i];
+            delete sharedStore[fk];
+            postParent({ type: 'HIDESIGN_STORE_SET', key: fk, value: undefined });
+          }
+        },
+        key: function (i) {
+          var ks = Object.keys(mem);
+          return i >= 0 && i < ks.length ? ks[i] : null;
+        },
+        get length() {
+          return Object.keys(mem).length;
+        },
+      };
+      shimmedStorages.push(hydrateFromShared);
+      return api;
+    }
+
+    [
+      ['localStorage', LS_PREFIX],
+      ['sessionStorage', SS_PREFIX],
+    ].forEach(function (pair) {
+      var prop = pair[0];
+      var pfx = pair[1];
+      var ok = false;
+      try {
+        var nativeS = window[prop];
+        if (nativeS) {
+          nativeS.getItem('__hd_probe__');
+          ok = true;
+        }
+      } catch (err) {
+        ok = false;
+      }
+      if (!ok) {
+        try {
+          Object.defineProperty(window, prop, {
+            configurable: true,
+            enumerable: true,
+            value: makeSyncedMemStorage(pfx),
+          });
+        } catch (_) {}
+      }
+    });
+
+    try {
+      void document.cookie;
+    } catch (err) {
+      try {
+        var memCookies = Object.create(null);
+        Object.defineProperty(document, 'cookie', {
+          configurable: true,
+          get: function () {
+            return Object.keys(memCookies).map(function (k) { return memCookies[k]; }).join('; ');
+          },
+          set: function (v) {
+            var rawCookie = String(v || '');
+            var parts = rawCookie.split(';');
+            var pair = (parts[0] || '').trim();
+            if (!pair) return;
+            var eq = pair.indexOf('=');
+            var key = eq >= 0 ? pair.slice(0, eq).trim() : pair;
+            if (!key) return;
+            if (/max-age\\s*=\\s*0\\b/i.test(rawCookie)) {
+              delete memCookies[key];
+            } else {
+              memCookies[key] = pair;
+            }
+          },
+        });
+      } catch (_) {}
+    }
+  } catch (e) {}
+
+  function syncShimmedStorages() {
+    for (var i = 0; i < shimmedStorages.length; i++) {
+      try { shimmedStorages[i](); } catch (e) {}
+    }
+  }
 
   function parseQueryToParams(q) {
     var out = {};
@@ -286,11 +406,24 @@ function buildHiDesignRuntimeBridgeScript(
     } catch (e) {}
   }
 
-  function notifyStoreListeners(changedKey) {
-    for (var i = 0; i < storeListeners.length; i++) {
-      try { storeListeners[i](sharedStore, changedKey); } catch (e) {}
+  function getPublicStoreSnapshot() {
+    var copy = {};
+    var keys = Object.keys(sharedStore);
+    for (var i = 0; i < keys.length; i++) {
+      var k = keys[i];
+      if (!isInternalStorageKey(k) && sharedStore[k] !== undefined) {
+        copy[k] = sharedStore[k];
+      }
     }
-    dispatchCustom('hidesign:storechange', { store: sharedStore, key: changedKey });
+    return copy;
+  }
+
+  function notifyStoreListeners(changedKey) {
+    var pub = getPublicStoreSnapshot();
+    for (var i = 0; i < storeListeners.length; i++) {
+      try { storeListeners[i](pub, changedKey); } catch (e) {}
+    }
+    dispatchCustom('hidesign:storechange', { store: pub, key: changedKey });
   }
 
   try {
@@ -331,22 +464,38 @@ function buildHiDesignRuntimeBridgeScript(
 
     window.HiDesignStore = {
       get: function (key, fallback) {
-        return Object.prototype.hasOwnProperty.call(sharedStore, key) ? sharedStore[key] : fallback;
+        return Object.prototype.hasOwnProperty.call(sharedStore, key) && sharedStore[key] !== undefined
+          ? sharedStore[key]
+          : fallback;
       },
       set: function (key, value) {
         if (!key) return;
-        sharedStore[key] = value;
-        postParent({ type: 'HIDESIGN_STORE_SET', key: String(key), value: value });
-        notifyStoreListeners(String(key));
+        var sk = String(key);
+        if (value === undefined) {
+          delete sharedStore[sk];
+        } else {
+          sharedStore[sk] = value;
+        }
+        postParent({ type: 'HIDESIGN_STORE_SET', key: sk, value: value });
+        notifyStoreListeners(sk);
+      },
+      remove: function (key) {
+        if (!key) return;
+        var sk = String(key);
+        delete sharedStore[sk];
+        postParent({ type: 'HIDESIGN_STORE_SET', key: sk, value: undefined });
+        notifyStoreListeners(sk);
       },
       getAll: function () {
-        var copy = {};
-        var keys = Object.keys(sharedStore);
-        for (var i = 0; i < keys.length; i++) copy[keys[i]] = sharedStore[keys[i]];
-        return copy;
+        return getPublicStoreSnapshot();
       },
       clear: function () {
-        sharedStore = {};
+        var keepInternal = {};
+        var keys = Object.keys(sharedStore);
+        for (var i = 0; i < keys.length; i++) {
+          if (isInternalStorageKey(keys[i])) keepInternal[keys[i]] = sharedStore[keys[i]];
+        }
+        sharedStore = keepInternal;
         postParent({ type: 'HIDESIGN_STORE_CLEAR' });
         notifyStoreListeners('*');
       },
@@ -361,7 +510,7 @@ function buildHiDesignRuntimeBridgeScript(
     };
   } catch (e) {}
 
-  // Surface uncaught prototype runtime errors to workspace for 1-click AI self-healing
+  // Surface uncaught prototype runtime errors (including synchronous <script> crashes) to workspace
   var reportedErrors = 0;
   function reportRuntimeError(msg, line) {
     if (reportedErrors >= 3) return;
@@ -370,7 +519,7 @@ function buildHiDesignRuntimeBridgeScript(
     reportedErrors += 1;
     postParent({
       type: 'HIDESIGN_PREVIEW_RUNTIME_ERROR',
-      filePath: ACTIVE_FILE,
+      filePath: navState.screen,
       message: text.slice(0, 240),
       line: typeof line === 'number' ? line : undefined,
     });
@@ -382,6 +531,77 @@ function buildHiDesignRuntimeBridgeScript(
     var reason = ev && ev.reason;
     reportRuntimeError(reason && reason.message ? reason.message : String(reason || 'Unhandled rejection'));
   });
+
+  var coreHandle = {
+    getActiveFile: function () { return navState.screen; },
+    setActiveFile: function (fp) { ACTIVE_FILE = fp; navState.screen = fp; },
+    navState: navState,
+    getSharedStore: function () { return sharedStore; },
+    replaceSharedStore: function (next) {
+      sharedStore = Object.assign({}, next || {});
+      syncShimmedStorages();
+    },
+    postParent: postParent,
+    parseQueryToParams: parseQueryToParams,
+    serializeParamsToQuery: serializeParamsToQuery,
+    parseLocalNavTarget: parseLocalNavTarget,
+    dispatchCustom: dispatchCustom,
+    notifyStoreListeners: notifyStoreListeners,
+    reportRuntimeError: reportRuntimeError,
+  };
+  try { window.__HIDESIGN_RUNTIME_BOOT__ = coreHandle; } catch (e) {}
+`;
+}
+
+function buildHiDesignPreAuthorBootstrapScript(
+  initialFilePath: string,
+  parentOrigin: string,
+  initialQuery: string,
+  initialHash: string,
+  initialStore: Record<string, unknown>
+): string {
+  const safeFile = JSON.stringify(initialFilePath || 'index.html');
+  const safeOrigin = JSON.stringify(parentOrigin || '*');
+  const safeQuery = JSON.stringify(initialQuery || '');
+  const safeHash = JSON.stringify(initialHash || '');
+  const safeStore = JSON.stringify(initialStore || {}).replace(/</g, '\\u003c');
+  return `<script data-od-sandbox-shim data-hidesign-preboot="true">\n(function () {${buildHiDesignCoreBootstrapBody(safeFile, safeOrigin, safeQuery, safeHash, safeStore)}})();\n</script>`;
+}
+
+function buildHiDesignRuntimeBridgeScript(
+  initialFilePath: string,
+  parentOrigin: string,
+  initialQuery: string,
+  initialHash: string,
+  initialStore: Record<string, unknown>,
+  initialCollabPointerTracking = true,
+  initialLocale: 'zh' | 'en' = 'zh'
+): string {
+  const safeFile = JSON.stringify(initialFilePath || 'index.html');
+  const safeOrigin = JSON.stringify(parentOrigin || '*');
+  const safeQuery = JSON.stringify(initialQuery || '');
+  const safeHash = JSON.stringify(initialHash || '');
+  const safeStore = JSON.stringify(initialStore || {}).replace(/</g, '\\u003c');
+  const safeManagedKeys = JSON.stringify(INJECT_MANAGED_TOKEN_KEYS);
+  const safeLocale = JSON.stringify(initialLocale === 'en' ? 'en' : 'zh');
+
+  return `
+<script data-od-sandbox-shim>
+(function () {
+  var MANAGED_TOKEN_KEYS = ${safeManagedKeys};
+  var currentLocale = ${safeLocale};
+  var core = (typeof window !== 'undefined' && window.__HIDESIGN_RUNTIME_BOOT__) ? window.__HIDESIGN_RUNTIME_BOOT__ : null;
+  if (!core) {
+    (function () {${buildHiDesignCoreBootstrapBody(safeFile, safeOrigin, safeQuery, safeHash, safeStore)}})();
+    core = window.__HIDESIGN_RUNTIME_BOOT__;
+  }
+  var ACTIVE_FILE = core.getActiveFile();
+  var navState = core.navState;
+  var postParent = core.postParent;
+  var parseQueryToParams = core.parseQueryToParams;
+  var parseLocalNavTarget = core.parseLocalNavTarget;
+  var dispatchCustom = core.dispatchCustom;
+  var notifyStoreListeners = core.notifyStoreListeners;
 
   // Non-intrusive in-prototype toast helper for blocked external/fallback links & forms
   var toastTimer = 0;
@@ -553,16 +773,44 @@ function buildHiDesignRuntimeBridgeScript(
     return '';
   }
 
-  function renderStateOverlay(rawMode) {
+  function syncDeclarativeHiddenSlots(mode, hasHook) {
+    try {
+      var prevAuto = document.querySelectorAll('[data-od-auto-unhidden="true"]');
+      for (var i = 0; i < prevAuto.length; i++) {
+        var pel = prevAuto[i];
+        if (typeof pel.removeAttribute === 'function') pel.removeAttribute('data-od-auto-unhidden');
+        pel.hidden = true;
+        if (typeof pel.setAttribute === 'function') pel.setAttribute('hidden', '');
+      }
+      if (!hasHook && mode !== 'populated') {
+        var activeSlots = document.querySelectorAll('[data-hidesign-state-view="' + mode + '"]');
+        for (var j = 0; j < activeSlots.length; j++) {
+          var ael = activeSlots[j];
+          var isHid = Boolean(ael.hidden || (typeof ael.hasAttribute === 'function' && ael.hasAttribute('hidden')));
+          if (isHid) {
+            if (typeof ael.setAttribute === 'function') ael.setAttribute('data-od-auto-unhidden', 'true');
+            ael.hidden = false;
+            if (typeof ael.removeAttribute === 'function') ael.removeAttribute('hidden');
+          }
+        }
+      }
+    } catch (e) {}
+  }
+
+  function renderStateOverlay(rawMode, forceInvokeHook) {
     ensureMainWrapper();
     var prevMode = currentViewState;
     var mode = normalizeStateMode(rawMode);
+    var modeChanged = mode !== prevMode || Boolean(forceInvokeHook);
     currentViewState = mode;
 
     var caps = detectStateCapabilities();
     var isNative = mode === 'populated' || !!caps.nativeStates[mode];
     document.documentElement.setAttribute('data-hidesign-state', mode);
     document.documentElement.setAttribute('data-hidesign-state-native', isNative ? 'true' : 'false');
+    if (modeChanged) {
+      syncDeclarativeHiddenSlots(mode, caps.hasHook);
+    }
 
     var box = document.getElementById('hidesign-runtime-state-overlay');
     if (box) {
@@ -573,10 +821,12 @@ function buildHiDesignRuntimeBridgeScript(
       }
     }
 
-    if (typeof window.__HIDESIGN_SET_STATE__ === 'function') {
+    if (modeChanged && typeof window.__HIDESIGN_SET_STATE__ === 'function') {
       try { window.__HIDESIGN_SET_STATE__(mode); } catch (e) {}
     }
-    dispatchCustom('hidesign:statechange', { mode: mode, prevMode: prevMode, isNative: isNative });
+    if (modeChanged) {
+      dispatchCustom('hidesign:statechange', { mode: mode, prevMode: prevMode, isNative: isNative });
+    }
     reportStateCapabilities();
     scheduleAnchorSync(true);
   }
@@ -1404,7 +1654,7 @@ function buildHiDesignRuntimeBridgeScript(
       }
     }
     if (msg.type === 'HIDESIGN_STORE_SYNC' && msg.store && typeof msg.store === 'object') {
-      sharedStore = Object.assign({}, msg.store);
+      core.replaceSharedStore(msg.store);
       notifyStoreListeners('*');
     }
     if (msg.type === 'HIDESIGN_NAV_PARAMS') {
@@ -1458,14 +1708,14 @@ function buildHiDesignRuntimeBridgeScript(
     if (msg.type === 'HIDESIGN_SYNC_ANCHORS') {
       if (typeof msg.filePath === 'string' && msg.filePath) {
         ACTIVE_FILE = msg.filePath;
-        navState.screen = msg.filePath;
+        core.setActiveFile(msg.filePath);
       }
       collectAnchorSnapshots(true);
     }
     if (msg.type === 'HIDESIGN_SCROLL_TO_ANCHOR') {
       if (typeof msg.filePath === 'string' && msg.filePath) {
         ACTIVE_FILE = msg.filePath;
-        navState.screen = msg.filePath;
+        core.setActiveFile(msg.filePath);
       }
       scrollIframeToCommentAnchor(msg);
     }
@@ -1681,6 +1931,15 @@ function buildHiDesignRuntimeBridgeScript(
     if (nav && !nav.closest('[data-od-sandbox-shim],[data-od-edit-bridge]')) {
       e.preventDefault();
       e.stopImmediatePropagation();
+      var recoverOnNav = e.target && e.target.closest ? e.target.closest('[data-hidesign-recover]') : null;
+      if (recoverOnNav && !recoverOnNav.closest('[data-od-sandbox-shim],[data-od-edit-bridge]')) {
+        var navRecoverMode = recoverOnNav.getAttribute('data-hidesign-recover') || 'populated';
+        if (window.parent === window) {
+          renderStateOverlay(navRecoverMode, true);
+        } else {
+          postParent({ type: 'HIDESIGN_STATE_RECOVERED', mode: navRecoverMode });
+        }
+      }
       var rawNav = nav.getAttribute('data-nav-target') || '';
       var parsedNav = parseLocalNavTarget(rawNav);
       postParent({
@@ -1701,7 +1960,7 @@ function buildHiDesignRuntimeBridgeScript(
       e.preventDefault();
       var targetRecoverMode = recoverBtn.getAttribute('data-hidesign-recover') || 'populated';
       if (window.parent === window) {
-        renderStateOverlay(targetRecoverMode);
+        renderStateOverlay(targetRecoverMode, true);
       } else {
         postParent({ type: 'HIDESIGN_STATE_RECOVERED', mode: targetRecoverMode });
       }
@@ -1826,7 +2085,7 @@ function buildHiDesignRuntimeBridgeScript(
     ensureMainWrapper();
     var initMode = normalizeStateMode(document.documentElement.getAttribute('data-hidesign-state'));
     if (initMode !== 'populated') {
-      renderStateOverlay(initMode);
+      renderStateOverlay(initMode, true);
     } else {
       document.documentElement.setAttribute('data-hidesign-state-native', 'true');
       reportStateCapabilities();
@@ -1932,18 +2191,154 @@ export function stampSourceIds(html: string): string {
   );
 }
 
+const INJECT_RAW_OR_COMMENT_RE =
+  /<!--[\s\S]*?(?:-->|$)|<script\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?(?:<\/script\s*>|$)|<style\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?(?:<\/style\s*>|$)|<textarea\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?(?:<\/textarea\s*>|$)|<title\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?(?:<\/title\s*>|$)/gi;
+
+const INJECT_ATTR_TOKEN_RE = /(\s*)([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+
+interface InjectHtmlSegment {
+  text: string;
+  isRaw: boolean;
+  start: number;
+  end: number;
+}
+
+function splitInjectRawBlocks(html: string): InjectHtmlSegment[] {
+  const segments: InjectHtmlSegment[] = [];
+  INJECT_RAW_OR_COMMENT_RE.lastIndex = 0;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = INJECT_RAW_OR_COMMENT_RE.exec(html)) !== null) {
+    if (match.index > lastIndex) {
+      segments.push({
+        text: html.slice(lastIndex, match.index),
+        isRaw: false,
+        start: lastIndex,
+        end: match.index,
+      });
+    }
+    const end = match.index + match[0].length;
+    segments.push({ text: match[0], isRaw: true, start: match.index, end });
+    lastIndex = end;
+    if (match[0].length === 0) INJECT_RAW_OR_COMMENT_RE.lastIndex += 1;
+  }
+  if (lastIndex < html.length) {
+    segments.push({
+      text: html.slice(lastIndex),
+      isRaw: false,
+      start: lastIndex,
+      end: html.length,
+    });
+  }
+  return segments;
+}
+
+function findFirstTagOutsideRaw(
+  html: string,
+  pattern: RegExp
+): { start: number; end: number; match: RegExpExecArray } | null {
+  const re = new RegExp(pattern.source, pattern.flags.replace(/g/g, ''));
+  for (const seg of splitInjectRawBlocks(html)) {
+    if (seg.isRaw) continue;
+    const m = re.exec(seg.text);
+    if (m) {
+      return { start: seg.start + m.index, end: seg.start + m.index + m[0].length, match: m };
+    }
+  }
+  return null;
+}
+
+function findLastTagOutsideRaw(
+  html: string,
+  pattern: RegExp
+): { start: number; end: number; text: string } | null {
+  const re = new RegExp(pattern.source, `${pattern.flags.replace(/g/g, '')}g`);
+  let found: { start: number; end: number; text: string } | null = null;
+  for (const seg of splitInjectRawBlocks(html)) {
+    if (seg.isRaw) continue;
+    re.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(seg.text)) !== null) {
+      found = { start: seg.start + m.index, end: seg.start + m.index + m[0].length, text: m[0] };
+      if (m[0].length === 0) re.lastIndex += 1;
+    }
+  }
+  return found;
+}
+
+function isMetaRefreshAttrs(attrs: string): boolean {
+  INJECT_ATTR_TOKEN_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = INJECT_ATTR_TOKEN_RE.exec(attrs)) !== null) {
+    if (m[2].toLowerCase() === 'http-equiv') {
+      const val = (m[3] ?? m[4] ?? m[5] ?? '').trim().toLowerCase();
+      if (val === 'refresh') return true;
+    }
+  }
+  return false;
+}
+
+function sanitizePrototypeMarkupOutsideRaw(html: string): string {
+  return splitInjectRawBlocks(html)
+    .map((seg) => {
+      if (seg.isRaw) return seg.text;
+      return seg.text
+        .replace(/<base\b(?:"[^"]*"|'[^']*'|[^>"'])*>/gi, '')
+        .replace(/<meta\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/gi, (full, attrs: string) =>
+          isMetaRefreshAttrs(attrs) ? '' : full
+        )
+        .replace(/<link\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/gi, (full, attrs: string) => {
+          if (!/\brel\s*=\s*(?:"stylesheet"|'stylesheet'|stylesheet\b)/i.test(attrs)) return full;
+          if (
+            !/\bhref\s*=\s*["']?https?:\/\/(?:fonts\.googleapis\.com|fonts\.bunny\.net|use\.typekit\.net|fonts\.font\.im)\b/i.test(
+              attrs
+            )
+          ) {
+            return full;
+          }
+          if (/\b(?:media|onload)\s*=/i.test(attrs)) return full;
+          const trimmed = attrs.replace(/\s*\/\s*$/, '');
+          const selfClosing = /\/\s*$/.test(attrs) ? ' /' : '';
+          return `<link${trimmed} media="print" onload="this.media='all'"${selfClosing}>`;
+        });
+    })
+    .join('');
+}
+
+function escapeInjectCssStyleClose(css: string): string {
+  return css.replace(/<\/(style)/gi, '<\\/$1');
+}
+
+function hasNativeViewStateSupportInMarkup(
+  html: string,
+  stateMode: 'populated' | 'empty' | 'loading' | 'error'
+): boolean {
+  if (stateMode === 'populated') return true;
+  if (/__HIDESIGN_SET_STATE__/.test(html)) return true;
+  const re = new RegExp(
+    `\\bdata-hidesign-state-view\\s*=\\s*(?:"${stateMode}"|'${stateMode}'|${stateMode}\\b)`,
+    'i'
+  );
+  for (const seg of splitInjectRawBlocks(html)) {
+    if (!seg.isRaw && re.test(seg.text)) return true;
+  }
+  return false;
+}
+
 function applyInitialHtmlTagAttributes(
   htmlTagAttrs: string,
   stateMode: 'populated' | 'empty' | 'loading' | 'error',
+  stateIsNative: boolean,
   themePolarity?: 'auto' | 'light' | 'dark',
   effectiveTheme?: 'light' | 'dark'
 ): string {
   let attrs = htmlTagAttrs
     .replace(/\sdata-hidesign-state\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
+    .replace(/\sdata-hidesign-state-native\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
     .replace(/\sdata-theme\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
     .replace(/\sdata-mode\s*=\s*(?:"[^"]*"|'[^']*')/gi, '');
 
-  attrs += ` data-hidesign-state="${stateMode}"`;
+  attrs += ` data-hidesign-state="${stateMode}" data-hidesign-state-native="${stateIsNative ? 'true' : 'false'}"`;
 
   const ensureDarkClass = (raw: string): string => {
     if (/\bclass\s*=\s*"([^"]*)"/i.test(raw)) {
@@ -1982,8 +2377,8 @@ function applyInitialHtmlTagAttributes(
 
 /**
  * Injects OpenDesign's Manual Edit Bridge + HiDesign's 0ms Tweaks, Orthogonal View State & Theme
- * Polarity Runtime, Cross-Page Nav/Store Bridge, DOM Comment Anchoring telemetry, and Region
- * Inspection into any HTML prototype string.
+ * Polarity Runtime, Cross-Page Nav/Store Bridge, Opaque-Origin Storage/Cookie/History Shims,
+ * DOM Comment Anchoring telemetry, and Region Inspection into any HTML prototype string.
  */
 export function injectHiDesignPreviewBridges(
   rawHtml: string,
@@ -2014,45 +2409,73 @@ export function injectHiDesignPreviewBridges(
   const resolvedThemePolarity =
     themePolarity ?? (stateMode === 'dark' ? 'dark' : undefined);
 
-  // Strip <base> or <meta http-equiv="refresh"> tags that could hijack srcdoc iframe navigation to host origin
-  const cleanedHtml = rawHtml
-    .replace(/<base\b[^>]*>/gi, '')
-    .replace(/<meta\b[^>]*http-equiv\s*=\s*["']?refresh["']?[^>]*>/gi, '');
+  // Strip <base> / <meta http-equiv="refresh"> and make external font CDNs non-blocking ONLY outside raw <script>/<style>/<textarea>/comments
+  const cleanedHtml = sanitizePrototypeMarkupOutsideRaw(rawHtml);
   let html = alreadyStamped ? cleanedHtml : stampSourceIds(cleanedHtml);
+  const initialStateIsNative = hasNativeViewStateSupportInMarkup(html, normalizedState);
 
-  // Prepend base Design System tokens + semantic aliases BEFORE the prototype's own <style> so
-  // explicit palette/theme edits inside the prototype (e.g. warm white over a dark DS) always win.
-  const tokenTag = `<style data-od-sandbox-shim id="hidesign-design-tokens">\n${designTokensCss}\n</style>`;
-  const baseHeadInject = `${tokenTag}\n${HIDESIGN_TOKEN_ALIASES_STYLE}`;
+  // Prepend base Design System tokens + semantic aliases + pre-author runtime bootstrap BEFORE any prototype <style> or <script>
+  const safeTokensCss = escapeInjectCssStyleClose(designTokensCss);
+  const tokenTag = `<style data-od-sandbox-shim id="hidesign-design-tokens">\n${safeTokensCss}\n</style>`;
+  const preAuthorScripts = `${buildHiDesignPreAuthorBootstrapScript(filePath, parentOrigin, initialQuery, initialHash, initialStore)}\n${buildManualEditKeyboardGuard()}`;
+  const baseHeadInject = `${tokenTag}\n${HIDESIGN_TOKEN_ALIASES_STYLE}\n${preAuthorScripts}`;
 
-  const tweaksTag = explicitTweaksCss.trim()
-    ? `<style data-od-sandbox-shim id="hidesign-user-tweaks">\n${explicitTweaksCss}\n</style>\n`
+  const safeTweaksCss = escapeInjectCssStyleClose(explicitTweaksCss);
+  const tweaksTag = safeTweaksCss.trim()
+    ? `<style data-od-sandbox-shim id="hidesign-user-tweaks">\n${safeTweaksCss}\n</style>\n`
     : '';
   const tailHeadInject = `${tweaksTag}${HIDESIGN_RUNTIME_BRIDGE_STYLE}\n${buildManualEditBridgeStyle()}`;
-  const bodyInject = `${buildManualEditKeyboardGuard()}\n${buildManualEditBridge(editModeEnabled)}\n${buildHiDesignRuntimeBridgeScript(filePath, parentOrigin, initialQuery, initialHash, initialStore, collabPointerTracking, locale === 'en' ? 'en' : 'zh')}`;
+  const bodyInject = `${buildManualEditBridge(editModeEnabled)}\n${buildHiDesignRuntimeBridgeScript(filePath, parentOrigin, initialQuery, initialHash, initialStore, collabPointerTracking, locale === 'en' ? 'en' : 'zh')}`;
 
-  if (/<html[^>]*>/i.test(html)) {
-    html = html.replace(
-      /<html([^>]*)>/i,
-      (_m, attrs: string) =>
-        `<html${applyInitialHtmlTagAttributes(attrs, normalizedState, resolvedThemePolarity, effectiveTheme)}>`
-    );
+  const htmlOpenMatch = findFirstTagOutsideRaw(html, /<html\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/i);
+  if (htmlOpenMatch) {
+    const attrs = htmlOpenMatch.match[1] || '';
+    const updatedTag = `<html${applyInitialHtmlTagAttributes(attrs, normalizedState, initialStateIsNative, resolvedThemePolarity, effectiveTheme)}>`;
+    html = `${html.slice(0, htmlOpenMatch.start)}${updatedTag}${html.slice(htmlOpenMatch.end)}`;
   }
 
-  if (/<head\b[^>]*>/i.test(html)) {
-    html = html.replace(/<head\b[^>]*>/i, (openTag) => `${openTag}\n${baseHeadInject}`);
+  let hadRealHead = false;
+  const headOpenMatch = findFirstTagOutsideRaw(html, /<head\b(?:"[^"]*"|'[^']*'|[^>"'])*>/i);
+  if (headOpenMatch) {
+    hadRealHead = true;
+    html = `${html.slice(0, headOpenMatch.end)}\n${baseHeadInject}${html.slice(headOpenMatch.end)}`;
   } else {
-    html = `${baseHeadInject}\n${html}`;
+    const htmlMatchAfter = findFirstTagOutsideRaw(html, /<html\b(?:"[^"]*"|'[^']*'|[^>"'])*>/i);
+    if (htmlMatchAfter) {
+      html = `${html.slice(0, htmlMatchAfter.end)}\n<head>\n${baseHeadInject}\n</head>${html.slice(htmlMatchAfter.end)}`;
+    } else {
+      const doctypeMatch = findFirstTagOutsideRaw(html, /<!doctype\b[^>]*>/i);
+      if (
+        doctypeMatch &&
+        /^\s*$/.test(html.slice(0, doctypeMatch.start).replace(/<!--[\s\S]*?-->/g, ''))
+      ) {
+        html = `${html.slice(0, doctypeMatch.end)}\n<head>\n${baseHeadInject}\n</head>${html.slice(doctypeMatch.end)}`;
+      } else {
+        html = `${baseHeadInject}\n${html}`;
+      }
+    }
   }
 
-  if (/<\/head>/i.test(html)) {
-    html = html.replace(/<\/head>/i, () => `${tailHeadInject}\n</head>`);
+  const headCloseMatch = findFirstTagOutsideRaw(html, /<\/head\s*>/i);
+  let lastPostHeadAuthorStyleEnd = -1;
+  for (const seg of splitInjectRawBlocks(html)) {
+    if (!seg.isRaw || !/^<style\b/i.test(seg.text)) continue;
+    if (/\bdata-od-sandbox-shim\b/i.test(seg.text)) continue;
+    if (hadRealHead && headCloseMatch && seg.start < headCloseMatch.start) continue;
+    lastPostHeadAuthorStyleEnd = seg.end;
+  }
+
+  if (lastPostHeadAuthorStyleEnd >= 0) {
+    html = `${html.slice(0, lastPostHeadAuthorStyleEnd)}\n${tailHeadInject}${html.slice(lastPostHeadAuthorStyleEnd)}`;
+  } else if (headCloseMatch) {
+    html = `${html.slice(0, headCloseMatch.start)}${tailHeadInject}\n${html.slice(headCloseMatch.start)}`;
   } else {
     html = `${html}\n${tailHeadInject}`;
   }
 
-  if (/<\/body>/i.test(html)) {
-    html = html.replace(/<\/body>/i, () => `${bodyInject}\n</body>`);
+  const bodyCloseMatch = findLastTagOutsideRaw(html, /<\/body\s*>/i);
+  if (bodyCloseMatch) {
+    html = `${html.slice(0, bodyCloseMatch.start)}${bodyInject}\n${html.slice(bodyCloseMatch.start)}`;
   } else {
     html = `${html}\n${bodyInject}`;
   }

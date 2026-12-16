@@ -3,12 +3,17 @@ import {
   countSemanticSketchElementsFromArray,
   extractLiveSketchElements,
   extractNormalizedSketchItemsRaw,
+  getHtmlThemeAttributes,
   sanitizeExcalidrawSceneJson,
   type DesignTweaks,
   type NormalizedSketchItem,
   type StageMode,
 } from '@hidesign/shared';
-import { BASE_TOKEN_ALIASES_CSS, buildExplicitTweaksCss } from './exporters';
+import {
+  BASE_TOKEN_ALIASES_CSS,
+  buildExplicitTweaksCss,
+  DECLARATIVE_STATE_DEFAULT_CSS,
+} from './exporters';
 import { makeExternalFontLinksNonBlocking } from './versionPreviewDoc';
 
 export const THUMBNAIL_VIRTUAL_WIDTH = 1280;
@@ -292,14 +297,63 @@ const THUMBNAIL_READONLY_SHIM_SCRIPT = `<script data-hidesign-thumb-shim="true">
             return Object.keys(memCookies).map(function(k){ return memCookies[k]; }).join('; ');
           },
           set: function(v){
-            var pair = String(v || '').split(';')[0].trim();
+            var rawCookie = String(v || '');
+            var pair = (rawCookie.split(';')[0] || '').trim();
             if (!pair) return;
             var eq = pair.indexOf('=');
             var key = eq >= 0 ? pair.slice(0, eq).trim() : pair;
-            if (key) memCookies[key] = pair;
+            if (!key) return;
+            if (/max-age\\s*=\\s*0\\b/i.test(rawCookie)) delete memCookies[key];
+            else memCookies[key] = pair;
           }
         });
       } catch (_) {}
+    }
+    if (!window.HiDesignNav) {
+      window.HiDesignNav = {
+        go: function(){ return false; },
+        back: function(){},
+        forward: function(){},
+        getCurrentScreen: function(){ return 'index.html'; },
+        getQuery: function(){ return ''; },
+        getParams: function(){ return {}; },
+        getHash: function(){ return ''; }
+      };
+    }
+    if (!window.HiDesignStore) {
+      var thumbMemStore = Object.create(null);
+      var thumbListeners = [];
+      window.HiDesignStore = {
+        get: function(k, fb){ return Object.prototype.hasOwnProperty.call(thumbMemStore, k) ? thumbMemStore[k] : fb; },
+        set: function(k, v){
+          if (!k) return;
+          var sk = String(k);
+          if (v === undefined) delete thumbMemStore[sk];
+          else thumbMemStore[sk] = v;
+          for (var i = 0; i < thumbListeners.length; i++) {
+            try { thumbListeners[i](thumbMemStore, sk); } catch (_) {}
+          }
+        },
+        remove: function(k){
+          if (!k) return;
+          delete thumbMemStore[String(k)];
+        },
+        getAll: function(){
+          var copy = {};
+          var ks = Object.keys(thumbMemStore);
+          for (var i = 0; i < ks.length; i++) copy[ks[i]] = thumbMemStore[ks[i]];
+          return copy;
+        },
+        clear: function(){ thumbMemStore = Object.create(null); },
+        subscribe: function(fn){
+          if (typeof fn !== 'function') return function(){};
+          thumbListeners.push(fn);
+          return function(){
+            var idx = thumbListeners.indexOf(fn);
+            if (idx >= 0) thumbListeners.splice(idx, 1);
+          };
+        }
+      };
     }
   } catch (e) {}
 
@@ -557,7 +611,54 @@ const THUMBNAIL_READONLY_SHIM_SCRIPT = `<script data-hidesign-thumb-shim="true">
 </script>`;
 
 const THUMBNAIL_LAYOUT_GUARD_STYLE =
-  '<style id="hidesign-thumb-layout">html{width:100%!important;height:100%!important;overflow:hidden!important;pointer-events:none!important;user-select:none!important;}body{width:100%!important;overflow:hidden!important;pointer-events:none!important;user-select:none!important;}</style>';
+  `<style id="hidesign-thumb-layout">html{width:100%!important;height:100%!important;overflow:hidden!important;pointer-events:none!important;user-select:none!important;}body{width:100%!important;overflow:hidden!important;pointer-events:none!important;user-select:none!important;}html[data-theme="dark"]{color-scheme:dark;}html[data-theme="light"]{color-scheme:light;}\n${DECLARATIVE_STATE_DEFAULT_CSS}</style>`;
+
+function syncThumbnailHtmlTagTheme(
+  doc: string,
+  themeAttrs: ReturnType<typeof getHtmlThemeAttributes>
+): string {
+  if (!themeAttrs.isOverridingPolarity && !themeAttrs.hasDarkClass) return doc;
+  const htmlMatch = findFirstMatchOutsideRawText(doc, /<html\b(?:"[^"]*"|'[^']*'|[^>"'])*>/i);
+  if (!htmlMatch) return doc;
+  const openTag = htmlMatch.text;
+  const attrsStart = openTag.toLowerCase().indexOf('<html') + 5;
+  const rawAttrs = openTag.slice(attrsStart, -1);
+  let nextAttrs = rawAttrs;
+  const ensureDark = (raw: string): string => {
+    if (/\bclass\s*=\s*"([^"]*)"/i.test(raw)) {
+      return raw.replace(/\bclass\s*=\s*"([^"]*)"/i, (_m, cls: string) =>
+        /\bdark\b/.test(cls) ? `class="${cls}"` : `class="${cls} dark"`
+      );
+    }
+    if (/\bclass\s*=\s*'([^']*)'/i.test(raw)) {
+      return raw.replace(/\bclass\s*=\s*'([^']*)'/i, (_m, cls: string) =>
+        /\bdark\b/.test(cls) ? `class='${cls}'` : `class='${cls} dark'`
+      );
+    }
+    return `${raw} class="dark"`;
+  };
+  if (themeAttrs.isOverridingPolarity) {
+    const p = themeAttrs.effectivePolarity;
+    nextAttrs = nextAttrs
+      .replace(/\sdata-theme\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
+      .replace(/\sdata-mode\s*=\s*(?:"[^"]*"|'[^']*')/gi, '');
+    nextAttrs += ` data-theme="${p}" data-mode="${p}"`;
+    if (p === 'dark') {
+      nextAttrs = ensureDark(nextAttrs);
+    } else {
+      nextAttrs = nextAttrs.replace(/\bclass\s*=\s*(["'])([^"']*)\1/i, (_m, q: string, cls: string) => {
+        const cleaned = cls
+          .split(/\s+/)
+          .filter((c) => c && c !== 'dark')
+          .join(' ');
+        return `class=${q}${cleaned}${q}`;
+      });
+    }
+  } else if (themeAttrs.hasDarkClass) {
+    nextAttrs = ensureDark(nextAttrs);
+  }
+  return `${doc.slice(0, htmlMatch.start)}<html${nextAttrs}>${doc.slice(htmlMatch.end)}`;
+}
 
 /**
  * Builds a sandbox-ready (`sandbox="allow-scripts"`) srcDoc for Home prototype thumbnails:
@@ -581,10 +682,14 @@ export function buildPrototypeThumbnailSrcDoc(opts: {
   if (!source.trim()) return '';
 
   let doc = transformHtmlOutsideRawText(source, sanitizeThumbnailHtmlChunk);
+  const themeAttrs = getHtmlThemeAttributes(opts.tweaks, opts.tokensCss);
+  doc = syncThumbnailHtmlTagTheme(doc, themeAttrs);
 
   const safeTokensCss = escapeCssStyleClose(opts.tokensCss || '');
   const baseTokenBlock = `<style id="hidesign-design-tokens">${safeTokensCss}\n${BASE_TOKEN_ALIASES_CSS}\nhtml{height:100%;}body{min-height:100%;}</style>\n${THUMBNAIL_READONLY_SHIM_SCRIPT}`;
-  const explicitTweaks = opts.tweaks ? escapeCssStyleClose(buildExplicitTweaksCss(opts.tweaks)) : '';
+  const explicitTweaks = opts.tweaks
+    ? escapeCssStyleClose(buildExplicitTweaksCss(opts.tweaks, opts.tokensCss))
+    : '';
   const tailBlock = `${explicitTweaks ? `<style id="hidesign-user-tweaks">${explicitTweaks}</style>` : ''}${THUMBNAIL_LAYOUT_GUARD_STYLE}`;
 
   let hadRealHead = false;

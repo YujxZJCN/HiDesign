@@ -143,7 +143,7 @@ export const BASE_TOKEN_ALIASES_CSS =
   ':root { --ink: var(--fg, #141413); --radius: var(--radius-md, 6px); }';
 
 export const DECLARATIVE_STATE_DEFAULT_CSS =
-  '[data-hidesign-state-view]:not([data-hidesign-state-view="populated"]) { display: none !important; }';
+  '[data-hidesign-state-view][hidden] { display: none !important; }\n:not(:has(> [data-hidesign-state-view="populated"][hidden])) > [data-hidesign-state-view]:not([data-hidesign-state-view="populated"]) { display: none !important; }';
 
 /**
  * Emits CSS variable overrides ONLY for explicitly customized user Tweaks / Theme Polarity
@@ -159,6 +159,43 @@ export function buildExplicitTweaksCss(
 
 const OFFLINE_MULTI_PAGE_NAV_SCRIPT = `<script id="hidesign-offline-nav">(function(){
   try {
+    function makeMemStorage(){
+      var store = Object.create(null);
+      return {
+        getItem: function(k){ k = String(k); return Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null; },
+        setItem: function(k, v){ store[String(k)] = String(v); },
+        removeItem: function(k){ delete store[String(k)]; },
+        clear: function(){ store = Object.create(null); },
+        key: function(i){ var ks = Object.keys(store); return (i >= 0 && i < ks.length) ? ks[i] : null; },
+        get length(){ return Object.keys(store).length; }
+      };
+    }
+    ['localStorage', 'sessionStorage'].forEach(function(name){
+      var ok = false;
+      try { var s = window[name]; if (s) { s.getItem('__hd_probe__'); ok = true; } } catch(e){ ok = false; }
+      if (!ok) {
+        try { Object.defineProperty(window, name, { configurable: true, enumerable: true, value: makeMemStorage() }); } catch(_){}
+      }
+    });
+    try { void document.cookie; } catch(e) {
+      try {
+        var memCookies = Object.create(null);
+        Object.defineProperty(document, 'cookie', {
+          configurable: true,
+          get: function(){ return Object.keys(memCookies).map(function(k){ return memCookies[k]; }).join('; '); },
+          set: function(v){
+            var rawCookie = String(v || '');
+            var pair = (rawCookie.split(';')[0] || '').trim();
+            if (!pair) return;
+            var eq = pair.indexOf('=');
+            var key = eq >= 0 ? pair.slice(0, eq).trim() : pair;
+            if (!key) return;
+            if (/max-age\\s*=\\s*0\\b/i.test(rawCookie)) delete memCookies[key];
+            else memCookies[key] = pair;
+          }
+        });
+      } catch(_){}
+    }
     if (window.history) {
       var p = history.pushState, r = history.replaceState;
       if (p) history.pushState = function(){ try { return p.apply(history, arguments); } catch(e){} };
@@ -320,10 +357,11 @@ export function buildStandaloneInlinedHtml(
   tokensCss: string,
   tweaks: DesignTweaks
 ): string {
-  const baseBlock = `<style id="hidesign-inlined-tokens">\n${tokensCss}\n${BASE_TOKEN_ALIASES_CSS}\n${DECLARATIVE_STATE_DEFAULT_CSS}\n</style>`;
-  const explicitTweaks = buildExplicitTweaksCss(tweaks, tokensCss);
+  const safeTokens = tokensCss.replace(/<\/(style)/gi, '<\\/$1');
+  const baseBlock = `<style id="hidesign-inlined-tokens">\n${safeTokens}\n${BASE_TOKEN_ALIASES_CSS}\n${DECLARATIVE_STATE_DEFAULT_CSS}\n</style>\n${OFFLINE_MULTI_PAGE_NAV_SCRIPT}`;
+  const explicitTweaks = buildExplicitTweaksCss(tweaks, tokensCss).replace(/<\/(style)/gi, '<\\/$1');
   const tweaksBlock = explicitTweaks
-    ? `<style id="hidesign-user-tweaks">\n${explicitTweaks}\n</style>\n`
+    ? `<style id="hidesign-user-tweaks">\n${explicitTweaks}\n</style>`
     : '';
   const themeAttrs = getHtmlThemeAttributes(tweaks, tokensCss);
 
@@ -331,14 +369,19 @@ export function buildStandaloneInlinedHtml(
 
   if (/<head\b[^>]*>/i.test(out)) {
     out = out.replace(/<head\b[^>]*>/i, (openTag) => `${openTag}\n${baseBlock}`);
+  } else if (/<html\b[^>]*>/i.test(out)) {
+    out = out.replace(/<html\b[^>]*>/i, (openTag) => `${openTag}\n<head>\n${baseBlock}\n</head>`);
+  } else if (/^\s*<!doctype\b[^>]*>/i.test(out)) {
+    out = out.replace(/^\s*<!doctype\b[^>]*>/i, (dt) => `${dt}\n<head>\n${baseBlock}\n</head>`);
   } else {
     out = `${baseBlock}\n${out}`;
   }
 
+  if (!tweaksBlock) return out;
   if (/<\/head>/i.test(out)) {
-    return out.replace(/<\/head>/i, () => `${tweaksBlock}${OFFLINE_MULTI_PAGE_NAV_SCRIPT}\n</head>`);
+    return out.replace(/<\/head>/i, () => `${tweaksBlock}\n</head>`);
   }
-  return `${out}\n${tweaksBlock}${OFFLINE_MULTI_PAGE_NAV_SCRIPT}`;
+  return `${out}\n${tweaksBlock}`;
 }
 
 function toPascalComponentName(raw: string): string {
@@ -1279,7 +1322,16 @@ export function buildInteractiveMultiPageBundleHtml(
         var cur = currentEntry();
         var scr = byPath[cur.filePath] || screens[0];
         if (!scr) return;
-        frame.srcdoc = scr.srcDoc;
+        var bootJson = JSON.stringify({
+          store: sharedStore,
+          query: cur.query || '',
+          hash: cur.hash || '',
+        }).replace(/</g, '\\u003c');
+        var bootTag = '<script data-od-sandbox-shim>window.__HD_BOOT_ENV__=' + bootJson + ';<' + '/script>';
+        var tokenMarker = '<style data-od-sandbox-shim id="hidesign-design-tokens">';
+        frame.srcdoc = scr.srcDoc.indexOf(tokenMarker) >= 0
+          ? scr.srcDoc.replace(tokenMarker, function (m) { return bootTag + m; })
+          : (bootTag + scr.srcDoc);
         renderTabs();
       }
 
@@ -1321,9 +1373,14 @@ export function buildInteractiveMultiPageBundleHtml(
           if (msg.direction === 'back' && histIdx > 0) { histIdx -= 1; loadCurrent(); }
           if (msg.direction === 'forward' && histIdx < navHistory.length - 1) { histIdx += 1; loadCurrent(); }
         } else if (msg.type === 'HIDESIGN_STORE_SET' && msg.key) {
-          sharedStore[msg.key] = msg.value;
+          if (msg.value === undefined) delete sharedStore[msg.key];
+          else sharedStore[msg.key] = msg.value;
         } else if (msg.type === 'HIDESIGN_STORE_CLEAR') {
-          sharedStore = {};
+          var keep = {};
+          Object.keys(sharedStore).forEach(function (k) {
+            if (k.indexOf('__hd_ls__:') === 0 || k.indexOf('__hd_ss__:') === 0) keep[k] = sharedStore[k];
+          });
+          sharedStore = keep;
         } else if (msg.type === 'HIDESIGN_STATE_RECOVERED') {
           activeState = msg.mode || 'populated';
           renderStateBtns();

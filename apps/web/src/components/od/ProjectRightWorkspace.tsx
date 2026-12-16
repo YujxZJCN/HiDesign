@@ -2150,6 +2150,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       index: project.files[activeFilePath] ? 0 : -1,
     });
     sharedStoreRef.current = {};
+    sharedStoreRevRef.current = 0;
     navParamsRef.current = { query: '', hash: '' };
     setEditMode(false);
     setSelectedEditTarget(null);
@@ -2287,12 +2288,34 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
   }, [activeFilePath, fileKeysSignature]);
 
   // Precompute deterministic stamped srcDoc for every warm screen in-place (incrementally cached per file).
-  // Initializes from syncStateRef.current on cache miss for zero initial flash without adding tokensCss/viewState to deps!
-  const warmSrcDocCacheRef = useRef<Map<string, { rawHtml: string; srcDoc: string; hash: string }>>(
-    new Map()
-  );
+  // Initializes from syncStateRef.current on cache miss for zero initial flash without adding tokensCss/viewState to deps,
+  // and refreshes an active screen cleanly whenever another screen mutated shared cross-page store or query/hash params.
+  const sharedStoreRevRef = useRef(0);
+  const warmSrcDocCacheRef = useRef<
+    Map<
+      string,
+      {
+        rawHtml: string;
+        srcDoc: string;
+        hash: string;
+        storeRev: number;
+        query: string;
+        hashFrag: string;
+      }
+    >
+  >(new Map());
   const inPlaceSyncedByFileRef = useRef<
-    Map<string, { html: string; srcDoc: string; hash: string }>
+    Map<
+      string,
+      {
+        html: string;
+        srcDoc: string;
+        hash: string;
+        storeRev: number;
+        query: string;
+        hashFrag: string;
+      }
+    >
   >(new Map());
   const iframeReloadRevByFileRef = useRef<Map<string, number>>(new Map());
   const warmSrcDocProjectIdRef = useRef<string>(project.id);
@@ -2328,13 +2351,21 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     const s = syncStateRef.current;
     const initPolarity = getTweaksThemePolarity(s.tweaks);
     const initExplicitTweaksCss = buildExplicitTweaksCss(s.tweaks, s.tokensCss, initPolarity);
+    const curStoreRev = sharedStoreRevRef.current;
+    const curQuery = navParamsRef.current.query;
+    const curHash = navParamsRef.current.hash;
 
     for (const fp of activeFiles) {
       const html = project.files[fp];
       if (!html) continue;
+      const isCurrentActive = fp === activeFilePath && !deckMode;
+      const isEnvFresh = (entry: { storeRev: number; query: string; hashFrag: string }) =>
+        !isCurrentActive ||
+        (entry.storeRev === curStoreRev && entry.query === curQuery && entry.hashFrag === curHash);
+
       const inPlace = !showCode && !inspectMetaFile ? inPlaceMap.get(fp) : undefined;
       if (inPlace) {
-        if (inPlace.html === html && iframeMapRef.current.has(fp)) {
+        if (inPlace.html === html && iframeMapRef.current.has(fp) && isEnvFresh(inPlace)) {
           out[fp] = { srcDoc: inPlace.srcDoc, hash: inPlace.hash };
           continue;
         }
@@ -2347,11 +2378,20 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       }
       const hit = cache.get(fp);
       if (hit && hit.rawHtml === html) {
-        out[fp] = { srcDoc: hit.srcDoc, hash: hit.hash };
-        continue;
+        if (isEnvFresh(hit)) {
+          out[fp] = { srcDoc: hit.srcDoc, hash: hit.hash };
+          continue;
+        }
+        cache.delete(fp);
+        iframeReloadRevByFileRef.current.set(
+          fp,
+          (iframeReloadRevByFileRef.current.get(fp) || 0) + 1
+        );
       }
       const stamped = fp === activeFilePath && html === rawHtml ? stampedHtml : stampSourceIds(html);
       const reloadRev = iframeReloadRevByFileRef.current.get(fp) || 0;
+      const entryQuery = fp === activeFilePath ? curQuery : '';
+      const entryHash = fp === activeFilePath ? curHash : '';
       const baseDoc = injectHiDesignPreviewBridges(stamped, {
         editModeEnabled: false,
         stateMode: s.viewState,
@@ -2360,8 +2400,8 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
         designTokensCss: s.tokensCss,
         explicitTweaksCss: initExplicitTweaksCss,
         filePath: fp,
-        initialQuery: fp === activeFilePath ? navParamsRef.current.query : '',
-        initialHash: fp === activeFilePath ? navParamsRef.current.hash : '',
+        initialQuery: entryQuery,
+        initialHash: entryHash,
         initialStore: sharedStoreRef.current,
         alreadyStamped: true,
         collabPointerTracking: s.hasSamePrototypeScreenPeers,
@@ -2369,7 +2409,13 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       });
       const doc = reloadRev > 0 ? `${baseDoc}\n<!-- od-sync-rev:${reloadRev} -->` : baseDoc;
       const entry = { srcDoc: doc, hash: quickContentHash(doc) };
-      cache.set(fp, { rawHtml: html, ...entry });
+      cache.set(fp, {
+        rawHtml: html,
+        ...entry,
+        storeRev: curStoreRev,
+        query: entryQuery,
+        hashFrag: entryHash,
+      });
       out[fp] = entry;
     }
     return out;
@@ -2383,6 +2429,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     stampedHtml,
     showCode,
     inspectMetaFile,
+    deckMode,
   ]);
 
   // Whenever active screen switches among already-warm iframes, update iframeRef & sync runtime in 0ms
@@ -2974,6 +3021,9 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
             html: currentSource,
             srcDoc: currentRendered.srcDoc,
             hash: currentRendered.hash,
+            storeRev: currentRendered.storeRev,
+            query: currentRendered.query,
+            hashFrag: currentRendered.hashFrag,
           });
         }
       }
@@ -3410,13 +3460,45 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       }
 
       if (msg.type === 'HIDESIGN_STORE_SET' && msg.key) {
-        sharedStoreRef.current = { ...sharedStoreRef.current, [msg.key]: msg.value };
+        const nextStore = { ...sharedStoreRef.current };
+        if (msg.value === undefined) {
+          delete nextStore[msg.key];
+        } else {
+          nextStore[msg.key] = msg.value;
+        }
+        sharedStoreRef.current = nextStore;
+        sharedStoreRevRef.current += 1;
+        const rev = sharedStoreRevRef.current;
+        iframeMapRef.current.forEach((el, fp) => {
+          if (el.contentWindow === event.source) {
+            const cached = warmSrcDocCacheRef.current.get(fp);
+            if (cached) cached.storeRev = rev;
+            const inPl = inPlaceSyncedByFileRef.current.get(fp);
+            if (inPl) inPl.storeRev = rev;
+          }
+        });
         state.broadcastToPreviewFrames({ type: 'HIDESIGN_STORE_SYNC', store: sharedStoreRef.current });
         return;
       }
       if (msg.type === 'HIDESIGN_STORE_CLEAR') {
-        sharedStoreRef.current = {};
-        state.broadcastToPreviewFrames({ type: 'HIDESIGN_STORE_SYNC', store: {} });
+        const nextStore: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(sharedStoreRef.current)) {
+          if (k.startsWith('__hd_ls__:') || k.startsWith('__hd_ss__:')) {
+            nextStore[k] = v;
+          }
+        }
+        sharedStoreRef.current = nextStore;
+        sharedStoreRevRef.current += 1;
+        const rev = sharedStoreRevRef.current;
+        iframeMapRef.current.forEach((el, fp) => {
+          if (el.contentWindow === event.source) {
+            const cached = warmSrcDocCacheRef.current.get(fp);
+            if (cached) cached.storeRev = rev;
+            const inPl = inPlaceSyncedByFileRef.current.get(fp);
+            if (inPl) inPl.storeRev = rev;
+          }
+        });
+        state.broadcastToPreviewFrames({ type: 'HIDESIGN_STORE_SYNC', store: sharedStoreRef.current });
         return;
       }
       if (msg.type === 'HIDESIGN_HISTORY_NAV' && msg.direction) {

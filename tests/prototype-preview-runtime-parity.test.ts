@@ -1,0 +1,1040 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import vm from 'node:vm';
+import fs from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import {
+  injectHiDesignPreviewBridges,
+  stampSourceIds,
+} from '../packages/open-design-kit/src/edit-mode/inject.ts';
+import { buildPrototypeThumbnailSrcDoc } from '../apps/web/src/lib/thumbnailScale.ts';
+import {
+  buildVersionPreviewSrcDoc,
+  wrapDesignSystemSpecimenSrcDoc,
+} from '../apps/web/src/lib/versionPreviewDoc.ts';
+import {
+  buildInteractiveMultiPageBundleHtml,
+  buildStandaloneInlinedHtml,
+} from '../apps/web/src/lib/exporters.ts';
+
+function extractAllInlineScripts(html: string): string[] {
+  return Array.from(html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)).map((m) => m[1]);
+}
+
+test('injectHiDesignPreviewBridges runs pre-author <head> bootstrap before prototype <script> and shims null-origin localStorage/sessionStorage/cookie/history', () => {
+  const bakeryPatternHtml = `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>巷口烘焙 · 今日出炉</title>
+  <style>:root { --bg: #F7F7F2; --accent: #2448A6; }</style>
+</head>
+<body>
+  <main>
+    <div data-hidesign-state-view="populated">
+      <div id="list"></div>
+      <footer><div id="total"></div><button type="button" id="checkout" data-nav-target="checkout.html">选自提时段</button></footer>
+    </div>
+    <div hidden data-hidesign-state-view="empty">今日炉次还未公布</div>
+  </main>
+  <script>
+    const S = window.HiDesignStore || {
+      get: k => JSON.parse(localStorage.getItem(k)),
+      set: (k, v) => localStorage.setItem(k, JSON.stringify(v))
+    };
+    const d = S.get('bread') || { orders: [], q: [2, 0] };
+    S.set('bread', d);
+    localStorage.setItem('direct_ls_key', 'persisted_across_screens');
+    sessionStorage.setItem('direct_ss_key', 'session_val');
+    document.cookie = 'theme=warm; path=/';
+    history.replaceState({ boot: 1 }, '', '?tab=1');
+    window.__RENDERED_SUMMARY__ = {
+      count: d.q[0] + d.q[1],
+      total: 8 * d.q[0] + 16 * d.q[1],
+      navQuery: window.HiDesignNav.getQuery(),
+      lsVal: localStorage.getItem('direct_ls_key'),
+      ssVal: sessionStorage.getItem('direct_ss_key'),
+      cookieVal: document.cookie,
+    };
+  </script>
+</body>
+</html>`;
+
+  const srcDoc = injectHiDesignPreviewBridges(stampSourceIds(bakeryPatternHtml), {
+    filePath: 'index.html',
+    stateMode: 'populated',
+    initialQuery: '?from=home',
+    initialStore: { '__hd_ls__:seeded': 'from_prev_page' },
+    alreadyStamped: true,
+  });
+
+  // 1. Pre-author bootstrap & keyboard guard MUST precede prototype <script>, while <!doctype html> stays at index 0
+  assert.ok(srcDoc.trimStart().toLowerCase().startsWith('<!doctype html>'));
+  const prebootIdx = srcDoc.indexOf('data-hidesign-preboot="true"');
+  const kbdGuardIdx = srcDoc.indexOf('data-od-edit-keyboard-guard');
+  const authorScriptIdx = srcDoc.indexOf("const d = S.get('bread')");
+  assert.ok(prebootIdx > 0 && prebootIdx < authorScriptIdx, 'preboot must execute before author script');
+  assert.ok(kbdGuardIdx > 0 && kbdGuardIdx < authorScriptIdx, 'keyboard guard must execute before author script');
+
+  // 2. Execute all scripts in document order inside a strict null-origin VM where native storage/cookie/history throw SecurityError
+  const posted: Array<Record<string, unknown>> = [];
+  const docEl = {
+    clientWidth: 430,
+    clientHeight: 860,
+    attrs: new Map<string, string>([
+      ['data-hidesign-state', 'populated'],
+      ['data-hidesign-state-native', 'true'],
+    ]),
+    style: { colorScheme: '', setProperty() {}, removeProperty() {} },
+    classList: { add() {}, remove() {}, contains() { return false; } },
+    getAttribute(k: string) { return this.attrs.get(k) ?? null; },
+    setAttribute(k: string, v: string) { this.attrs.set(k, v); },
+    removeAttribute(k: string) { this.attrs.delete(k); },
+    toggleAttribute(k: string, force?: boolean) {
+      const next = force === undefined ? !this.attrs.has(k) : Boolean(force);
+      if (next) this.attrs.set(k, '');
+      else this.attrs.delete(k);
+      return next;
+    },
+    addEventListener() {},
+  };
+
+  const mockDoc: Record<string, unknown> = {
+    readyState: 'complete',
+    documentElement: docEl,
+    body: { firstElementChild: null, children: [], appendChild() {} },
+    getElementById() { return null; },
+    createElement() { return { id: '', innerHTML: '', style: {}, setAttribute() {} }; },
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  Object.defineProperty(mockDoc, 'cookie', {
+    configurable: true,
+    get() { throw new Error('SecurityError: Failed to read cookie from Document'); },
+    set() { throw new Error('SecurityError: Failed to set cookie on Document'); },
+  });
+
+  const mockWin: Record<string, unknown> = {
+    innerWidth: 430,
+    innerHeight: 860,
+    history: {
+      pushState() { throw new Error('SecurityError: pushState denied in about:srcdoc'); },
+      replaceState() { throw new Error('SecurityError: replaceState denied in about:srcdoc'); },
+    },
+    parent: {
+      postMessage(msg: Record<string, unknown>) {
+        posted.push(msg);
+      },
+    },
+    CustomEvent: class {
+      type: string;
+      detail: unknown;
+      constructor(type: string, init?: { detail?: unknown }) {
+        this.type = type;
+        this.detail = init?.detail;
+      }
+    },
+    dispatchEvent() {},
+    requestAnimationFrame(cb: () => void) { cb(); return 1; },
+    cancelAnimationFrame() {},
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  for (const storageName of ['localStorage', 'sessionStorage']) {
+    Object.defineProperty(mockWin, storageName, {
+      configurable: true,
+      get() {
+        throw new Error(`SecurityError: Failed to read '${storageName}' from Window`);
+      },
+    });
+  }
+
+  const ctx = vm.createContext({
+    window: mockWin,
+    document: mockDoc,
+    history: mockWin.history,
+    WeakMap,
+    Math,
+    Date,
+    String,
+    Number,
+    Boolean,
+    Array,
+    Object,
+    RegExp,
+    JSON,
+    Error,
+    encodeURIComponent,
+    decodeURIComponent,
+    setTimeout,
+    clearTimeout,
+  });
+  // Bind top-level browser globals (localStorage / sessionStorage) via window getters just like browsers
+  vm.runInContext(
+    `Object.defineProperty(globalThis, 'localStorage', { configurable: true, get: () => window.localStorage });
+     Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, get: () => window.sessionStorage });`,
+    ctx
+  );
+
+  for (const scriptCode of extractAllInlineScripts(srcDoc)) {
+    vm.runInContext(scriptCode, ctx);
+  }
+
+  const summary = mockWin.__RENDERED_SUMMARY__ as Record<string, unknown>;
+  assert.ok(summary, 'Author script must execute to completion without throwing SecurityError');
+  assert.equal(summary.count, 2);
+  assert.equal(summary.total, 16);
+  assert.equal(summary.navQuery, '?from=home');
+  assert.equal(summary.lsVal, 'persisted_across_screens');
+  assert.equal(summary.ssVal, 'session_val');
+  assert.equal(summary.cookieVal, 'theme=warm');
+
+  // Seeded cross-page localStorage value is readable immediately, and internal __hd_ls__ keys never leak into HiDesignStore.getAll()
+  const ls = mockWin.localStorage as { getItem: (k: string) => string | null };
+  assert.equal(ls.getItem('seeded'), 'from_prev_page');
+  const hdStore = mockWin.HiDesignStore as { getAll: () => Record<string, unknown> };
+  const publicSnapshot = JSON.parse(JSON.stringify(hdStore.getAll()));
+  assert.deepEqual(Object.keys(publicSnapshot), ['bread']);
+  assert.ok(
+    posted.some((m) => m.type === 'HIDESIGN_STORE_SET' && m.key === 'bread'),
+    'HiDesignStore.set during initial author script must post HIDESIGN_STORE_SET to workspace'
+  );
+  assert.ok(
+    posted.some(
+      (m) =>
+        m.type === 'HIDESIGN_STORE_SET' &&
+        m.key === '__hd_ls__:direct_ls_key' &&
+        m.value === 'persisted_across_screens'
+    ),
+    'Shimmed localStorage.setItem must sync across pages via internal HIDESIGN_STORE_SET key'
+  );
+});
+
+test('inject.ts & versionPreviewDoc.ts preserve sub-panel business empty states, auto-unhide declarative [hidden] slots, and support combined [data-hidesign-recover][data-nav-target]', () => {
+  // 1. Sub-panel empty state CSS uses :not(:has(> [data-hidesign-state-view="populated"][hidden]))
+  const noHeadHtml = '<!DOCTYPE html><html><body><style>.card{color:red}</style><main><div data-hidesign-state-view="populated">A</div><div hidden data-hidesign-state-view="empty"><button id="cta" data-hidesign-recover="populated" data-nav-target="index.html">看今日出炉</button></div></main><script>const tpl = "<head></head>";</script></body></html>';
+  const wsDoc = injectHiDesignPreviewBridges(noHeadHtml, {
+    filePath: 'checkout.html',
+    stateMode: 'populated',
+    explicitTweaksCss: ':root { --accent: #123456; /* </style> */ }',
+  });
+  assert.ok(wsDoc.trimStart().startsWith('<!DOCTYPE html>'), 'missing <head> must not break <!DOCTYPE html> Standards Mode');
+  assert.ok(wsDoc.includes('const tpl = "<head></head>";'), '<head> literal inside <script> must remain intact');
+  assert.equal(wsDoc.includes('/* </style> */'), false, 'raw </style> inside explicitTweaksCss must be escaped');
+  assert.ok(wsDoc.includes('[data-hidesign-state-view][hidden]'));
+  assert.ok(wsDoc.includes(':not(:has(> [data-hidesign-state-view="populated"][hidden]))'));
+
+  // 2. Verify declarative [hidden] auto-unhide + combined [data-hidesign-recover][data-nav-target] in inject.ts VM
+  const scripts = extractAllInlineScripts(wsDoc);
+  const runtimeScript = scripts[scripts.length - 1];
+  const posted: Array<Record<string, unknown>> = [];
+  const winListeners = new Map<string, Array<(e: unknown) => void>>();
+  const docClickListeners: Array<{ fn: (e: unknown) => void; capture: boolean }> = [];
+
+  const emptySlotAttrs = new Map<string, string>([
+    ['hidden', ''],
+    ['data-hidesign-state-view', 'empty'],
+  ]);
+  const emptySlotEl = {
+    tagName: 'DIV',
+    hidden: true,
+    hasAttribute(k: string) { return emptySlotAttrs.has(k); },
+    getAttribute(k: string) { return emptySlotAttrs.get(k) ?? null; },
+    setAttribute(k: string, v: string) { emptySlotAttrs.set(k, v); },
+    removeAttribute(k: string) { emptySlotAttrs.delete(k); },
+  };
+
+  const docEl = {
+    clientWidth: 430,
+    clientHeight: 860,
+    attrs: new Map<string, string>([['data-hidesign-state', 'populated']]),
+    style: { colorScheme: '', setProperty() {}, removeProperty() {} },
+    classList: { add() {}, remove() {} },
+    getAttribute(k: string) { return this.attrs.get(k) ?? null; },
+    setAttribute(k: string, v: string) { this.attrs.set(k, v); },
+    removeAttribute(k: string) { this.attrs.delete(k); },
+    toggleAttribute(k: string, force?: boolean) {
+      const next = force === undefined ? !this.attrs.has(k) : Boolean(force);
+      if (next) this.attrs.set(k, '');
+      else this.attrs.delete(k);
+      return next;
+    },
+    addEventListener() {},
+  };
+
+  const mockDoc = {
+    readyState: 'complete',
+    documentElement: docEl,
+    body: { firstElementChild: null, children: [], appendChild() {} },
+    getElementById() { return null; },
+    createElement() { return { id: '', innerHTML: '', style: {}, setAttribute() {} }; },
+    querySelector(sel: string) {
+      if (sel === '[data-hidesign-state-view="empty"]') return emptySlotEl;
+      return null;
+    },
+    querySelectorAll(sel: string) {
+      if (sel === '[data-hidesign-state-view="empty"]') return [emptySlotEl];
+      if (sel === '[data-od-auto-unhidden="true"]') {
+        return emptySlotAttrs.get('data-od-auto-unhidden') === 'true' ? [emptySlotEl] : [];
+      }
+      return [];
+    },
+    addEventListener(type: string, fn: (e: unknown) => void, opts?: boolean | { capture?: boolean }) {
+      if (type === 'click') {
+        const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+        docClickListeners.push({ fn, capture });
+      }
+    },
+  };
+
+  const mockWin = {
+    innerWidth: 430,
+    innerHeight: 860,
+    parent: { postMessage(msg: Record<string, unknown>) { posted.push(msg); } },
+    CustomEvent: class { type: string; detail: unknown; constructor(t: string, i?: { detail?: unknown }) { this.type = t; this.detail = i?.detail; } },
+    dispatchEvent() {},
+    requestAnimationFrame(cb: () => void) { cb(); return 1; },
+    cancelAnimationFrame() {},
+    addEventListener(type: string, fn: (e: unknown) => void) {
+      const arr = winListeners.get(type) || [];
+      arr.push(fn);
+      winListeners.set(type, arr);
+    },
+  };
+
+  vm.runInNewContext(runtimeScript, {
+    window: mockWin,
+    document: mockDoc,
+    WeakMap, Math, Date, String, Number, Boolean, Array, Object, RegExp, JSON,
+    encodeURIComponent, decodeURIComponent, setTimeout, clearTimeout,
+  });
+
+  // Switch to 'empty' on a declarative page (no __HIDESIGN_SET_STATE__) -> auto-unhides emptySlotEl!
+  for (const fn of winListeners.get('message') || []) {
+    fn({ data: { type: 'HIDESIGN_SET_STATE', mode: 'empty' } });
+  }
+  assert.equal(emptySlotEl.hidden, false, 'declarative [hidden] empty slot must be unhidden when empty mode activates');
+  assert.equal(emptySlotAttrs.has('hidden'), false);
+
+  // Switch back to 'populated' -> restores original [hidden] attribute cleanly!
+  for (const fn of winListeners.get('message') || []) {
+    fn({ data: { type: 'HIDESIGN_SET_STATE', mode: 'populated' } });
+  }
+  assert.equal(emptySlotEl.hidden, true, 'declarative [hidden] empty slot must re-hide on populated');
+  assert.equal(emptySlotAttrs.has('hidden'), true);
+
+  // Click button with BOTH data-hidesign-recover="populated" AND data-nav-target="index.html"
+  posted.length = 0;
+  const comboBtn = {
+    nodeType: 1,
+    tagName: 'BUTTON',
+    getAttribute(k: string) {
+      if (k === 'data-hidesign-recover') return 'populated';
+      if (k === 'data-nav-target') return 'index.html';
+      return null;
+    },
+    closest(sel: string) {
+      if (sel === '[data-nav-target]' || sel === '[data-hidesign-recover]') return comboBtn;
+      return null;
+    },
+  };
+  let stoppedImmediate = false;
+  for (const entry of docClickListeners.filter((l) => l.capture)) {
+    entry.fn({
+      target: comboBtn,
+      preventDefault() {},
+      stopPropagation() {},
+      stopImmediatePropagation() { stoppedImmediate = true; },
+    });
+  }
+  assert.equal(stoppedImmediate, true);
+  assert.ok(
+    posted.some((m) => m.type === 'HIDESIGN_STATE_RECOVERED' && m.mode === 'populated'),
+    'combined button must emit HIDESIGN_STATE_RECOVERED'
+  );
+  assert.ok(
+    posted.some((m) => m.type === 'HIDESIGN_NAVIGATE' && m.targetScreen === 'index.html'),
+    'combined button must ALSO emit HIDESIGN_NAVIGATE'
+  );
+});
+
+test('Cross-host runtime parity: thumbnailScale, versionPreviewDoc, exporters, and wrapDesignSystemSpecimenSrcDoc', async () => {
+  // 1. Thumbnail cover provides HiDesignStore/HiDesignNav shims, declarative state hiding, and native-dark -> light polarity parity
+  const darkDsTokens = ':root { --bg: #0b0c0e; --surface: #14161a; --fg: #f4f4f6; --accent: #3b82f6; }';
+  const thumbHtml = `<!doctype html><html class="dark"><head></head><body><div data-hidesign-state-view="populated"><span id="v"></span></div><div data-hidesign-state-view="empty">LEAK</div><script>window.HiDesignStore.set('x', 1); document.getElementById('v').textContent = String(window.HiDesignStore.get('x')) + ':' + JSON.stringify(window.HiDesignNav.getParams());</script></body></html>`;
+  const thumbLight = buildPrototypeThumbnailSrcDoc({
+    html: thumbHtml,
+    tokensCss: darkDsTokens,
+    tweaks: { densityScale: 1, fontMood: 'design-system', darkMode: false, themePolarity: 'light' },
+  });
+  const thumbHtmlOpen = thumbLight.match(/<html[^>]*>/i)?.[0] || '';
+  assert.ok(thumbHtmlOpen.includes('data-theme="light"'), 'thumbnail must sync data-theme="light" over native-dark DS');
+  assert.equal(/\bdark\b/.test(thumbHtmlOpen), false, 'thumbnail must strip .dark class when overriding to light');
+  assert.ok(thumbLight.includes('id="hidesign-user-tweaks"'), 'thumbnail must pass tokensCss into buildExplicitTweaksCss');
+  assert.ok(thumbLight.includes('window.HiDesignStore'), 'thumbnail shim must define window.HiDesignStore');
+  assert.ok(thumbLight.includes('window.HiDesignNav'), 'thumbnail shim must define window.HiDesignNav');
+  assert.ok(thumbLight.includes('[data-hidesign-state-view]:not([data-hidesign-state-view="populated"])'));
+
+  // 2. Version Studio preview shims null-origin storage in <head>, carries initialStore, and preserves boot-time business empty state
+  const vdiffDoc = buildVersionPreviewSrcDoc(
+    '<!doctype html><html><head></head><body><main><div data-hidesign-state-view="populated">P</div><div hidden data-hidesign-state-view="empty">E</div></main><script>const v = localStorage.getItem("k"); window.HiDesignStore.set("cart", 3);</script></body></html>',
+    '',
+    { densityScale: 1, fontMood: 'design-system', darkMode: false },
+    'preview',
+    { filePath: 'checkout.html', viewState: 'populated', initialStore: { '__hd_ls__:k': 'ok', bread: { q: [2, 0] } } }
+  );
+  assert.ok(
+    vdiffDoc.indexOf('data-hidesign-vdiff-runtime-stub') < vdiffDoc.indexOf('localStorage.getItem("k")'),
+    'vdiff pre-body stub with storage shim must run before body scripts'
+  );
+  assert.ok(vdiffDoc.includes('HIDESIGN_VDIFF_STORE_SET'));
+
+  // 3. Standalone export & interactive multi-page bundle synchronize store/query before author scripts
+  const standaloneNoHead = buildStandaloneInlinedHtml(
+    '<!DOCTYPE html><html><body><script>const a = localStorage.getItem("x");</script></body></html>',
+    ':root { --bg: #fff; }',
+    { densityScale: 1, fontMood: 'design-system', darkMode: false }
+  );
+  assert.ok(standaloneNoHead.trimStart().startsWith('<!DOCTYPE html>'));
+  assert.ok(
+    standaloneNoHead.indexOf('id="hidesign-offline-nav"') < standaloneNoHead.indexOf('localStorage.getItem("x")'),
+    'offline nav & storage shim must precede author scripts even when <head> is omitted'
+  );
+
+  const bundleSource = await fs.promises.readFile(
+    path.join(process.cwd(), 'apps/web/src/lib/exporters.ts'),
+    'utf8'
+  );
+  assert.ok(bundleSource.includes('window.__HD_BOOT_ENV__'), 'interactive bundle must inject synchronous __HD_BOOT_ENV__ on screen switch');
+
+  const workspaceSource = await fs.promises.readFile(
+    path.join(process.cwd(), 'apps/web/src/components/od/ProjectRightWorkspace.tsx'),
+    'utf8'
+  );
+  assert.ok(
+    workspaceSource.includes('sharedStoreRevRef') && workspaceSource.includes('isEnvFresh'),
+    'ProjectRightWorkspace warm iframe pool must refresh screens when cross-page store or query/hash changed'
+  );
+
+  // 4. Design System Specimen wrapper shims storage and intercepts ./tokens.css & ./DESIGN.md links
+  const specDoc = wrapDesignSystemSpecimenSrcDoc(
+    '<!doctype html><html><head></head><body><a href="./tokens.css" class="btn">Tokens</a><a href="./DESIGN.md">Doc</a></body></html>'
+  );
+  assert.ok(specDoc.includes('data-hidesign-specimen-shim="true"'));
+  assert.ok(specDoc.includes('HIDESIGN_SPECIMEN_SWITCH_TAB'));
+});
+
+// ============================================================================
+// Opt-in Real Headless Chrome Full-Stack & Real User Project Matrix (RUN_CHROME_E2E=1)
+// ============================================================================
+
+function findChromeBinary(): string | null {
+  const candidates = [
+    process.env.CHROME_PATH,
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/usr/bin/google-chrome',
+    '/usr/bin/google-chrome-stable',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+  ].filter((p): p is string => Boolean(p));
+  for (const p of candidates) {
+    try {
+      fs.accessSync(p, fs.constants.X_OK);
+      return p;
+    } catch {
+      // continue
+    }
+  }
+  return null;
+}
+
+function getFreePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address();
+      const port = typeof addr === 'object' && addr ? addr.port : 0;
+      srv.close((err) => (err ? reject(err) : resolve(port)));
+    });
+    srv.on('error', reject);
+  });
+}
+
+class SimpleCdpSession {
+  private ws: WebSocket;
+  private seq = 0;
+  private pending = new Map<
+    number,
+    { resolve: (v: Record<string, unknown>) => void; reject: (e: Error) => void }
+  >();
+
+  constructor(ws: WebSocket) {
+    this.ws = ws;
+    ws.onmessage = (ev) => {
+      const msg = JSON.parse(String(ev.data)) as {
+        id?: number;
+        result?: Record<string, unknown>;
+        error?: { message?: string };
+      };
+      if (typeof msg.id === 'number') {
+        const entry = this.pending.get(msg.id);
+        if (!entry) return;
+        this.pending.delete(msg.id);
+        if (msg.error) entry.reject(new Error(msg.error.message || 'CDP error'));
+        else entry.resolve(msg.result || {});
+      }
+    };
+  }
+
+  static async connect(wsUrl: string): Promise<SimpleCdpSession> {
+    const ws = new WebSocket(wsUrl);
+    await new Promise<void>((resolve, reject) => {
+      ws.onopen = () => resolve();
+      ws.onerror = () => reject(new Error('CDP WebSocket open failed'));
+    });
+    return new SimpleCdpSession(ws);
+  }
+
+  send(method: string, params: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+    const id = ++this.seq;
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+      this.ws.send(JSON.stringify({ id, method, params }));
+    });
+  }
+
+  async evalJson<T = unknown>(expression: string, contextId?: number): Promise<T> {
+    const params: Record<string, unknown> = {
+      expression,
+      awaitPromise: true,
+      returnByValue: true,
+    };
+    if (typeof contextId === 'number') params.contextId = contextId;
+    const res = (await this.send('Runtime.evaluate', params)) as {
+      result?: { value?: T };
+      exceptionDetails?: unknown;
+    };
+    if (res.exceptionDetails) {
+      throw new Error(`CDP evaluation failed: ${JSON.stringify(res.exceptionDetails)}`);
+    }
+    return res.result?.value as T;
+  }
+
+  close(): void {
+    try {
+      this.ws.close();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+test(
+  'Real Headless Chrome E2E (RUN_CHROME_E2E=1): all prototype hosts, 4-page bakery interactive round-trip, sub-panel empty states, and specimen links work identically',
+  { skip: process.env.RUN_CHROME_E2E !== '1' },
+  async () => {
+    const chromeBin = findChromeBinary();
+    assert.ok(chromeBin, 'Expected Google Chrome / Chromium binary when RUN_CHROME_E2E=1');
+
+    // Synthetic 4-page bakery fixture + local read-only projects.json snapshot (when present)
+    const localProjectsJson = path.join(process.cwd(), '.hidesign-data/projects.json');
+    let realProjects: Array<Record<string, any>> = [];
+    if (fs.existsSync(localProjectsJson)) {
+      const parsed = JSON.parse(fs.readFileSync(localProjectsJson, 'utf8'));
+      realProjects = Array.isArray(parsed) ? parsed : parsed.projects || Object.values(parsed);
+    }
+
+    let currentHostHtml = '<!doctype html><html><body>boot</body></html>';
+    const srv = http.createServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(currentHostHtml);
+    });
+    const httpPort = await getFreePort();
+    await new Promise<void>((resolve) => srv.listen(httpPort, '127.0.0.1', () => resolve()));
+
+    const cdpPort = await getFreePort();
+    const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hd-parity-chrome-'));
+    const chrome = spawn(chromeBin, [
+      '--headless=new',
+      '--disable-gpu',
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--no-proxy-server',
+      `--remote-debugging-port=${cdpPort}`,
+      `--user-data-dir=${profileDir}`,
+      'about:blank',
+    ]);
+
+    let cdp: SimpleCdpSession | null = null;
+    try {
+      let wsUrl = '';
+      for (let i = 0; i < 60; i += 1) {
+        try {
+          const list = (await fetch(`http://127.0.0.1:${cdpPort}/json/list`).then((r) =>
+            r.json()
+          )) as Array<{ type?: string; webSocketDebuggerUrl?: string }>;
+          const target = list.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+          if (target?.webSocketDebuggerUrl) {
+            wsUrl = target.webSocketDebuggerUrl;
+            break;
+          }
+        } catch {
+          // retry
+        }
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      assert.ok(wsUrl, 'Failed to attach to Headless Chrome CDP endpoint');
+      cdp = await SimpleCdpSession.connect(wsUrl);
+      await cdp.send('Page.enable');
+      await cdp.send('Runtime.enable');
+
+      const evalInFirstChildFrame = async <T = any>(expr: string): Promise<T> => {
+        let iframeWs = '';
+        for (let attempt = 0; attempt < 30; attempt += 1) {
+          const list = (await fetch(`http://127.0.0.1:${cdpPort}/json/list`).then((r) =>
+            r.json()
+          )) as Array<{ type?: string; url?: string; webSocketDebuggerUrl?: string }>;
+          const frameTarget = list.find(
+            (t) => t.type === 'iframe' && t.url === 'about:srcdoc' && t.webSocketDebuggerUrl
+          );
+          if (frameTarget?.webSocketDebuggerUrl) {
+            iframeWs = frameTarget.webSocketDebuggerUrl;
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 60));
+        }
+        assert.ok(iframeWs, 'Expected OOP sandboxed about:srcdoc iframe target in CDP /json/list');
+        const childCdp = await SimpleCdpSession.connect(iframeWs);
+        try {
+          return await childCdp.evalJson<T>(expr);
+        } finally {
+          childCdp.close();
+        }
+      };
+
+      // 1. Audit every screen across all local projects (if present) across Workspace, Thumbnail, and Version Studio
+      for (const proj of realProjects) {
+        const files = (proj.files || {}) as Record<string, string>;
+        for (const [fp, html] of Object.entries(files)) {
+          if (typeof html !== 'string' || !html.trim()) continue;
+          const wsDoc = injectHiDesignPreviewBridges(stampSourceIds(html), {
+            filePath: fp,
+            stateMode: 'populated',
+            alreadyStamped: true,
+          });
+          const thDoc = buildPrototypeThumbnailSrcDoc({
+            html,
+            tweaks: proj.productGraph?.tweaks,
+          });
+          const vdDoc = buildVersionPreviewSrcDoc(
+            html,
+            '',
+            proj.productGraph?.tweaks || {
+              densityScale: 1,
+              fontMood: 'design-system',
+              darkMode: false,
+            },
+            'preview',
+            { filePath: fp, viewState: 'populated' }
+          );
+          currentHostHtml = `<!doctype html><html><body>
+            <iframe id="ws" sandbox="allow-scripts allow-forms" style="width:430px;height:860px"></iframe>
+            <iframe id="th" sandbox="allow-scripts" style="width:1280px;height:800px"></iframe>
+            <iframe id="vd" sandbox="allow-scripts" style="width:430px;height:860px"></iframe>
+            <script>
+              window.__errs = [];
+              window.addEventListener('message', (e) => {
+                if (e.data && e.data.type === 'HIDESIGN_PREVIEW_RUNTIME_ERROR') window.__errs.push(e.data);
+              });
+              document.getElementById('ws').srcdoc = ${JSON.stringify(wsDoc).replace(/</g, '\\u003c')};
+              document.getElementById('th').srcdoc = ${JSON.stringify(thDoc).replace(/</g, '\\u003c')};
+              document.getElementById('vd').srcdoc = ${JSON.stringify(vdDoc).replace(/</g, '\\u003c')};
+            </script>
+          </body></html>`;
+          await cdp.send('Page.navigate', { url: `http://127.0.0.1:${httpPort}/audit` });
+          await new Promise((r) => setTimeout(r, 240));
+          const errs = await cdp.evalJson<unknown[]>('window.__errs');
+          assert.deepEqual(
+            errs,
+            [],
+            `Zero runtime errors expected in ${proj.id} (${proj.name}) :: ${fp}`
+          );
+        }
+      }
+
+      // 2. Full 4-page interactive flow on「巷口烘焙｜今日出炉与自提」(when present in local snapshot)
+      const bakery = realProjects.find((p) => p.id === 'proj-1797437301512-r3m');
+      if (bakery) {
+        currentHostHtml = buildInteractiveMultiPageBundleHtml(bakery as any, '');
+        await cdp.send('Page.navigate', { url: `http://127.0.0.1:${httpPort}/bakery` });
+        await new Promise((r) => setTimeout(r, 320));
+
+        const idxDom = await evalInFirstChildFrame<{
+          batchesText: string;
+          listHeight: number;
+          totalText: string;
+        }>(`({
+          batchesText: document.getElementById('list')?.innerText || '',
+          listHeight: document.getElementById('list')?.getBoundingClientRect().height || 0,
+          totalText: document.getElementById('total')?.innerText || '',
+        })`);
+        assert.ok(idxDom.batchesText.includes('11:00') && idxDom.batchesText.includes('海盐黄油卷'));
+        assert.ok(idxDom.batchesText.includes('14:30') && idxDom.batchesText.includes('原味可颂'));
+        assert.ok(idxDom.listHeight > 200);
+        assert.match(idxDom.totalText, /已选\s*2\s*个\s*¥16/);
+
+        // Add 1 afternoon croissant (+¥16 -> ¥32) and proceed to checkout.html
+        await evalInFirstChildFrame(
+          `document.querySelector('#batch1 .steps button[aria-label*="增加原味可颂"]').click(); document.getElementById('checkout').click();`
+        );
+        await new Promise((r) => setTimeout(r, 280));
+
+        const chkDom = await evalInFirstChildFrame<{ sum: string; bill: string }>(
+          `({ sum: document.getElementById('sum')?.innerText || '', bill: document.getElementById('bill')?.innerText || '' })`
+        );
+        assert.equal(chkDom.sum, '¥32');
+        assert.ok(chkDom.bill.includes('海盐黄油卷') && chkDom.bill.includes('原味可颂'));
+
+        // Pay order -> auto-navigate to pickup.html?code=628419 -> staff redeem
+        await evalInFirstChildFrame(`document.getElementById('pay').click();`);
+        await new Promise((r) => setTimeout(r, 80));
+        await evalInFirstChildFrame(`document.getElementById('ok').click();`);
+        await new Promise((r) => setTimeout(r, 450));
+
+        const pkpDom = await evalInFirstChildFrame<{ code: string; status: string }>(
+          `({ code: document.getElementById('code')?.innerText || '', status: document.getElementById('status')?.innerText || '' })`
+        );
+        assert.equal(pkpDom.code, '628 419');
+        assert.equal(pkpDom.status, '已付 · 待取');
+
+        await evalInFirstChildFrame(
+          `document.getElementById('verify').click(); document.getElementById('ok').click();`
+        );
+        const redeemed = await evalInFirstChildFrame<string>(
+          `document.getElementById('status')?.innerText || ''`
+        );
+        assert.equal(redeemed, '已付 · 已核销');
+
+        // Re-open checkout.html with empty cart [0,0] in populated mode -> business empty state must be visible!
+        await cdp.evalJson(
+          `Array.from(document.querySelectorAll('#screen-tabs button')).find(b => b.title === 'checkout.html').click()`
+        );
+        await new Promise((r) => setTimeout(r, 240));
+        const emptyCartH = await evalInFirstChildFrame<number>(
+          `document.querySelector('[data-hidesign-state-view="empty"]')?.getBoundingClientRect().height || 0`
+        );
+        assert.ok(emptyCartH > 40, 'Empty-cart business state on checkout.html must not be hidden by CSS');
+
+        // Go to history.html -> 再来一单 -> 确认并返回出炉表 -> index.html updates stock & notice
+        await cdp.evalJson(
+          `Array.from(document.querySelectorAll('#screen-tabs button')).find(b => b.title === 'history.html').click()`
+        );
+        await new Promise((r) => setTimeout(r, 240));
+        await evalInFirstChildFrame(
+          `document.querySelector('#today button.outline').click(); document.getElementById('go').click();`
+        );
+        await new Promise((r) => setTimeout(r, 280));
+        const backDom = await evalInFirstChildFrame<{ notice: string; total: string }>(
+          `({ notice: document.getElementById('notice')?.innerText || '', total: document.getElementById('total')?.innerText || '' })`
+        );
+        assert.ok(backDom.notice.includes('已按今日供应预选'));
+        assert.match(backDom.total, /已选\s*1\s*个\s*¥16/);
+      }
+
+      // 3. Built-in Design System Specimen ./tokens.css link intercept in real Chrome
+      const claudeSpecPath = path.join(
+        process.cwd(),
+        'assets/design-systems/claude/components.html'
+      );
+      if (fs.existsSync(claudeSpecPath)) {
+        const wrappedSpec = wrapDesignSystemSpecimenSrcDoc(
+          fs.readFileSync(claudeSpecPath, 'utf8')
+        );
+        currentHostHtml = `<!doctype html><html><body>
+          <iframe id="sp" sandbox="allow-scripts" style="width:900px;height:600px"></iframe>
+          <script>
+            window.__tab = null;
+            window.addEventListener('message', (e) => {
+              if (e.data && e.data.type === 'HIDESIGN_SPECIMEN_SWITCH_TAB') window.__tab = e.data.tab;
+            });
+            document.getElementById('sp').srcdoc = ${JSON.stringify(wrappedSpec).replace(/</g, '\\u003c')};
+          </script>
+        </body></html>`;
+        await cdp.send('Page.navigate', { url: `http://127.0.0.1:${httpPort}/specimen` });
+        await new Promise((r) => setTimeout(r, 240));
+        await evalInFirstChildFrame(`document.querySelector('a[href="./tokens.css"]').click()`);
+        await new Promise((r) => setTimeout(r, 100));
+        assert.equal(await cdp.evalJson('window.__tab'), 'tokens');
+        assert.equal(
+          await evalInFirstChildFrame(`Boolean(document.querySelector('a[href="./tokens.css"]'))`),
+          true
+        );
+      }
+
+      // 4. Full-Stack Live Next.js Production Server Verification on an isolated /tmp copy of .hidesign-data
+      const nextBuildIdPath = path.join(process.cwd(), 'apps/web/.next/BUILD_ID');
+      if (bakery && fs.existsSync(nextBuildIdPath)) {
+        const tmpDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hd-ro-data-copy-'));
+        const nextPort = await getFreePort();
+        let nextProc: ReturnType<typeof spawn> | null = null;
+        try {
+          // Copy ONLY projects.json & custom-design-systems into isolated temp dir; enable share on bakery in temp copy ONLY
+          const clonedProjects = JSON.parse(JSON.stringify(realProjects));
+          const clonedBakery = clonedProjects.find((p: any) => p.id === 'proj-1797437301512-r3m');
+          if (clonedBakery) {
+            clonedBakery.shareEnabled = true;
+            clonedBakery.shareSlug = clonedBakery.shareSlug || 'bakery-test-share-slug';
+          }
+          fs.writeFileSync(
+            path.join(tmpDataDir, 'projects.json'),
+            JSON.stringify({ projects: clonedProjects }, null, 2)
+          );
+
+          nextProc = spawn(
+            process.execPath,
+            ['server.mjs', '--prod', '--port', String(nextPort)],
+            {
+              cwd: path.join(process.cwd(), 'apps/web'),
+              env: {
+                ...process.env,
+                NODE_ENV: 'production',
+                HIDESIGN_DATA_DIR: tmpDataDir,
+                HIDESIGN_AUTH_MODE: 'none',
+              },
+              stdio: 'ignore',
+            }
+          );
+
+          let serverReady = false;
+          for (let i = 0; i < 60; i += 1) {
+            try {
+              const r = await fetch(`http://127.0.0.1:${nextPort}/api/health`);
+              if (r.ok) {
+                serverReady = true;
+                break;
+              }
+            } catch {
+              // wait
+            }
+            await new Promise((r) => setTimeout(r, 150));
+          }
+          assert.ok(serverReady, 'Expected isolated Next.js prod server to pass /api/health');
+
+          const evalInAllSrcdocFrames = async <T = any>(expr: string): Promise<T[]> => {
+            const list = (await fetch(`http://127.0.0.1:${cdpPort}/json/list`).then((r) =>
+              r.json()
+            )) as Array<{ type?: string; url?: string; webSocketDebuggerUrl?: string }>;
+            const frames = list.filter(
+              (t) => t.type === 'iframe' && t.url === 'about:srcdoc' && t.webSocketDebuggerUrl
+            );
+            const results: T[] = [];
+            for (const f of frames) {
+              const fc = await SimpleCdpSession.connect(f.webSocketDebuggerUrl!);
+              try {
+                results.push(await fc.evalJson<T>(expr));
+              } catch {
+                // ignore detached transitional frame
+              } finally {
+                fc.close();
+              }
+            }
+            return results;
+          };
+
+          // 4a. Home Page (/) ProjectThumbnailCover check for「巷口烘焙」
+          await cdp.send('Emulation.setDeviceMetricsOverride', {
+            width: 1440,
+            height: 960,
+            deviceScaleFactor: 2,
+            mobile: false,
+          });
+          await cdp.send('Page.navigate', { url: `http://127.0.0.1:${nextPort}/` });
+          let homeBakeryThumbFound = false;
+          for (let i = 0; i < 40; i += 1) {
+            await new Promise((r) => setTimeout(r, 150));
+            const frameSummaries = await evalInAllSrcdocFrames<{
+              title: string;
+              list: string;
+              total: string;
+            }>(
+              `({ title: document.title || '', list: document.getElementById('list')?.innerText || '', total: document.getElementById('total')?.innerText || '' })`
+            );
+            if (
+              frameSummaries.some(
+                (s) =>
+                  s.title.includes('巷口烘焙') &&
+                  s.list.includes('海盐黄油卷') &&
+                  /已选\s*2\s*个\s*¥16/.test(s.total)
+              )
+            ) {
+              homeBakeryThumbFound = true;
+              break;
+            }
+          }
+          assert.equal(
+            homeBakeryThumbFound,
+            true,
+            'Home page ProjectThumbnailCover must render 巷口烘焙 batches and 已选 2 个 ¥16'
+          );
+
+          // 4b. Enter live Stage 3 Workspace (/p/proj-1797437301512-r3m) and verify 100% parity + warm-pool 4-page round-trip!
+          await cdp.send('Page.navigate', {
+            url: `http://127.0.0.1:${nextPort}/p/proj-1797437301512-r3m`,
+          });
+          let wsIndexReady = false;
+          for (let i = 0; i < 40; i += 1) {
+            await new Promise((r) => setTimeout(r, 150));
+            const frames = await evalInAllSrcdocFrames<{
+              title: string;
+              listH: number;
+              list: string;
+              total: string;
+            }>(
+              `({ title: document.title || '', listH: document.getElementById('list')?.getBoundingClientRect().height || 0, list: document.getElementById('list')?.innerText || '', total: document.getElementById('total')?.innerText || '' })`
+            );
+            if (
+              frames.some(
+                (f) =>
+                  f.title.includes('今日出炉') &&
+                  f.listH > 200 &&
+                  f.list.includes('海盐黄油卷') &&
+                  f.list.includes('14:30') &&
+                  /已选\s*2\s*个\s*¥16/.test(f.total)
+              )
+            ) {
+              wsIndexReady = true;
+              break;
+            }
+          }
+          assert.equal(
+            wsIndexReady,
+            true,
+            'Stage 3 Workspace ProjectRightWorkspace must render 巷口烘焙 index.html identically to Home preview!'
+          );
+
+          // Helper to run JS in whichever warm iframe matches document.title
+          const evalInWarmFrameByTitle = async <T = any>(
+            titleSubstr: string,
+            expr: string
+          ): Promise<T> => {
+            for (let attempt = 0; attempt < 30; attempt += 1) {
+              const list = (await fetch(`http://127.0.0.1:${cdpPort}/json/list`).then((r) =>
+                r.json()
+              )) as Array<{
+                type?: string;
+                title?: string;
+                url?: string;
+                webSocketDebuggerUrl?: string;
+              }>;
+              const frames = list.filter(
+                (t) => t.type === 'iframe' && t.url === 'about:srcdoc' && t.webSocketDebuggerUrl
+              );
+              for (const f of frames) {
+                const fc = await SimpleCdpSession.connect(f.webSocketDebuggerUrl!);
+                try {
+                  const docTitle = await fc.evalJson<string>('document.title || ""');
+                  if (docTitle.includes(titleSubstr)) {
+                    return await fc.evalJson<T>(expr);
+                  }
+                } catch {
+                  // ignore transitional frame
+                } finally {
+                  fc.close();
+                }
+              }
+              await new Promise((r) => setTimeout(r, 100));
+            }
+            throw new Error(`Could not find warm iframe with title containing "${titleSubstr}"`);
+          };
+
+          // Round-trip across all 4 pages inside live ProjectRightWorkspace warm iframe pool:
+          // index.html (+croissant -> ¥32) -> checkout.html (pay) -> pickup.html (628 419 -> redeem) -> history.html (再来一单) -> warm index.html!
+          await evalInWarmFrameByTitle(
+            '今日出炉',
+            `document.querySelector('#batch1 .steps button[aria-label*="增加原味可颂"]').click(); document.getElementById('checkout').click();`
+          );
+          const wsCheckoutSum = await evalInWarmFrameByTitle<string>(
+            '确认预订',
+            `document.getElementById('sum')?.innerText || ''`
+          );
+          assert.equal(wsCheckoutSum, '¥32');
+
+          await evalInWarmFrameByTitle('确认预订', `document.getElementById('pay').click();`);
+          await new Promise((r) => setTimeout(r, 80));
+          await evalInWarmFrameByTitle('确认预订', `document.getElementById('ok').click();`);
+          await new Promise((r) => setTimeout(r, 450));
+
+          const wsPickupCode = await evalInWarmFrameByTitle<string>(
+            '自提凭证',
+            `document.getElementById('code')?.innerText || ''`
+          );
+          assert.equal(wsPickupCode, '628 419');
+          await evalInWarmFrameByTitle(
+            '自提凭证',
+            `document.getElementById('verify').click(); document.getElementById('ok').click(); document.querySelector('footer [data-nav-target="history.html"]').click();`
+          );
+
+          await new Promise((r) => setTimeout(r, 300));
+          await evalInWarmFrameByTitle(
+            '买单记录',
+            `document.querySelector('#today button.outline').click(); document.getElementById('go').click();`
+          );
+
+          // Wait for previously-warm index.html to refresh with storeRev update!
+          let warmRefreshed = false;
+          for (let i = 0; i < 30; i += 1) {
+            await new Promise((r) => setTimeout(r, 120));
+            const snap = await evalInWarmFrameByTitle<{ notice: string; total: string }>(
+              '今日出炉',
+              `({ notice: document.getElementById('notice')?.innerText || '', total: document.getElementById('total')?.innerText || '' })`
+            );
+            if (snap.notice.includes('已按今日供应预选') && /已选\s*1\s*个\s*¥16/.test(snap.total)) {
+              warmRefreshed = true;
+              break;
+            }
+          }
+          assert.equal(
+            warmRefreshed,
+            true,
+            'Warm index.html in ProjectRightWorkspace must refresh when returning from history.html after store mutation!'
+          );
+
+          // 4c. Public Share Page (/share/<slug>) parity check
+          await cdp.send('Page.navigate', {
+            url: `http://127.0.0.1:${nextPort}/share/${encodeURIComponent(clonedBakery.shareSlug)}`,
+          });
+          let shareReady = false;
+          for (let i = 0; i < 35; i += 1) {
+            await new Promise((r) => setTimeout(r, 140));
+            const frames = await evalInAllSrcdocFrames<{ listH: number; total: string }>(
+              `({ listH: document.getElementById('list')?.getBoundingClientRect().height || 0, total: document.getElementById('total')?.innerText || '' })`
+            );
+            if (frames.some((f) => f.listH > 200 && /已选\s*2\s*个\s*¥16/.test(f.total))) {
+              shareReady = true;
+              break;
+            }
+          }
+          assert.equal(
+            shareReady,
+            true,
+            'Public Share page (/share/[slug]) must also render 巷口烘焙 identically!'
+          );
+        } finally {
+          nextProc?.kill('SIGKILL');
+          fs.rmSync(tmpDataDir, { recursive: true, force: true });
+        }
+      }
+    } finally {
+      cdp?.close();
+      chrome.kill('SIGKILL');
+      srv.close();
+      fs.rmSync(profileDir, { recursive: true, force: true });
+    }
+  }
+);

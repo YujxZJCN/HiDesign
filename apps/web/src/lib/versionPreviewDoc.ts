@@ -16,6 +16,7 @@ export interface VersionPreviewOptions {
   filePath?: string;
   query?: string;
   hash?: string;
+  initialStore?: Record<string, unknown>;
   locale?: UiLocale;
 }
 
@@ -23,8 +24,99 @@ function safeInlineJson(value: unknown): string {
   return JSON.stringify(value).replace(/</g, '\\u003c');
 }
 
+function escapeVersionCssStyleClose(css: string): string {
+  return css.replace(/<\/(style)/gi, '<\\/$1');
+}
+
+const VDIFF_RAW_OR_COMMENT_RE =
+  /<!--[\s\S]*?(?:-->|$)|<script\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?(?:<\/script\s*>|$)|<style\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?(?:<\/style\s*>|$)|<textarea\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?(?:<\/textarea\s*>|$)|<title\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?(?:<\/title\s*>|$)/gi;
+
+const VDIFF_ATTR_TOKEN_RE = /(\s*)([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+
+interface VdiffHtmlSegment {
+  text: string;
+  isRaw: boolean;
+  start: number;
+  end: number;
+}
+
+function splitVdiffRawBlocks(html: string): VdiffHtmlSegment[] {
+  const segments: VdiffHtmlSegment[] = [];
+  VDIFF_RAW_OR_COMMENT_RE.lastIndex = 0;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = VDIFF_RAW_OR_COMMENT_RE.exec(html)) !== null) {
+    if (match.index > lastIndex) {
+      segments.push({
+        text: html.slice(lastIndex, match.index),
+        isRaw: false,
+        start: lastIndex,
+        end: match.index,
+      });
+    }
+    const end = match.index + match[0].length;
+    segments.push({ text: match[0], isRaw: true, start: match.index, end });
+    lastIndex = end;
+    if (match[0].length === 0) VDIFF_RAW_OR_COMMENT_RE.lastIndex += 1;
+  }
+  if (lastIndex < html.length) {
+    segments.push({
+      text: html.slice(lastIndex),
+      isRaw: false,
+      start: lastIndex,
+      end: html.length,
+    });
+  }
+  return segments;
+}
+
+function findFirstVdiffTagOutsideRaw(
+  html: string,
+  pattern: RegExp
+): { start: number; end: number; match: RegExpExecArray } | null {
+  const re = new RegExp(pattern.source, pattern.flags.replace(/g/g, ''));
+  for (const seg of splitVdiffRawBlocks(html)) {
+    if (seg.isRaw) continue;
+    const m = re.exec(seg.text);
+    if (m) {
+      return { start: seg.start + m.index, end: seg.start + m.index + m[0].length, match: m };
+    }
+  }
+  return null;
+}
+
+function findLastVdiffTagOutsideRaw(
+  html: string,
+  pattern: RegExp
+): { start: number; end: number; text: string } | null {
+  const re = new RegExp(pattern.source, `${pattern.flags.replace(/g/g, '')}g`);
+  let found: { start: number; end: number; text: string } | null = null;
+  for (const seg of splitVdiffRawBlocks(html)) {
+    if (seg.isRaw) continue;
+    re.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(seg.text)) !== null) {
+      found = { start: seg.start + m.index, end: seg.start + m.index + m[0].length, text: m[0] };
+      if (m[0].length === 0) re.lastIndex += 1;
+    }
+  }
+  return found;
+}
+
+function isVdiffMetaRefreshAttrs(attrs: string): boolean {
+  VDIFF_ATTR_TOKEN_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = VDIFF_ATTR_TOKEN_RE.exec(attrs)) !== null) {
+    if (m[2].toLowerCase() === 'http-equiv') {
+      const val = (m[3] ?? m[4] ?? m[5] ?? '').trim().toLowerCase();
+      if (val === 'refresh') return true;
+    }
+  }
+  return false;
+}
+
 export function makeExternalFontLinksNonBlocking(html: string): string {
-  return html.replace(/<link\b([^>]*?)>/gi, (full, attrs: string) => {
+  return html.replace(/<link\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/gi, (full, attrs: string) => {
     if (!/\brel\s*=\s*(?:"stylesheet"|'stylesheet'|stylesheet\b)/i.test(attrs)) return full;
     if (
       !/\bhref\s*=\s*["']?https?:\/\/(?:fonts\.googleapis\.com|fonts\.bunny\.net|use\.typekit\.net|fonts\.font\.im)\b/i.test(
@@ -38,6 +130,34 @@ export function makeExternalFontLinksNonBlocking(html: string): string {
     const selfClosing = /\/\s*$/.test(attrs) ? ' /' : '';
     return `<link${trimmed} media="print" onload="this.media='all'"${selfClosing}>`;
   });
+}
+
+function sanitizeVersionMarkupOutsideRaw(html: string): string {
+  return splitVdiffRawBlocks(html)
+    .map((seg) => {
+      if (seg.isRaw) return seg.text;
+      return makeExternalFontLinksNonBlocking(
+        seg.text
+          .replace(/<base\b(?:"[^"]*"|'[^']*'|[^>"'])*>/gi, '')
+          .replace(/<meta\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/gi, (full, attrs: string) =>
+            isVdiffMetaRefreshAttrs(attrs) ? '' : full
+          )
+      );
+    })
+    .join('');
+}
+
+function hasNativeVersionStateInMarkup(html: string, stateMode: PrototypeViewState): boolean {
+  if (stateMode === 'populated') return true;
+  if (/__HIDESIGN_SET_STATE__/.test(html)) return true;
+  const re = new RegExp(
+    `\\bdata-hidesign-state-view\\s*=\\s*(?:"${stateMode}"|'${stateMode}'|${stateMode}\\b)`,
+    'i'
+  );
+  for (const seg of splitVdiffRawBlocks(html)) {
+    if (!seg.isRaw && re.test(seg.text)) return true;
+  }
+  return false;
 }
 
 /**
@@ -61,16 +181,13 @@ export function buildVersionPreviewSrcDoc(
   const activeFilePath = options?.filePath || 'index.html';
 
   // Strip navigation-hijacking tags and prevent slow external font CDNs from blocking render or shim init
-  let doc = makeExternalFontLinksNonBlocking(
-    source
-      .replace(/<base\b[^>]*>/gi, '')
-      .replace(/<meta\b[^>]*http-equiv\s*=\s*["']?refresh["']?[^>]*>/gi, '')
-  );
+  let doc = sanitizeVersionMarkupOutsideRaw(source);
+  const initialStateIsNative = hasNativeVersionStateInMarkup(doc, initialViewState);
 
   // Capture the snapshot's own initial <html data-theme / data-mode / class="...dark...">
   // before any Version Studio override so switching back to `auto` restores it faithfully.
-  const htmlTagMatch = doc.match(/<html([^>]*)>/i);
-  const rawHtmlAttrs = htmlTagMatch ? htmlTagMatch[1] : '';
+  const htmlOpenMatch = findFirstVdiffTagOutsideRaw(doc, /<html\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/i);
+  const rawHtmlAttrs = htmlOpenMatch ? htmlOpenMatch.match[1] || '' : '';
   const origThemeMatch = rawHtmlAttrs.match(/\bdata-theme\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
   const origThemeAttr = (origThemeMatch?.[1] ?? origThemeMatch?.[2] ?? '').trim();
   const origModeMatch = rawHtmlAttrs.match(/\bdata-mode\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
@@ -81,62 +198,65 @@ export function buildVersionPreviewSrcDoc(
   // Sync <html> view-state & theme polarity attributes so native dark/light rules, Tailwind dark:*,
   // and declarative state views match the requested Version Studio preview state from first paint.
   const themeAttrs = getHtmlThemeAttributes(tweaks, tokensCss, overridePolarity);
-  if (/<html[^>]*>/i.test(doc)) {
-    doc = doc.replace(/<html([^>]*)>/i, (_m, attrs: string) => {
-      let nextAttrs = attrs.replace(/\sdata-hidesign-state\s*=\s*(?:"[^"]*"|'[^']*')/gi, '');
-      nextAttrs += ` data-hidesign-state="${initialViewState}"`;
-      const ensureDark = (raw: string): string => {
-        if (/\bclass\s*=\s*"([^"]*)"/i.test(raw)) {
-          return raw.replace(/\bclass\s*=\s*"([^"]*)"/i, (_cm, cls: string) =>
-            /\bdark\b/.test(cls) ? `class="${cls}"` : `class="${cls} dark"`
-          );
-        }
-        if (/\bclass\s*=\s*'([^']*)'/i.test(raw)) {
-          return raw.replace(/\bclass\s*=\s*'([^']*)'/i, (_cm, cls: string) =>
-            /\bdark\b/.test(cls) ? `class='${cls}'` : `class='${cls} dark'`
-          );
-        }
-        return `${raw} class="dark"`;
-      };
-      if (themeAttrs.isOverridingPolarity) {
-        const p = themeAttrs.effectivePolarity;
-        nextAttrs = nextAttrs
-          .replace(/\sdata-theme\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
-          .replace(/\sdata-mode\s*=\s*(?:"[^"]*"|'[^']*')/gi, '');
-        nextAttrs += ` data-theme="${p}" data-mode="${p}"`;
-        if (p === 'dark') {
-          nextAttrs = ensureDark(nextAttrs);
-        } else {
-          nextAttrs = nextAttrs.replace(/\bclass\s*=\s*(["'])([^"']*)\1/i, (_cm, q: string, cls: string) => {
-            const cleaned = cls
-              .split(/\s+/)
-              .filter((c) => c && c !== 'dark')
-              .join(' ');
-            return `class=${q}${cleaned}${q}`;
-          });
-        }
-      } else if (themeAttrs.hasDarkClass) {
-        nextAttrs = ensureDark(nextAttrs);
+  if (htmlOpenMatch) {
+    let nextAttrs = rawHtmlAttrs
+      .replace(/\sdata-hidesign-state\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
+      .replace(/\sdata-hidesign-state-native\s*=\s*(?:"[^"]*"|'[^']*')/gi, '');
+    nextAttrs += ` data-hidesign-state="${initialViewState}" data-hidesign-state-native="${initialStateIsNative ? 'true' : 'false'}"`;
+    const ensureDark = (raw: string): string => {
+      if (/\bclass\s*=\s*"([^"]*)"/i.test(raw)) {
+        return raw.replace(/\bclass\s*=\s*"([^"]*)"/i, (_cm, cls: string) =>
+          /\bdark\b/.test(cls) ? `class="${cls}"` : `class="${cls} dark"`
+        );
       }
-      return `<html${nextAttrs}>`;
-    });
+      if (/\bclass\s*=\s*'([^']*)'/i.test(raw)) {
+        return raw.replace(/\bclass\s*=\s*'([^']*)'/i, (_cm, cls: string) =>
+          /\bdark\b/.test(cls) ? `class='${cls}'` : `class='${cls} dark'`
+        );
+      }
+      return `${raw} class="dark"`;
+    };
+    if (themeAttrs.isOverridingPolarity) {
+      const p = themeAttrs.effectivePolarity;
+      nextAttrs = nextAttrs
+        .replace(/\sdata-theme\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
+        .replace(/\sdata-mode\s*=\s*(?:"[^"]*"|'[^']*')/gi, '');
+      nextAttrs += ` data-theme="${p}" data-mode="${p}"`;
+      if (p === 'dark') {
+        nextAttrs = ensureDark(nextAttrs);
+      } else {
+        nextAttrs = nextAttrs.replace(/\bclass\s*=\s*(["'])([^"']*)\1/i, (_cm, q: string, cls: string) => {
+          const cleaned = cls
+            .split(/\s+/)
+            .filter((c) => c && c !== 'dark')
+            .join(' ');
+          return `class=${q}${cleaned}${q}`;
+        });
+      }
+    } else if (themeAttrs.hasDarkClass) {
+      nextAttrs = ensureDark(nextAttrs);
+    }
+    doc = `${doc.slice(0, htmlOpenMatch.start)}<html${nextAttrs}>${doc.slice(htmlOpenMatch.end)}`;
   }
 
   // Prepend base Design System tokens + aliases BEFORE the snapshot's own <style> so
   // historical :root palette/theme/radius edits remain visually faithful.
   const baseTokensBlock = `<style id="hidesign-version-tokens">
-${tokensCss || ''}
+${escapeVersionCssStyleClose(tokensCss || '')}
 :root { --ink: var(--fg, #141413); --radius: var(--radius-md, 6px); }
 </style>`;
 
   // Append explicit user tweaks & 4-state declarative/fallback CSS AFTER the snapshot's own <style>
   // (matching live Preview runtime `inject.ts`) so state visibility & polarity rules reliably win.
   const stateOverlayStyleBlock = `<style id="hidesign-version-state-css">
-html:not([data-hidesign-state]) [data-hidesign-state-view]:not([data-hidesign-state-view="populated"]),
-html[data-hidesign-state="populated"] [data-hidesign-state-view]:not([data-hidesign-state-view="populated"]),
-html[data-hidesign-state="empty"][data-hidesign-state-native="true"] [data-hidesign-state-view]:not([data-hidesign-state-view="empty"]),
-html[data-hidesign-state="loading"][data-hidesign-state-native="true"] [data-hidesign-state-view]:not([data-hidesign-state-view="loading"]),
-html[data-hidesign-state="error"][data-hidesign-state-native="true"] [data-hidesign-state-view]:not([data-hidesign-state-view="error"]),
+[data-hidesign-state-view][hidden] {
+  display: none !important;
+}
+html:not([data-hidesign-state]) :not(:has(> [data-hidesign-state-view="populated"][hidden])) > [data-hidesign-state-view]:not([data-hidesign-state-view="populated"]),
+html[data-hidesign-state="populated"] :not(:has(> [data-hidesign-state-view="populated"][hidden])) > [data-hidesign-state-view]:not([data-hidesign-state-view="populated"]),
+html[data-hidesign-state="empty"][data-hidesign-state-native="true"] :has(> [data-hidesign-state-view="empty"]:not([hidden])) > [data-hidesign-state-view]:not([data-hidesign-state-view="empty"]),
+html[data-hidesign-state="loading"][data-hidesign-state-native="true"] :has(> [data-hidesign-state-view="loading"]:not([hidden])) > [data-hidesign-state-view]:not([data-hidesign-state-view="loading"]),
+html[data-hidesign-state="error"][data-hidesign-state-native="true"] :has(> [data-hidesign-state-view="error"]:not([hidden])) > [data-hidesign-state-view]:not([data-hidesign-state-view="error"]),
 html[data-hidesign-state="empty"][data-hidesign-state-native="false"] [data-hidesign-state-view],
 html[data-hidesign-state="loading"][data-hidesign-state-native="false"] [data-hidesign-state-view],
 html[data-hidesign-state="error"][data-hidesign-state-native="false"] [data-hidesign-state-view],
@@ -182,7 +302,9 @@ html[data-hidesign-state="error"][data-hidesign-state-native="false"] #hidesign-
 }
 </style>`;
   const initialCssVars = buildExplicitTweaksVars(tweaks, tokensCss, overridePolarity);
-  const explicitTweaksCss = buildExplicitTweaksCss(tweaks, tokensCss, overridePolarity);
+  const explicitTweaksCss = escapeVersionCssStyleClose(
+    buildExplicitTweaksCss(tweaks, tokensCss, overridePolarity)
+  );
   const tweaksBlock = explicitTweaksCss
     ? `<style id="hidesign-version-tweaks">\n${explicitTweaksCss}\n</style>`
     : '';
@@ -191,6 +313,7 @@ html[data-hidesign-state="error"][data-hidesign-state-native="false"] #hidesign-
   const safeFilePath = safeInlineJson(activeFilePath);
   const safeInitialQuery = safeInlineJson(options?.query || '');
   const safeInitialHash = safeInlineJson(options?.hash || '');
+  const safeInitialStore = safeInlineJson(options?.initialStore || {});
   const safeInitialState = safeInlineJson(initialViewState);
   const safeInitialLocale = safeInlineJson(options?.locale === 'en' ? 'en' : 'zh');
   const safeOrigTheme = safeInlineJson(origThemeAttr);
@@ -199,14 +322,103 @@ html[data-hidesign-state="error"][data-hidesign-state-native="false"] #hidesign-
   const safeManagedKeys = safeInlineJson(MANAGED_PREVIEW_TOKEN_KEYS);
   const safeInitialCssVars = safeInlineJson(initialCssVars);
 
-  // Pre-body runtime stub ensures snapshots calling window.HiDesignNav / window.HiDesignStore
-  // on initial parse/execution never throw ReferenceError inside Version Studio.
+  // Pre-body runtime stub ensures snapshots calling window.HiDesignNav / window.HiDesignStore /
+  // localStorage / sessionStorage / document.cookie / history.replaceState on initial parse/execution
+  // never throw ReferenceError or SecurityError inside Version Studio's null-origin sandbox.
   const preBodyRuntimeStub = `<script data-hidesign-vdiff-runtime-stub>
 (function(){
   var SLOT = ${safeSlot};
   var navState = { screen: ${safeFilePath}, query: ${safeInitialQuery}, hash: ${safeInitialHash} };
-  var memStore = {};
+  var memStore = Object.assign({}, ${safeInitialStore} || {});
   var listeners = [];
+  var LS_PREFIX = '__hd_ls__:';
+  var SS_PREFIX = '__hd_ss__:';
+
+  function isInternalStorageKey(k){
+    return typeof k === 'string' && (k.indexOf(LS_PREFIX) === 0 || k.indexOf(SS_PREFIX) === 0);
+  }
+  function postStoreChange(payload){
+    if (SLOT !== 'preview') return;
+    try {
+      if (window.parent && window.parent !== window && typeof window.parent.postMessage === 'function') {
+        window.parent.postMessage(payload, '*');
+      }
+    } catch(e){}
+  }
+
+  try {
+    window.alert = function(){};
+    window.confirm = function(){ return false; };
+    window.prompt = function(){ return null; };
+    if (window.history && !window.history.__hdGuarded) {
+      var hp = history.pushState, hr = history.replaceState;
+      if (hp) history.pushState = function(){ try { return hp.apply(history, arguments); } catch(e){} };
+      if (hr) history.replaceState = function(){ try { return hr.apply(history, arguments); } catch(e){} };
+      try { window.history.__hdGuarded = true; } catch(_){}
+    }
+    function makeMemStorage(prefix){
+      var map = Object.create(null);
+      var initKeys = Object.keys(memStore);
+      for (var i = 0; i < initKeys.length; i++) {
+        var ik = initKeys[i];
+        if (ik.indexOf(prefix) === 0 && memStore[ik] !== undefined && memStore[ik] !== null) {
+          map[ik.slice(prefix.length)] = String(memStore[ik]);
+        }
+      }
+      return {
+        getItem: function(k){ k = String(k); return Object.prototype.hasOwnProperty.call(map, k) ? map[k] : null; },
+        setItem: function(k, v){
+          var sk = String(k), sv = String(v);
+          map[sk] = sv;
+          memStore[prefix + sk] = sv;
+          postStoreChange({ type: 'HIDESIGN_VDIFF_STORE_SET', slot: SLOT, key: prefix + sk, value: sv });
+        },
+        removeItem: function(k){
+          var sk = String(k);
+          delete map[sk];
+          delete memStore[prefix + sk];
+          postStoreChange({ type: 'HIDESIGN_VDIFF_STORE_SET', slot: SLOT, key: prefix + sk, value: undefined });
+        },
+        clear: function(){
+          var old = Object.keys(map);
+          map = Object.create(null);
+          for (var j = 0; j < old.length; j++) {
+            var fk = prefix + old[j];
+            delete memStore[fk];
+            postStoreChange({ type: 'HIDESIGN_VDIFF_STORE_SET', slot: SLOT, key: fk, value: undefined });
+          }
+        },
+        key: function(i){ var ks = Object.keys(map); return (i >= 0 && i < ks.length) ? ks[i] : null; },
+        get length(){ return Object.keys(map).length; }
+      };
+    }
+    [['localStorage', LS_PREFIX], ['sessionStorage', SS_PREFIX]].forEach(function(pair){
+      var prop = pair[0], pfx = pair[1], ok = false;
+      try { var s = window[prop]; if (s) { s.getItem('__hd_vdiff_probe__'); ok = true; } } catch(e){ ok = false; }
+      if (!ok) {
+        try { Object.defineProperty(window, prop, { configurable: true, enumerable: true, value: makeMemStorage(pfx) }); } catch(_){}
+      }
+    });
+    try { void document.cookie; } catch(e) {
+      try {
+        var memCookies = Object.create(null);
+        Object.defineProperty(document, 'cookie', {
+          configurable: true,
+          get: function(){ return Object.keys(memCookies).map(function(k){ return memCookies[k]; }).join('; '); },
+          set: function(v){
+            var rawCookie = String(v || '');
+            var pair = (rawCookie.split(';')[0] || '').trim();
+            if (!pair) return;
+            var eq = pair.indexOf('=');
+            var key = eq >= 0 ? pair.slice(0, eq).trim() : pair;
+            if (!key) return;
+            if (/max-age\\s*=\\s*0\\b/i.test(rawCookie)) delete memCookies[key];
+            else memCookies[key] = pair;
+          }
+        });
+      } catch(_){}
+    }
+  } catch(e){}
   function parseQueryToParams(q){
     var out = {};
     if (!q || typeof q !== 'string') return out;
@@ -252,11 +464,21 @@ html[data-hidesign-state="error"][data-hidesign-state-native="false"] #hidesign-
     }
     return { targetScreen: s, query: query, hash: hash };
   }
+  function getPublicStore(){
+    var out = {};
+    var keys = Object.keys(memStore);
+    for (var i = 0; i < keys.length; i++) {
+      var k = keys[i];
+      if (!isInternalStorageKey(k) && memStore[k] !== undefined) out[k] = memStore[k];
+    }
+    return out;
+  }
   function notifyStore(k){
-    for (var i = 0; i < listeners.length; i++) { try { listeners[i](memStore, String(k)); } catch(e){} }
+    var pub = getPublicStore();
+    for (var i = 0; i < listeners.length; i++) { try { listeners[i](pub, String(k)); } catch(e){} }
     try {
       if (typeof window.dispatchEvent === 'function' && typeof window.CustomEvent === 'function') {
-        window.dispatchEvent(new window.CustomEvent('hidesign:storechange', { detail: { store: memStore, key: String(k) } }));
+        window.dispatchEvent(new window.CustomEvent('hidesign:storechange', { detail: { store: pub, key: String(k) } }));
       }
     } catch(e){}
   }
@@ -297,20 +519,35 @@ html[data-hidesign-state="error"][data-hidesign-state-native="false"] #hidesign-
     }
     if (!window.HiDesignStore) {
       window.HiDesignStore = {
-        get: function(k, fb){ return Object.prototype.hasOwnProperty.call(memStore, k) ? memStore[k] : fb; },
+        get: function(k, fb){
+          return Object.prototype.hasOwnProperty.call(memStore, k) && memStore[k] !== undefined ? memStore[k] : fb;
+        },
         set: function(k, v){
           if (!k) return;
-          memStore[k] = v;
-          notifyStore(k);
+          var sk = String(k);
+          if (v === undefined) delete memStore[sk];
+          else memStore[sk] = v;
+          postStoreChange({ type: 'HIDESIGN_VDIFF_STORE_SET', slot: SLOT, key: sk, value: v });
+          notifyStore(sk);
+        },
+        remove: function(k){
+          if (!k) return;
+          var sk = String(k);
+          delete memStore[sk];
+          postStoreChange({ type: 'HIDESIGN_VDIFF_STORE_SET', slot: SLOT, key: sk, value: undefined });
+          notifyStore(sk);
         },
         getAll: function(){
-          var out = {};
-          var keys = Object.keys(memStore);
-          for (var i = 0; i < keys.length; i++) out[keys[i]] = memStore[keys[i]];
-          return out;
+          return getPublicStore();
         },
         clear: function(){
-          memStore = {};
+          var keep = {};
+          var keys = Object.keys(memStore);
+          for (var i = 0; i < keys.length; i++) {
+            if (isInternalStorageKey(keys[i])) keep[keys[i]] = memStore[keys[i]];
+          }
+          memStore = keep;
+          postStoreChange({ type: 'HIDESIGN_VDIFF_STORE_CLEAR', slot: SLOT });
           notifyStore('*');
         },
         subscribe: function(fn){
@@ -468,26 +705,57 @@ html[data-hidesign-state="error"][data-hidesign-state-native="false"] #hidesign-
     return '';
   }
 
-  function applyViewState(rawMode){
+  function syncDeclarativeHiddenSlots(mode, hasHook){
+    try {
+      if (typeof document.querySelectorAll !== 'function') return;
+      var prevAuto = document.querySelectorAll('[data-od-auto-unhidden="true"]');
+      for (var i = 0; i < prevAuto.length; i++) {
+        var pel = prevAuto[i];
+        if (typeof pel.removeAttribute === 'function') pel.removeAttribute('data-od-auto-unhidden');
+        pel.hidden = true;
+        if (typeof pel.setAttribute === 'function') pel.setAttribute('hidden', '');
+      }
+      if (!hasHook && mode !== 'populated') {
+        var activeSlots = document.querySelectorAll('[data-hidesign-state-view="' + mode + '"]');
+        for (var j = 0; j < activeSlots.length; j++) {
+          var ael = activeSlots[j];
+          var isHid = Boolean(ael.hidden || (typeof ael.hasAttribute === 'function' && ael.hasAttribute('hidden')));
+          if (isHid) {
+            if (typeof ael.setAttribute === 'function') ael.setAttribute('data-od-auto-unhidden', 'true');
+            ael.hidden = false;
+            if (typeof ael.removeAttribute === 'function') ael.removeAttribute('hidden');
+          }
+        }
+      }
+    } catch(e){}
+  }
+
+  function applyViewState(rawMode, isInitialBoot, forceInvokeHook){
     var mode = (rawMode === 'empty' || rawMode === 'loading' || rawMode === 'error') ? rawMode : 'populated';
     var prevMode = document.documentElement.getAttribute('data-hidesign-state') || 'populated';
+    var modeChanged = mode !== prevMode || Boolean(forceInvokeHook) || (Boolean(isInitialBoot) && mode !== 'populated');
     var hasHook = typeof window.__HIDESIGN_SET_STATE__ === 'function';
     var hasSlot = mode === 'populated' || Boolean(document.querySelector('[data-hidesign-state-view="' + mode + '"]'));
     var isNative = mode === 'populated' || hasSlot || hasHook;
     var box = ensureStateOverlay();
     document.documentElement.setAttribute('data-hidesign-state', mode);
     document.documentElement.setAttribute('data-hidesign-state-native', isNative ? 'true' : 'false');
+    if (modeChanged) {
+      syncDeclarativeHiddenSlots(mode, hasHook);
+    }
     if (box) {
       box.innerHTML = (!isNative && mode !== 'populated') ? buildFallbackStateHtml(mode) : '';
     }
-    if (hasHook) {
+    if (hasHook && modeChanged && !(isInitialBoot && mode === 'populated')) {
       try { window.__HIDESIGN_SET_STATE__(mode); } catch(e){}
     }
-    try {
-      if (typeof window.dispatchEvent === 'function' && typeof window.CustomEvent === 'function') {
-        window.dispatchEvent(new window.CustomEvent('hidesign:statechange', { detail: { mode: mode, prevMode: prevMode, isNative: isNative } }));
-      }
-    } catch(e){}
+    if (modeChanged) {
+      try {
+        if (typeof window.dispatchEvent === 'function' && typeof window.CustomEvent === 'function') {
+          window.dispatchEvent(new window.CustomEvent('hidesign:statechange', { detail: { mode: mode, prevMode: prevMode, isNative: isNative } }));
+        }
+      } catch(e){}
+    }
   }
 
   function syncManagedCssVars(cssVars){
@@ -581,17 +849,17 @@ html[data-hidesign-state="error"][data-hidesign-state-native="false"] #hidesign-
     if (!targetEl || !targetEl.closest) return;
 
     var recoverBtn = targetEl.closest('[data-hidesign-recover]');
+    var navEl = targetEl.closest('[data-nav-target]');
     if (recoverBtn) {
       ev.preventDefault();
       var nextState = recoverBtn.getAttribute('data-hidesign-recover') || 'populated';
-      applyViewState(nextState);
+      applyViewState(nextState, false, true);
       try {
         window.parent.postMessage({ type: 'HIDESIGN_VDIFF_STATE_RECOVERED', slot: SLOT, targetState: nextState }, '*');
       } catch(e){}
-      return;
+      if (!navEl) return;
     }
 
-    var navEl = targetEl.closest('[data-nav-target]');
     if (navEl) {
       var rawNav = (navEl.getAttribute('data-nav-target') || '').trim();
       var parsedNav = parseLocalHtmlTarget(rawNav);
@@ -1051,19 +1319,21 @@ html[data-hidesign-state="error"][data-hidesign-state-native="false"] #hidesign-
   if (INITIAL_CSS_VARS && Object.keys(INITIAL_CSS_VARS).length > 0) {
     syncManagedCssVars(INITIAL_CSS_VARS);
   }
-  applyViewState(INITIAL_VIEW_STATE);
+  applyViewState(INITIAL_VIEW_STATE, true);
   scrollInitialHashTarget();
   emitMetrics(true);
   if (document.readyState !== 'complete') {
     if (document.readyState === 'loading') {
       document.addEventListener('DOMContentLoaded', function(){
-        applyViewState(document.documentElement.getAttribute('data-hidesign-state') || INITIAL_VIEW_STATE);
+        var cur = document.documentElement.getAttribute('data-hidesign-state') || INITIAL_VIEW_STATE;
+        applyViewState(cur, cur === INITIAL_VIEW_STATE);
         scrollInitialHashTarget();
         emitMetrics(true);
       }, { once: true });
     }
     window.addEventListener('load', function(){
-      applyViewState(document.documentElement.getAttribute('data-hidesign-state') || INITIAL_VIEW_STATE);
+      var cur = document.documentElement.getAttribute('data-hidesign-state') || INITIAL_VIEW_STATE;
+      applyViewState(cur, cur === INITIAL_VIEW_STATE);
       scrollInitialHashTarget();
       emitMetrics(true);
     }, { once: true });
@@ -1221,23 +1491,50 @@ html[data-hidesign-state="error"][data-hidesign-state-native="false"] #hidesign-
 })();
 </script>`;
 
-  if (/<head\b[^>]*>/i.test(doc)) {
-    doc = doc.replace(/<head\b[^>]*>/i, (openTag) => `${openTag}\n${baseTokensBlock}\n${preBodyRuntimeStub}`);
+  let hadRealHead = false;
+  const headOpenMatch = findFirstVdiffTagOutsideRaw(doc, /<head\b(?:"[^"]*"|'[^']*'|[^>"'])*>/i);
+  const headInject = `${baseTokensBlock}\n${preBodyRuntimeStub}`;
+  if (headOpenMatch) {
+    hadRealHead = true;
+    doc = `${doc.slice(0, headOpenMatch.end)}\n${headInject}${doc.slice(headOpenMatch.end)}`;
   } else {
-    doc = `${baseTokensBlock}\n${preBodyRuntimeStub}\n${doc}`;
+    const htmlMatchAfter = findFirstVdiffTagOutsideRaw(doc, /<html\b(?:"[^"]*"|'[^']*'|[^>"'])*>/i);
+    if (htmlMatchAfter) {
+      doc = `${doc.slice(0, htmlMatchAfter.end)}\n<head>\n${headInject}\n</head>${doc.slice(htmlMatchAfter.end)}`;
+    } else {
+      const doctypeMatch = findFirstVdiffTagOutsideRaw(doc, /<!doctype\b[^>]*>/i);
+      if (
+        doctypeMatch &&
+        /^\s*$/.test(doc.slice(0, doctypeMatch.start).replace(/<!--[\s\S]*?-->/g, ''))
+      ) {
+        doc = `${doc.slice(0, doctypeMatch.end)}\n<head>\n${headInject}\n</head>${doc.slice(doctypeMatch.end)}`;
+      } else {
+        doc = `${headInject}\n${doc}`;
+      }
+    }
   }
 
   const tailHeadBlock = tweaksBlock ? `${tweaksBlock}\n${stateOverlayStyleBlock}` : stateOverlayStyleBlock;
-  const firstCloseHead = doc.toLowerCase().indexOf('</head>');
-  if (firstCloseHead >= 0) {
-    doc = `${doc.slice(0, firstCloseHead)}${tailHeadBlock}\n${doc.slice(firstCloseHead)}`;
+  const closeHeadMatch = findFirstVdiffTagOutsideRaw(doc, /<\/head\s*>/i);
+  let lastPostHeadAuthorStyleEnd = -1;
+  for (const seg of splitVdiffRawBlocks(doc)) {
+    if (!seg.isRaw || !/^<style\b/i.test(seg.text)) continue;
+    if (/^<style\b[^>]*id="hidesign-version-tokens"/i.test(seg.text)) continue;
+    if (hadRealHead && closeHeadMatch && seg.start < closeHeadMatch.start) continue;
+    lastPostHeadAuthorStyleEnd = seg.end;
+  }
+
+  if (lastPostHeadAuthorStyleEnd >= 0) {
+    doc = `${doc.slice(0, lastPostHeadAuthorStyleEnd)}\n${tailHeadBlock}${doc.slice(lastPostHeadAuthorStyleEnd)}`;
+  } else if (closeHeadMatch) {
+    doc = `${doc.slice(0, closeHeadMatch.start)}${tailHeadBlock}\n${doc.slice(closeHeadMatch.start)}`;
   } else {
     doc = `${doc}\n${tailHeadBlock}`;
   }
 
-  const lastCloseBody = doc.toLowerCase().lastIndexOf('</body>');
-  if (lastCloseBody >= 0) {
-    doc = `${doc.slice(0, lastCloseBody)}${syncScript}\n${doc.slice(lastCloseBody)}`;
+  const closeBodyMatch = findLastVdiffTagOutsideRaw(doc, /<\/body\s*>/i);
+  if (closeBodyMatch) {
+    doc = `${doc.slice(0, closeBodyMatch.start)}${syncScript}\n${doc.slice(closeBodyMatch.start)}`;
   } else {
     doc = `${doc}\n${syncScript}`;
   }
@@ -1333,4 +1630,115 @@ export function normalizeWheelDelta(
     px = delta * Math.max(120, safePage * 0.85);
   }
   return px / safeScale;
+}
+
+const SPECIMEN_SANDBOX_SHIM_SCRIPT = `<script data-hidesign-specimen-shim="true">(function(){
+  try {
+    window.alert = function(){};
+    window.confirm = function(){ return false; };
+    window.prompt = function(){ return null; };
+    if (window.history && !window.history.__hdGuarded) {
+      var hp = history.pushState, hr = history.replaceState;
+      if (hp) history.pushState = function(){ try { return hp.apply(history, arguments); } catch(e){} };
+      if (hr) history.replaceState = function(){ try { return hr.apply(history, arguments); } catch(e){} };
+      try { window.history.__hdGuarded = true; } catch(_){}
+    }
+    function makeMemStorage(){
+      var map = Object.create(null);
+      return {
+        getItem: function(k){ k = String(k); return Object.prototype.hasOwnProperty.call(map, k) ? map[k] : null; },
+        setItem: function(k, v){ map[String(k)] = String(v); },
+        removeItem: function(k){ delete map[String(k)]; },
+        clear: function(){ map = Object.create(null); },
+        key: function(i){ var ks = Object.keys(map); return (i >= 0 && i < ks.length) ? ks[i] : null; },
+        get length(){ return Object.keys(map).length; }
+      };
+    }
+    ['localStorage', 'sessionStorage'].forEach(function(name){
+      var ok = false;
+      try { var s = window[name]; if (s) { s.getItem('__hd_spec_probe__'); ok = true; } } catch(e){ ok = false; }
+      if (!ok) {
+        try { Object.defineProperty(window, name, { configurable: true, enumerable: true, value: makeMemStorage() }); } catch(_){}
+      }
+    });
+    try { void document.cookie; } catch(e) {
+      try {
+        var memCookies = Object.create(null);
+        Object.defineProperty(document, 'cookie', {
+          configurable: true,
+          get: function(){ return Object.keys(memCookies).map(function(k){ return memCookies[k]; }).join('; '); },
+          set: function(v){
+            var rawCookie = String(v || '');
+            var pair = (rawCookie.split(';')[0] || '').trim();
+            if (!pair) return;
+            var eq = pair.indexOf('=');
+            var key = eq >= 0 ? pair.slice(0, eq).trim() : pair;
+            if (!key) return;
+            if (/max-age\\s*=\\s*0\\b/i.test(rawCookie)) delete memCookies[key];
+            else memCookies[key] = pair;
+          }
+        });
+      } catch(_){}
+    }
+  } catch(e){}
+
+  document.addEventListener('click', function(ev){
+    var a = ev.target && ev.target.closest ? ev.target.closest('a[href]') : null;
+    if (!a) return;
+    var href = (a.getAttribute('href') || '').trim();
+    if (href.charAt(0) === '#') {
+      ev.preventDefault();
+      if (href.length > 1) {
+        var anchorEl = document.getElementById(href.slice(1));
+        if (anchorEl && typeof anchorEl.scrollIntoView === 'function') {
+          anchorEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      }
+      return;
+    }
+    ev.preventDefault();
+    ev.stopImmediatePropagation();
+    var cleanHref = href.replace(/^[./]+/, '').split(/[?#]/)[0].toLowerCase();
+    if (cleanHref === 'tokens.css' || cleanHref === 'design.md') {
+      try {
+        if (window.parent && window.parent !== window) {
+          window.parent.postMessage({
+            type: 'HIDESIGN_SPECIMEN_SWITCH_TAB',
+            tab: cleanHref === 'tokens.css' ? 'tokens' : 'design-md'
+          }, '*');
+        }
+      } catch(_){}
+    }
+  }, true);
+
+  document.addEventListener('submit', function(ev){
+    if (!ev.defaultPrevented) ev.preventDefault();
+  }, true);
+})();</script>`;
+
+/**
+ * Wraps any built-in or custom Design System `components.html` specimen in a null-origin-safe
+ * sandbox shim so storage/cookie probes never throw SecurityError and demo `<a href="./tokens.css">` /
+ * `<a href="./DESIGN.md">` / `<form>` controls never escape `srcDoc` into host 404 routes.
+ */
+export function wrapDesignSystemSpecimenSrcDoc(rawHtml: string): string {
+  const source = rawHtml || '';
+  if (!source.trim()) return '';
+  const doc = sanitizeVersionMarkupOutsideRaw(source);
+  const headOpen = findFirstVdiffTagOutsideRaw(doc, /<head\b(?:"[^"]*"|'[^']*'|[^>"'])*>/i);
+  if (headOpen) {
+    return `${doc.slice(0, headOpen.end)}\n${SPECIMEN_SANDBOX_SHIM_SCRIPT}${doc.slice(headOpen.end)}`;
+  }
+  const htmlOpen = findFirstVdiffTagOutsideRaw(doc, /<html\b(?:"[^"]*"|'[^']*'|[^>"'])*>/i);
+  if (htmlOpen) {
+    return `${doc.slice(0, htmlOpen.end)}\n<head>${SPECIMEN_SANDBOX_SHIM_SCRIPT}</head>${doc.slice(htmlOpen.end)}`;
+  }
+  const doctypeMatch = findFirstVdiffTagOutsideRaw(doc, /<!doctype\b[^>]*>/i);
+  if (
+    doctypeMatch &&
+    /^\s*$/.test(doc.slice(0, doctypeMatch.start).replace(/<!--[\s\S]*?-->/g, ''))
+  ) {
+    return `${doc.slice(0, doctypeMatch.end)}\n<head>${SPECIMEN_SANDBOX_SHIM_SCRIPT}</head>${doc.slice(doctypeMatch.end)}`;
+  }
+  return `${SPECIMEN_SANDBOX_SHIM_SCRIPT}\n${doc}`;
 }

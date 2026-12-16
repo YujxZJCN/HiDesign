@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { compressImageFileToDataUrl } from '../../lib/imageUtils';
 import { copyTextToClipboard } from '../../lib/clipboard';
+import { wrapDesignSystemSpecimenSrcDoc } from '../../lib/versionPreviewDoc';
 import { RawText, useI18n } from '../../lib/i18n';
 import { InfoTip } from './InfoTip';
 import { StudioSelect } from './StudioSelect';
@@ -649,16 +650,18 @@ export const DesignSystemPreviewModal: React.FC<{
   const specimenSrcDoc = useMemo(() => {
     if (!item) return '';
     if (isCustom && bundle) {
-      return buildCustomSpecimenHtml({
-        name: draftForm?.name.trim() || item.name,
-        category: draftForm?.category.trim() || item.category,
-        description: draftForm?.description ?? item.description,
-        tokensCss: draftTokensCss || bundle.tokensCss,
-        locale,
-      });
+      return wrapDesignSystemSpecimenSrcDoc(
+        buildCustomSpecimenHtml({
+          name: draftForm?.name.trim() || item.name,
+          category: draftForm?.category.trim() || item.category,
+          description: draftForm?.description ?? item.description,
+          tokensCss: draftTokensCss || bundle.tokensCss,
+          locale,
+        })
+      );
     }
     const fallbackHtml = `<!doctype html><html><head><meta charset="utf-8"><style>${(bundle?.tokensCss || '').replace(/<\/style/gi, '<\\/style')} body{font-family:var(--font-body, -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif);background:var(--bg,#fcfbf9);color:var(--fg,#181715);padding:32px;line-height:1.6;} h2{font-family:var(--font-display, inherit);line-height:1.35;letter-spacing:0;margin:0;} .box{padding:24px;border-radius:var(--radius-md,10px);border:1px solid var(--border,rgba(24,23,21,0.1));background:var(--surface,#faf9f6);}</style></head><body><div class="box"><h2>${escapeHtml(item.name)}</h2><p style="margin-top:8px;color:var(--muted,#68665f)">${escapeHtml(locale === 'en' ? t(item.description) : item.description)}</p></div></body></html>`;
-    return bundle?.componentsHtml || fallbackHtml;
+    return wrapDesignSystemSpecimenSrcDoc(bundle?.componentsHtml || fallbackHtml);
   }, [
     item,
     isCustom,
@@ -675,13 +678,15 @@ export const DesignSystemPreviewModal: React.FC<{
     (nextTab: DesignSystemModalTab) => {
       if (nextTab === 'edit' && isCustom && item) {
         setEditIframeSeedDoc(
-          buildCustomSpecimenHtml({
-            name: draftForm?.name.trim() || item.name,
-            category: draftForm?.category.trim() || item.category,
-            description: draftForm?.description ?? item.description,
-            tokensCss: draftTokensCss || bundle?.tokensCss || '',
-            locale,
-          })
+          wrapDesignSystemSpecimenSrcDoc(
+            buildCustomSpecimenHtml({
+              name: draftForm?.name.trim() || item.name,
+              category: draftForm?.category.trim() || item.category,
+              description: draftForm?.description ?? item.description,
+              tokensCss: draftTokensCss || bundle?.tokensCss || '',
+              locale,
+            })
+          )
         );
       }
       setTab(nextTab);
@@ -697,6 +702,19 @@ export const DesignSystemPreviewModal: React.FC<{
       locale,
     ]
   );
+
+  useEffect(() => {
+    if (!open) return;
+    const onSpecimenMsg = (ev: MessageEvent) => {
+      const d = ev.data as { type?: string; tab?: string } | null;
+      if (!d || d.type !== 'HIDESIGN_SPECIMEN_SWITCH_TAB') return;
+      if (d.tab === 'tokens' || d.tab === 'design-md') {
+        switchTab(d.tab);
+      }
+    };
+    window.addEventListener('message', onSpecimenMsg);
+    return () => window.removeEventListener('message', onSpecimenMsg);
+  }, [open, switchTab]);
 
   if (!open || !item) return null;
 
