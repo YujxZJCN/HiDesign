@@ -1,6 +1,14 @@
 'use client';
 
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import {
   AlertCircle,
   ArrowDown,
@@ -397,8 +405,34 @@ interface ProjectChatPaneProps {
 
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
+export const CHAT_NEAR_BOTTOM_THRESHOLD_PX = 80;
+const CHAT_TAIL_VISIBLE_TURNS = 10;
+
+type ProgrammaticChatScrollState =
+  | { kind: 'none'; rafId: number }
+  | {
+      kind: 'instant-pin';
+      rafId: number;
+      untilTs: number;
+      stableFrames: number;
+      lastScrollHeight: number;
+    }
+  | {
+      kind: 'smooth-to-bottom';
+      rafId: number;
+      startedAt: number;
+      lastTargetHeight: number;
+      lastScrollTop: number;
+      stalledFrames: number;
+      settledFrames: number;
+    };
+
+function chatScrollNowMs(): number {
+  return typeof performance !== 'undefined' ? performance.now() : Date.now();
+}
+
 export const CHAT_PREPAINT_SCROLL_SCRIPT =
-  '(()=>{try{var e=document.querySelector(\'[data-hidesign-chat-scroll="true"]\');if(e)e.scrollTop=e.scrollHeight;}catch(_){}})();';
+  '(()=>{try{var e=document.querySelector(\'[data-hidesign-chat-scroll="true"]\');if(!e)return;e.scrollTop=e.scrollHeight;var n=0,stop=()=>{e.__odPreStop=1};e.addEventListener("wheel",ev=>{if(ev.deltaY<0)stop()},{passive:true,once:true});e.addEventListener("touchstart",stop,{passive:true,once:true});var tick=()=>{if(e.__odPreStop||e.__odReactMounted)return;e.scrollTop=e.scrollHeight;if(++n<3&&typeof requestAnimationFrame==="function")requestAnimationFrame(tick)};if(typeof requestAnimationFrame==="function")requestAnimationFrame(tick);}catch(_){}})();';
 
 function stripMarkdownForQuote(md: string, codePlaceholder = '[代码]'): string {
   return md
@@ -470,6 +504,7 @@ const CommittedChatMessages: React.FC<{
       const prevStage = idx > 0 ? messages[idx - 1]?.stage : null;
       const showStageDivider = Boolean(m.stage && m.stage !== prevStage);
       const turnStageMeta = STAGE_META[m.stage || 'idea'];
+      const isTailTurn = idx >= messages.length - CHAT_TAIL_VISIBLE_TURNS;
       return (
         <React.Fragment key={m.id}>
           {showStageDivider && (
@@ -482,7 +517,7 @@ const CommittedChatMessages: React.FC<{
             </div>
           )}
           <div
-            className={`chat-turn-cv group flex flex-col ${m.role === 'user' ? 'items-end' : 'items-start'}`}
+            className={`chat-turn-cv${isTailTurn ? ' chat-turn-tail' : ''} group flex flex-col ${m.role === 'user' ? 'items-end' : 'items-start'}`}
           >
             {m.role === 'user' ? (
               <div className="max-w-[90%] space-y-1.5">
@@ -860,6 +895,7 @@ const LiveStreamingTurn: React.FC<{
   designSystems: NonNullable<AssetCatalog['designSystems']>;
   scrollRef: React.RefObject<HTMLDivElement | null>;
   isNearBottomRef: React.MutableRefObject<boolean>;
+  programmaticScrollRef: React.MutableRefObject<ProgrammaticChatScrollState>;
   canWriteProject: boolean;
   onStopStreaming: () => void;
 }> = React.memo(
@@ -871,6 +907,7 @@ const LiveStreamingTurn: React.FC<{
     designSystems,
     scrollRef,
     isNearBottomRef,
+    programmaticScrollRef,
     canWriteProject,
     onStopStreaming,
   }) => {
@@ -885,10 +922,11 @@ const LiveStreamingTurn: React.FC<{
 
     useEffect(() => {
       if (!isNearBottomRef.current) return;
+      if (programmaticScrollRef.current.kind === 'smooth-to-bottom') return;
       const el = scrollRef.current;
       if (!el) return;
       el.scrollTop = el.scrollHeight;
-    }, [liveText, liveThinking, isNearBottomRef, scrollRef]);
+    }, [liveText, liveThinking, isNearBottomRef, programmaticScrollRef, scrollRef]);
 
     const streamStage = streaming.stage || stage;
     const showLiveDivider = streamStage !== lastCommittedStage;
@@ -1110,84 +1148,379 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
   const [contextRefs, setContextRefs] = useState<ContextChipRef[]>([]);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
   const isNearBottomRef = useRef(true);
   const lastScrolledProjectIdRef = useRef<string | null>(null);
+  const prevProjectIdRef = useRef<string | null>(null);
+  const prevStageFilterRef = useRef<'all' | 'current'>(stageFilter);
+  const prevStageRef = useRef<StageMode>(stage);
+  const prevStreamAutoFollowKeyRef = useRef<string>('');
+  const userUpwardScrollUntilRef = useRef<number>(0);
+  const programmaticScrollRef = useRef<ProgrammaticChatScrollState>({
+    kind: 'none',
+    rafId: 0,
+  });
   const composerRef = useRef<HTMLDivElement>(null);
   const headerRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const isHydratingSummary = Boolean(project.listSummaryOnly);
+  const hasAnyMessages =
+    project.messages.length > 0 ||
+    Boolean(isHydratingSummary && (project.messageCount ?? 0) > 0);
+
+  const cancelProgrammaticScroll = useCallback(() => {
+    const cur = programmaticScrollRef.current;
+    if (cur.rafId && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(cur.rafId);
+    }
+    programmaticScrollRef.current = { kind: 'none', rafId: 0 };
+  }, []);
+
+  const pinToBottomInstant = useCallback(() => {
+    cancelProgrammaticScroll();
+    userUpwardScrollUntilRef.current = 0;
+    isNearBottomRef.current = true;
+    setShowScrollBottom(false);
+    const el = scrollRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    if (el.clientHeight === 0 || typeof requestAnimationFrame !== 'function') {
+      return;
+    }
+    const state: Extract<ProgrammaticChatScrollState, { kind: 'instant-pin' }> = {
+      kind: 'instant-pin',
+      rafId: 0,
+      untilTs: chatScrollNowMs() + 900,
+      stableFrames: 0,
+      lastScrollHeight: el.scrollHeight,
+    };
+    programmaticScrollRef.current = state;
+    const step = () => {
+      const cur = programmaticScrollRef.current;
+      if (cur !== state) return;
+      const node = scrollRef.current;
+      if (!node || node.clientHeight === 0) {
+        programmaticScrollRef.current = { kind: 'none', rafId: 0 };
+        return;
+      }
+      const shBefore = node.scrollHeight;
+      if (shBefore - node.scrollTop - node.clientHeight > 0.5) {
+        node.scrollTop = shBefore;
+      }
+      const shAfter = node.scrollHeight;
+      const distAfter = shAfter - node.scrollTop - node.clientHeight;
+      if (shAfter === state.lastScrollHeight && distAfter <= 0.5) {
+        state.stableFrames += 1;
+      } else {
+        state.stableFrames = 0;
+        state.lastScrollHeight = shAfter;
+      }
+      if (state.stableFrames >= 4 || chatScrollNowMs() >= state.untilTs) {
+        if (node.scrollHeight - node.scrollTop - node.clientHeight > 0.5) {
+          node.scrollTop = node.scrollHeight;
+        }
+        isNearBottomRef.current = true;
+        setShowScrollBottom(false);
+        programmaticScrollRef.current = { kind: 'none', rafId: 0 };
+        return;
+      }
+      state.rafId = requestAnimationFrame(step);
+    };
+    state.rafId = requestAnimationFrame(step);
+  }, [cancelProgrammaticScroll]);
+
+  const startSmoothScrollToBottom = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    cancelProgrammaticScroll();
+    userUpwardScrollUntilRef.current = 0;
+    isNearBottomRef.current = true;
+    setShowScrollBottom(false);
+    if (el.clientHeight === 0 || typeof requestAnimationFrame !== 'function') {
+      el.scrollTop = el.scrollHeight;
+      return;
+    }
+    if (el.scrollHeight - el.scrollTop - el.clientHeight <= 1) {
+      pinToBottomInstant();
+      return;
+    }
+    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    const state: Extract<ProgrammaticChatScrollState, { kind: 'smooth-to-bottom' }> = {
+      kind: 'smooth-to-bottom',
+      rafId: 0,
+      startedAt: chatScrollNowMs(),
+      lastTargetHeight: el.scrollHeight,
+      lastScrollTop: el.scrollTop,
+      stalledFrames: 0,
+      settledFrames: 0,
+    };
+    programmaticScrollRef.current = state;
+    const step = () => {
+      const cur = programmaticScrollRef.current;
+      if (cur !== state) return;
+      const node = scrollRef.current;
+      if (!node || node.clientHeight === 0) {
+        programmaticScrollRef.current = { kind: 'none', rafId: 0 };
+        return;
+      }
+      const sh = node.scrollHeight;
+      const st = node.scrollTop;
+      const dist = sh - st - node.clientHeight;
+      const elapsed = chatScrollNowMs() - state.startedAt;
+
+      if (sh !== state.lastTargetHeight) {
+        state.lastTargetHeight = sh;
+        state.stalledFrames = 0;
+        state.settledFrames = 0;
+        if (elapsed < 1400) {
+          node.scrollTo({ top: sh, behavior: 'smooth' });
+        } else {
+          node.scrollTop = sh;
+        }
+      } else if (dist <= 0.5) {
+        state.settledFrames += 1;
+        if (dist > 0) {
+          node.scrollTop = sh;
+        }
+        if (state.settledFrames >= 3) {
+          node.scrollTop = node.scrollHeight;
+          isNearBottomRef.current = true;
+          setShowScrollBottom(false);
+          programmaticScrollRef.current = { kind: 'none', rafId: 0 };
+          return;
+        }
+      } else {
+        state.settledFrames = 0;
+        if (Math.abs(st - state.lastScrollTop) < 0.5) {
+          state.stalledFrames += 1;
+        } else {
+          state.stalledFrames = 0;
+        }
+        if (state.stalledFrames >= 6 || elapsed >= 1600) {
+          node.scrollTop = sh;
+          state.lastTargetHeight = node.scrollHeight;
+          state.stalledFrames = 0;
+        }
+      }
+      state.lastScrollTop = node.scrollTop;
+      state.rafId = requestAnimationFrame(step);
+    };
+    state.rafId = requestAnimationFrame(step);
+  }, [cancelProgrammaticScroll, pinToBottomInstant]);
+
+  const wrappedRetryPrompt = useMemo(
+    () =>
+      onRetryPrompt
+        ? (
+            prompt: string,
+            turnStage: StageMode,
+            syncSource?: StageSyncSource,
+            displayContent?: string
+          ) => {
+            isNearBottomRef.current = true;
+            setShowScrollBottom(false);
+            onRetryPrompt(prompt, turnStage, syncSource, displayContent);
+          }
+        : undefined,
+    [onRetryPrompt]
+  );
+  const wrappedExecuteStageProposal = useMemo(
+    () =>
+      onExecuteStageProposal
+        ? (turnId: string, proposal: StageActionProposal) => {
+            isNearBottomRef.current = true;
+            setShowScrollBottom(false);
+            onExecuteStageProposal(turnId, proposal);
+          }
+        : undefined,
+    [onExecuteStageProposal]
+  );
+  const handleRespondGenUIInternal = useCallback(
+    (surfaceId: string, selectedIds: string[]) => {
+      isNearBottomRef.current = true;
+      setShowScrollBottom(false);
+      onRespondGenUI(surfaceId, selectedIds);
+    },
+    [onRespondGenUI]
+  );
+
   const chatActionsRef = useRef<CommittedChatActions>({
     onSetQuote,
     onOpenModelSettings,
-    onRetryPrompt,
-    onExecuteStageProposal,
+    onRetryPrompt: wrappedRetryPrompt,
+    onExecuteStageProposal: wrappedExecuteStageProposal,
     onSwitchStage,
     onViewStageOnCanvas,
   });
   chatActionsRef.current = {
     onSetQuote,
     onOpenModelSettings,
-    onRetryPrompt,
-    onExecuteStageProposal,
+    onRetryPrompt: wrappedRetryPrompt,
+    onExecuteStageProposal: wrappedExecuteStageProposal,
     onSwitchStage,
     onViewStageOnCanvas,
   };
 
-  // When ProjectChatPane transitions from display:none (e.g. mobile Canvas tab or collapsed split)
-  // to visible, snap transcript to bottom if user had not scrolled up to read history.
+  // Observe both scroll viewport (display:none -> visible, split-pane resize) and inner content wrapper
+  // (.chat-turn-cv intrinsic unlock, MarkdownTableBlock overflow bar mount, async image decode) so
+  // sticky-bottom state stays pinned accurately to distFromBottom === 0.
   useEffect(() => {
     const el = scrollRef.current;
+    const contentEl = contentRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
+    (el as HTMLDivElement & { __odReactMounted?: boolean }).__odReactMounted = true;
     let prevHeight = el.clientHeight;
     const ro = new ResizeObserver(() => {
-      const nextHeight = el.clientHeight;
-      if (prevHeight === 0 && nextHeight > 0 && isNearBottomRef.current) {
-        el.scrollTop = el.scrollHeight;
+      const node = scrollRef.current;
+      if (!node) return;
+      const nextHeight = node.clientHeight;
+      if (nextHeight === 0) {
+        prevHeight = 0;
+        return;
+      }
+      if (prevHeight === 0 && nextHeight > 0) {
+        prevHeight = nextHeight;
+        if (isNearBottomRef.current) {
+          pinToBottomInstant();
+        }
+        return;
       }
       prevHeight = nextHeight;
+
+      const state = programmaticScrollRef.current;
+      if (state.kind === 'instant-pin') {
+        if (node.scrollHeight - node.scrollTop - node.clientHeight > 0.5) {
+          node.scrollTop = node.scrollHeight;
+        }
+        return;
+      }
+      if (state.kind === 'smooth-to-bottom') {
+        if (node.scrollHeight !== state.lastTargetHeight) {
+          state.lastTargetHeight = node.scrollHeight;
+          state.stalledFrames = 0;
+          state.settledFrames = 0;
+          node.scrollTo({ top: node.scrollHeight, behavior: 'smooth' });
+        }
+        return;
+      }
+      if (isNearBottomRef.current && chatScrollNowMs() >= userUpwardScrollUntilRef.current) {
+        if (node.scrollHeight - node.scrollTop - node.clientHeight > 0.5) {
+          node.scrollTop = node.scrollHeight;
+        }
+      }
     });
     ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
-
-  // On project switch or initial mount, clear per-project composer draft state & snap cleanly to bottom before paint
-  useIsomorphicLayoutEffect(() => {
-    setInput('');
-    setAttachments([]);
-    setContextRefs([]);
-    setImageError(null);
-    setDsOpen(false);
-    setAtOpen(false);
-    setModelOpen(false);
-    setStageFilter('all');
-    isNearBottomRef.current = true;
-    setShowScrollBottom(false);
-    const el = scrollRef.current;
-    if (el) {
-      el.scrollTop = el.scrollHeight;
+    if (contentEl) {
+      ro.observe(contentEl);
     }
-  }, [project.id]);
+    return () => {
+      ro.disconnect();
+      cancelProgrammaticScroll();
+    };
+  }, [cancelProgrammaticScroll, pinToBottomInstant]);
 
-  // Smart scroll: only pin to bottom if user hasn't intentionally scrolled up to read history
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-    if (lastScrolledProjectIdRef.current !== project.id) {
-      lastScrolledProjectIdRef.current = project.id;
-      el.scrollTop = el.scrollHeight;
+  // On project switch, initial mount, or summary-to-hydrated completion:
+  // clear per-project composer draft state & snap instantaneously to bottom BEFORE paint (never consuming
+  // lastScrolledProjectIdRef prematurely on an unhydrated listSummaryOnly shell).
+  useIsomorphicLayoutEffect(() => {
+    const projectChanged = prevProjectIdRef.current !== project.id;
+    if (projectChanged) {
+      prevProjectIdRef.current = project.id;
+      prevStageFilterRef.current = 'all';
+      prevStageRef.current = stage;
+      prevStreamAutoFollowKeyRef.current = '';
+      setInput('');
+      setAttachments([]);
+      setContextRefs([]);
+      setImageError(null);
+      setDsOpen(false);
+      setAtOpen(false);
+      setModelOpen(false);
+      setStageFilter('all');
+      isNearBottomRef.current = true;
+      setShowScrollBottom(false);
+    }
+    if (isHydratingSummary) {
+      if (lastScrolledProjectIdRef.current === project.id) {
+        lastScrolledProjectIdRef.current = null;
+      }
+      const el = scrollRef.current;
+      if (el) {
+        el.scrollTop = el.scrollHeight;
+      }
       return;
     }
+    if (lastScrolledProjectIdRef.current !== project.id) {
+      lastScrolledProjectIdRef.current = project.id;
+      pinToBottomInstant();
+    }
+  }, [project.id, isHydratingSummary, pinToBottomInstant]);
+
+  // Keep transcript pinned cleanly across stageFilter ('current' <-> 'all') and stage transitions
+  useIsomorphicLayoutEffect(() => {
+    const filterChanged = prevStageFilterRef.current !== stageFilter;
+    const stageChanged = prevStageRef.current !== stage;
+    prevStageFilterRef.current = stageFilter;
+    prevStageRef.current = stage;
+    if (isHydratingSummary || lastScrolledProjectIdRef.current !== project.id) {
+      return;
+    }
+    if (filterChanged) {
+      pinToBottomInstant();
+      return;
+    }
+    if (stageChanged && (stageFilter === 'current' || isNearBottomRef.current)) {
+      pinToBottomInstant();
+    }
+  }, [project.id, stageFilter, stage, isHydratingSummary, pinToBottomInstant]);
+
+  const activeStreamFollowKey =
+    streaming.active && streaming.pendingUser
+      ? `${project.id}:${streaming.startedAt ?? streaming.runId ?? ''}:${streaming.pendingUser.prompt}`
+      : '';
+
+  // Smart scroll: auto-follow newly launched AI runs (including Right Workspace actions) and live turns
+  useEffect(() => {
+    if (isHydratingSummary) return;
+    const el = scrollRef.current;
+    if (!el) return;
+
+    if (
+      activeStreamFollowKey &&
+      prevStreamAutoFollowKeyRef.current !== activeStreamFollowKey
+    ) {
+      prevStreamAutoFollowKeyRef.current = activeStreamFollowKey;
+      isNearBottomRef.current = true;
+      setShowScrollBottom(false);
+      if (!streaming.resumed && programmaticScrollRef.current.kind !== 'instant-pin') {
+        const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+        if (dist > CHAT_NEAR_BOTTOM_THRESHOLD_PX) {
+          startSmoothScrollToBottom();
+        } else {
+          el.scrollTop = el.scrollHeight;
+        }
+        return;
+      }
+    } else if (!activeStreamFollowKey) {
+      prevStreamAutoFollowKeyRef.current = '';
+    }
+
     if (!isNearBottomRef.current) return;
-    el.scrollTo({
-      top: el.scrollHeight,
-      behavior: streaming.active ? 'auto' : 'smooth',
-    });
+    if (programmaticScrollRef.current.kind !== 'none') return;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight > 0.5) {
+      el.scrollTop = el.scrollHeight;
+    }
   }, [
+    isHydratingSummary,
     project.id,
     project.messages.length,
+    activeStreamFollowKey,
     streaming.active,
-    streaming.pendingUser?.prompt,
+    streaming.resumed,
     streaming.text,
     streaming.toolSteps.length,
+    startSmoothScrollToBottom,
   ]);
 
   useEffect(() => {
@@ -1235,13 +1568,9 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
     }
   }, [dsOpen, dsSearch]);
 
-  const scrollToBottom = () => {
-    const el = scrollRef.current;
-    if (!el) return;
-    isNearBottomRef.current = true;
-    setShowScrollBottom(false);
-    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
-  };
+  const scrollToBottom = useCallback(() => {
+    startSmoothScrollToBottom();
+  }, [startSmoothScrollToBottom]);
 
   const designSystems = useMemo(() => catalog?.designSystems || [], [catalog?.designSystems]);
   const activeDsItem = useMemo(
@@ -1256,7 +1585,9 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
     () => (atOpen ? countSanitizedSemanticSketchElements(project.sketchSceneJson) : 0),
     [atOpen, project.sketchSceneJson]
   );
-  const hasPrototypeFiles = Object.keys(project.files || {}).length > 0;
+  const hasPrototypeFiles =
+    Object.keys(project.files || {}).length > 0 ||
+    Boolean(isHydratingSummary && (project.screenCount ?? 0) > 0);
   const visibleMessages = useMemo(
     () =>
       stageFilter === 'current'
@@ -1412,7 +1743,7 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
-          {project.messages.length > 0 && (
+          {hasAnyMessages && (
             <div
               className="inline-flex items-center rounded-[6px] bg-[#f4f4f2] p-0.5 text-[10.5px]"
               title="筛选显示全部阶段或仅当前阶段对话"
@@ -1650,16 +1981,77 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
       <div
         ref={scrollRef}
         data-hidesign-chat-scroll="true"
-        onScroll={() => {
+        onWheel={(e) => {
+          if (e.deltaY < 0) {
+            userUpwardScrollUntilRef.current = chatScrollNowMs() + 260;
+            cancelProgrammaticScroll();
+          }
+        }}
+        onTouchStart={() => {
+          cancelProgrammaticScroll();
+        }}
+        onPointerDown={(e) => {
           const el = scrollRef.current;
           if (!el) return;
-          const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-          isNearBottomRef.current = distFromBottom < 80;
-          setShowScrollBottom(distFromBottom > 180);
+          const rect = el.getBoundingClientRect();
+          if (e.clientX >= rect.left + el.clientWidth - 2) {
+            userUpwardScrollUntilRef.current = chatScrollNowMs() + 400;
+            cancelProgrammaticScroll();
+          }
         }}
-        className="thin-scroll h-full space-y-5 overflow-y-auto px-4 py-4"
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowUp' || e.key === 'PageUp' || e.key === 'Home') {
+            userUpwardScrollUntilRef.current = chatScrollNowMs() + 260;
+            cancelProgrammaticScroll();
+          }
+        }}
+        onLoadCapture={(e) => {
+          const target = e.target as HTMLElement | null;
+          if (!target || target.tagName !== 'IMG') return;
+          const el = scrollRef.current;
+          if (!el || el.clientHeight === 0) return;
+          const state = programmaticScrollRef.current;
+          if (state.kind === 'smooth-to-bottom') {
+            if (el.scrollHeight !== state.lastTargetHeight) {
+              state.lastTargetHeight = el.scrollHeight;
+              state.stalledFrames = 0;
+              state.settledFrames = 0;
+              el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+            }
+            return;
+          }
+          if (state.kind === 'instant-pin' || isNearBottomRef.current) {
+            if (el.scrollHeight - el.scrollTop - el.clientHeight > 0.5) {
+              el.scrollTop = el.scrollHeight;
+            }
+          }
+        }}
+        onScroll={() => {
+          const el = scrollRef.current;
+          if (!el || el.clientHeight === 0) return;
+          const mode = programmaticScrollRef.current.kind;
+          const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+          if (mode === 'instant-pin') {
+            if (distFromBottom > 0.5) {
+              el.scrollTop = el.scrollHeight;
+            }
+            isNearBottomRef.current = true;
+            setShowScrollBottom(false);
+            return;
+          }
+          if (mode === 'smooth-to-bottom') {
+            isNearBottomRef.current = true;
+            setShowScrollBottom(false);
+            return;
+          }
+          const nearBottom = distFromBottom <= CHAT_NEAR_BOTTOM_THRESHOLD_PX;
+          isNearBottomRef.current = nearBottom;
+          setShowScrollBottom(!nearBottom);
+        }}
+        className="thin-scroll h-full overflow-y-auto px-4 py-4"
       >
-        {project.messages.length === 0 && !streaming.active && (
+        <div ref={contentRef} className="space-y-5">
+        {!isHydratingSummary && project.messages.length === 0 && !streaming.active && (
           <div className="rounded-[8px] border border-dashed border-black/[0.1] bg-[#faf9f6] p-4 text-[12px] leading-relaxed text-[#68665f]">
             {!canWriteProject ? (
               <div className="text-[#8a8880]">当前空间为只读模式，暂无对话记录。</div>
@@ -1691,7 +2083,8 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
           </div>
         )}
 
-        {stageFilter === 'current' &&
+        {!isHydratingSummary &&
+          stageFilter === 'current' &&
           visibleMessages.length === 0 &&
           project.messages.length > 0 &&
           !streaming.active && (
@@ -1733,6 +2126,7 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
             designSystems={designSystems}
             scrollRef={scrollRef}
             isNearBottomRef={isNearBottomRef}
+            programmaticScrollRef={programmaticScrollRef}
             canWriteProject={canWriteProject}
             onStopStreaming={onStopStreaming}
           />
@@ -1740,6 +2134,7 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
 
         {/* Live Stage Transition Indicator when user switched stage after the latest message */}
         {!streaming.active &&
+          !isHydratingSummary &&
           stageFilter === 'all' &&
           lastVisibleStage &&
           lastVisibleStage !== stage && (
@@ -1761,6 +2156,7 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
 
         {/* Stage-Scoped GenUI Decision Surface: Idea stage scope lives cleanly on the Right Spec Sheet; only unresolved Sketch/Prototype inline clarifications render inside Chat */}
         {stage !== 'idea' &&
+          !isHydratingSummary &&
           (() => {
             const stageSurfaces = project.productGraph.genuiSurfaces.filter(
               (s) => s.stage === stage && (!s.resolvedValue || s.resolvedValue.length === 0)
@@ -1773,12 +2169,13 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
                     variant="chat"
                     busy={streaming.active}
                     readOnly={!canWriteProject}
-                    onRespond={canWriteProject ? onRespondGenUI : undefined}
+                    onRespond={canWriteProject ? handleRespondGenUIInternal : undefined}
                   />
                 </KitLocaleProvider>
               </div>
             ));
           })()}
+        </div>
       </div>
 
       {showScrollBottom && (
@@ -1935,9 +2332,13 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
               </span>
             </div>
             {(() => {
-              const liveScreens = project.productGraph.screens.filter(
-                (scr) => scr.filePath in (project.files || {})
-              );
+              const liveScreens = isHydratingSummary
+                ? hasPrototypeFiles
+                  ? project.productGraph.screens.filter((scr) => Boolean(scr.filePath))
+                  : []
+                : project.productGraph.screens.filter(
+                    (scr) => scr.filePath in (project.files || {})
+                  );
               const allScreensLabel = isEn
                 ? `All Screens (${liveScreens.length})`
                 : `全部页面（${liveScreens.length} 页）`;
@@ -2027,15 +2428,20 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
                 规范参考
               </span>
             </button>
-            {sketchElementCount > 0 && (
+            {(sketchElementCount > 0 || Boolean(isHydratingSummary && project.hasSketchSummary)) && (
               <button
                 type="button"
                 onClick={() =>
                   addContextRef({
                     kind: 'sketch',
-                    label: isEn
-                      ? `Sketch Canvas (${sketchElementCount} ${sketchElementCount === 1 ? 'element' : 'elements'})`
-                      : `草图画布 (${sketchElementCount} 元素)`,
+                    label:
+                      sketchElementCount > 0
+                        ? isEn
+                          ? `Sketch Canvas (${sketchElementCount} ${sketchElementCount === 1 ? 'element' : 'elements'})`
+                          : `草图画布 (${sketchElementCount} 元素)`
+                        : isEn
+                          ? 'Sketch Canvas'
+                          : '草图画布',
                     value: 'sketch.excalidraw.json',
                   })
                 }
@@ -2043,9 +2449,13 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
               >
                 <FileCode2 className="h-3.5 w-3.5 shrink-0 text-[#666560]" />
                 <span className="truncate">
-                  {isEn
-                    ? `Sketch Canvas (${sketchElementCount} ${sketchElementCount === 1 ? 'element' : 'elements'})`
-                    : `草图画布 (${sketchElementCount} 元素)`}
+                  {sketchElementCount > 0
+                    ? isEn
+                      ? `Sketch Canvas (${sketchElementCount} ${sketchElementCount === 1 ? 'element' : 'elements'})`
+                      : `草图画布 (${sketchElementCount} 元素)`
+                    : isEn
+                      ? 'Sketch Canvas'
+                      : '草图画布'}
                 </span>
                 <span
                   className={`ml-auto shrink-0 whitespace-nowrap rounded px-1 py-0.5 text-[9.5px] ${
@@ -2062,7 +2472,7 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
         )}
 
         {/* Compact unconfigured-model notice strip above composer (omitted when empty-chat card already shows it) */}
-        {!isLiveModel && (project.messages.length > 0 || streaming.active) && (
+        {!isLiveModel && (hasAnyMessages || streaming.active) && (
           <div className="mb-2 flex items-center justify-between gap-2 rounded-[7px] border border-amber-300/70 bg-amber-50/55 px-2.5 py-1.5 text-[11px] text-[#57554e]">
             <span className="flex min-w-0 items-center gap-1.5 truncate">
               <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" />

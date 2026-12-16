@@ -363,6 +363,10 @@ export interface ProjectRecord {
   files: Record<string, string>;
   /** Total prototype screen count preserved when non-cover screens are omitted in list summaries */
   screenCount?: number;
+  /** Total chat message count preserved when messages are omitted in list summaries */
+  messageCount?: number;
+  /** True when the project has semantic sketch elements even if sketchSceneJson is omitted in list summaries */
+  hasSketchSummary?: boolean;
   /** True when loaded via lightweight `ProjectListSummary` (`?summary=1`) prior to full hydration */
   listSummaryOnly?: boolean;
   versions: ArtifactVersionRecord[];
@@ -391,6 +395,8 @@ export interface ProjectListSummary {
   activeStage: StageMode;
   activeScreenFilePath: string;
   screenCount: number;
+  messageCount?: number;
+  hasSketch?: boolean;
   coverFilePath: string;
   coverHtml: string;
   sketchSceneJson: string;

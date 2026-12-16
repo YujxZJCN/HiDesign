@@ -649,7 +649,7 @@ function buildHiDesignRuntimeBridgeScript(
     var vh = Math.max(1, window.innerHeight || document.documentElement.clientHeight || 1);
     var nodes = document.querySelectorAll('[data-od-id]');
     var snapshots = [];
-    for (var i = 0; i < nodes.length && snapshots.length < 300; i++) {
+    for (var i = 0; i < nodes.length && snapshots.length < 900; i++) {
       var el = nodes[i];
       if (el.closest('[data-od-sandbox-shim],[data-od-edit-bridge]')) continue;
       var rect = el.getBoundingClientRect();
@@ -675,6 +675,111 @@ function buildHiDesignRuntimeBridgeScript(
       filePath: ACTIVE_FILE,
       viewport: { width: vw, height: vh },
       snapshots: snapshots,
+    });
+  }
+
+  function findAnchorTargetElement(elementId, selector) {
+    if (elementId && typeof elementId === 'string') {
+      var byIdNodes = document.querySelectorAll('[data-od-id]');
+      for (var i = 0; i < byIdNodes.length; i++) {
+        var n = byIdNodes[i];
+        if (
+          n.getAttribute('data-od-id') === elementId &&
+          !n.closest('[data-od-sandbox-shim],[data-od-edit-bridge]')
+        ) {
+          return n;
+        }
+      }
+    }
+    if (selector && typeof selector === 'string') {
+      try {
+        var selNode = document.querySelector(selector);
+        if (selNode && !selNode.closest('[data-od-sandbox-shim],[data-od-edit-bridge]')) {
+          return selNode;
+        }
+      } catch (e) {}
+    }
+    return null;
+  }
+
+  function scrollIframeToCommentAnchor(msg) {
+    ensureStableIds();
+    var rawVh = window.innerHeight || document.documentElement.clientHeight || 0;
+    var retries = (msg && typeof msg.__retryCount === 'number') ? msg.__retryCount : 0;
+    if (rawVh < 24 && retries < 15 && typeof setTimeout === 'function') {
+      setTimeout(function () {
+        scrollIframeToCommentAnchor({
+          filePath: msg && msg.filePath,
+          elementId: msg && msg.elementId,
+          selector: msg && msg.selector,
+          yPct: msg && msg.yPct,
+          behavior: msg && msg.behavior,
+          __retryCount: retries + 1,
+        });
+      }, 24);
+      return;
+    }
+    var vh = Math.max(1, rawVh || 1);
+    var behavior = msg && msg.behavior === 'smooth' ? 'smooth' : 'instant';
+    var target = findAnchorTargetElement(msg && msg.elementId, msg && msg.selector);
+    if (target) {
+      var parent = target.parentElement;
+      while (parent && parent !== document.body && parent !== document.documentElement) {
+        try {
+          var cs = window.getComputedStyle(parent);
+          var oy = cs ? cs.overflowY : '';
+          if (
+            (oy === 'auto' || oy === 'scroll' || oy === 'overlay') &&
+            parent.scrollHeight > parent.clientHeight + 2
+          ) {
+            var pRect = parent.getBoundingClientRect();
+            var tRectInner = target.getBoundingClientRect();
+            if (tRectInner.top < pRect.top + 20 || tRectInner.top > pRect.bottom - 36) {
+              var nextInnerTop = Math.max(
+                0,
+                parent.scrollTop + (tRectInner.top - pRect.top) - Math.max(24, pRect.height * 0.32)
+              );
+              if (typeof parent.scrollTo === 'function') {
+                parent.scrollTo({ top: nextInnerTop, behavior: behavior });
+              } else {
+                parent.scrollTop = nextInnerTop;
+              }
+            }
+          }
+        } catch (e) {}
+        parent = parent.parentElement;
+      }
+
+      var rect = target.getBoundingClientRect();
+      if (rect.top < 28 || rect.top > vh - 44) {
+        var curY =
+          window.scrollY ||
+          window.pageYOffset ||
+          (document.scrollingElement ? document.scrollingElement.scrollTop : 0) ||
+          0;
+        var desiredTop = Math.max(0, curY + rect.top - Math.max(40, Math.min(180, vh * 0.3)));
+        try {
+          window.scrollTo({ top: desiredTop, behavior: behavior });
+        } catch (e) {
+          window.scrollTo(0, desiredTop);
+        }
+      }
+    } else if (msg && typeof msg.yPct === 'number' && isFinite(msg.yPct)) {
+      var docEl = document.scrollingElement || document.documentElement || document.body;
+      var totalH = docEl ? Math.max(vh, docEl.scrollHeight || vh) : vh;
+      if (totalH > vh + 4) {
+        var approxY = Math.max(0, (msg.yPct / 100) * totalH - vh * 0.35);
+        try {
+          window.scrollTo({ top: approxY, behavior: behavior });
+        } catch (e) {
+          window.scrollTo(0, approxY);
+        }
+      }
+    }
+    anchorTrackingEnabled = true;
+    collectAnchorSnapshots(true);
+    window.requestAnimationFrame(function () {
+      collectAnchorSnapshots(false);
     });
   }
 
@@ -1343,6 +1448,13 @@ function buildHiDesignRuntimeBridgeScript(
         navState.screen = msg.filePath;
       }
       collectAnchorSnapshots(true);
+    }
+    if (msg.type === 'HIDESIGN_SCROLL_TO_ANCHOR') {
+      if (typeof msg.filePath === 'string' && msg.filePath) {
+        ACTIVE_FILE = msg.filePath;
+        navState.screen = msg.filePath;
+      }
+      scrollIframeToCommentAnchor(msg);
     }
     if (msg.type === 'HIDESIGN_INSPECT_REGION') {
       inspectRegion(msg.requestId, msg.bounds || null, msg.marks || []);

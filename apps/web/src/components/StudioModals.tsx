@@ -1864,6 +1864,7 @@ export const AuthModal: React.FC<{
 export const ShareHandoffModal: React.FC<{
   open: boolean;
   project: ProjectRecord;
+  hydrating?: boolean;
   designSystem?: DesignSystemCatalogItem | null;
   designMd: string;
   tokensCss: string;
@@ -1877,9 +1878,11 @@ export const ShareHandoffModal: React.FC<{
   onResolveComment?: (commentId: string, resolved: boolean) => void;
   onDeleteComment?: (commentId: string) => void;
   onSelectScreenFile?: (filePath: string) => void;
+  onFocusComment?: (comment: ProjectRecord['comments'][number]) => void;
 }> = ({
   open,
   project: rawProject,
+  hydrating,
   designSystem,
   designMd,
   tokensCss,
@@ -1893,8 +1896,10 @@ export const ShareHandoffModal: React.FC<{
   onResolveComment,
   onDeleteComment,
   onSelectScreenFile,
+  onFocusComment,
 }) => {
   const { locale, isEn, localizeNode } = useI18n();
+  const isHydrating = Boolean(hydrating ?? rawProject.listSummaryOnly);
   const project = useMemo(() => normalizeProjectScreens(rawProject), [rawProject]);
   const [tab, setTab] = useState<'share' | 'export' | 'react' | 'html' | 'tokens' | 'mcp'>('share');
   const [copied, setCopied] = useState<string | null>(null);
@@ -1904,29 +1909,41 @@ export const ShareHandoffModal: React.FC<{
     project.activeScreenFilePath || resolveEntryScreenFilePath(project)
   );
   const [htmlCodeMode, setHtmlCodeMode] = useState<'standalone' | 'raw'>('standalone');
+  const bodyScrollRef = useRef<HTMLDivElement | null>(null);
 
   const prevOpenRef = useRef(false);
   const prevProjectIdRef = useRef(project.id);
+  const prevHydratingRef = useRef(isHydrating);
   useEffect(() => {
     const justOpened = open && !prevOpenRef.current;
     const projectChanged = open && prevProjectIdRef.current !== project.id;
+    const finishedHydrating = open && prevHydratingRef.current && !isHydrating;
     prevOpenRef.current = open;
     prevProjectIdRef.current = project.id;
+    prevHydratingRef.current = isHydrating;
     if (justOpened || projectChanged) {
       setTab('share');
       setConfirmRotate(false);
+    }
+    if (justOpened || projectChanged || finishedHydrating) {
       setSelectedFilePath(
         project.activeScreenFilePath && project.activeScreenFilePath in project.files
           ? project.activeScreenFilePath
           : resolveEntryScreenFilePath(project)
       );
     }
-  }, [open, project.id, project.activeScreenFilePath, project.files]);
+  }, [open, isHydrating, project.id, project.activeScreenFilePath, project.files]);
 
   const effectiveFilePath =
     selectedFilePath in project.files
       ? selectedFilePath
       : resolveEntryScreenFilePath(project);
+
+  useEffect(() => {
+    if (open && bodyScrollRef.current) {
+      bodyScrollRef.current.scrollTop = 0;
+    }
+  }, [open, tab, effectiveFilePath]);
   const activeHtml = project.files[effectiveFilePath] || '';
   const selectedScreenMeta = project.productGraph.screens.find(
     (s) => s.filePath === effectiveFilePath
@@ -2087,11 +2104,15 @@ export const ShareHandoffModal: React.FC<{
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
-          {showJump && onSelectScreenFile && c.filePath in project.files && (
+          {(onFocusComment || (showJump && onSelectScreenFile && c.filePath in project.files)) && (
             <button
               type="button"
               onClick={() => {
-                onSelectScreenFile(c.filePath);
+                if (onFocusComment) {
+                  onFocusComment(c);
+                } else if (onSelectScreenFile) {
+                  onSelectScreenFile(c.filePath);
+                }
                 onClose();
               }}
               className="rounded border border-black/[0.1] bg-white px-1.5 py-0.5 text-[10.5px] text-[#3d3c37] hover:bg-[#f4f3ef] hover:text-[#181715]"
@@ -2205,7 +2226,7 @@ export const ShareHandoffModal: React.FC<{
           )}
         </div>
 
-        <div className="thin-scroll flex-1 overflow-y-auto p-5">
+        <div ref={bodyScrollRef} className="thin-scroll flex-1 overflow-y-auto p-5">
           {tab === 'share' && (
             <div className="space-y-5">
               <div className="rounded-[9px] border border-black/[0.08] bg-[#faf9f6] p-4">
@@ -2378,7 +2399,11 @@ export const ShareHandoffModal: React.FC<{
                   )}
                 </div>
 
-                {project.comments.length === 0 ? (
+                {isHydrating && project.comments.length === 0 ? (
+                  <div className="rounded-[8px] border border-dashed border-black/[0.1] p-5 text-center text-[12px] text-[#8a8880]">
+                    正在加载批注...
+                  </div>
+                ) : project.comments.length === 0 ? (
                   <div className="rounded-[8px] border border-dashed border-black/[0.1] p-5 text-center text-[12px] text-[#8a8880]">
                     暂无批注
                   </div>
@@ -2683,6 +2708,13 @@ const CodeBox: React.FC<{
   onDownload: () => void;
 }> = ({ title, code, copied, onCopy, onDownload }) => {
   const { tx } = useI18n();
+  const preRef = useRef<HTMLPreElement | null>(null);
+  useEffect(() => {
+    if (preRef.current) {
+      preRef.current.scrollTop = 0;
+      preRef.current.scrollLeft = 0;
+    }
+  }, [title]);
   return (
     <div className="overflow-hidden rounded-[9px] border border-black/[0.1] bg-[#181715] text-[#ebe9e3]">
       <div className="flex items-center justify-between gap-2 border-b border-white/10 bg-[#22211e] px-3.5 py-2 text-xs">
@@ -2705,7 +2737,10 @@ const CodeBox: React.FC<{
           </button>
         </div>
       </div>
-      <pre className="thin-scroll max-h-[380px] overflow-auto p-4 font-mono text-[11px] leading-relaxed text-[#e7e5df]">
+      <pre
+        ref={preRef}
+        className="thin-scroll max-h-[380px] overflow-auto p-4 font-mono text-[11px] leading-relaxed text-[#e7e5df]"
+      >
         <code>{code}</code>
       </pre>
     </div>
@@ -2714,6 +2749,7 @@ const CodeBox: React.FC<{
 
 export const CritiqueDrawer: React.FC<{
   open: boolean;
+  hydrating?: boolean;
   critiques: CritiqueItemRecord[];
   activeStage?: 'idea' | 'sketch' | 'prototype';
   hasPrototypeFiles?: boolean;
@@ -2736,6 +2772,7 @@ export const CritiqueDrawer: React.FC<{
   onClearResolvedCritiques?: () => void;
 }> = ({
   open,
+  hydrating = false,
   critiques,
   activeStage = 'prototype',
   hasPrototypeFiles = true,
@@ -2761,6 +2798,7 @@ export const CritiqueDrawer: React.FC<{
 
   const antiSlopResult = useMemo(() => {
     if (!open || !hasPrototypeFiles) return null;
+    if (hydrating) return null;
     const fileMap =
       files && Object.keys(files).length > 0
         ? files
@@ -2779,7 +2817,7 @@ export const CritiqueDrawer: React.FC<{
       p0Count: projectAudit.p0Count,
       p1Count: projectAudit.p1Count,
     };
-  }, [open, hasPrototypeFiles, files, screens, activeHtml, activeFilePath]);
+  }, [open, hydrating, hasPrototypeFiles, files, screens, activeHtml, activeFilePath]);
 
   const titleByPath = useMemo(() => {
     const map = new Map<string, string>();
@@ -3068,7 +3106,11 @@ export const CritiqueDrawer: React.FC<{
       )}
 
       <div className="space-y-2.5">
-        {critiques.length === 0 ? (
+        {hydrating && critiques.length === 0 ? (
+          <div className="rounded-[8px] border border-dashed border-black/[0.1] bg-[#faf9f6] p-4 text-center text-[12px] text-[#68665f]">
+            正在加载审查记录...
+          </div>
+        ) : critiques.length === 0 ? (
           <div className="rounded-[8px] border border-dashed border-black/[0.1] bg-[#faf9f6] p-4 text-center text-[12px]">
             <div className="font-medium text-[#181715]">
               {hasPrototypeFiles ? '暂无走查记录' : '请先在「3 原型」生成页面'}

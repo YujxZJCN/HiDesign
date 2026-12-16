@@ -182,10 +182,29 @@ export function extractHtmlTitle(html: string | undefined): string | null {
 }
 
 export function resolveEntryScreenFilePath(
-  project: Pick<ProjectRecord, 'files' | 'productGraph' | 'activeScreenFilePath'>
+  project: Pick<ProjectRecord, 'files' | 'productGraph' | 'activeScreenFilePath' | 'listSummaryOnly'>
 ): string {
   const files = project.files || {};
   const configured = project.productGraph?.prototypeConfig?.entryFilePath;
+  if (project.listSummaryOnly) {
+    const screenSet = new Set(
+      (project.productGraph?.screens || []).map((s) => s.filePath).filter(Boolean)
+    );
+    if (configured) {
+      if (configured in files || screenSet.has(configured)) return configured;
+      const normConfigured = normalizeScreenFilePath(configured);
+      if (normConfigured && (normConfigured in files || screenSet.has(normConfigured))) {
+        return normConfigured;
+      }
+    }
+    if ('index.html' in files || screenSet.has('index.html')) {
+      return 'index.html';
+    }
+    const firstListed = (project.productGraph?.screens || []).find((s) => Boolean(s.filePath));
+    if (firstListed) {
+      return firstListed.filePath;
+    }
+  }
   if (configured) {
     if (configured in files) {
       return configured;
@@ -253,8 +272,20 @@ export function resolveEffectivePrototypeArchitecture(
  * Returns the original object reference when already clean.
  */
 export function normalizeProjectScreens<
-  T extends Pick<ProjectRecord, 'files' | 'activeScreenFilePath' | 'productGraph'>,
+  T extends Pick<ProjectRecord, 'files' | 'activeScreenFilePath' | 'productGraph' | 'listSummaryOnly'>,
 >(project: T): T {
+  if (project.listSummaryOnly) {
+    const nextActive =
+      project.activeScreenFilePath || resolveEntryScreenFilePath(project) || 'index.html';
+    if (nextActive === project.activeScreenFilePath) {
+      return project;
+    }
+    return {
+      ...project,
+      activeScreenFilePath: nextActive,
+    };
+  }
+
   const files = project.files || {};
   const fileKeys = Object.keys(files);
   const existingScreens = project.productGraph?.screens || [];

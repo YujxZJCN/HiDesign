@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowRightLeft,
@@ -127,6 +127,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   const { locale, isEn, toggleLocale, t, localizeNode } = useI18n();
   const [query, setQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
+  const listRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (open) {
@@ -332,7 +333,9 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                 id: 'act-critique',
                 group: '当前项目',
                 label: '设计审查清单',
-                hint: `${activeProject.critiques.filter((c) => !c.resolved).length} 待处理`,
+                hint: activeProject.listSummaryOnly
+                  ? undefined
+                  : `${activeProject.critiques.filter((c) => !c.resolved).length} 待处理`,
                 icon: <MessageSquareWarning className="h-3.5 w-3.5" />,
                 run: onToggleCritique,
               },
@@ -344,7 +347,9 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                 id: 'act-versions',
                 group: '当前项目',
                 label: '版本树与快照',
-                hint: `${activeProject.versions.length} 个快照`,
+                hint: activeProject.listSummaryOnly
+                  ? undefined
+                  : `${activeProject.versions.length} 个快照`,
                 icon: <GitBranch className="h-3.5 w-3.5" />,
                 run: onToggleVersions,
               },
@@ -353,9 +358,16 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       );
 
       // Screen switching commands when prototype has screens
-      const liveScreens = activeProject.productGraph.screens.filter(
-        (s) => s.filePath in (activeProject.files || {})
-      );
+      const hasAnyProtoScreens =
+        Object.keys(activeProject.files || {}).length > 0 ||
+        Boolean(activeProject.listSummaryOnly && (activeProject.screenCount ?? 0) > 0);
+      const liveScreens = activeProject.listSummaryOnly
+        ? hasAnyProtoScreens
+          ? activeProject.productGraph.screens.filter((s) => Boolean(s.filePath))
+          : []
+        : activeProject.productGraph.screens.filter(
+            (s) => s.filePath in (activeProject.files || {})
+          );
       if (onSelectScreenFile && liveScreens.length > 0) {
         for (const scr of liveScreens) {
           list.push({
@@ -472,6 +484,10 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         designSystems,
         locale
       );
+      const pageCount =
+        p.listSummaryOnly && typeof p.screenCount === 'number'
+          ? p.screenCount
+          : Object.keys(p.files || {}).length;
       list.push({
         id: `proj-${p.id}`,
         group: '打开项目',
@@ -479,7 +495,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         rawLabel: true,
         hint: dsLabel || undefined,
         rawHint: true,
-        hintSuffix: `${Object.keys(p.files).length} 页`,
+        hintSuffix: `${pageCount} 页`,
         searchText: ds?.name && ds.name !== dsLabel ? ds.name : undefined,
         icon: <FolderKanban className="h-3.5 w-3.5" />,
         run: () => onOpenProject(p.id),
@@ -586,7 +602,18 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
 
   useEffect(() => {
     setActiveIdx(0);
+    if (listRef.current) {
+      listRef.current.scrollTop = 0;
+    }
   }, [query]);
+
+  useEffect(() => {
+    if (!open) return;
+    const container = listRef.current;
+    if (!container) return;
+    const activeEl = container.querySelector<HTMLElement>('[data-cmd-active="true"]');
+    activeEl?.scrollIntoView({ block: 'nearest' });
+  }, [open, activeIdx]);
 
   useEffect(() => {
     if (!open) return;
@@ -654,7 +681,10 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
           </button>
         </div>
 
-        <div className="thin-scroll min-h-0 max-h-[340px] flex-1 overflow-y-auto p-1.5">
+        <div
+          ref={listRef}
+          className="thin-scroll min-h-0 max-h-[340px] flex-1 overflow-y-auto p-1.5"
+        >
           {items.length === 0 ? (
             <div className="py-8 text-center text-[12px] text-[#8a8880]">没有匹配的命令</div>
           ) : (
@@ -662,6 +692,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
               <button
                 key={item.id}
                 type="button"
+                data-cmd-active={idx === activeIdx ? 'true' : undefined}
                 onMouseEnter={() => setActiveIdx(idx)}
                 onClick={() => execute(item)}
                 className={`flex w-full items-center justify-between gap-3 rounded-[7px] px-2.5 py-2 text-left text-[12.5px] transition ${

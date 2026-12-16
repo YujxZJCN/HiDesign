@@ -209,6 +209,12 @@
   contain-intrinsic-size: auto 120px;
 }
 
+/* Keep the bottom tail turns pre-laid-out at true height so initial bottom-pin & SSR /p/[id] paint never underestimate the visible viewport */
+.chat-turn-cv.chat-turn-tail {
+  content-visibility: visible;
+  contain-intrinsic-size: none;
+}
+
 /* Dynamic viewport height progressive enhancement for iPadOS / iOS Safari dynamic address & tab bars
    (keeps Tailwind h-screen / 100vh fallback intact for older browsers and static audits) */
 @supports (height: 100dvh) {
