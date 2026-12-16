@@ -8531,8 +8531,11 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                   </div>
                 </div>
               ) : !hasPrototypeFiles ? (
-                <div className="flex h-full flex-col items-center justify-center bg-[#fafaf9] px-8 text-center">
-                  <div className="max-w-md space-y-3">
+                <div className="flex h-full flex-col items-center justify-center bg-[#fafaf9] px-6 text-center sm:px-8">
+                  <div
+                    data-hidesign-prototype-empty-state="true"
+                    className="flex w-full max-w-[440px] flex-col items-center gap-3"
+                  >
                     {agentStage === 'prototype' ? (
                       <>
                         <div className="mx-auto grid h-10 w-10 place-items-center rounded-[8px] border border-black/[0.08] bg-white text-[#181715]">
@@ -8572,7 +8575,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                         <div className="mx-auto grid h-10 w-10 place-items-center rounded-[8px] border border-black/[0.08] bg-white text-[#68665f]">
                           <FileCode2 className="h-4 w-4" />
                         </div>
-                        <div className="inline-flex items-center justify-center gap-1.5">
+                        <div className="flex flex-wrap items-center justify-center gap-1.5">
                           <h3 className="text-[15px] font-medium text-[#181715]">空白原型画布</h3>
                           {canWriteProject && !isLiveModel && (
                             <InfoTip
@@ -8595,11 +8598,11 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                           </p>
                         )}
                         {canWriteProject && onUpdatePrototypeConfig && (
-                          <div className="mx-auto inline-flex flex-col items-center gap-1.5 pt-1">
+                          <div className="flex w-full flex-col items-center gap-1.5 pt-1">
                             <div
                               role="group"
                               aria-label="原型页面架构"
-                              className="inline-flex items-center gap-1 rounded-[8px] border border-black/[0.08] bg-white p-1 text-[11.5px] shadow-[0_1px_2px_rgba(20,20,19,0.03)]"
+                              className="inline-flex max-w-full flex-wrap items-center justify-center gap-1 rounded-[8px] border border-black/[0.08] bg-white p-1 text-[11.5px] shadow-[0_1px_2px_rgba(20,20,19,0.03)]"
                             >
                               {PROTOTYPE_ARCH_OPTIONS.map((opt) => {
                                 const currentArch = normalizePrototypeArchitecture(
@@ -8616,7 +8619,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                                       onUpdatePrototypeConfig({ architecture: opt.id })
                                     }
                                     title={opt.hint}
-                                    className={`rounded-[6px] px-2.5 py-1 transition ${
+                                    className={`whitespace-nowrap rounded-[6px] px-2.5 py-1 transition ${
                                       isSelected
                                         ? 'bg-[#141413] font-medium text-white'
                                         : 'text-[#666560] hover:bg-black/[0.04] hover:text-[#141413]'
@@ -8627,7 +8630,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                                 );
                               })}
                             </div>
-                            <span className="text-[11px] text-[#8e8d87]">
+                            <p className="text-[11px] leading-relaxed text-[#8e8d87]">
                               {(() => {
                                 const arch = normalizePrototypeArchitecture(
                                   project.productGraph.prototypeConfig?.architecture
@@ -8646,7 +8649,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                                     ? '当前关联草图：默认单页聚焦'
                                     : '按需求复杂度与草图页数自动决定单页或多页';
                               })()}
-                            </span>
+                            </p>
                           </div>
                         )}
                         <div className="flex flex-wrap items-center justify-center gap-2 pt-2">

@@ -2701,7 +2701,7 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
                 <div className="mx-1 mt-4 rounded-[9px] border border-dashed border-black/[0.12] bg-white p-6 text-center text-[12px] text-[#68665f]">
                   {versions.length === 0 ? (
                     <>
-                      <div className="inline-flex items-center justify-center gap-1 font-medium text-[#181715]">
+                      <div className="flex items-center justify-center gap-1 font-medium text-[#181715]">
                         <span>暂无快照</span>
                         <InfoTip
                           size="xs"

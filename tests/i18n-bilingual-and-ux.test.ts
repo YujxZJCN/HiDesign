@@ -2753,4 +2753,361 @@ test('Round 2 Review Regressions: Stage 1 custom DS doc label, mobile Import swi
   assertNoLeakedCjk('ProjectChatPane(streaming+queued-displayPrompt)', liveStreamChatHtml);
 });
 
+test('Stage 3 empty prototype canvas enforces vertical flex-column alignment across zh & en and bans inline-sibling collisions codebase-wide', async () => {
+  const ts = await import('typescript');
+  const noop = () => {};
+  const asyncNoop = async () => {};
+  const catalog = makeCatalog();
+
+  // Build a 4-screen sketch scene so Stage 3 empty state renders:
+  // zh: "当前关联草图（4 屏）：默认多页面流程" / en: "Linked wireframe (4 screens): defaults to Multi-Page flow"
+  const fourScreenSketchJson = JSON.stringify({
+    type: 'excalidraw',
+    version: 2,
+    elements: [0, 1, 2, 3].map((idx) => ({
+      id: `frame-${idx + 1}`,
+      type: 'frame',
+      name: `Screen ${idx + 1}`,
+      x: idx * 460,
+      y: 0,
+      width: 390,
+      height: 844,
+      isDeleted: false,
+    })),
+    appState: { viewBackgroundColor: '#ffffff' },
+  });
+
+  const baseFixture = makeEnglishProject();
+  const blankProtoProject: ProjectRecord = {
+    ...baseFixture,
+    activeStage: 'prototype',
+    files: {},
+    sketchSceneJson: fourScreenSketchJson,
+    productGraph: {
+      ...baseFixture.productGraph,
+      prototypeConfig: { architecture: 'auto' },
+      screens: [],
+    },
+  };
+  const baseEval = evaluateStageWorkflow(blankProtoProject);
+  const wfFourScreens = {
+    ...baseEval,
+    hasSketch: true,
+    showSketchSyncBanner: false,
+  };
+
+  const buildEmptyProtoProps = (
+    overrides: Partial<React.ComponentProps<typeof ProjectRightWorkspace>> = {}
+  ): React.ComponentProps<typeof ProjectRightWorkspace> => ({
+    project: blankProtoProject,
+    stage: 'prototype',
+    workflow: wfFourScreens,
+    chatCollapsed: false,
+    catalog,
+    designMd: '# Design Spec',
+    tokensCss: ':root { --bg: #ffffff; --fg: #171717; --accent: #171717; }',
+    saving: false,
+    agentBusy: false,
+    isLiveModel: true,
+    canWriteProject: true,
+    canManageVault: true,
+    openCritiqueCount: 0,
+    onExpandChat: noop,
+    onChangeStage: noop,
+    onSelectTension: noop,
+    onUpdateTension: noop,
+    onShuffleTension: noop,
+    onSelectDesignSystem: noop,
+    onPreviewDesignSystem: noop,
+    onOpenCreateDesignSystem: noop,
+    onOpenExtractUrlDesignSystem: noop,
+    onOpenImportDesignSystem: noop,
+    onSelectWireframeTemplate: noop,
+    onChangeWireframeConfig: noop,
+    onUpdatePrototypeConfig: noop,
+    onOpenModelSettings: noop,
+    onUpdateBrief: noop,
+    onSyncSketchFromIdea: asyncNoop,
+    onSyncPrototypeFromIdea: asyncNoop,
+    onSyncPrototypeFromSketch: asyncNoop,
+    onDismissSketchDrift: noop,
+    onDismissPrototypeDrift: noop,
+    onGenerateWireframeSketch: asyncNoop,
+    onSketchSceneChange: noop,
+    onSaveSketch: asyncNoop,
+    onSelectScreenFile: noop,
+    onAddScreenFile: noop,
+    onRenameScreenFile: noop,
+    onDeleteScreenFile: noop,
+    onUpdateTweaks: noop,
+    onCommitManualEdit: noop,
+    onSubmitDrawAnnotation: asyncNoop,
+    onCreateCanvasComment: asyncNoop,
+    onResolveComment: asyncNoop,
+    onDeleteComment: asyncNoop,
+    onQuoteToChat: noop,
+    onDigestAllComments: noop,
+    onToggleCritique: noop,
+    onToggleVersions: noop,
+    onOpenShare: noop,
+    ...overrides,
+  });
+
+  const renderWithLocale = (
+    locale: 'zh' | 'en',
+    props: React.ComponentProps<typeof ProjectRightWorkspace>
+  ) =>
+    renderToStaticMarkup(
+      React.createElement(
+        I18nProvider,
+        { initialLocale: locale },
+        React.createElement(ProjectRightWorkspace, props)
+      )
+    );
+
+  // 1. Verify both zh and en render the 4-screen empty prototype state with explicit flex-col card layout
+  const zhHtml = renderWithLocale('zh', buildEmptyProtoProps());
+  const enHtml = renderWithLocale('en', buildEmptyProtoProps());
+
+  assert.match(zhHtml, />空白原型画布<\/h3>/);
+  assert.match(zhHtml, />当前关联草图（4 屏）：默认多页面流程<\/p>/);
+  assert.match(zhHtml, />按已有草图生成首屏<\/button>/);
+
+  assert.match(enHtml, />Empty Prototype Canvas<\/h3>/);
+  assert.match(enHtml, />Linked wireframe \(4 screens\): defaults to Multi-Page flow<\/p>/);
+  assert.match(enHtml, />Generate from Sketch<\/button>/);
+  assertNoLeakedCjk('ProjectRightWorkspace(prototype-empty-4-screen-sketch)', enHtml);
+
+  // Offline / no-model state (renders InfoTip beside title) + hydration loading state in English
+  const enOfflineHtml = renderWithLocale(
+    'en',
+    buildEmptyProtoProps({ isLiveModel: false })
+  );
+  assert.match(enOfflineHtml, />Configure Model or Local CLI<\/button>/);
+  assertNoLeakedCjk('ProjectRightWorkspace(prototype-empty-offline-infotip)', enOfflineHtml);
+
+  const hydratingSummaryProj: ProjectRecord = {
+    ...blankProtoProject,
+    listSummaryOnly: true,
+    screenCount: 1,
+    files: {},
+    productGraph: {
+      ...blankProtoProject.productGraph,
+      screens: [{ id: 'scr-home', filePath: 'index.html', title: 'Home', navOrder: 0 }],
+    },
+  };
+  const enHydratingHtml = renderWithLocale(
+    'en',
+    buildEmptyProtoProps({
+      project: hydratingSummaryProj,
+      workflow: evaluateStageWorkflow(hydratingSummaryProj),
+    })
+  );
+  assert.match(enHydratingHtml, />Loading screen\.\.\.<\/span>/);
+  assertNoLeakedCjk('ProjectRightWorkspace(prototype-hydrating-target-screen)', enHydratingHtml);
+
+  // 2. Structural DOM contract in BOTH zh and en:
+  //    - [data-hidesign-prototype-empty-state="true"] MUST use `flex` + `flex-col` + `items-center`
+  //    - Neither the heading wrapper nor the architecture selector wrapper may use `inline-flex`
+  for (const [loc, html] of [
+    ['zh', zhHtml],
+    ['en', enHtml],
+    ['en-offline', enOfflineHtml],
+  ] as const) {
+    const emptyCardOpenMatch =
+      /<div[^>]*data-hidesign-prototype-empty-state="true"[^>]*class="([^"]+)"/.exec(html);
+    assert.ok(
+      emptyCardOpenMatch,
+      `[${loc}] missing data-hidesign-prototype-empty-state="true" container`
+    );
+    const cardClasses = emptyCardOpenMatch[1].split(/\s+/);
+    assert.equal(cardClasses.includes('flex'), true, `[${loc}] empty state card must be display:flex`);
+    assert.equal(
+      cardClasses.includes('flex-col'),
+      true,
+      `[${loc}] empty state card must stack children via flex-col`
+    );
+    assert.equal(
+      cardClasses.includes('items-center'),
+      true,
+      `[${loc}] empty state card must center children on cross-axis`
+    );
+
+    const h3WrapperMatch = /<div class="([^"]+)">\s*<h3[^>]*>(?:空白原型画布|Empty Prototype Canvas)<\/h3>/.exec(
+      html
+    );
+    assert.ok(h3WrapperMatch, `[${loc}] missing title row wrapper around <h3>`);
+    const h3WrapperTokens = h3WrapperMatch[1].split(/\s+/);
+    assert.equal(
+      h3WrapperTokens.includes('flex') && !h3WrapperTokens.includes('inline-flex'),
+      true,
+      `[${loc}] title row wrapper must use block-level flex, never inline-flex (got "${h3WrapperMatch[1]}")`
+    );
+
+    const archOuterMatch =
+      /<div class="([^"]+)">\s*<div role="group" aria-label="(?:原型页面架构|Prototype Architecture)"/.exec(
+        html
+      );
+    assert.ok(archOuterMatch, `[${loc}] missing architecture segmented control outer wrapper`);
+    const archOuterTokens = archOuterMatch[1].split(/\s+/);
+    assert.equal(
+      archOuterTokens.includes('flex') &&
+        archOuterTokens.includes('flex-col') &&
+        !archOuterTokens.includes('inline-flex'),
+      true,
+      `[${loc}] architecture outer wrapper must use flex flex-col, never inline-flex (got "${archOuterMatch[1]}")`
+    );
+  }
+
+  // 3. Codebase-wide TypeScript JSX AST invariant:
+  //    (a) Never combine `mx-auto` with inline-level display (`inline-flex`, `inline-block`, `inline-grid`, `inline`, `<span>`)
+  //    (b) Never place `div.inline-flex` / `div.inline-block` / `div.inline-grid` inside a non-flex/non-grid block container
+  //        alongside another inline-level sibling where short CJK text can collide on the same horizontal line.
+  const collectTsxFiles = async (dir: string, acc: string[] = []): Promise<string[]> => {
+    const entries = await fs.readdir(dir, { withFileTypes: true });
+    for (const ent of entries) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) {
+        await collectTsxFiles(full, acc);
+      } else if (ent.name.endsWith('.tsx')) {
+        acc.push(full);
+      }
+    }
+    return acc;
+  };
+
+  const repoRoot = path.resolve(process.cwd());
+  const tsxFiles = [
+    ...(await collectTsxFiles(path.join(repoRoot, 'apps/web/src'))),
+    ...(await collectTsxFiles(path.join(repoRoot, 'packages/open-design-kit/src'))),
+  ];
+
+  const getJsxClassAttr = (opening: import('typescript').JsxOpeningLikeElement): string => {
+    for (const prop of opening.attributes.properties) {
+      if (ts.isJsxAttribute(prop) && prop.name.getText() === 'className' && prop.initializer) {
+        if (ts.isStringLiteral(prop.initializer)) return prop.initializer.text;
+        if (ts.isJsxExpression(prop.initializer) && prop.initializer.expression) {
+          return prop.initializer.expression.getText();
+        }
+      }
+    }
+    return '';
+  };
+
+  const collectDirectJsxElements = (
+    children: import('typescript').NodeArray<import('typescript').JsxChild>,
+    out: Array<import('typescript').JsxElement | import('typescript').JsxSelfClosingElement> = []
+  ) => {
+    const visitExpr = (expr: import('typescript').Expression) => {
+      if (ts.isParenthesizedExpression(expr)) {
+        visitExpr(expr.expression);
+      } else if (ts.isJsxElement(expr) || ts.isJsxSelfClosingElement(expr)) {
+        out.push(expr);
+      } else if (ts.isJsxFragment(expr)) {
+        collectDirectJsxElements(expr.children, out);
+      } else if (ts.isConditionalExpression(expr)) {
+        visitExpr(expr.whenTrue);
+        visitExpr(expr.whenFalse);
+      } else if (ts.isBinaryExpression(expr)) {
+        visitExpr(expr.right);
+      }
+    };
+    for (const ch of children) {
+      if (ts.isJsxElement(ch) || ts.isJsxSelfClosingElement(ch)) {
+        out.push(ch);
+      } else if (ts.isJsxFragment(ch)) {
+        collectDirectJsxElements(ch.children, out);
+      } else if (ts.isJsxExpression(ch) && ch.expression) {
+        visitExpr(ch.expression);
+      }
+    }
+    return out;
+  };
+
+  const violations: string[] = [];
+  for (const file of tsxFiles) {
+    const src = await fs.readFile(file, 'utf8');
+    const sf = ts.createSourceFile(file, src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    const rel = path.relative(repoRoot, file);
+
+    const visit = (node: import('typescript').Node) => {
+      if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
+        const opening = ts.isJsxElement(node) ? node.openingElement : node;
+        const tag = opening.tagName.getText();
+        const cls = getJsxClassAttr(opening);
+        const tokens = cls.split(/[\s"`${}?:]+/);
+
+        if (
+          tokens.includes('mx-auto') &&
+          !tokens.includes('block') &&
+          !tokens.includes('flex') &&
+          !tokens.includes('grid') &&
+          (tokens.includes('inline-flex') ||
+            tokens.includes('inline-block') ||
+            tokens.includes('inline-grid') ||
+            tokens.includes('inline') ||
+            tag === 'span')
+        ) {
+          const pos = sf.getLineAndCharacterOfPosition(opening.getStart());
+          violations.push(`${rel}:${pos.line + 1} combines mx-auto with inline box <${tag} className="${cls}">`);
+        }
+
+        if (
+          ts.isJsxElement(node) &&
+          /^[a-z]+$/.test(tag) &&
+          !tokens.includes('flex') &&
+          !tokens.includes('grid') &&
+          !tokens.includes('inline-flex') &&
+          !tokens.includes('inline-grid')
+        ) {
+          const direct = collectDirectJsxElements(node.children);
+          const inlineDivCount = direct.filter((el) => {
+            const op = ts.isJsxElement(el) ? el.openingElement : el;
+            const childTag = op.tagName.getText();
+            const childTokens = getJsxClassAttr(op).split(/[\s"`${}?:]+/);
+            return (
+              childTag === 'div' &&
+              (childTokens.includes('inline-flex') ||
+                childTokens.includes('inline-block') ||
+                childTokens.includes('inline-grid'))
+            );
+          }).length;
+          const totalInlineSiblings = direct.filter((el) => {
+            const op = ts.isJsxElement(el) ? el.openingElement : el;
+            const childTag = op.tagName.getText();
+            const childTokens = getJsxClassAttr(op).split(/[\s"`${}?:]+/);
+            if (
+              childTokens.includes('flex') ||
+              childTokens.includes('grid') ||
+              childTokens.includes('block') ||
+              childTokens.includes('hidden')
+            ) {
+              return false;
+            }
+            return (
+              childTokens.includes('inline-flex') ||
+              childTokens.includes('inline-block') ||
+              childTokens.includes('inline-grid') ||
+              childTokens.includes('inline') ||
+              ['span', 'button', 'a', 'label'].includes(childTag)
+            );
+          }).length;
+
+          if (inlineDivCount >= 1 && totalInlineSiblings >= 2) {
+            const pos = sf.getLineAndCharacterOfPosition(opening.getStart());
+            violations.push(
+              `${rel}:${pos.line + 1} block <${tag}> contains div.inline-* alongside inline siblings (risk of CJK inline collision)`
+            );
+          }
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+  }
+
+  assert.deepEqual(violations, []);
+});
+
+
 
