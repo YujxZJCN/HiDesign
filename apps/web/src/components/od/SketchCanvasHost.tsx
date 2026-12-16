@@ -55,6 +55,8 @@ export interface SketchCanvasHostProps
   projectId: string;
   /** Hydration-invariant semantic revision key so SSR raw skeletons and hydrated scenes share the same preview cache entry */
   previewRevision?: string;
+  /** Keeps the lightweight static host shell mounted while an unhydrated listSummaryOnly stub has omitted sketchSceneJson */
+  deferCanvasMount?: boolean;
 }
 
 function resolveSketchBgColor(appState: Record<string, unknown> | null | undefined): string {
@@ -65,6 +67,7 @@ function resolveSketchBgColor(appState: Record<string, unknown> | null | undefin
 export const SketchCanvasHost: React.FC<SketchCanvasHostProps> = React.memo(({
   projectId,
   previewRevision,
+  deferCanvasMount = false,
   scene,
   sceneRevision = '',
   onSave,
@@ -185,7 +188,7 @@ export const SketchCanvasHost: React.FC<SketchCanvasHostProps> = React.memo(({
     []
   );
 
-  if (CanvasComp) {
+  if (CanvasComp && !deferCanvasMount) {
     return (
       <CanvasComp
         scene={scene}

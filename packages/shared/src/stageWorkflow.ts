@@ -408,17 +408,24 @@ export interface StageWorkflowSummary {
 }
 
 export function evaluateStageWorkflow(project: ProjectRecord): StageWorkflowSummary {
+  const isSummaryShell = Boolean(project.listSummaryOnly);
   const currentIdeaRev = computeIdeaContentRev(project.productGraph);
   const currentIdeaSnapshot = captureIdeaSnapshot(project.productGraph);
   const cleanSketchJson = sanitizeExcalidrawSceneJson(project.sketchSceneJson).json;
   const currentSketchRev = computeSketchContentRev(cleanSketchJson);
   const sketchElementCount = countSemanticSketchElements(cleanSketchJson);
-  const prototypeScreenCount = Object.keys(project.files || {}).length;
+  const loadedFileCount = Object.keys(project.files || {}).length;
+  const prototypeScreenCount =
+    isSummaryShell && typeof project.screenCount === 'number'
+      ? Math.max(loadedFileCount, project.screenCount)
+      : loadedFileCount;
 
   const ideaReady = (project.productGraph.tensionCards || []).length > 0;
-  const hasSketch = sketchElementCount > 0 && currentSketchRev.length > 0;
+  const hasSketch =
+    (sketchElementCount > 0 && currentSketchRev.length > 0) ||
+    Boolean(isSummaryShell && project.hasSketchSummary);
   const hasPrototype = prototypeScreenCount > 0;
-  const sync = project.stageSync;
+  const sync = isSummaryShell ? undefined : project.stageSync;
 
   // Sketch is stale only when Sketch exists, has a recorded Idea baseline, and Idea content rev changed
   const sketchStaleFromIdea =
@@ -3449,6 +3456,21 @@ export function toProjectListSummary(project: ProjectRecord): ProjectListSummary
     project.screenCount >= fileKeys.length
       ? project.screenCount
       : fileKeys.length;
+  const loadedMsgCount = (project.messages || []).length;
+  const messageCount =
+    project.listSummaryOnly &&
+    typeof project.messageCount === 'number' &&
+    project.messageCount >= loadedMsgCount
+      ? project.messageCount
+      : loadedMsgCount;
+  const hasSketch =
+    project.listSummaryOnly && typeof project.hasSketchSummary === 'boolean'
+      ? project.hasSketchSummary
+      : Boolean(
+          project.sketchSceneJson &&
+            project.sketchSceneJson.trim() &&
+            countSanitizedSemanticSketchElements(project.sketchSceneJson) > 0
+        );
   const { coverFilePath, coverHtml } = resolveCoverFileEntry(project);
   const needCoverHtml = project.activeStage === 'prototype';
   const needSketchPreview = project.activeStage === 'sketch';
@@ -3461,6 +3483,8 @@ export function toProjectListSummary(project: ProjectRecord): ProjectListSummary
     activeStage: project.activeStage,
     activeScreenFilePath: coverFilePath,
     screenCount,
+    messageCount,
+    hasSketch,
     coverFilePath,
     coverHtml: needCoverHtml ? coverHtml : '',
     sketchSceneJson: needSketchPreview
@@ -3497,6 +3521,8 @@ export function stripProjectForListSummary(
     activeScreenFilePath: summary.activeScreenFilePath,
     files,
     screenCount: summary.screenCount,
+    messageCount: summary.messageCount,
+    hasSketchSummary: summary.hasSketch,
     listSummaryOnly: true,
     versions: [],
     comments: [],

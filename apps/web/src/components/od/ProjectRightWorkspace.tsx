@@ -1145,12 +1145,19 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
   const effectiveCanWriteDs = canWriteDesignSystem ?? canWriteProject;
   const project = useMemo(() => normalizeProjectScreens(rawProjectProp), [rawProjectProp]);
   const screens = project.productGraph.screens;
+  const isHydratingSummary = Boolean(project.listSummaryOnly);
   const entryFilePath = resolveEntryScreenFilePath(project);
   const activeFilePath = project.activeScreenFilePath || entryFilePath || 'index.html';
   const fileKeys = Object.keys(project.files || {});
   const fileKeysSignature = fileKeys.join('|');
-  const hasPrototypeFiles = fileKeys.length > 0;
-  const rawHtml = project.files[activeFilePath] || (fileKeys[0] ? project.files[fileKeys[0]] : '') || '';
+  const hasPrototypeFiles =
+    fileKeys.length > 0 || Boolean(isHydratingSummary && (project.screenCount ?? 0) > 0);
+  const isHydratingTargetScreen = Boolean(
+    isHydratingSummary && hasPrototypeFiles && !(activeFilePath in project.files)
+  );
+  const rawHtml = isHydratingTargetScreen
+    ? ''
+    : project.files[activeFilePath] || (fileKeys[0] ? project.files[fileKeys[0]] : '') || '';
   const tweaks = project.productGraph.tweaks;
   const themePolarity = getTweaksThemePolarity(tweaks);
   const themeInfo = useMemo(
@@ -1208,6 +1215,15 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
   const deckTabsRef = useRef<HTMLDivElement | null>(null);
   const screenTabsRef = useRef<HTMLDivElement | null>(null);
   const filesDrawerRef = useRef<HTMLElement | null>(null);
+  const ideaScrollRef = useRef<HTMLDivElement | null>(null);
+  const inspectMetaPreRef = useRef<HTMLPreElement | null>(null);
+  const codeTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const pendingAnchorScrollRef = useRef<{
+    filePath: string;
+    elementId: string;
+    selector?: string;
+    yPct?: number;
+  } | null>(null);
   const touchScreenDragRef = useRef<{
     pointerId: number;
     sourceFp: string;
@@ -1323,18 +1339,21 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
   const activeBranchColor = activeCustomBranch ? getBranchColor(activeCustomBranch) : null;
   const projectAntiSlopAudit = useMemo(
     () =>
-      hasPrototypeFiles
+      hasPrototypeFiles && !isHydratingSummary
         ? lintProjectAntiSlop(
             project.files,
             screens.map((s) => s.filePath)
           )
         : null,
-    [hasPrototypeFiles, project.files, screens]
+    [hasPrototypeFiles, isHydratingSummary, project.files, screens]
   );
   const localAntiSlopP0Count = projectAntiSlopAudit?.p0Count || 0;
   const linkScan = useMemo(
-    () => (stage === 'prototype' && hasPrototypeFiles ? scanPrototypeScreenLinks(project.files) : null),
-    [stage, hasPrototypeFiles, project.files]
+    () =>
+      stage === 'prototype' && hasPrototypeFiles && !isHydratingSummary
+        ? scanPrototypeScreenLinks(project.files)
+        : null,
+    [stage, hasPrototypeFiles, isHydratingSummary, project.files]
   );
   const activeScreenCaps = stateCapsByFile[activeFilePath] || null;
   const isCurrentViewStateNative =
@@ -1697,6 +1716,13 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
   });
 
   useEffect(() => {
+    if (inspectMetaFile && inspectMetaPreRef.current) {
+      inspectMetaPreRef.current.scrollTop = 0;
+      inspectMetaPreRef.current.scrollLeft = 0;
+    }
+  }, [project.id, inspectMetaFile]);
+
+  useEffect(() => {
     const nextFileKey = `${project.id}:${activeFilePath}`;
     const prevSync = codeSyncRef.current;
     setRuntimeError(null);
@@ -1707,6 +1733,10 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
         baseHtml: rawHtml,
       };
       setCodeDraft(rawHtml);
+      if (codeTextareaRef.current) {
+        codeTextareaRef.current.scrollTop = 0;
+        codeTextareaRef.current.scrollLeft = 0;
+      }
       return;
     }
     const oldPrevRaw = prevSync.prevRawHtml;
@@ -1847,6 +1877,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
   briefDraftRef.current = briefDraft;
   const briefSyncRef = useRef({
     projectId: project.id,
+    wasSummary: isHydratingSummary,
     prevBrief: project.productGraph.brief,
     baseBrief: project.productGraph.brief,
   });
@@ -1857,6 +1888,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     if (prevSync.projectId !== project.id) {
       briefSyncRef.current = {
         projectId: project.id,
+        wasSummary: isHydratingSummary,
         prevBrief: nextBrief,
         baseBrief: nextBrief,
       };
@@ -1864,6 +1896,14 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       setEditingBrief(false);
       return;
     }
+    if (prevSync.wasSummary && !isHydratingSummary) {
+      prevSync.wasSummary = false;
+      prevSync.prevBrief = nextBrief;
+      prevSync.baseBrief = nextBrief;
+      setBriefDraft(nextBrief);
+      return;
+    }
+    prevSync.wasSummary = isHydratingSummary;
     const oldPrevBrief = prevSync.prevBrief;
     prevSync.prevBrief = nextBrief;
     if (!editingBriefRef.current) {
@@ -1883,7 +1923,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       prevSync.baseBrief = nextBrief;
       setBriefDraft(merged.merged);
     }
-  }, [project.id, project.productGraph.brief]);
+  }, [project.id, isHydratingSummary, project.productGraph.brief]);
 
   // Parse sketch scene + revision signature ONLY on mount, project switch, or external Agent/restore updates.
   // When `project.sketchSceneJson === canvasSyncedSketchJson`, the mounted Excalidraw canvas already holds
@@ -2022,11 +2062,68 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     if (s.needsAnchorTracking) {
       win.postMessage({ type: 'HIDESIGN_SYNC_ANCHORS', filePath: targetFp }, '*');
     }
+    const queuedScroll = pendingAnchorScrollRef.current;
+    if (queuedScroll && queuedScroll.filePath === targetFp) {
+      pendingAnchorScrollRef.current = null;
+      win.postMessage(
+        {
+          type: 'HIDESIGN_SCROLL_TO_ANCHOR',
+          filePath: targetFp,
+          elementId: queuedScroll.elementId,
+          selector: queuedScroll.selector,
+          yPct: queuedScroll.yPct,
+          behavior: 'instant',
+        },
+        '*'
+      );
+    }
   }, []);
+
+  const requestScrollToCommentAnchor = useCallback(
+    (cmt: ProjectCommentRecord, behavior: 'instant' | 'smooth' = 'smooth') => {
+      const targetFp = cmt.filePath || 'index.html';
+      const payload = {
+        type: 'HIDESIGN_SCROLL_TO_ANCHOR' as const,
+        filePath: targetFp,
+        elementId: cmt.elementId,
+        selector: cmt.selector,
+        yPct: cmt.yPct,
+        behavior,
+      };
+      const targetIframe =
+        iframeMapRef.current.get(targetFp) ||
+        (targetFp === syncStateRef.current.activeFilePath ? iframeRef.current : null);
+      if (
+        targetFp === syncStateRef.current.activeFilePath &&
+        targetIframe?.contentWindow &&
+        !targetIframe.classList.contains('hidden')
+      ) {
+        pendingAnchorScrollRef.current = null;
+        targetIframe.contentWindow.postMessage(payload, '*');
+        if (typeof window !== 'undefined') {
+          window.requestAnimationFrame(() => {
+            targetIframe.contentWindow?.postMessage(payload, '*');
+          });
+        }
+        return;
+      }
+      pendingAnchorScrollRef.current = {
+        filePath: targetFp,
+        elementId: cmt.elementId,
+        selector: cmt.selector,
+        yPct: cmt.yPct,
+      };
+    },
+    []
+  );
 
   // Reset warm screen pool & transient per-project states when switching projects
   useEffect(() => {
     flushPendingManualEdit();
+    pendingAnchorScrollRef.current = null;
+    if (ideaScrollRef.current) {
+      ideaScrollRef.current.scrollTop = 0;
+    }
     if (tweaksPreviewRafRef.current) {
       cancelAnimationFrame(tweaksPreviewRafRef.current);
       tweaksPreviewRafRef.current = 0;
@@ -2419,6 +2516,35 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       window.clearTimeout(timer);
     };
   }, [viewport, activeFilePath, needsAnchorTracking]);
+
+  // Flush queued comment anchor scroll when switching to an already-warm screen iframe (display:none -> block)
+  useEffect(() => {
+    if (stage !== 'prototype' || showCode || Boolean(inspectMetaFile)) return;
+    const queued = pendingAnchorScrollRef.current;
+    if (!queued || queued.filePath !== activeFilePath) return;
+    const targetIframe = iframeMapRef.current.get(activeFilePath) || iframeRef.current;
+    if (!targetIframe?.contentWindow) return;
+    pendingAnchorScrollRef.current = null;
+    const sendScroll = () => {
+      targetIframe.contentWindow?.postMessage(
+        {
+          type: 'HIDESIGN_SCROLL_TO_ANCHOR',
+          filePath: activeFilePath,
+          elementId: queued.elementId,
+          selector: queued.selector,
+          yPct: queued.yPct,
+          behavior: 'instant',
+        },
+        '*'
+      );
+    };
+    const rafId = window.requestAnimationFrame(sendScroll);
+    const timerId = window.setTimeout(sendScroll, 90);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.clearTimeout(timerId);
+    };
+  }, [stage, activeFilePath, showCode, inspectMetaFile]);
 
   // Undo / Redo helpers (ref-synced + 3-way collab merge safe)
   const fileKey = `${project.id}:${activeFilePath}`;
@@ -3667,10 +3793,21 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
   //  waits via ResizeObserver if the right pane is temporarily display:none on <768px mobile so focusCommentId is never swallowed)
   useEffect(() => {
     if (!focusCommentId || stage !== 'prototype') return;
+    if (isHydratingSummary && !project.comments.some((c) => c.id === focusCommentId)) {
+      return;
+    }
     const matched = project.comments.find((c) => c.id === focusCommentId);
     if (!matched) {
       // Clear dangling focusCommentId (e.g. comment was deleted) so pin auto-dismiss never wedges
       onFocusCommentConsumed?.();
+      return;
+    }
+    if (
+      matched.filePath &&
+      matched.filePath !== activeFilePath &&
+      (matched.filePath in project.files || screens.some((s) => s.filePath === matched.filePath))
+    ) {
+      onSelectScreenFile(matched.filePath);
       return;
     }
     const applyFocus = () => {
@@ -3678,6 +3815,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       setInspectMetaFile(null);
       setShowPins(true);
       setActivePinId(matched.id);
+      requestScrollToCommentAnchor(matched, 'instant');
       onFocusCommentConsumed?.();
     };
     const hostEl = previewWorkspaceRef.current;
@@ -3693,7 +3831,18 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       return () => ro.disconnect();
     }
     applyFocus();
-  }, [focusCommentId, stage, project.comments, onFocusCommentConsumed]);
+  }, [
+    focusCommentId,
+    stage,
+    activeFilePath,
+    isHydratingSummary,
+    project.comments,
+    project.files,
+    screens,
+    onSelectScreenFile,
+    onFocusCommentConsumed,
+    requestScrollToCommentAnchor,
+  ]);
 
   const frameWidthClass =
     viewport === 'mobile'
@@ -4216,7 +4365,10 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
 
         return (
         <div className="flex flex-1 min-h-0 flex-col">
-          <div className="thin-scroll flex-1 overflow-y-auto px-4 py-5 sm:px-8 sm:py-7">
+          <div
+            ref={ideaScrollRef}
+            className="thin-scroll flex-1 overflow-y-auto px-4 py-5 sm:px-8 sm:py-7"
+          >
             <div className="mx-auto max-w-[840px] space-y-7 pb-4">
               {/* STEP 01 · 产品定位与简报 */}
               <section className="border-b border-black/[0.07] pb-6">
@@ -4227,7 +4379,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                     </span>
                     <span className="text-[12px] font-medium text-[#57554e]">产品简报</span>
                   </div>
-                  {canWriteProject && onUpdateBrief && !editingBrief && (
+                  {canWriteProject && onUpdateBrief && !editingBrief && !isHydratingSummary && (
                     <button
                       type="button"
                       onClick={() => {
@@ -4324,6 +4476,16 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                 </div>
 
                 {project.productGraph.tensionCards.length === 0 ? (
+                  isHydratingSummary ? (
+                    <div className="grid grid-cols-1 gap-3 md:grid-cols-3" aria-busy="true">
+                      {[0, 1, 2].map((idx) => (
+                        <div
+                          key={idx}
+                          className="h-36 rounded-[8px] border border-black/[0.07] bg-white/60 p-4"
+                        />
+                      ))}
+                    </div>
+                  ) : (
                   <div className="flex flex-col items-start justify-between gap-3 rounded-[8px] border border-dashed border-black/[0.12] bg-[#faf9f6] p-5 sm:flex-row sm:items-center">
                     <div className="flex items-center gap-1.5 text-[13px] font-medium text-[#181715]">
                       {agentStage === 'idea' && <Loader2 className="h-3.5 w-3.5 animate-spin text-[#57554e]" />}
@@ -4375,6 +4537,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                         </span>
                       ))}
                   </div>
+                  )
                 ) : (
                   <div
                     className={`grid grid-cols-1 gap-3 md:grid-cols-3 ${
@@ -4713,7 +4876,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                                     <button
                                       type="button"
                                       data-tension-edit={card.id}
-                                      disabled={agentBusy || isShuffling}
+                                      disabled={agentBusy || isShuffling || isHydratingSummary}
                                       onClick={openInlineEdit}
                                       aria-label={`编辑方向「${card.title}」`}
                                       title="手动编辑此方向"
@@ -4726,7 +4889,9 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                                     <button
                                       type="button"
                                       data-tension-shuffle={card.id}
-                                      disabled={agentBusy || Boolean(shufflingTensionId)}
+                                      disabled={
+                                        agentBusy || Boolean(shufflingTensionId) || isHydratingSummary
+                                      }
                                       onClick={(e) => {
                                         e.stopPropagation();
                                         if (editingTensionId === card.id) setEditingTensionId(null);
@@ -4772,7 +4937,19 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                     />
                   </div>
 
-                  {displayIdeaSurface ? (
+                  {isHydratingSummary ? (
+                    <div
+                      aria-busy="true"
+                      className="grid grid-cols-1 gap-2.5 rounded-[8px] border border-black/[0.07] bg-white/60 p-3.5 sm:grid-cols-2"
+                    >
+                      {[0, 1, 2, 3].map((idx) => (
+                        <div
+                          key={idx}
+                          className="h-14 rounded-[7px] border border-black/[0.06] bg-[#faf9f6]"
+                        />
+                      ))}
+                    </div>
+                  ) : displayIdeaSurface ? (
                     <GenUISurfaceCard
                       spec={displayIdeaSurface}
                       variant="canvas"
@@ -5798,10 +5975,11 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
               key={project.id}
               projectId={project.id}
               previewRevision={sketchPreviewRevision}
+              deferCanvasMount={Boolean(isHydratingSummary && !project.sketchSceneJson)}
               scene={sketchScene}
               sceneRevision={sketchRevision}
-              onSceneChange={canWriteProject ? onSketchSceneChange : undefined}
-              onSave={canWriteProject ? onSaveSketch : undefined}
+              onSceneChange={!isHydratingSummary && canWriteProject ? onSketchSceneChange : undefined}
+              onSave={!isHydratingSummary && canWriteProject ? onSaveSketch : undefined}
               hideSendToAgentButton={true}
               onReadyExporter={handleReadySketchExporter}
               saving={saving}
@@ -8114,6 +8292,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                     </div>
                   </div>
                   <pre
+                    ref={inspectMetaPreRef}
                     data-i18n-raw="true"
                     className="thin-scroll flex-1 overflow-auto bg-[#171717] p-4 font-mono text-[11.5px] leading-relaxed text-[#e5e5e5]"
                   >
@@ -8192,16 +8371,24 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                     </div>
                   </div>
                   <textarea
+                    ref={codeTextareaRef}
                     data-i18n-raw="true"
                     value={canWriteProject ? codeDraft : rawHtml}
-                    readOnly={!canWriteProject}
+                    readOnly={!canWriteProject || isHydratingTargetScreen}
                     data-code-editor-readonly={!canWriteProject ? 'true' : undefined}
                     onChange={(e) => {
-                      if (canWriteProject) setCodeDraft(e.target.value);
+                      if (canWriteProject && !isHydratingTargetScreen) setCodeDraft(e.target.value);
                     }}
                     spellCheck={false}
                     className="thin-scroll flex-1 resize-none bg-[#171717] p-4 font-mono text-[11.5px] leading-relaxed text-[#e5e5e5] outline-none"
                   />
+                </div>
+              ) : isHydratingTargetScreen ? (
+                <div className="flex h-full flex-col items-center justify-center bg-[#fafaf9] px-8 text-center">
+                  <div className="inline-flex items-center gap-2 text-[12.5px] text-[#68665f]">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-[#57554e]" />
+                    <span>正在加载页面...</span>
+                  </div>
                 </div>
               ) : !hasPrototypeFiles ? (
                 <div className="flex h-full flex-col items-center justify-center bg-[#fafaf9] px-8 text-center">
@@ -8457,7 +8644,14 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                               type="button"
                               onClick={() => {
                                 setPendingPin(null);
-                                setActivePinId(isOpenPin ? null : cmt.id);
+                                if (isOpenPin) {
+                                  setActivePinId(null);
+                                } else {
+                                  setActivePinId(cmt.id);
+                                  if (offscreen) {
+                                    requestScrollToCommentAnchor(cmt, 'smooth');
+                                  }
+                                }
                               }}
                               className={`grid h-6 w-6 place-items-center rounded-full border-2 border-white font-mono text-[10.5px] font-semibold shadow-md transition hover:scale-105 ${
                                 isResolved

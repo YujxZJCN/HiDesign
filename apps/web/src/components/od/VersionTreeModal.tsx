@@ -508,6 +508,8 @@ export type CreateVersionSnapshotInput =
 
 export interface VersionTreeModalProps {
   open: boolean;
+  projectId?: string;
+  hydrating?: boolean;
   projectName: string;
   versions: ArtifactVersionRecord[];
   currentFiles: Record<string, string>;
@@ -612,6 +614,8 @@ function pickInitialPreferredVersion(params: {
 
 export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
   open,
+  projectId,
+  hydrating = false,
   projectName,
   versions,
   currentFiles,
@@ -736,6 +740,7 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
   const [actionBusy, setActionBusy] = useState(false);
 
   const wasOpenRef = useRef(false);
+  const initializedProjectKeyRef = useRef<string | null>(null);
   const openingSelectionAppliedRef = useRef(false);
   const pendingInitialScrollTargetIdRef = useRef<string | null>(
     open
@@ -989,10 +994,17 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
     [currentFiles, graph.metaById, selectedVerId, versions]
   );
 
-  // Initialize selection and sensible defaults each time modal opens (default viewMode = 'preview')
+  // Initialize selection and sensible defaults each time modal opens or finishes summary hydration
+  const effectiveProjectKey = projectId || projectName;
   useEffect(() => {
-    if (open && !wasOpenRef.current) {
+    if (open && hydrating) {
+      return;
+    }
+    const needsOpenInit =
+      open && (!wasOpenRef.current || initializedProjectKeyRef.current !== effectiveProjectKey);
+    if (needsOpenInit) {
       wasOpenRef.current = true;
+      initializedProjectKeyRef.current = effectiveProjectKey;
       openingSelectionAppliedRef.current = true;
       suppressFilterAutoSelectRef.current = true;
       setFilterStage('all');
@@ -1057,10 +1069,13 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
       }
     } else if (!open && wasOpenRef.current) {
       wasOpenRef.current = false;
+      initializedProjectKeyRef.current = null;
       pendingInitialScrollTargetIdRef.current = null;
     }
   }, [
     open,
+    hydrating,
+    effectiveProjectKey,
     versions,
     activeStage,
     activeScreenFilePath,
@@ -1075,13 +1090,13 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
   // Frame-0 auto-scroll alignment: keep initially selected card/batch centered on open (React StrictMode-safe)
   useEffect(() => {
     const targetId = pendingInitialScrollTargetIdRef.current;
-    if (!open || !targetId || selectedVerId !== targetId || graph.rows.length === 0) {
+    if (!open || hydrating || !targetId || selectedVerId !== targetId || graph.rows.length === 0) {
       return;
     }
     const rafId = window.requestAnimationFrame(() => {
-      pendingInitialScrollTargetIdRef.current = null;
       const container = treeListRef.current;
-      if (!container) return;
+      if (!container || container.clientHeight === 0) return;
+      pendingInitialScrollTargetIdRef.current = null;
       const selectedEl =
         container.querySelector<HTMLElement>('[data-selected-row="true"]') ||
         Array.from(container.querySelectorAll<HTMLElement>('[data-ver-id]')).find(
@@ -1090,12 +1105,12 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
       selectedEl?.scrollIntoView({ block: 'center' });
     });
     return () => window.cancelAnimationFrame(rafId);
-  }, [open, selectedVerId, graph.rows.length]);
+  }, [open, hydrating, mobileTab, selectedVerId, graph.rows.length]);
 
   // Keep selectedVerId valid if versions are deleted or added; auto-select newly created snapshot/fork
   useEffect(() => {
     const newestId = versions.length > 0 ? versions[versions.length - 1].id : null;
-    if (!open) {
+    if (!open || hydrating) {
       openingSelectionAppliedRef.current = false;
       prevVersionCountRef.current = versions.length;
       prevNewestVersionIdRef.current = newestId;
@@ -1191,6 +1206,7 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
     }
   }, [
     open,
+    hydrating,
     versions,
     selectedVerId,
     graph.rows,
@@ -2647,7 +2663,11 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
 
             {/* Commit Timeline & Batch List */}
             <div ref={treeListRef} className="thin-scroll min-h-0 flex-1 overflow-y-auto px-2 py-2">
-              {graph.rows.length === 0 ? (
+              {hydrating && versions.length === 0 ? (
+                <div className="mx-1 mt-4 rounded-[9px] border border-dashed border-black/[0.12] bg-white p-6 text-center text-[12px] text-[#68665f]">
+                  正在加载版本历史...
+                </div>
+              ) : graph.rows.length === 0 ? (
                 <div className="mx-1 mt-4 rounded-[9px] border border-dashed border-black/[0.12] bg-white p-6 text-center text-[12px] text-[#68665f]">
                   {versions.length === 0 ? (
                     <>
@@ -3178,9 +3198,13 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
                     <GitBranch className="h-5 w-5" />
                   </div>
                   <h3 className="studio-title text-[14px] font-medium text-[#181715]">
-                    {versions.length === 0 ? '暂无快照' : '选择左侧快照查看'}
+                    {hydrating && versions.length === 0
+                      ? '正在加载版本历史...'
+                      : versions.length === 0
+                        ? '暂无快照'
+                        : '选择左侧快照查看'}
                   </h3>
-                  {versions.length === 0 && onCreateSnapshot && canCreateAnySnapshot && (
+                  {!hydrating && versions.length === 0 && onCreateSnapshot && canCreateAnySnapshot && (
                     <button
                       type="button"
                       onClick={() => openCreatePopover()}

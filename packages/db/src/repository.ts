@@ -943,10 +943,21 @@ export async function getProjectByShareSlug(
 }
 
 function stripTransientListSummaryFields(record: ProjectRecord): ProjectRecord {
-  if (record.listSummaryOnly === undefined && record.screenCount === undefined) {
+  if (
+    record.listSummaryOnly === undefined &&
+    record.screenCount === undefined &&
+    record.messageCount === undefined &&
+    record.hasSketchSummary === undefined
+  ) {
     return record;
   }
-  const { listSummaryOnly: _summaryOnly, screenCount: _screenCount, ...clean } = record;
+  const {
+    listSummaryOnly: _summaryOnly,
+    screenCount: _screenCount,
+    messageCount: _messageCount,
+    hasSketchSummary: _hasSketchSummary,
+    ...clean
+  } = record;
   return clean;
 }
 

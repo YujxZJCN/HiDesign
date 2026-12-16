@@ -143,6 +143,42 @@ export default function PublicSharePage() {
   });
 
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const pendingShareAnchorScrollRef = useRef<{
+    filePath: string;
+    elementId: string;
+    selector?: string;
+    yPct?: number;
+  } | null>(null);
+  const scrollShareIframeToComment = useCallback(
+    (
+      cmt: { filePath?: string; elementId: string; selector?: string; yPct?: number },
+      behavior: 'instant' | 'smooth' = 'smooth',
+      switchingScreen = false
+    ) => {
+      const targetFp = cmt.filePath || 'index.html';
+      pendingShareAnchorScrollRef.current = {
+        filePath: targetFp,
+        elementId: cmt.elementId,
+        selector: cmt.selector,
+        yPct: cmt.yPct,
+      };
+      if (!switchingScreen && iframeRef.current?.contentWindow) {
+        pendingShareAnchorScrollRef.current = null;
+        iframeRef.current.contentWindow.postMessage(
+          {
+            type: 'HIDESIGN_SCROLL_TO_ANCHOR',
+            filePath: targetFp,
+            elementId: cmt.elementId,
+            selector: cmt.selector,
+            yPct: cmt.yPct,
+            behavior,
+          },
+          '*'
+        );
+      }
+    },
+    []
+  );
   const shareStageRef = useRef<HTMLDivElement | null>(null);
   const shareFrameRef = useRef<HTMLDivElement | null>(null);
   const stateMenuRef = useRef<HTMLDivElement | null>(null);
@@ -1032,6 +1068,21 @@ export default function PublicSharePage() {
                   if (needsAnchorTrackingRef.current) {
                     win.postMessage({ type: 'HIDESIGN_SYNC_ANCHORS', filePath: activeFile }, '*');
                   }
+                  const queuedScroll = pendingShareAnchorScrollRef.current;
+                  if (queuedScroll && queuedScroll.filePath === activeFile) {
+                    pendingShareAnchorScrollRef.current = null;
+                    win.postMessage(
+                      {
+                        type: 'HIDESIGN_SCROLL_TO_ANCHOR',
+                        filePath: activeFile,
+                        elementId: queuedScroll.elementId,
+                        selector: queuedScroll.selector,
+                        yPct: queuedScroll.yPct,
+                        behavior: 'instant',
+                      },
+                      '*'
+                    );
+                  }
                 }}
               />
               )}
@@ -1051,7 +1102,14 @@ export default function PublicSharePage() {
                         type="button"
                         onClick={() => {
                           setPendingPin(null);
-                          setActivePinId(isOpen ? null : cmt.id);
+                          if (isOpen) {
+                            setActivePinId(null);
+                          } else {
+                            setActivePinId(cmt.id);
+                            if (offscreen) {
+                              scrollShareIframeToComment(cmt, 'smooth', false);
+                            }
+                          }
                         }}
                         className={`grid h-6 w-6 place-items-center rounded-full border-2 border-white font-mono text-[10.5px] font-semibold shadow-[0_2px_8px_rgba(24,23,21,0.22)] ${
                           cmt.status === 'resolved_by_agent'
@@ -1256,6 +1314,7 @@ export default function PublicSharePage() {
                             setPendingPin(null);
                             setShowPins(true);
                             setActivePinId(c.id);
+                            scrollShareIframeToComment(c, 'smooth', false);
                           }}
                           className="cursor-pointer rounded-[8px] border border-black/[0.07] bg-[#faf9f6] p-2.5 transition hover:border-black/[0.2]"
                         >
@@ -1285,11 +1344,15 @@ export default function PublicSharePage() {
                         <div
                           key={c.id}
                           onClick={() => {
-                            if (c.filePath && project.files[c.filePath]) {
+                            const switching = Boolean(
+                              c.filePath && c.filePath !== activeFile && project.files[c.filePath]
+                            );
+                            if (switching && c.filePath) {
                               navigateToScreen(c.filePath);
                             }
                             setShowPins(true);
                             setActivePinId(c.id);
+                            scrollShareIframeToComment(c, switching ? 'instant' : 'smooth', switching);
                           }}
                           className="cursor-pointer rounded-[8px] border border-dashed border-black/[0.09] bg-white p-2.5 transition hover:border-black/[0.22] hover:bg-[#faf9f6]"
                         >

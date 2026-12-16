@@ -1978,6 +1978,9 @@ export const OpenDesignApp: React.FC<{
       }
       const loadEpoch = workspaceLoadEpochRef.current;
       const seqAtStart = projectMutationSeqRef.current.get(projectId) || 0;
+      const initialName = current?.name;
+      const initialStage = current?.activeStage;
+      const initialScreen = current?.activeScreenFilePath;
       let task: Promise<ProjectRecord | null> | undefined;
       task = (async (): Promise<ProjectRecord | null> => {
         try {
@@ -2004,14 +2007,26 @@ export const OpenDesignApp: React.FC<{
           updateProjectsState((prev) =>
             prev.map((p) => {
               if (p.id !== projectId) return p;
-              const baseHydrated: ProjectRecord = mutatedDuringFetch
-                ? {
-                    ...hydrated,
-                    name: p.name,
-                    activeStage: p.activeStage,
-                    listSummaryOnly: false,
-                  }
-                : { ...hydrated, listSummaryOnly: false };
+              const nameChanged = mutatedDuringFetch || (initialName !== undefined && p.name !== initialName);
+              const stageChanged =
+                mutatedDuringFetch || (initialStage !== undefined && p.activeStage !== initialStage);
+              const screenChanged =
+                Boolean(
+                  p.activeScreenFilePath &&
+                    (mutatedDuringFetch ||
+                      (initialScreen !== undefined && p.activeScreenFilePath !== initialScreen)) &&
+                    p.activeScreenFilePath in (hydrated.files || {})
+                );
+              const baseHydrated: ProjectRecord =
+                nameChanged || stageChanged || screenChanged
+                  ? {
+                      ...hydrated,
+                      ...(nameChanged ? { name: p.name } : {}),
+                      ...(stageChanged ? { activeStage: p.activeStage } : {}),
+                      ...(screenChanged ? { activeScreenFilePath: p.activeScreenFilePath } : {}),
+                      listSummaryOnly: false,
+                    }
+                  : { ...hydrated, listSummaryOnly: false };
               const mergedMessages = preserveEphemeralErrorTurnsOnHydrate(
                 baseHydrated.messages,
                 p.messages
@@ -2610,7 +2625,11 @@ export const OpenDesignApp: React.FC<{
       let latest = projectsRef.current.find((p) => p.id === projectId);
       if (!latest) return { ok: false, project: null };
       if (latest.listSummaryOnly) {
-        const SUMMARY_SAFE_SCALAR_KEYS = new Set<string>(['name', 'activeStage']);
+        const SUMMARY_SAFE_SCALAR_KEYS = new Set<string>([
+          'name',
+          'activeStage',
+          'activeScreenFilePath',
+        ]);
         const hasForcedNonScalar =
           Boolean(opts?.forceFileContents && Object.keys(opts.forceFileContents).length > 0) ||
           Boolean(opts?.backupServerBeforeOverwrite) ||
@@ -5864,6 +5883,11 @@ export const OpenDesignApp: React.FC<{
             notify('关联项目已不存在或已被删除');
             return;
           }
+        } else if (targetProj.listSummaryOnly) {
+          const hydratedTarget = await hydrateSummaryProject(targetProj.id);
+          if (hydratedTarget) {
+            targetProj = hydratedTarget;
+          }
         } else {
           // Refresh stale project/comments BEFORE opening & setting focusCommentId so
           // ProjectRightWorkspace never drops a newly-posted comment pin on frame 0!
@@ -5968,6 +5992,7 @@ export const OpenDesignApp: React.FC<{
     [
       handleQuickSwitchWorkspace,
       handleUnauthorized,
+      hydrateSummaryProject,
       notify,
       openProjectTab,
       updateProjectsState,
@@ -7731,6 +7756,7 @@ export const OpenDesignApp: React.FC<{
               <ShareHandoffModal
                 open={shareModalOpen}
                 project={activeProject}
+                hydrating={Boolean(activeProject.listSummaryOnly)}
                 designSystem={
                   findDesignSystemBySlug(
                     activeProject.productGraph.designSystemSlug,
@@ -7762,13 +7788,33 @@ export const OpenDesignApp: React.FC<{
                     activeScreenFilePath: filePath,
                   }));
                 }}
+                onFocusComment={(cmt) => {
+                  const targetFile =
+                    (cmt.filePath && cmt.filePath in (activeProject.files || {})
+                      ? cmt.filePath
+                      : undefined) ||
+                    cmt.filePath ||
+                    activeProject.activeScreenFilePath ||
+                    'index.html';
+                  setMobilePane('canvas');
+                  void mutateAndPersistProject(activeProject.id, (latest) => ({
+                    ...latest,
+                    activeStage: 'prototype',
+                    activeScreenFilePath: targetFile,
+                  }));
+                  setFocusCommentId(cmt.id);
+                }}
               />
 
               <CritiqueDrawer
                 open={critiqueOpen}
+                hydrating={Boolean(activeProject.listSummaryOnly)}
                 critiques={activeProject.critiques}
                 activeStage={stage}
-                hasPrototypeFiles={Object.keys(activeProject.files || {}).length > 0}
+                hasPrototypeFiles={
+                  Object.keys(activeProject.files || {}).length > 0 ||
+                  Boolean(activeProject.listSummaryOnly && (activeProject.screenCount ?? 0) > 0)
+                }
                 activeHtml={
                   activeProject.files[activeProject.activeScreenFilePath] ||
                   Object.values(activeProject.files || {})[0] ||
@@ -7985,6 +8031,8 @@ export const OpenDesignApp: React.FC<{
 
               <VersionTreeModal
                 open={versionsOpen}
+                projectId={activeProject.id}
+                hydrating={Boolean(activeProject.listSummaryOnly)}
                 projectName={activeProject.name}
                 versions={activeProject.versions}
                 currentFiles={activeProject.files}

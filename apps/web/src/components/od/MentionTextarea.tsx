@@ -39,6 +39,7 @@ export const MentionTextarea: React.FC<MentionTextareaProps> = ({
 }) => {
   const { locale, t, localizeNode } = useI18n();
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
   const touchTapStartRef = useRef<{ pointerId: number; x: number; y: number; userId: string } | null>(
     null
   );
@@ -68,7 +69,18 @@ export const MentionTextarea: React.FC<MentionTextareaProps> = ({
 
   useEffect(() => {
     setActiveIdx(0);
+    if (menuRef.current) {
+      menuRef.current.scrollTop = 0;
+    }
   }, [mentionQuery?.query]);
+
+  useEffect(() => {
+    if (!mentionQuery || filteredMembers.length === 0) return;
+    const container = menuRef.current;
+    if (!container) return;
+    const activeEl = container.querySelector<HTMLElement>('[aria-selected="true"]');
+    activeEl?.scrollIntoView({ block: 'nearest' });
+  }, [mentionQuery, activeIdx, filteredMembers.length]);
 
   const onMentionedIdsChangeRef = useRef(onMentionedIdsChange);
   onMentionedIdsChangeRef.current = onMentionedIdsChange;
@@ -179,6 +191,7 @@ export const MentionTextarea: React.FC<MentionTextareaProps> = ({
 
       {mentionQuery && filteredMembers.length > 0 && (
         <div
+          ref={menuRef}
           role="listbox"
           aria-label="选择要 @提醒 的成员"
           data-hidesign-mention-menu="true"
