@@ -1248,6 +1248,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
   const navIndex = navHistoryState.index;
   const sharedStoreRef = useRef<Record<string, unknown>>({});
   const navParamsRef = useRef<{ query: string; hash: string }>({ query: '', hash: '' });
+  const [navEnvRev, setNavEnvRev] = useState(0);
   const navHistoryActionRef = useRef(false);
   const [draggingScreenFp, setDraggingScreenFp] = useState<string | null>(null);
   const [dragOverScreenFp, setDragOverScreenFp] = useState<string | null>(null);
@@ -2014,7 +2015,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       collabPointerTracking: s.hasSamePrototypeScreenPeers,
       locale: s.locale,
     });
-  }, [deckMode, stampedHtml, activeFilePath]);
+  }, [deckMode, stampedHtml, activeFilePath, navEnvRev]);
 
   const broadcastToPreviewFrames = useCallback((payload: unknown) => {
     iframeMapRef.current.forEach((el) => {
@@ -2152,6 +2153,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     sharedStoreRef.current = {};
     sharedStoreRevRef.current = 0;
     navParamsRef.current = { query: '', hash: '' };
+    setNavEnvRev(0);
     setEditMode(false);
     setSelectedEditTarget(null);
     setDrawOverlayOpen(false);
@@ -2268,7 +2270,9 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     commentMode,
   ]);
 
-  // Keep up to 5 recently visited screens warm in-place (never reparented across DOM containers)
+  // Keep up to 5 recently visited screens warm in-place (never reparented across DOM containers).
+  // Defer mounting new background warm screens while Fullscreen Presentation Deck is open so
+  // deck navigation never double-executes boot scripts or timers in a hidden background iframe.
   useEffect(() => {
     if (!project.files[activeFilePath]) {
       setWarmFilePaths((prev) => {
@@ -2277,6 +2281,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       });
       return;
     }
+    if (deckMode) return;
     setWarmFilePaths((prev) => {
       const valid = prev.filter((fp) => Boolean(project.files[fp]));
       if (valid.includes(activeFilePath)) {
@@ -2285,7 +2290,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       return [...valid.slice(-4), activeFilePath];
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeFilePath, fileKeysSignature]);
+  }, [activeFilePath, fileKeysSignature, deckMode]);
 
   // Precompute deterministic stamped srcDoc for every warm screen in-place (incrementally cached per file).
   // Initializes from syncStateRef.current on cache miss for zero initial flash without adding tokensCss/viewState to deps,
@@ -2430,6 +2435,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     showCode,
     inspectMetaFile,
     deckMode,
+    navEnvRev,
   ]);
 
   // Whenever active screen switches among already-warm iframes, update iframeRef & sync runtime in 0ms
@@ -3204,10 +3210,20 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
   const requestSwitchScreenFile = useCallback(
     (targetFilePath: string, query = '', hash = '') => {
       if (targetFilePath === activeFilePath && !inspectMetaFile) {
+        const prevQuery = navParamsRef.current.query;
+        const prevHash = navParamsRef.current.hash;
         navParamsRef.current = { query, hash };
         const navPayload = { type: 'HIDESIGN_NAV_PARAMS', query, hash };
         iframeRef.current?.contentWindow?.postMessage(navPayload, '*');
         deckIframeRef.current?.contentWindow?.postMessage(navPayload, '*');
+        if (query !== prevQuery || hash !== prevHash) {
+          setNavHistoryState((prev) =>
+            reconcileScreenNavHistory(prev, project.files, activeFilePath, { query, hash })
+          );
+        }
+        if (query !== prevQuery) {
+          setNavEnvRev((r) => r + 1);
+        }
         return;
       }
       if (hasUnsavedCodeEdits) {
@@ -3219,7 +3235,14 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       setInspectMetaFile(null);
       onSelectScreenFile(targetFilePath);
     },
-    [activeFilePath, inspectMetaFile, hasUnsavedCodeEdits, flushPendingManualEdit, onSelectScreenFile]
+    [
+      activeFilePath,
+      inspectMetaFile,
+      project.files,
+      hasUnsavedCodeEdits,
+      flushPendingManualEdit,
+      onSelectScreenFile,
+    ]
   );
 
   const requestCloseCodeEditor = useCallback(() => {
@@ -3249,13 +3272,23 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       if (nextIdx < 0 || nextIdx >= navHistoryState.entries.length) return;
       const entry = navHistoryState.entries[nextIdx];
       if (!entry || !(entry.filePath in project.files)) return;
-      navHistoryActionRef.current = true;
+      const prevQuery = navParamsRef.current.query;
       setNavHistoryState((prev) => ({ ...prev, index: nextIdx }));
       navParamsRef.current = { query: entry.query, hash: entry.hash };
       setInspectMetaFile(null);
+      if (entry.filePath === activeFilePath) {
+        const navPayload = { type: 'HIDESIGN_NAV_PARAMS', query: entry.query, hash: entry.hash };
+        iframeRef.current?.contentWindow?.postMessage(navPayload, '*');
+        deckIframeRef.current?.contentWindow?.postMessage(navPayload, '*');
+        if (entry.query !== prevQuery) {
+          setNavEnvRev((r) => r + 1);
+        }
+        return;
+      }
+      navHistoryActionRef.current = true;
       onSelectScreenFile(entry.filePath);
     },
-    [navHistoryState, project.files, onSelectScreenFile]
+    [navHistoryState, project.files, activeFilePath, onSelectScreenFile]
   );
 
   const navigateHistory = useCallback(
@@ -9308,7 +9341,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
             </div>
             <div className="od-safe-deck-stage relative flex min-h-0 flex-1 items-center justify-center p-5">
               <iframe
-                key={`deck-${project.id}-${activeFilePath}`}
+                key={`deck-${project.id}-${activeFilePath}-${navEnvRev}`}
                 ref={deckIframeRef}
                 title={`deck-${activeFilePath}`}
                 srcDoc={deckSrcDoc}

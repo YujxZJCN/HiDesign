@@ -15,6 +15,10 @@ import {
   DECLARATIVE_STATE_DEFAULT_CSS,
 } from './exporters';
 import { makeExternalFontLinksNonBlocking } from './versionPreviewDoc';
+import {
+  buildOpaqueOriginBrowserApiShimsJs,
+  rewriteHtmlScriptsForSandboxLocation,
+} from '@hidesign/open-design-kit/edit-mode';
 
 export const THUMBNAIL_VIRTUAL_WIDTH = 1280;
 export const THUMBNAIL_MIN_VIRTUAL_HEIGHT = 720;
@@ -308,6 +312,29 @@ const THUMBNAIL_READONLY_SHIM_SCRIPT = `<script data-hidesign-thumb-shim="true">
           }
         });
       } catch (_) {}
+    }
+    ${buildOpaqueOriginBrowserApiShimsJs()}
+    if (!window.__hdLocationProxy) {
+      var thumbLocProxy = {
+        href: 'https://hidesign.local/index.html',
+        search: '',
+        hash: '',
+        pathname: '/index.html',
+        protocol: 'https:',
+        host: 'hidesign.local',
+        hostname: 'hidesign.local',
+        port: '',
+        origin: 'https://hidesign.local',
+        assign: function(){},
+        replace: function(){},
+        reload: function(){},
+        toString: function(){ return 'https://hidesign.local/index.html'; }
+      };
+      Object.defineProperty(window, '__hdLocationProxy', {
+        configurable: true,
+        get: function(){ return thumbLocProxy; },
+        set: function(){}
+      });
     }
     if (!window.HiDesignNav) {
       window.HiDesignNav = {
@@ -681,7 +708,9 @@ export function buildPrototypeThumbnailSrcDoc(opts: {
   const source = opts.html || '';
   if (!source.trim()) return '';
 
-  let doc = transformHtmlOutsideRawText(source, sanitizeThumbnailHtmlChunk);
+  let doc = rewriteHtmlScriptsForSandboxLocation(
+    transformHtmlOutsideRawText(source, sanitizeThumbnailHtmlChunk)
+  );
   const themeAttrs = getHtmlThemeAttributes(opts.tweaks, opts.tokensCss);
   doc = syncThumbnailHtmlTagTheme(doc, themeAttrs);
 

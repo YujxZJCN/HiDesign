@@ -9,6 +9,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import {
   injectHiDesignPreviewBridges,
+  rewriteInlineScriptForSandboxLocation,
   stampSourceIds,
 } from '../packages/open-design-kit/src/edit-mode/inject.ts';
 import { buildPrototypeThumbnailSrcDoc } from '../apps/web/src/lib/thumbnailScale.ts';
@@ -228,7 +229,8 @@ test('inject.ts & versionPreviewDoc.ts preserve sub-panel business empty states,
   assert.ok(wsDoc.includes('const tpl = "<head></head>";'), '<head> literal inside <script> must remain intact');
   assert.equal(wsDoc.includes('/* </style> */'), false, 'raw </style> inside explicitTweaksCss must be escaped');
   assert.ok(wsDoc.includes('[data-hidesign-state-view][hidden]'));
-  assert.ok(wsDoc.includes(':not(:has(> [data-hidesign-state-view="populated"][hidden]))'));
+  assert.ok(wsDoc.includes(':has(> [data-hidesign-state-view="populated"]:not([hidden]))'));
+  assert.ok(wsDoc.includes(':not([data-hidesign-state-view]):not(:has(> :not([data-hidesign-state-view]) > [data-hidesign-state-view="populated"][hidden]))'));
 
   // 2. Verify declarative [hidden] auto-unhide + combined [data-hidesign-recover][data-nav-target] in inject.ts VM
   const scripts = extractAllInlineScripts(wsDoc);
@@ -428,6 +430,223 @@ test('Cross-host runtime parity: thumbnailScale, versionPreviewDoc, exporters, a
   );
   assert.ok(specDoc.includes('data-hidesign-specimen-shim="true"'));
   assert.ok(specDoc.includes('HIDESIGN_SPECIMEN_SWITCH_TAB'));
+
+  // 5. Public Share Page, VersionVisualStage, and VersionTreeModal structural parity guards
+  const sharePageSource = await fs.promises.readFile(
+    path.join(process.cwd(), 'apps/web/app/share/[slug]/page.tsx'),
+    'utf8'
+  );
+  assert.ok(
+    sharePageSource.includes('activeFileRef.current') && sharePageSource.includes('shareEnvRev'),
+    'Public Share page navigateToScreen must read activeFileRef.current so returning to index.html never deadlocks on a stale closure'
+  );
+  const vdiffStageSource = await fs.promises.readFile(
+    path.join(process.cwd(), 'apps/web/src/components/od/VersionVisualStage.tsx'),
+    'utf8'
+  );
+  assert.equal(
+    vdiffStageSource.includes('sandbox="allow-scripts"'),
+    false,
+    'VersionVisualStage preview/compare iframes must include allow-forms so JS <form> submit & <form method="dialog"> work identically to Workspace'
+  );
+  assert.ok(
+    vdiffStageSource.includes('previewSessionKey'),
+    'VersionVisualStage must isolate previewSharedStoreRef across manual version node switches via previewSessionKey'
+  );
+});
+
+test('Location proxy rewriter, author-native dark theme preservation, and opaque-origin indexedDB/caches/serviceWorker shims', async () => {
+  // 1. JS lexer rewrites global window.location & bare location.* while leaving strings, comments, regexes, templates, and shadowed locals intact
+  const rawScript = [
+    `const literal = "window.location.href = 'untouched.html'";`,
+    `// window.location.href = 'comment.html'`,
+    `const re = /window\\.location\\.href/;`,
+    `const tpl = \`raw location.search and \${window.location.search}\`;`,
+    `function testShadow() { const location = "Beijing"; return location.search(/jing/); }`,
+    `const q = new URLSearchParams(location.search).get("q");`,
+    `function jump(t) { window.location.href = "player.html?t=" + t; }`,
+  ].join('\n');
+  const rewritten = rewriteInlineScriptForSandboxLocation(rawScript);
+  assert.ok(rewritten.includes(`"window.location.href = 'untouched.html'"`), 'string literal must not be rewritten');
+  assert.ok(rewritten.includes(`// window.location.href = 'comment.html'`), 'comment must not be rewritten');
+  assert.ok(rewritten.includes(`/window\\.location\\.href/`), 'regex literal must not be rewritten');
+  assert.ok(rewritten.includes('`raw location.search and ${window.__hdLocationProxy.search}`'), 'template expression must rewrite while template text stays untouched');
+
+  // Execute inside a null-origin VM where caches, serviceWorker, and indexedDB.open throw SecurityError
+  const authorDarkAndLocationHtml = `<!doctype html>
+<html lang="zh-CN" data-theme="dark" data-mode="dark" class="dark">
+<head><meta charset="utf-8"></head>
+<body>
+  <script>
+    ${rawScript}
+    const hasSw = Boolean(navigator.serviceWorker);
+    const cachePromise = caches.open('v1');
+    const idbReq = indexedDB.open('proto-db', 1);
+    let idbFailedGracefully = false;
+    idbReq.onerror = () => { idbFailedGracefully = true; };
+    const builtUrl = new URL('detail.html?id=9', window.location.href).toString();
+    jump(2537);
+    window.__TEST_OUT__ = {
+      shadowIdx: testShadow(),
+      q,
+      hasSw,
+      hasCacheOpen: typeof cachePromise.then === 'function',
+      builtUrl,
+      getIdbGraceful: () => idbFailedGracefully,
+    };
+  </script>
+</body>
+</html>`;
+
+  const wsDoc = injectHiDesignPreviewBridges(authorDarkAndLocationHtml, {
+    filePath: 'search.html',
+    stateMode: 'populated',
+    themePolarity: 'auto',
+    effectiveTheme: 'light',
+    initialQuery: '?q=%E8%B0%88%E5%88%A4',
+  });
+
+  // Author's <html data-theme="dark" data-mode="dark" class="dark"> MUST be preserved under 'auto' polarity!
+  const htmlOpen = wsDoc.match(/<html\b[^>]*>/i)?.[0] || '';
+  assert.ok(htmlOpen.includes('data-theme="dark"'), 'inject.ts must preserve author data-theme="dark" in auto polarity');
+  assert.ok(htmlOpen.includes('data-mode="dark"'), 'inject.ts must preserve author data-mode="dark" in auto polarity');
+  assert.ok(/\bclass="[^"]*\bdark\b/.test(htmlOpen), 'inject.ts must preserve author .dark class in auto polarity');
+
+  const posted: Array<Record<string, unknown>> = [];
+  const winListeners = new Map<string, Array<(e: unknown) => void>>();
+  const classSet = new Set(['dark']);
+  const docEl = {
+    clientWidth: 430,
+    clientHeight: 860,
+    attrs: new Map<string, string>([
+      ['data-hidesign-state', 'populated'],
+      ['data-hidesign-state-native', 'true'],
+      ['data-theme', 'dark'],
+      ['data-mode', 'dark'],
+    ]),
+    style: { colorScheme: '', setProperty() {}, removeProperty() {} },
+    classList: {
+      add(c: string) { classSet.add(c); },
+      remove(c: string) { classSet.delete(c); },
+      contains(c: string) { return classSet.has(c); },
+    },
+    getAttribute(k: string) { return this.attrs.get(k) ?? null; },
+    setAttribute(k: string, v: string) { this.attrs.set(k, v); },
+    removeAttribute(k: string) { this.attrs.delete(k); },
+    toggleAttribute(k: string, force?: boolean) {
+      const next = force === undefined ? !this.attrs.has(k) : Boolean(force);
+      if (next) this.attrs.set(k, '');
+      else this.attrs.delete(k);
+      return next;
+    },
+    addEventListener() {},
+  };
+  const mockNavigator: Record<string, unknown> = {};
+  Object.defineProperty(mockNavigator, 'serviceWorker', {
+    configurable: true,
+    get() { throw new Error('SecurityError: serviceWorker denied in opaque origin'); },
+  });
+  const mockWin: Record<string, unknown> = {
+    origin: 'null',
+    location: { href: 'about:srcdoc', protocol: 'about:', search: '', hash: '' },
+    navigator: mockNavigator,
+    innerWidth: 430,
+    innerHeight: 860,
+    indexedDB: {
+      open() { throw new Error('SecurityError: IDBFactory.open denied in opaque origin'); },
+    },
+    parent: { postMessage(msg: Record<string, unknown>) { posted.push(msg); } },
+    CustomEvent: class { type: string; detail: unknown; constructor(t: string, i?: { detail?: unknown }) { this.type = t; this.detail = i?.detail; } },
+    dispatchEvent() {},
+    requestAnimationFrame(cb: () => void) { cb(); return 1; },
+    cancelAnimationFrame() {},
+    addEventListener(type: string, fn: (e: unknown) => void) {
+      const arr = winListeners.get(type) || [];
+      arr.push(fn);
+      winListeners.set(type, arr);
+    },
+    removeEventListener() {},
+  };
+  Object.defineProperty(mockWin, 'caches', {
+    configurable: true,
+    get() { throw new Error('SecurityError: caches denied in opaque origin'); },
+  });
+
+  const mockDoc: Record<string, unknown> = {
+    readyState: 'complete',
+    documentElement: docEl,
+    body: { firstElementChild: null, children: [], appendChild() {} },
+    getElementById() { return null; },
+    createElement() { return { id: '', innerHTML: '', style: {}, setAttribute() {} }; },
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+
+  const ctx = vm.createContext({
+    window: mockWin,
+    self: mockWin,
+    document: mockDoc,
+    navigator: mockNavigator,
+    location: mockWin.location,
+    URL,
+    URLSearchParams,
+    Promise,
+    WeakMap, Math, Date, String, Number, Boolean, Array, Object, RegExp, JSON, Error,
+    encodeURIComponent, decodeURIComponent, setTimeout, clearTimeout,
+  });
+  vm.runInContext(
+    `Object.defineProperty(globalThis, '__hdLocationProxy', { configurable: true, get: () => window.__hdLocationProxy, set: (v) => { window.__hdLocationProxy = v; } });
+     Object.defineProperty(globalThis, 'caches', { configurable: true, get: () => window.caches });
+     Object.defineProperty(globalThis, 'indexedDB', { configurable: true, get: () => window.indexedDB });`,
+    ctx
+  );
+
+  for (const sc of extractAllInlineScripts(wsDoc)) {
+    vm.runInContext(sc, ctx);
+  }
+  await new Promise((r) => setTimeout(r, 15));
+
+  const testOut = mockWin.__TEST_OUT__ as {
+    shadowIdx: number;
+    q: string;
+    hasSw: boolean;
+    hasCacheOpen: boolean;
+    builtUrl: string;
+    getIdbGraceful: () => boolean;
+  };
+  assert.ok(testOut, 'Author script with location.search, location.href, caches, serviceWorker, and indexedDB must complete cleanly');
+  assert.equal(testOut.shadowIdx, 3, 'Shadowed local variable named location must still invoke String.prototype.search');
+  assert.equal(testOut.q, '谈判', 'new URLSearchParams(location.search) must read sandboxed HiDesignNav query');
+  assert.equal(testOut.hasSw, false, 'navigator.serviceWorker must degrade to undefined without SecurityError');
+  assert.equal(testOut.hasCacheOpen, true, 'caches.open must return a safe resolved Promise');
+  assert.equal(testOut.builtUrl, 'https://hidesign.local/detail.html?id=9');
+  assert.equal(testOut.getIdbGraceful(), true, 'indexedDB.open must fire async req.onerror instead of throwing synchronous SecurityError');
+  assert.ok(
+    posted.some((m) => m.type === 'HIDESIGN_NAVIGATE' && m.targetScreen === 'player.html' && m.query === '?t=2537'),
+    'window.location.href = "player.html?t=2537" must route through HIDESIGN_NAVIGATE'
+  );
+
+  // Verify iframe onLoad HIDESIGN_SET_THEME ('auto', effectivePolarity: 'light') preserves author's original dark attrs/class,
+  // overrides cleanly on 'light', and restores on 'auto'!
+  for (const fn of winListeners.get('message') || []) {
+    fn({ data: { type: 'HIDESIGN_SET_THEME', polarity: 'auto', effectivePolarity: 'light' } });
+  }
+  assert.equal(docEl.getAttribute('data-theme'), 'dark', 'onLoad auto theme sync must NOT strip author data-theme="dark"');
+  assert.equal(classSet.has('dark'), true, 'onLoad auto theme sync must NOT strip author .dark class');
+
+  for (const fn of winListeners.get('message') || []) {
+    fn({ data: { type: 'HIDESIGN_SET_THEME', polarity: 'light', effectivePolarity: 'light' } });
+  }
+  assert.equal(docEl.getAttribute('data-theme'), 'light');
+  assert.equal(classSet.has('dark'), false);
+
+  for (const fn of winListeners.get('message') || []) {
+    fn({ data: { type: 'HIDESIGN_SET_THEME', polarity: 'auto', effectivePolarity: 'light' } });
+  }
+  assert.equal(docEl.getAttribute('data-theme'), 'dark', 'returning to auto polarity must restore author data-theme="dark"');
+  assert.equal(classSet.has('dark'), true, 'returning to auto polarity must restore author .dark class');
 });
 
 // ============================================================================
@@ -490,13 +709,29 @@ class SimpleCdpSession {
         else entry.resolve(msg.result || {});
       }
     };
+    const rejectAll = (reason: string) => {
+      for (const [, entry] of this.pending) {
+        entry.reject(new Error(reason));
+      }
+      this.pending.clear();
+    };
+    ws.onclose = () => rejectAll('CDP WebSocket closed');
+    ws.onerror = () => rejectAll('CDP WebSocket error');
   }
 
   static async connect(wsUrl: string): Promise<SimpleCdpSession> {
     const ws = new WebSocket(wsUrl);
     await new Promise<void>((resolve, reject) => {
-      ws.onopen = () => resolve();
-      ws.onerror = () => reject(new Error('CDP WebSocket open failed'));
+      const timer = setTimeout(() => reject(new Error('CDP WebSocket connect timeout')), 5000);
+      timer.unref?.();
+      ws.onopen = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      ws.onerror = () => {
+        clearTimeout(timer);
+        reject(new Error('CDP WebSocket open failed'));
+      };
     });
     return new SimpleCdpSession(ws);
   }
@@ -504,7 +739,22 @@ class SimpleCdpSession {
   send(method: string, params: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
     const id = ++this.seq;
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
+      const timer = setTimeout(() => {
+        if (this.pending.delete(id)) {
+          reject(new Error(`CDP timeout on ${method}`));
+        }
+      }, 8000);
+      timer.unref?.();
+      this.pending.set(id, {
+        resolve: (v) => {
+          clearTimeout(timer);
+          resolve(v);
+        },
+        reject: (e) => {
+          clearTimeout(timer);
+          reject(e);
+        },
+      });
       this.ws.send(JSON.stringify({ id, method, params }));
     });
   }
@@ -619,38 +869,67 @@ test(
       };
 
       // 1. Audit every screen across all local projects (if present) across Workspace, Thumbnail, and Version Studio
+      //    with real Design System tokensCss AND pre-head error listeners inside ALL THREE sandbox hosts!
+      const loadProjectTokensCss = (slug?: string): string => {
+        if (!slug) return '';
+        for (const p of [
+          path.join(process.cwd(), 'assets/design-systems', slug, 'tokens.css'),
+          path.join(process.cwd(), '.hidesign-data/custom-design-systems', slug, 'tokens.css'),
+        ]) {
+          if (fs.existsSync(p)) return fs.readFileSync(p, 'utf8');
+        }
+        return '';
+      };
+      const injectErrorTap = (doc: string, hostTag: string): string => {
+        const tap = `<script data-od-sandbox-shim>window.addEventListener('error',e=>parent.postMessage({type:'__AUDIT_ERR__',host:${JSON.stringify(hostTag)},msg:String(e.message||e.error||'error')},'*'));window.addEventListener('unhandledrejection',e=>parent.postMessage({type:'__AUDIT_ERR__',host:${JSON.stringify(hostTag)},msg:String(e.reason||'rejection')},'*'));</script>`;
+        return /<head\b[^>]*>/i.test(doc) ? doc.replace(/<head\b[^>]*>/i, (m) => `${m}${tap}`) : `${tap}${doc}`;
+      };
       for (const proj of realProjects) {
         const files = (proj.files || {}) as Record<string, string>;
+        const dsTokens = loadProjectTokensCss(proj.productGraph?.designSystemSlug);
         for (const [fp, html] of Object.entries(files)) {
           if (typeof html !== 'string' || !html.trim()) continue;
-          const wsDoc = injectHiDesignPreviewBridges(stampSourceIds(html), {
-            filePath: fp,
-            stateMode: 'populated',
-            alreadyStamped: true,
-          });
-          const thDoc = buildPrototypeThumbnailSrcDoc({
-            html,
-            tweaks: proj.productGraph?.tweaks,
-          });
-          const vdDoc = buildVersionPreviewSrcDoc(
-            html,
-            '',
-            proj.productGraph?.tweaks || {
-              densityScale: 1,
-              fontMood: 'design-system',
-              darkMode: false,
-            },
-            'preview',
-            { filePath: fp, viewState: 'populated' }
+          const wsDoc = injectErrorTap(
+            injectHiDesignPreviewBridges(stampSourceIds(html), {
+              filePath: fp,
+              stateMode: 'populated',
+              designTokensCss: dsTokens,
+              alreadyStamped: true,
+            }),
+            'ws'
+          );
+          const thDoc = injectErrorTap(
+            buildPrototypeThumbnailSrcDoc({
+              html,
+              tokensCss: dsTokens,
+              tweaks: proj.productGraph?.tweaks,
+            }),
+            'th'
+          );
+          const vdDoc = injectErrorTap(
+            buildVersionPreviewSrcDoc(
+              html,
+              dsTokens,
+              proj.productGraph?.tweaks || {
+                densityScale: 1,
+                fontMood: 'design-system',
+                darkMode: false,
+              },
+              'preview',
+              { filePath: fp, viewState: 'populated' }
+            ),
+            'vd'
           );
           currentHostHtml = `<!doctype html><html><body>
             <iframe id="ws" sandbox="allow-scripts allow-forms" style="width:430px;height:860px"></iframe>
             <iframe id="th" sandbox="allow-scripts" style="width:1280px;height:800px"></iframe>
-            <iframe id="vd" sandbox="allow-scripts" style="width:430px;height:860px"></iframe>
+            <iframe id="vd" sandbox="allow-scripts allow-forms" style="width:430px;height:860px"></iframe>
             <script>
               window.__errs = [];
               window.addEventListener('message', (e) => {
-                if (e.data && e.data.type === 'HIDESIGN_PREVIEW_RUNTIME_ERROR') window.__errs.push(e.data);
+                if (e.data && (e.data.type === 'HIDESIGN_PREVIEW_RUNTIME_ERROR' || e.data.type === '__AUDIT_ERR__')) {
+                  window.__errs.push(e.data);
+                }
               });
               document.getElementById('ws').srcdoc = ${JSON.stringify(wsDoc).replace(/</g, '\\u003c')};
               document.getElementById('th').srcdoc = ${JSON.stringify(thDoc).replace(/</g, '\\u003c')};
@@ -663,9 +942,53 @@ test(
           assert.deepEqual(
             errs,
             [],
-            `Zero runtime errors expected in ${proj.id} (${proj.name}) :: ${fp}`
+            `Zero runtime errors expected across ws/th/vd in ${proj.id} (${proj.name}) :: ${fp}`
           );
         }
+      }
+
+      // 1b. Verify wrapped non-sibling [data-hidesign-state-view] sub-panel empty state, native <dialog><form method="dialog">,
+      //     and legacy podcast project (proj-1795538230080-wtp) <form action="search.html"> + location.search + location.href!
+      const edgeCaseDoc = injectHiDesignPreviewBridges(
+        `<!doctype html><html><body>
+          <section id="wrappedCart">
+            <div class="w"><div id="wPop" data-hidesign-state-view="populated" hidden>Items</div></div>
+            <div class="w"><div id="wEmp" data-hidesign-state-view="empty">Wrapped Empty Cart</div></div>
+          </section>
+          <dialog id="dlg"><form method="dialog"><button id="dlgClose">OK</button></form></dialog>
+          <script>document.getElementById('dlg').showModal();</script>
+        </body></html>`,
+        { stateMode: 'populated' }
+      );
+      currentHostHtml = `<!doctype html><html><body><iframe id="f" sandbox="allow-scripts allow-forms" style="width:500px;height:500px"></iframe><script>document.getElementById('f').srcdoc=${JSON.stringify(edgeCaseDoc).replace(/</g, '\\u003c')};</script></body></html>`;
+      await cdp.send('Page.navigate', { url: `http://127.0.0.1:${httpPort}/edge-cases` });
+      await new Promise((r) => setTimeout(r, 200));
+      const edgeCheck = await evalInFirstChildFrame<{ empDisplay: string; dlgClosed: boolean }>(`(() => {
+        const empDisplay = getComputedStyle(document.getElementById('wEmp')).display;
+        document.getElementById('dlgClose').click();
+        return { empDisplay, dlgClosed: !document.getElementById('dlg').open };
+      })()`);
+      assert.notEqual(edgeCheck.empDisplay, 'none', 'Wrapped non-sibling sub-panel empty slot must remain visible when populated slot is [hidden]');
+      assert.equal(edgeCheck.dlgClosed, true, 'Native <dialog><form method="dialog"> must close cleanly without preventDefault blocking it');
+
+      const podcast = realProjects.find((p) => p.id === 'proj-1795538230080-wtp');
+      if (podcast) {
+        currentHostHtml = buildInteractiveMultiPageBundleHtml(podcast as any, '');
+        await cdp.send('Page.navigate', { url: `http://127.0.0.1:${httpPort}/podcast` });
+        await new Promise((r) => setTimeout(r, 280));
+        await evalInFirstChildFrame(`(() => {
+          const inp = document.querySelector('form.searchbar input');
+          inp.setAttribute('name', inp.getAttribute('name') || 'q');
+          inp.value = '谈判';
+          document.querySelector('form.searchbar').requestSubmit();
+        })()`);
+        await new Promise((r) => setTimeout(r, 280));
+        const searchPrefilled = await evalInFirstChildFrame<string>(`document.getElementById('q')?.value || ''`);
+        assert.equal(searchPrefilled, '谈判', '<form action="search.html" method="get"> + location.search must prefill #q on search.html');
+        await evalInFirstChildFrame(`document.getElementById('prevPlay').click()`);
+        await new Promise((r) => setTimeout(r, 280));
+        const playerLoaded = await evalInFirstChildFrame<boolean>(`Boolean(document.getElementById('bplay'))`);
+        assert.equal(playerLoaded, true, 'window.location.href = "player.html?t=..." must navigate inside sandbox without escaping to 404');
       }
 
       // 2. Full 4-page interactive flow on「巷口烘焙｜今日出炉与自提」(when present in local snapshot)
@@ -1005,7 +1328,7 @@ test(
             'Warm index.html in ProjectRightWorkspace must refresh when returning from history.html after store mutation!'
           );
 
-          // 4c. Public Share Page (/share/<slug>) parity check
+          // 4c. Public Share Page (/share/<slug>) parity + multi-page round-trip back to index.html!
           await cdp.send('Page.navigate', {
             url: `http://127.0.0.1:${nextPort}/share/${encodeURIComponent(clonedBakery.shareSlug)}`,
           });
@@ -1024,6 +1347,37 @@ test(
             shareReady,
             true,
             'Public Share page (/share/[slug]) must also render 巷口烘焙 identically!'
+          );
+
+          // Navigate index.html (+croissant -> ¥32) -> checkout.html -> back to index.html on Public Share page
+          await evalInWarmFrameByTitle(
+            '今日出炉',
+            `document.querySelector('#batch1 .steps button[aria-label*="增加原味可颂"]').click(); document.getElementById('checkout').click();`
+          );
+          const shareCheckoutSum = await evalInWarmFrameByTitle<string>(
+            '确认预订',
+            `document.getElementById('sum')?.innerText || ''`
+          );
+          assert.equal(shareCheckoutSum, '¥32');
+          await evalInWarmFrameByTitle(
+            '确认预订',
+            `document.querySelector('header [data-nav-target="index.html"]').click();`
+          );
+          let shareReturnedToIndex = false;
+          for (let i = 0; i < 25; i += 1) {
+            await new Promise((r) => setTimeout(r, 120));
+            const frames = await evalInAllSrcdocFrames<{ title: string; total: string }>(
+              `({ title: document.title || '', total: document.getElementById('total')?.innerText || '' })`
+            );
+            if (frames.some((f) => f.title.includes('今日出炉') && /已选\s*3\s*个\s*¥32/.test(f.total))) {
+              shareReturnedToIndex = true;
+              break;
+            }
+          }
+          assert.equal(
+            shareReturnedToIndex,
+            true,
+            'Public Share page must navigate back to index.html cleanly with updated cross-page store!'
           );
         } finally {
           nextProc?.kill('SIGKILL');
