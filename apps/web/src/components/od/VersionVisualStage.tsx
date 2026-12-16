@@ -5394,6 +5394,7 @@ export const VersionVisualStage: React.FC<VersionVisualStageProps> = React.memo(
   const sketchScrollGuardRef = useRef<'left' | 'right' | null>(null);
   const sketchScrollRafRef = useRef<number | null>(null);
   const previewIframeRef = useRef<HTMLIFrameElement | null>(null);
+  const previewSharedStoreRef = useRef<Record<string, unknown>>({});
   const [sketchSplitZoom, setSketchSplitZoom] = useState(1);
   const [sketchPreviewZoom, setSketchPreviewZoom] = useState(1);
 
@@ -5525,8 +5526,25 @@ export const VersionVisualStage: React.FC<VersionVisualStageProps> = React.memo(
         targetScreen?: string;
         query?: string;
         hash?: string;
+        key?: string;
+        value?: unknown;
       } | null;
       if (!d || typeof d.type !== 'string') return;
+      if (d.type === 'HIDESIGN_VDIFF_STORE_SET' && typeof d.key === 'string' && d.key) {
+        const nextStore = { ...previewSharedStoreRef.current };
+        if (d.value === undefined) delete nextStore[d.key];
+        else nextStore[d.key] = d.value;
+        previewSharedStoreRef.current = nextStore;
+        return;
+      }
+      if (d.type === 'HIDESIGN_VDIFF_STORE_CLEAR') {
+        const nextStore: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(previewSharedStoreRef.current)) {
+          if (k.startsWith('__hd_ls__:') || k.startsWith('__hd_ss__:')) nextStore[k] = v;
+        }
+        previewSharedStoreRef.current = nextStore;
+        return;
+      }
       if (d.type === 'HIDESIGN_VDIFF_METRICS' && d.ready) {
         const env = latestPreviewEnvRef.current;
         try {
@@ -5624,6 +5642,7 @@ export const VersionVisualStage: React.FC<VersionVisualStageProps> = React.memo(
             filePath: inspectedFilePath,
             query: inspectedQuery,
             hash: inspectedHash,
+            initialStore: previewSharedStoreRef.current,
             locale: latestPreviewEnvRef.current.locale,
           })
         : '',

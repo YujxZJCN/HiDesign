@@ -331,10 +331,17 @@ export default function PublicSharePage() {
       }
       setMissingNotice(null);
       navParamsRef.current = { query, hash };
-      setActiveFile(norm);
+      if (norm === activeFile) {
+        iframeRef.current?.contentWindow?.postMessage(
+          { type: 'HIDESIGN_NAV_PARAMS', query, hash },
+          '*'
+        );
+      } else {
+        setActiveFile(norm);
+        setStateCaps(null);
+      }
       setPendingPin(null);
       setActivePinId(null);
-      setStateCaps(null);
       syncUrlParams(norm, viewStateRef.current, themePolarityRef.current);
       if (pushHistory) {
         setNavHistoryState((prev) => {
@@ -496,11 +503,18 @@ export default function PublicSharePage() {
         return;
       }
       if (msg.type === 'HIDESIGN_STORE_SET' && msg.key) {
-        sharedStoreRef.current = { ...sharedStoreRef.current, [msg.key]: msg.value };
+        const nextStore = { ...sharedStoreRef.current };
+        if (msg.value === undefined) delete nextStore[msg.key];
+        else nextStore[msg.key] = msg.value;
+        sharedStoreRef.current = nextStore;
         return;
       }
       if (msg.type === 'HIDESIGN_STORE_CLEAR') {
-        sharedStoreRef.current = {};
+        const nextStore: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(sharedStoreRef.current)) {
+          if (k.startsWith('__hd_ls__:') || k.startsWith('__hd_ss__:')) nextStore[k] = v;
+        }
+        sharedStoreRef.current = nextStore;
         return;
       }
       if (msg.type === 'HIDESIGN_STATE_RECOVERED') {
