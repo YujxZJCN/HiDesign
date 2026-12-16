@@ -1826,17 +1826,34 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
   );
 
   // Interactive cross-page jump inside Standalone Preview (`预览` mode)
+  const previewSessionCounterRef = useRef(0);
+  const lastPreviewSessionVerIdRef = useRef<string | null>(null);
+  const isInternalPreviewNavRef = useRef(false);
+  if (!open) {
+    lastPreviewSessionVerIdRef.current = null;
+    isInternalPreviewNavRef.current = false;
+  } else if ((selectedVer?.id ?? null) !== lastPreviewSessionVerIdRef.current) {
+    lastPreviewSessionVerIdRef.current = selectedVer?.id ?? null;
+    if (isInternalPreviewNavRef.current) {
+      isInternalPreviewNavRef.current = false;
+    } else {
+      previewSessionCounterRef.current += 1;
+    }
+  }
+
   const handlePreviewNavigateTarget = useCallback(
     (targetFilePath: string, nav?: { query?: string; hash?: string }) => {
       if (!selectedVer || selectedVer.kind === 'excalidraw_scene') return;
       if (targetFilePath === selectedVer.filePath) {
-        if (nav?.query || nav?.hash) {
-          setPreviewNavParams({
-            filePath: selectedVer.filePath,
-            query: nav.query,
-            hash: nav.hash,
-          });
-        }
+        setPreviewNavParams(
+          nav?.query || nav?.hash
+            ? {
+                filePath: selectedVer.filePath,
+                query: nav.query,
+                hash: nav.hash,
+              }
+            : null
+        );
         return;
       }
       const groupMatch = selectedVer.groupId
@@ -1861,6 +1878,7 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
             ? { filePath: latestMatch.filePath, query: nav.query, hash: nav.hash }
             : null
         );
+        isInternalPreviewNavRef.current = true;
         selectVersionSmart(latestMatch);
         setViewMode('preview');
         setPreviewNavNotice(
@@ -4383,6 +4401,7 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
                       previewThemePolarity={previewThemePolarity}
                       onPreviewThemePolarityChange={setPreviewThemePolarity}
                       onPreviewNavigateTarget={handlePreviewNavigateTarget}
+                      previewSessionKey={previewSessionCounterRef.current}
                       hideInlineEnvBar
                       compareOptions={compareSideOptions}
                       beforeSelectedId={effectiveCompareLeftId || selectedVer.id}

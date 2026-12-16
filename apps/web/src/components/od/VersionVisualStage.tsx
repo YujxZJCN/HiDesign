@@ -226,7 +226,7 @@ const ScaledIframeFrame: React.FC<ScaledIframeFrameProps> = React.memo(({
             ref={iframeRef}
             title={title}
             srcDoc={srcDoc}
-            sandbox="allow-scripts"
+            sandbox="allow-scripts allow-forms"
             className="block h-full w-full border-0 bg-white"
           />
         </div>
@@ -1765,7 +1765,7 @@ const PrototypeCompareStage: React.FC<{
                     ref={beforeIframeRef}
                     title={isSlider ? 'version-compare-before' : `split-before-${beforeLabel}`}
                     srcDoc={beforeSrcDoc}
-                    sandbox="allow-scripts"
+                    sandbox="allow-scripts allow-forms"
                     className="block h-full w-full border-0 bg-white"
                   />
                 </div>
@@ -1875,7 +1875,7 @@ const PrototypeCompareStage: React.FC<{
                     ref={afterIframeRef}
                     title={isSlider ? 'version-compare-after' : `split-after-${afterLabel}`}
                     srcDoc={afterSrcDoc}
-                    sandbox="allow-scripts"
+                    sandbox="allow-scripts allow-forms"
                     className="block h-full w-full border-0 bg-white"
                   />
                 </div>
@@ -5340,6 +5340,8 @@ export interface VersionVisualStageProps {
     targetFilePath: string,
     nav?: { query?: string; hash?: string }
   ) => void;
+  /** Session counter that stays stable across multi-page jumps but increments on manual version switches */
+  previewSessionKey?: number;
   /** Suppresses the permanently-expanded inline environment bar when consolidated into a toolbar popover */
   hideInlineEnvBar?: boolean;
   /** Optional 1:1 spatial compare selectors rendered directly inside split/curtain pane headers */
@@ -5379,6 +5381,7 @@ export const VersionVisualStage: React.FC<VersionVisualStageProps> = React.memo(
   previewThemePolarity,
   onPreviewThemePolarityChange,
   onPreviewNavigateTarget,
+  previewSessionKey = 0,
   hideInlineEnvBar = false,
   compareOptions,
   beforeSelectedId,
@@ -5395,6 +5398,11 @@ export const VersionVisualStage: React.FC<VersionVisualStageProps> = React.memo(
   const sketchScrollRafRef = useRef<number | null>(null);
   const previewIframeRef = useRef<HTMLIFrameElement | null>(null);
   const previewSharedStoreRef = useRef<Record<string, unknown>>({});
+  const lastPreviewSessionKeyRef = useRef<number>(previewSessionKey);
+  if (lastPreviewSessionKeyRef.current !== previewSessionKey) {
+    lastPreviewSessionKeyRef.current = previewSessionKey;
+    previewSharedStoreRef.current = {};
+  }
   const [sketchSplitZoom, setSketchSplitZoom] = useState(1);
   const [sketchPreviewZoom, setSketchPreviewZoom] = useState(1);
 
@@ -5655,6 +5663,7 @@ export const VersionVisualStage: React.FC<VersionVisualStageProps> = React.memo(
       inspectedFilePath,
       inspectedQuery,
       inspectedHash,
+      previewSessionKey,
     ]
   );
 

@@ -142,6 +142,7 @@ export default function PublicSharePage() {
     height: 700,
   });
 
+  const [shareEnvRev, setShareEnvRev] = useState(0);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const pendingShareAnchorScrollRef = useRef<{
     filePath: string;
@@ -321,6 +322,9 @@ export default function PublicSharePage() {
     };
   }, [stateMenuOpen]);
 
+  const activeFileRef = useRef(activeFile);
+  activeFileRef.current = activeFile;
+
   const navigateToScreen = useCallback(
     (targetFile: string, query = '', hash = '', pushHistory = true) => {
       if (!project) return;
@@ -330,12 +334,16 @@ export default function PublicSharePage() {
         return;
       }
       setMissingNotice(null);
+      const prevQuery = navParamsRef.current.query;
       navParamsRef.current = { query, hash };
-      if (norm === activeFile) {
+      if (norm === activeFileRef.current) {
         iframeRef.current?.contentWindow?.postMessage(
           { type: 'HIDESIGN_NAV_PARAMS', query, hash },
           '*'
         );
+        if (query !== prevQuery) {
+          setShareEnvRev((r) => r + 1);
+        }
       } else {
         setActiveFile(norm);
         setStateCaps(null);
@@ -351,7 +359,7 @@ export default function PublicSharePage() {
         });
       }
     },
-    [project, syncUrlParams]
+    [project, activeFile, syncUrlParams]
   );
 
   const navigateHistory = useCallback(
@@ -586,7 +594,7 @@ export default function PublicSharePage() {
       alreadyStamped: true,
       locale: localeRef.current,
     });
-  }, [project, rawHtml, tokensCss, activeFile]);
+  }, [project, rawHtml, tokensCss, activeFile, shareEnvRev]);
 
   const postComment = async (payload: {
     text: string;
@@ -1037,7 +1045,7 @@ export default function PublicSharePage() {
                 </div>
               ) : (
               <iframe
-                key={`${project.id}-${activeFile}`}
+                key={`${project.id}-${activeFile}-${shareEnvRev}`}
                 ref={iframeRef}
                 title="Public Shared Prototype"
                 srcDoc={sharedSrcDoc}

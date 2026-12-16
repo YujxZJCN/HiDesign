@@ -9,6 +9,10 @@ import {
   type ThemePolarity,
   type UiLocale,
 } from '@hidesign/shared';
+import {
+  buildOpaqueOriginBrowserApiShimsJs,
+  rewriteHtmlScriptsForSandboxLocation,
+} from '@hidesign/open-design-kit/edit-mode';
 
 export interface VersionPreviewOptions {
   viewState?: PrototypeViewState;
@@ -180,8 +184,9 @@ export function buildVersionPreviewSrcDoc(
   const overridePolarity = options?.themePolarity;
   const activeFilePath = options?.filePath || 'index.html';
 
-  // Strip navigation-hijacking tags and prevent slow external font CDNs from blocking render or shim init
-  let doc = sanitizeVersionMarkupOutsideRaw(source);
+  // Strip navigation-hijacking tags, rewrite legacy window.location / location.search references safely,
+  // and prevent slow external font CDNs from blocking render or shim init
+  let doc = rewriteHtmlScriptsForSandboxLocation(sanitizeVersionMarkupOutsideRaw(source));
   const initialStateIsNative = hasNativeVersionStateInMarkup(doc, initialViewState);
 
   // Capture the snapshot's own initial <html data-theme / data-mode / class="...dark...">
@@ -252,11 +257,18 @@ ${escapeVersionCssStyleClose(tokensCss || '')}
 [data-hidesign-state-view][hidden] {
   display: none !important;
 }
-html:not([data-hidesign-state]) :not(:has(> [data-hidesign-state-view="populated"][hidden])) > [data-hidesign-state-view]:not([data-hidesign-state-view="populated"]),
-html[data-hidesign-state="populated"] :not(:has(> [data-hidesign-state-view="populated"][hidden])) > [data-hidesign-state-view]:not([data-hidesign-state-view="populated"]),
+html:not([data-hidesign-state]) :has(> [data-hidesign-state-view="populated"]:not([hidden])) > [data-hidesign-state-view]:not([data-hidesign-state-view="populated"]),
+html:not([data-hidesign-state]) :not([data-hidesign-state-view]):not(:has(> :not([data-hidesign-state-view]) > [data-hidesign-state-view="populated"][hidden])) > :not(:has(> [data-hidesign-state-view="populated"])) > [data-hidesign-state-view]:not([data-hidesign-state-view="populated"]),
+html:not([data-hidesign-state]):not(:has(> [data-hidesign-state-view="populated"][hidden])) > [data-hidesign-state-view]:not([data-hidesign-state-view="populated"]),
+html[data-hidesign-state="populated"] :has(> [data-hidesign-state-view="populated"]:not([hidden])) > [data-hidesign-state-view]:not([data-hidesign-state-view="populated"]),
+html[data-hidesign-state="populated"] :not([data-hidesign-state-view]):not(:has(> :not([data-hidesign-state-view]) > [data-hidesign-state-view="populated"][hidden])) > :not(:has(> [data-hidesign-state-view="populated"])) > [data-hidesign-state-view]:not([data-hidesign-state-view="populated"]),
+html[data-hidesign-state="populated"]:not(:has(> [data-hidesign-state-view="populated"][hidden])) > [data-hidesign-state-view]:not([data-hidesign-state-view="populated"]),
 html[data-hidesign-state="empty"][data-hidesign-state-native="true"] :has(> [data-hidesign-state-view="empty"]:not([hidden])) > [data-hidesign-state-view]:not([data-hidesign-state-view="empty"]),
+html[data-hidesign-state="empty"][data-hidesign-state-native="true"] :not([data-hidesign-state-view]):has(> :not([data-hidesign-state-view]) > [data-hidesign-state-view="empty"]:not([hidden])) > :not([data-hidesign-state-view]) > [data-hidesign-state-view]:not([data-hidesign-state-view="empty"]),
 html[data-hidesign-state="loading"][data-hidesign-state-native="true"] :has(> [data-hidesign-state-view="loading"]:not([hidden])) > [data-hidesign-state-view]:not([data-hidesign-state-view="loading"]),
+html[data-hidesign-state="loading"][data-hidesign-state-native="true"] :not([data-hidesign-state-view]):has(> :not([data-hidesign-state-view]) > [data-hidesign-state-view="loading"]:not([hidden])) > :not([data-hidesign-state-view]) > [data-hidesign-state-view]:not([data-hidesign-state-view="loading"]),
 html[data-hidesign-state="error"][data-hidesign-state-native="true"] :has(> [data-hidesign-state-view="error"]:not([hidden])) > [data-hidesign-state-view]:not([data-hidesign-state-view="error"]),
+html[data-hidesign-state="error"][data-hidesign-state-native="true"] :not([data-hidesign-state-view]):has(> :not([data-hidesign-state-view]) > [data-hidesign-state-view="error"]:not([hidden])) > :not([data-hidesign-state-view]) > [data-hidesign-state-view]:not([data-hidesign-state-view="error"]),
 html[data-hidesign-state="empty"][data-hidesign-state-native="false"] [data-hidesign-state-view],
 html[data-hidesign-state="loading"][data-hidesign-state-native="false"] [data-hidesign-state-view],
 html[data-hidesign-state="error"][data-hidesign-state-native="false"] [data-hidesign-state-view],
@@ -418,6 +430,7 @@ html[data-hidesign-state="error"][data-hidesign-state-native="false"] #hidesign-
         });
       } catch(_){}
     }
+    ${buildOpaqueOriginBrowserApiShimsJs()}
   } catch(e){}
   function parseQueryToParams(q){
     var out = {};
@@ -449,6 +462,7 @@ html[data-hidesign-state="error"][data-hidesign-state-native="false"] #hidesign-
   }
   function parseTarget(raw){
     var s = String(raw || '').trim();
+    s = s.replace(/^https?:\\/\\/hidesign\\.local\\//i, '');
     if (!s || s.charAt(0) === '#' || /^(?:[a-z][a-z0-9+.-]*:|\\/\\/)/i.test(s)) return null;
     var hash = '';
     var hIdx = s.indexOf('#'); if (hIdx >= 0) { hash = s.slice(hIdx); s = s.slice(0, hIdx); }
@@ -557,6 +571,61 @@ html[data-hidesign-state="error"][data-hidesign-state-native="false"] #hidesign-
         }
       };
     }
+    if (!window.__hdLocationProxy) {
+      var vdLocProxy = {
+        get href(){
+          var scr = String(navState.screen || 'index.html').replace(/^\\/+/, '');
+          return 'https://hidesign.local/' + scr + (navState.query || '') + (navState.hash || '');
+        },
+        set href(val){
+          var raw = String(val == null ? '' : val).trim();
+          if (!raw) return;
+          if (raw.charAt(0) === '#') {
+            navState.hash = raw;
+            if (raw.length > 1 && typeof document.getElementById === 'function') {
+              var hid = raw.slice(1);
+              try { hid = decodeURIComponent(hid); } catch(_){}
+              var hel = document.getElementById(hid);
+              if (hel && typeof hel.getBoundingClientRect === 'function' && typeof window.scrollTo === 'function') {
+                var hRect = hel.getBoundingClientRect();
+                window.scrollTo({ top: Math.max(0, hRect.top + (window.scrollY || window.pageYOffset || 0)), behavior: 'smooth' });
+              }
+            }
+            return;
+          }
+          if (raw.charAt(0) === '?') { window.HiDesignNav.go(navState.screen + raw); return; }
+          window.HiDesignNav.go(raw);
+        },
+        get search(){ return navState.query || (window.location && window.location.search) || ''; },
+        set search(val){
+          var q = String(val == null ? '' : val).trim();
+          if (q && q.charAt(0) !== '?') q = '?' + q;
+          window.HiDesignNav.go(navState.screen + q + (navState.hash || ''));
+        },
+        get hash(){ return navState.hash || (window.location && window.location.hash) || ''; },
+        set hash(val){
+          var h = String(val == null ? '' : val).trim();
+          if (h && h.charAt(0) !== '#') h = '#' + h;
+          this.href = h || '#';
+        },
+        get pathname(){ return '/' + String(navState.screen || 'index.html').replace(/^\\/+/, ''); },
+        set pathname(val){ this.href = val; },
+        protocol: 'https:',
+        host: 'hidesign.local',
+        hostname: 'hidesign.local',
+        port: '',
+        origin: 'https://hidesign.local',
+        assign: function(u){ this.href = u; },
+        replace: function(u){ this.href = u; },
+        reload: function(){},
+        toString: function(){ return this.href; }
+      };
+      Object.defineProperty(window, '__hdLocationProxy', {
+        configurable: true,
+        get: function(){ return vdLocProxy; },
+        set: function(v){ vdLocProxy.href = v; }
+      });
+    }
   } catch(e){}
 })();
 </script>`;
@@ -604,6 +673,7 @@ html[data-hidesign-state="error"][data-hidesign-state-native="false"] #hidesign-
 
   function parseLocalHtmlTarget(raw){
     var str = String(raw || '').trim();
+    str = str.replace(/^https?:\\/\\/hidesign\\.local\\//i, '');
     if (!str || str.charAt(0) === '#' || /^(?:[a-z][a-z0-9+.-]*:|\\/\\/)/i.test(str)) return null;
     var hash = '';
     var hIdx = str.indexOf('#'); if (hIdx >= 0) { hash = str.slice(hIdx); str = str.slice(0, hIdx); }
@@ -922,8 +992,58 @@ html[data-hidesign-state="error"][data-hidesign-state-native="false"] #hidesign-
   }, true);
 
   document.addEventListener('submit', function(ev){
-    if (!ev.defaultPrevented) ev.preventDefault();
-  }, true);
+    var form = ev.target;
+    var submitter = ev.submitter || null;
+    var effectiveMethod = (
+      (submitter && typeof submitter.getAttribute === 'function' && submitter.getAttribute('formmethod')) ||
+      (form && typeof form.getAttribute === 'function' && form.getAttribute('method')) ||
+      ''
+    ).trim().toLowerCase();
+    if (effectiveMethod === 'dialog') return;
+    if (ev.defaultPrevented) return;
+    ev.preventDefault();
+    var rawAction = (
+      (submitter && typeof submitter.getAttribute === 'function' && submitter.getAttribute('formaction')) ||
+      (form && typeof form.getAttribute === 'function' && form.getAttribute('action')) ||
+      ''
+    ).trim();
+    if (rawAction && /\\.html?(?:[?#]|$)/i.test(rawAction)) {
+      var parsedAction = parseLocalHtmlTarget(rawAction);
+      if (parsedAction && parsedAction.targetScreen) {
+        var finalQuery = parsedAction.query || '';
+        if (!effectiveMethod || effectiveMethod === 'get') {
+          try {
+            var pairs = [];
+            if (typeof FormData === 'function' && form) {
+              var fd = new FormData(form);
+              fd.forEach(function(val, key){
+                if (typeof val === 'string') pairs.push(encodeURIComponent(key) + '=' + encodeURIComponent(val));
+              });
+            }
+            if (pairs.length > 0) {
+              var baseQ = finalQuery ? finalQuery.replace(/^\\?/, '') : '';
+              finalQuery = '?' + (baseQ ? baseQ + '&' : '') + pairs.join('&');
+            }
+          } catch(_){}
+        }
+        try {
+          window.parent.postMessage({
+            type: 'HIDESIGN_VDIFF_NAVIGATE',
+            slot: SLOT,
+            targetScreen: parsedAction.targetScreen,
+            query: finalQuery,
+            hash: parsedAction.hash,
+            rawTarget: rawAction
+          }, '*');
+        } catch(e){}
+        if (SLOT !== 'preview') {
+          showVdiffToast(
+            (activeLocale === 'en' ? 'Cross-screen target: ' : '跨页跳转目标：') + parsedAction.targetScreen + finalQuery + (parsedAction.hash || '')
+          );
+        }
+      }
+    }
+  });
 
   function getScrollAxes(el){
     if (!el || el === document.documentElement || el === document.body) return null;
@@ -1680,6 +1800,7 @@ const SPECIMEN_SANDBOX_SHIM_SCRIPT = `<script data-hidesign-specimen-shim="true"
         });
       } catch(_){}
     }
+    ${buildOpaqueOriginBrowserApiShimsJs()}
   } catch(e){}
 
   document.addEventListener('click', function(ev){
@@ -1690,8 +1811,9 @@ const SPECIMEN_SANDBOX_SHIM_SCRIPT = `<script data-hidesign-specimen-shim="true"
       ev.preventDefault();
       if (href.length > 1) {
         var anchorEl = document.getElementById(href.slice(1));
-        if (anchorEl && typeof anchorEl.scrollIntoView === 'function') {
-          anchorEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        if (anchorEl && typeof anchorEl.getBoundingClientRect === 'function' && typeof window.scrollTo === 'function') {
+          var aRect = anchorEl.getBoundingClientRect();
+          window.scrollTo({ top: Math.max(0, aRect.top + (window.scrollY || window.pageYOffset || 0)), behavior: 'smooth' });
         }
       }
       return;
@@ -1712,8 +1834,16 @@ const SPECIMEN_SANDBOX_SHIM_SCRIPT = `<script data-hidesign-specimen-shim="true"
   }, true);
 
   document.addEventListener('submit', function(ev){
+    var form = ev.target;
+    var submitter = ev.submitter || null;
+    var m = (
+      (submitter && typeof submitter.getAttribute === 'function' && submitter.getAttribute('formmethod')) ||
+      (form && typeof form.getAttribute === 'function' && form.getAttribute('method')) ||
+      ''
+    ).trim().toLowerCase();
+    if (m === 'dialog') return;
     if (!ev.defaultPrevented) ev.preventDefault();
-  }, true);
+  });
 })();</script>`;
 
 /**

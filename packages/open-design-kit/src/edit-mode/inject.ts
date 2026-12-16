@@ -75,18 +75,36 @@ const HIDESIGN_TOKEN_ALIASES_STYLE = `<style data-od-sandbox-shim id="hidesign-t
   }
 </style>`;
 
-const HIDESIGN_RUNTIME_BRIDGE_STYLE = `
-<style data-od-sandbox-shim>
-  /* Declarative-first business state slots: ONLY hide inactive slots so active slots keep their exact author display (flex/grid/block),
-     while preserving author sub-panel / business empty states when sibling [data-hidesign-state-view="populated"] is explicitly [hidden]. */
+export const HIDESIGN_DECLARATIVE_STATE_CORE_CSS = `
   [data-hidesign-state-view][hidden] {
     display: none !important;
   }
-  html:not([data-hidesign-state]) :not(:has(> [data-hidesign-state-view="populated"][hidden])) > [data-hidesign-state-view]:not([data-hidesign-state-view="populated"]),
-  html[data-hidesign-state="populated"] :not(:has(> [data-hidesign-state-view="populated"][hidden])) > [data-hidesign-state-view]:not([data-hidesign-state-view="populated"]),
+  :has(> [data-hidesign-state-view="populated"]:not([hidden])) > [data-hidesign-state-view]:not([data-hidesign-state-view="populated"]),
+  :not([data-hidesign-state-view]):not(:has(> :not([data-hidesign-state-view]) > [data-hidesign-state-view="populated"][hidden])) > :not(:has(> [data-hidesign-state-view="populated"])) > [data-hidesign-state-view]:not([data-hidesign-state-view="populated"]),
+  html:not(:has(> [data-hidesign-state-view="populated"][hidden])) > [data-hidesign-state-view]:not([data-hidesign-state-view="populated"]) {
+    display: none !important;
+  }
+`;
+
+const HIDESIGN_RUNTIME_BRIDGE_STYLE = `
+<style data-od-sandbox-shim>
+  /* Declarative-first business state slots: ONLY hide inactive slots so active slots keep their exact author display (flex/grid/block),
+     while preserving author sub-panel / business empty states (both direct siblings and 1-level wrapped groups) when populated is [hidden]. */
+  [data-hidesign-state-view][hidden] {
+    display: none !important;
+  }
+  html:not([data-hidesign-state]) :has(> [data-hidesign-state-view="populated"]:not([hidden])) > [data-hidesign-state-view]:not([data-hidesign-state-view="populated"]),
+  html:not([data-hidesign-state]) :not([data-hidesign-state-view]):not(:has(> :not([data-hidesign-state-view]) > [data-hidesign-state-view="populated"][hidden])) > :not(:has(> [data-hidesign-state-view="populated"])) > [data-hidesign-state-view]:not([data-hidesign-state-view="populated"]),
+  html:not([data-hidesign-state]):not(:has(> [data-hidesign-state-view="populated"][hidden])) > [data-hidesign-state-view]:not([data-hidesign-state-view="populated"]),
+  html[data-hidesign-state="populated"] :has(> [data-hidesign-state-view="populated"]:not([hidden])) > [data-hidesign-state-view]:not([data-hidesign-state-view="populated"]),
+  html[data-hidesign-state="populated"] :not([data-hidesign-state-view]):not(:has(> :not([data-hidesign-state-view]) > [data-hidesign-state-view="populated"][hidden])) > :not(:has(> [data-hidesign-state-view="populated"])) > [data-hidesign-state-view]:not([data-hidesign-state-view="populated"]),
+  html[data-hidesign-state="populated"]:not(:has(> [data-hidesign-state-view="populated"][hidden])) > [data-hidesign-state-view]:not([data-hidesign-state-view="populated"]),
   html[data-hidesign-state="empty"][data-hidesign-state-native="true"] :has(> [data-hidesign-state-view="empty"]:not([hidden])) > [data-hidesign-state-view]:not([data-hidesign-state-view="empty"]),
+  html[data-hidesign-state="empty"][data-hidesign-state-native="true"] :not([data-hidesign-state-view]):has(> :not([data-hidesign-state-view]) > [data-hidesign-state-view="empty"]:not([hidden])) > :not([data-hidesign-state-view]) > [data-hidesign-state-view]:not([data-hidesign-state-view="empty"]),
   html[data-hidesign-state="loading"][data-hidesign-state-native="true"] :has(> [data-hidesign-state-view="loading"]:not([hidden])) > [data-hidesign-state-view]:not([data-hidesign-state-view="loading"]),
+  html[data-hidesign-state="loading"][data-hidesign-state-native="true"] :not([data-hidesign-state-view]):has(> :not([data-hidesign-state-view]) > [data-hidesign-state-view="loading"]:not([hidden])) > :not([data-hidesign-state-view]) > [data-hidesign-state-view]:not([data-hidesign-state-view="loading"]),
   html[data-hidesign-state="error"][data-hidesign-state-native="true"] :has(> [data-hidesign-state-view="error"]:not([hidden])) > [data-hidesign-state-view]:not([data-hidesign-state-view="error"]),
+  html[data-hidesign-state="error"][data-hidesign-state-native="true"] :not([data-hidesign-state-view]):has(> :not([data-hidesign-state-view]) > [data-hidesign-state-view="error"]:not([hidden])) > :not([data-hidesign-state-view]) > [data-hidesign-state-view]:not([data-hidesign-state-view="error"]),
   html[data-hidesign-state="empty"][data-hidesign-state-native="false"] [data-hidesign-state-view],
   html[data-hidesign-state="loading"][data-hidesign-state-native="false"] [data-hidesign-state-view],
   html[data-hidesign-state="error"][data-hidesign-state-native="false"] [data-hidesign-state-view] {
@@ -326,6 +344,8 @@ function buildHiDesignCoreBootstrapBody(
         });
       } catch (_) {}
     }
+
+    ${buildOpaqueOriginBrowserApiShimsJs()}
   } catch (e) {}
 
   function syncShimmedStorages() {
@@ -370,6 +390,7 @@ function buildHiDesignCoreBootstrapBody(
 
   function parseLocalNavTarget(raw) {
     var str = String(raw || '').trim();
+    str = str.replace(/^https?:\\/\\/hidesign\\.local\\//i, '');
     if (!str || str.charAt(0) === '#' || /^(?:[a-z][a-z0-9+.-]*:|\\/\\/)/i.test(str)) {
       return null;
     }
@@ -508,6 +529,76 @@ function buildHiDesignCoreBootstrapBody(
         };
       },
     };
+
+    var hdLocProxy = {
+      get href() {
+        var scr = String(navState.screen || 'index.html').replace(/^\\/+/, '');
+        return 'https://hidesign.local/' + scr + (navState.query || '') + (navState.hash || '');
+      },
+      set href(val) {
+        var raw = String(val == null ? '' : val).trim();
+        if (!raw) return;
+        if (raw.charAt(0) === '#') {
+          navState.hash = raw;
+          if (raw.length > 1 && typeof document.getElementById === 'function') {
+            var hid = raw.slice(1);
+            try { hid = decodeURIComponent(hid); } catch (_) {}
+            var hel = document.getElementById(hid);
+            if (hel) {
+              if (typeof coreHandle.scrollToElement === 'function') {
+                coreHandle.scrollToElement(hel);
+              } else if (typeof hel.getBoundingClientRect === 'function' && typeof window.scrollTo === 'function') {
+                var hRect = hel.getBoundingClientRect();
+                window.scrollTo({ top: Math.max(0, hRect.top + (window.scrollY || window.pageYOffset || 0)), behavior: 'smooth' });
+              }
+            }
+          }
+          dispatchCustom('hidesign:navchange', { screen: navState.screen, query: navState.query, hash: navState.hash, params: parseQueryToParams(navState.query) });
+          return;
+        }
+        if (raw.charAt(0) === '?') {
+          window.HiDesignNav.go(navState.screen + raw);
+          return;
+        }
+        window.HiDesignNav.go(raw);
+      },
+      get search() {
+        return navState.query || (window.location && window.location.search) || '';
+      },
+      set search(val) {
+        var q = String(val == null ? '' : val).trim();
+        if (q && q.charAt(0) !== '?') q = '?' + q;
+        window.HiDesignNav.go(navState.screen + q + (navState.hash || ''));
+      },
+      get hash() {
+        return navState.hash || (window.location && window.location.hash) || '';
+      },
+      set hash(val) {
+        var h = String(val == null ? '' : val).trim();
+        if (h && h.charAt(0) !== '#') h = '#' + h;
+        this.href = h || '#';
+      },
+      get pathname() {
+        return '/' + String(navState.screen || 'index.html').replace(/^\\/+/, '');
+      },
+      set pathname(val) {
+        this.href = val;
+      },
+      protocol: 'https:',
+      host: 'hidesign.local',
+      hostname: 'hidesign.local',
+      port: '',
+      origin: 'https://hidesign.local',
+      assign: function (url) { this.href = url; },
+      replace: function (url) { this.href = url; },
+      reload: function () {},
+      toString: function () { return this.href; },
+    };
+    Object.defineProperty(window, '__hdLocationProxy', {
+      configurable: true,
+      get: function () { return hdLocProxy; },
+      set: function (v) { hdLocProxy.href = v; },
+    });
   } catch (e) {}
 
   // Surface uncaught prototype runtime errors (including synchronous <script> crashes) to workspace
@@ -575,7 +666,10 @@ function buildHiDesignRuntimeBridgeScript(
   initialHash: string,
   initialStore: Record<string, unknown>,
   initialCollabPointerTracking = true,
-  initialLocale: 'zh' | 'en' = 'zh'
+  initialLocale: 'zh' | 'en' = 'zh',
+  origThemeAttr = '',
+  origModeAttr = '',
+  origHasDarkClass = false
 ): string {
   const safeFile = JSON.stringify(initialFilePath || 'index.html');
   const safeOrigin = JSON.stringify(parentOrigin || '*');
@@ -584,12 +678,18 @@ function buildHiDesignRuntimeBridgeScript(
   const safeStore = JSON.stringify(initialStore || {}).replace(/</g, '\\u003c');
   const safeManagedKeys = JSON.stringify(INJECT_MANAGED_TOKEN_KEYS);
   const safeLocale = JSON.stringify(initialLocale === 'en' ? 'en' : 'zh');
+  const safeOrigTheme = JSON.stringify(origThemeAttr);
+  const safeOrigMode = JSON.stringify(origModeAttr);
+  const safeOrigDark = JSON.stringify(Boolean(origHasDarkClass));
 
   return `
 <script data-od-sandbox-shim>
 (function () {
   var MANAGED_TOKEN_KEYS = ${safeManagedKeys};
   var currentLocale = ${safeLocale};
+  var ORIG_THEME_ATTR = ${safeOrigTheme};
+  var ORIG_MODE_ATTR = ${safeOrigMode};
+  var ORIG_HAS_DARK_CLASS = ${safeOrigDark};
   var core = (typeof window !== 'undefined' && window.__HIDESIGN_RUNTIME_BOOT__) ? window.__HIDESIGN_RUNTIME_BOOT__ : null;
   if (!core) {
     (function () {${buildHiDesignCoreBootstrapBody(safeFile, safeOrigin, safeQuery, safeHash, safeStore)}})();
@@ -843,13 +943,13 @@ function buildHiDesignRuntimeBridgeScript(
         else docEl.classList.remove('dark');
       }
     } else {
-      if (typeof docEl.removeAttribute === 'function') {
-        docEl.removeAttribute('data-theme');
-        docEl.removeAttribute('data-mode');
-      }
+      if (ORIG_THEME_ATTR) docEl.setAttribute('data-theme', ORIG_THEME_ATTR);
+      else if (typeof docEl.removeAttribute === 'function') docEl.removeAttribute('data-theme');
+      if (ORIG_MODE_ATTR) docEl.setAttribute('data-mode', ORIG_MODE_ATTR);
+      else if (typeof docEl.removeAttribute === 'function') docEl.removeAttribute('data-mode');
       if (docEl.style) docEl.style.colorScheme = '';
       if (docEl.classList) {
-        if (effectivePolarity === 'dark') docEl.classList.add('dark');
+        if (effectivePolarity === 'dark' || ORIG_HAS_DARK_CLASS) docEl.classList.add('dark');
         else docEl.classList.remove('dark');
       }
     }
@@ -1002,6 +1102,9 @@ function buildHiDesignRuntimeBridgeScript(
     }
     return true;
   }
+  core.scrollToElement = function (target) {
+    scrollElementIntoIframeView(target, 'smooth', true);
+  };
 
   function scrollIframeToCommentAnchor(msg) {
     ensureStableIds();
@@ -2070,10 +2173,55 @@ function buildHiDesignRuntimeBridgeScript(
     }
   });
 
-  // Bulletproof form sandbox: prevent unguarded <form> submits from reloading srcdoc into host homepage
+  // Bulletproof form sandbox: preserve native <dialog><form method="dialog"> closing, route local *.html
+  // action forms through HiDesign multi-screen navigation (with GET FormData serialized), and prevent host escapes.
   document.addEventListener('submit', function (e) {
+    var form = e.target;
+    var submitter = e.submitter || null;
+    var effectiveMethod = (
+      (submitter && typeof submitter.getAttribute === 'function' && submitter.getAttribute('formmethod')) ||
+      (form && typeof form.getAttribute === 'function' && form.getAttribute('method')) ||
+      ''
+    ).trim().toLowerCase();
+    if (effectiveMethod === 'dialog') return;
     if (e.defaultPrevented) return;
     e.preventDefault();
+    var rawAction = (
+      (submitter && typeof submitter.getAttribute === 'function' && submitter.getAttribute('formaction')) ||
+      (form && typeof form.getAttribute === 'function' && form.getAttribute('action')) ||
+      ''
+    ).trim();
+    if (rawAction && /\\.html?(?:[?#]|$)/i.test(rawAction)) {
+      var parsedAction = parseLocalNavTarget(rawAction);
+      if (parsedAction && parsedAction.targetScreen) {
+        var finalQuery = parsedAction.query || '';
+        if (!effectiveMethod || effectiveMethod === 'get') {
+          try {
+            var pairs = [];
+            if (typeof FormData === 'function' && form) {
+              var fd = new FormData(form);
+              fd.forEach(function (val, key) {
+                if (typeof val === 'string') {
+                  pairs.push(encodeURIComponent(key) + '=' + encodeURIComponent(val));
+                }
+              });
+            }
+            if (pairs.length > 0) {
+              var baseQ = finalQuery ? finalQuery.replace(/^\\?/, '') : '';
+              finalQuery = '?' + (baseQ ? baseQ + '&' : '') + pairs.join('&');
+            }
+          } catch (_) {}
+        }
+        postParent({
+          type: 'HIDESIGN_NAVIGATE',
+          targetScreen: parsedAction.targetScreen,
+          query: finalQuery,
+          hash: parsedAction.hash,
+          rawTarget: rawAction,
+        });
+        return;
+      }
+    }
     showSandboxToast(currentLocale === 'en' ? 'Form submitted (prototype preview)' : '表单已提交（原型交互预览）');
   });
 
@@ -2278,6 +2426,364 @@ function isMetaRefreshAttrs(attrs: string): boolean {
   return false;
 }
 
+export function buildOpaqueOriginBrowserApiShimsJs(): string {
+  return `
+    var cachesOk = false;
+    try { void window.caches; cachesOk = true; } catch (_) { cachesOk = false; }
+    if (!cachesOk) {
+      try {
+        var hdDummyCache = {
+          match: function () { return Promise.resolve(undefined); },
+          matchAll: function () { return Promise.resolve([]); },
+          add: function () { return Promise.resolve(); },
+          addAll: function () { return Promise.resolve(); },
+          put: function () { return Promise.resolve(); },
+          delete: function () { return Promise.resolve(false); },
+          keys: function () { return Promise.resolve([]); }
+        };
+        Object.defineProperty(window, 'caches', {
+          configurable: true,
+          enumerable: true,
+          value: {
+            open: function () { return Promise.resolve(hdDummyCache); },
+            match: function () { return Promise.resolve(undefined); },
+            has: function () { return Promise.resolve(false); },
+            delete: function () { return Promise.resolve(false); },
+            keys: function () { return Promise.resolve([]); }
+          }
+        });
+      } catch (_) {}
+    }
+    try {
+      if (typeof navigator !== 'undefined') void navigator.serviceWorker;
+    } catch (_) {
+      try {
+        Object.defineProperty(navigator, 'serviceWorker', {
+          configurable: true,
+          get: function () { return undefined; }
+        });
+      } catch (__) {}
+    }
+    var idbOk = true;
+    try {
+      if (
+        window.indexedDB &&
+        typeof window.indexedDB.open === 'function' &&
+        (window.origin === 'null' || (window.location && window.location.protocol === 'about:'))
+      ) {
+        window.indexedDB.open('__hd_idb_probe__', 1);
+      }
+    } catch (_) {
+      idbOk = false;
+    }
+    if (!idbOk) {
+      try {
+        var makeIdbReq = function () {
+          var listeners = {};
+          var req = {
+            result: null,
+            error: new Error('IndexedDB unavailable in sandbox preview'),
+            source: null,
+            transaction: null,
+            readyState: 'pending',
+            onsuccess: null,
+            onerror: null,
+            onupgradeneeded: null,
+            onblocked: null,
+            addEventListener: function (t, fn) {
+              if (typeof fn !== 'function') return;
+              (listeners[t] = listeners[t] || []).push(fn);
+            },
+            removeEventListener: function (t, fn) {
+              var arr = listeners[t];
+              if (!arr) return;
+              var idx = arr.indexOf(fn);
+              if (idx >= 0) arr.splice(idx, 1);
+            }
+          };
+          setTimeout(function () {
+            req.readyState = 'done';
+            var ev = { type: 'error', target: req, currentTarget: req, preventDefault: function () {}, stopPropagation: function () {} };
+            if (typeof req.onerror === 'function') { try { req.onerror(ev); } catch (__) {} }
+            var arr = listeners.error || [];
+            for (var k = 0; k < arr.length; k++) { try { arr[k](ev); } catch (__) {} }
+          }, 0);
+          return req;
+        };
+        Object.defineProperty(window, 'indexedDB', {
+          configurable: true,
+          enumerable: true,
+          value: {
+            open: function () { return makeIdbReq(); },
+            deleteDatabase: function () { return makeIdbReq(); },
+            databases: function () { return Promise.resolve([]); },
+            cmp: function (a, b) { return a < b ? -1 : a > b ? 1 : 0; }
+          }
+        });
+      } catch (_) {}
+    }
+  `;
+}
+
+const REGEX_PRECEDING_KEYWORDS = new Set([
+  'return', 'throw', 'case', 'delete', 'void', 'typeof',
+  'instanceof', 'in', 'of', 'new', 'yield', 'await', 'else', 'do',
+]);
+
+function canStartRegexAfterToken(prevToken: string): boolean {
+  if (!prevToken) return true;
+  if (REGEX_PRECEDING_KEYWORDS.has(prevToken)) return true;
+  if (prevToken === ')' || prevToken === ']' || prevToken === '++' || prevToken === '--') {
+    return false;
+  }
+  const lastChar = prevToken[prevToken.length - 1];
+  return /[({[;:?,=!&|^~+\-*%<>]/.test(lastChar);
+}
+
+/**
+ * Safely rewrites `window.location` and unshadowed `location.(href|search|hash|pathname|assign|replace|reload)`
+ * inside author inline `<script>` bodies to route through `window.__hdLocationProxy`, without ever touching
+ * string literals, comments, regex literals, template literal text, or object property keys.
+ */
+export function rewriteInlineScriptForSandboxLocation(code: string, isModule = false): string {
+  if (!/\blocation\b/.test(code)) return code;
+  const n = code.length;
+  const out: string[] = [];
+  let i = 0;
+  let prevToken = '';
+  let braceDepth = 0;
+  const tplBraceStack: number[] = [];
+
+  const consumeTemplateSegment = (): void => {
+    while (i < n) {
+      const ch = code[i];
+      if (ch === '\\') {
+        out.push(code.slice(i, Math.min(n, i + 2)));
+        i += 2;
+        continue;
+      }
+      if (ch === '$' && code[i + 1] === '{') {
+        out.push('${');
+        i += 2;
+        braceDepth += 1;
+        tplBraceStack.push(braceDepth);
+        prevToken = '${';
+        return;
+      }
+      out.push(ch);
+      i += 1;
+      if (ch === '`') {
+        prevToken = '`';
+        return;
+      }
+    }
+  };
+
+  while (i < n) {
+    const ch = code[i];
+    if (/\s/.test(ch)) {
+      const start = i;
+      while (i < n && /\s/.test(code[i])) i += 1;
+      out.push(code.slice(start, i));
+      continue;
+    }
+    if (ch === '/' && code[i + 1] === '/') {
+      const start = i;
+      i += 2;
+      while (i < n && code[i] !== '\n' && code[i] !== '\r') i += 1;
+      out.push(code.slice(start, i));
+      continue;
+    }
+    if (ch === '/' && code[i + 1] === '*') {
+      const start = i;
+      i += 2;
+      while (i < n && !(code[i] === '*' && code[i + 1] === '/')) i += 1;
+      if (i < n) i += 2;
+      out.push(code.slice(start, i));
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      const quote = ch;
+      const start = i;
+      i += 1;
+      while (i < n) {
+        if (code[i] === '\\') {
+          i += 2;
+          continue;
+        }
+        if (code[i] === quote) {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      out.push(code.slice(start, i));
+      prevToken = '"';
+      continue;
+    }
+    if (ch === '`') {
+      out.push('`');
+      i += 1;
+      consumeTemplateSegment();
+      continue;
+    }
+    if (ch === '{') {
+      braceDepth += 1;
+      out.push('{');
+      i += 1;
+      prevToken = '{';
+      continue;
+    }
+    if (ch === '}') {
+      if (tplBraceStack.length > 0 && tplBraceStack[tplBraceStack.length - 1] === braceDepth) {
+        tplBraceStack.pop();
+        braceDepth -= 1;
+        out.push('}');
+        i += 1;
+        consumeTemplateSegment();
+        continue;
+      }
+      if (braceDepth > 0) braceDepth -= 1;
+      out.push('}');
+      i += 1;
+      prevToken = '}';
+      continue;
+    }
+    if (ch === '/' && canStartRegexAfterToken(prevToken)) {
+      const start = i;
+      i += 1;
+      let inCharClass = false;
+      while (i < n) {
+        const rc = code[i];
+        if (rc === '\\') {
+          i += 2;
+          continue;
+        }
+        if (rc === '\n' || rc === '\r') break;
+        if (rc === '[') inCharClass = true;
+        else if (rc === ']') inCharClass = false;
+        else if (rc === '/' && !inCharClass) {
+          i += 1;
+          while (i < n && /[A-Za-z]/.test(code[i])) i += 1;
+          break;
+        }
+        i += 1;
+      }
+      out.push(code.slice(start, i));
+      prevToken = '/re/';
+      continue;
+    }
+    if (/[A-Za-z_$]/.test(ch)) {
+      const start = i;
+      i += 1;
+      while (i < n && /[A-Za-z0-9_$]/.test(code[i])) i += 1;
+      const ident = code.slice(start, i);
+
+      if (
+        (ident === 'window' || ident === 'self' || ident === 'globalThis') &&
+        prevToken !== '.' &&
+        prevToken !== '?.'
+      ) {
+        const rest = code.slice(i);
+        const wm = rest.match(/^(\s*\.\s*location)\b(?![A-Za-z0-9_$])/);
+        if (wm) {
+          out.push('window.__hdLocationProxy');
+          i += wm[1].length;
+          prevToken = 'ident';
+          continue;
+        }
+      }
+
+      if (
+        ident === 'location' &&
+        prevToken !== '.' &&
+        prevToken !== '?.' &&
+        prevToken !== 'function' &&
+        prevToken !== 'var' &&
+        prevToken !== 'let' &&
+        prevToken !== 'const' &&
+        prevToken !== 'class'
+      ) {
+        const rest = code.slice(i);
+        if (/^\s*(?:\.\s*|\?\.\s*)(?:href|search|hash|pathname|assign|replace|reload)\b/.test(rest)) {
+          out.push(
+            '(typeof __hdLocationProxy!=="undefined"&&location===window.location?window.__hdLocationProxy:location)'
+          );
+          prevToken = ')';
+          continue;
+        }
+      }
+
+      out.push(ident);
+      prevToken = ident;
+      continue;
+    }
+    if (
+      (ch === '?' && code[i + 1] === '.') ||
+      (ch === '=' && code[i + 1] === '>') ||
+      (ch === '+' && code[i + 1] === '+') ||
+      (ch === '-' && code[i + 1] === '-')
+    ) {
+      const two = code.slice(i, i + 2);
+      out.push(two);
+      i += 2;
+      prevToken = two;
+      continue;
+    }
+    out.push(ch);
+    prevToken = ch;
+    i += 1;
+  }
+
+  const rewritten = out.join('');
+  if (rewritten === code) return code;
+  if (!isModule) {
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-implied-eval
+      new Function(rewritten);
+    } catch {
+      return code;
+    }
+  }
+  return rewritten;
+}
+
+export function rewriteHtmlScriptsForSandboxLocation(html: string): string {
+  if (!/\blocation\b/.test(html)) return html;
+  return splitInjectRawBlocks(html)
+    .map((seg) => {
+      if (!seg.isRaw || !/^<script\b/i.test(seg.text)) return seg.text;
+      const openEnd = seg.text.indexOf('>');
+      if (openEnd < 0) return seg.text;
+      const openTag = seg.text.slice(0, openEnd + 1);
+      if (
+        /\bsrc\s*=/i.test(openTag) ||
+        /\bdata-od-sandbox-shim\b/i.test(openTag) ||
+        /\bdata-hidesign-/i.test(openTag) ||
+        /\bid\s*=\s*["']hidesign-/i.test(openTag)
+      ) {
+        return seg.text;
+      }
+      const typeMatch = openTag.match(/\btype\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+      const scriptType = (typeMatch?.[1] ?? typeMatch?.[2] ?? typeMatch?.[3] ?? '').trim().toLowerCase();
+      if (
+        scriptType &&
+        scriptType !== 'module' &&
+        scriptType !== 'text/javascript' &&
+        scriptType !== 'application/javascript'
+      ) {
+        return seg.text;
+      }
+      const closeMatch = seg.text.match(/<\/script\s*>$/i);
+      if (!closeMatch) return seg.text;
+      const closeTag = closeMatch[0];
+      const body = seg.text.slice(openEnd + 1, seg.text.length - closeTag.length);
+      const nextBody = rewriteInlineScriptForSandboxLocation(body, scriptType === 'module');
+      return nextBody === body ? seg.text : `${openTag}${nextBody}${closeTag}`;
+    })
+    .join('');
+}
+
 function sanitizePrototypeMarkupOutsideRaw(html: string): string {
   return splitInjectRawBlocks(html)
     .map((seg) => {
@@ -2334,9 +2840,7 @@ function applyInitialHtmlTagAttributes(
 ): string {
   let attrs = htmlTagAttrs
     .replace(/\sdata-hidesign-state\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
-    .replace(/\sdata-hidesign-state-native\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
-    .replace(/\sdata-theme\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
-    .replace(/\sdata-mode\s*=\s*(?:"[^"]*"|'[^']*')/gi, '');
+    .replace(/\sdata-hidesign-state-native\s*=\s*(?:"[^"]*"|'[^']*')/gi, '');
 
   attrs += ` data-hidesign-state="${stateMode}" data-hidesign-state-native="${stateIsNative ? 'true' : 'false'}"`;
 
@@ -2355,6 +2859,9 @@ function applyInitialHtmlTagAttributes(
   };
 
   if (themePolarity === 'dark' || themePolarity === 'light') {
+    attrs = attrs
+      .replace(/\sdata-theme\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
+      .replace(/\sdata-mode\s*=\s*(?:"[^"]*"|'[^']*')/gi, '');
     attrs += ` data-theme="${themePolarity}" data-mode="${themePolarity}"`;
     if (themePolarity === 'dark') {
       attrs = ensureDarkClass(attrs);
@@ -2410,9 +2917,20 @@ export function injectHiDesignPreviewBridges(
     themePolarity ?? (stateMode === 'dark' ? 'dark' : undefined);
 
   // Strip <base> / <meta http-equiv="refresh"> and make external font CDNs non-blocking ONLY outside raw <script>/<style>/<textarea>/comments
-  const cleanedHtml = sanitizePrototypeMarkupOutsideRaw(rawHtml);
+  const cleanedHtml = rewriteHtmlScriptsForSandboxLocation(
+    sanitizePrototypeMarkupOutsideRaw(rawHtml)
+  );
   let html = alreadyStamped ? cleanedHtml : stampSourceIds(cleanedHtml);
   const initialStateIsNative = hasNativeViewStateSupportInMarkup(html, normalizedState);
+
+  const htmlOpenMatch = findFirstTagOutsideRaw(html, /<html\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/i);
+  const rawHtmlAttrs = htmlOpenMatch ? htmlOpenMatch.match[1] || '' : '';
+  const origThemeMatch = rawHtmlAttrs.match(/\bdata-theme\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+  const origThemeAttr = (origThemeMatch?.[1] ?? origThemeMatch?.[2] ?? '').trim();
+  const origModeMatch = rawHtmlAttrs.match(/\bdata-mode\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+  const origModeAttr = (origModeMatch?.[1] ?? origModeMatch?.[2] ?? '').trim();
+  const origClassMatch = rawHtmlAttrs.match(/\bclass\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+  const origHasDarkClass = /\bdark\b/.test((origClassMatch?.[1] ?? origClassMatch?.[2] ?? '').trim());
 
   // Prepend base Design System tokens + semantic aliases + pre-author runtime bootstrap BEFORE any prototype <style> or <script>
   const safeTokensCss = escapeInjectCssStyleClose(designTokensCss);
@@ -2425,12 +2943,10 @@ export function injectHiDesignPreviewBridges(
     ? `<style data-od-sandbox-shim id="hidesign-user-tweaks">\n${safeTweaksCss}\n</style>\n`
     : '';
   const tailHeadInject = `${tweaksTag}${HIDESIGN_RUNTIME_BRIDGE_STYLE}\n${buildManualEditBridgeStyle()}`;
-  const bodyInject = `${buildManualEditBridge(editModeEnabled)}\n${buildHiDesignRuntimeBridgeScript(filePath, parentOrigin, initialQuery, initialHash, initialStore, collabPointerTracking, locale === 'en' ? 'en' : 'zh')}`;
+  const bodyInject = `${buildManualEditBridge(editModeEnabled)}\n${buildHiDesignRuntimeBridgeScript(filePath, parentOrigin, initialQuery, initialHash, initialStore, collabPointerTracking, locale === 'en' ? 'en' : 'zh', origThemeAttr, origModeAttr, origHasDarkClass)}`;
 
-  const htmlOpenMatch = findFirstTagOutsideRaw(html, /<html\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/i);
   if (htmlOpenMatch) {
-    const attrs = htmlOpenMatch.match[1] || '';
-    const updatedTag = `<html${applyInitialHtmlTagAttributes(attrs, normalizedState, initialStateIsNative, resolvedThemePolarity, effectiveTheme)}>`;
+    const updatedTag = `<html${applyInitialHtmlTagAttributes(rawHtmlAttrs, normalizedState, initialStateIsNative, resolvedThemePolarity, effectiveTheme)}>`;
     html = `${html.slice(0, htmlOpenMatch.start)}${updatedTag}${html.slice(htmlOpenMatch.end)}`;
   }
 

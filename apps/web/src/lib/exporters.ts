@@ -9,7 +9,11 @@ import {
   type ThemePolarity,
   type UiLocale,
 } from '@hidesign/shared';
-import { injectHiDesignPreviewBridges } from '@hidesign/open-design-kit/edit-mode';
+import {
+  buildOpaqueOriginBrowserApiShimsJs,
+  HIDESIGN_DECLARATIVE_STATE_CORE_CSS,
+  injectHiDesignPreviewBridges,
+} from '@hidesign/open-design-kit/edit-mode';
 
 /**
  * Minimal, zero-dependency CRC32 + STORE ZIP archive builder for cloud SaaS project exports.
@@ -142,8 +146,7 @@ export function buildZipArchive(
 export const BASE_TOKEN_ALIASES_CSS =
   ':root { --ink: var(--fg, #141413); --radius: var(--radius-md, 6px); }';
 
-export const DECLARATIVE_STATE_DEFAULT_CSS =
-  '[data-hidesign-state-view][hidden] { display: none !important; }\n:not(:has(> [data-hidesign-state-view="populated"][hidden])) > [data-hidesign-state-view]:not([data-hidesign-state-view="populated"]) { display: none !important; }';
+export const DECLARATIVE_STATE_DEFAULT_CSS = HIDESIGN_DECLARATIVE_STATE_CORE_CSS.trim();
 
 /**
  * Emits CSS variable overrides ONLY for explicitly customized user Tweaks / Theme Polarity
@@ -196,6 +199,7 @@ const OFFLINE_MULTI_PAGE_NAV_SCRIPT = `<script id="hidesign-offline-nav">(functi
         });
       } catch(_){}
     }
+    ${buildOpaqueOriginBrowserApiShimsJs()}
     if (window.history) {
       var p = history.pushState, r = history.replaceState;
       if (p) history.pushState = function(){ try { return p.apply(history, arguments); } catch(e){} };
