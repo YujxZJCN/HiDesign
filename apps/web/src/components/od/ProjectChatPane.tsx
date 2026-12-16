@@ -406,7 +406,7 @@ interface ProjectChatPaneProps {
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
 export const CHAT_NEAR_BOTTOM_THRESHOLD_PX = 80;
-const CHAT_TAIL_VISIBLE_TURNS = 10;
+export const CHAT_TAIL_VISIBLE_TURNS = 16;
 
 type ProgrammaticChatScrollState =
   | { kind: 'none'; rafId: number }
@@ -1156,6 +1156,11 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
   const prevStageRef = useRef<StageMode>(stage);
   const prevStreamAutoFollowKeyRef = useRef<string>('');
   const userUpwardScrollUntilRef = useRef<number>(0);
+  const scrollbarDragActiveRef = useRef<boolean>(false);
+  const lastObservedScrollTopRef = useRef<number>(0);
+  const lastObservedScrollHeightRef = useRef<number>(0);
+  const streamingActiveRef = useRef<boolean>(streaming.active);
+  streamingActiveRef.current = streaming.active;
   const programmaticScrollRef = useRef<ProgrammaticChatScrollState>({
     kind: 'none',
     rafId: 0,
@@ -1180,11 +1185,14 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
   const pinToBottomInstant = useCallback(() => {
     cancelProgrammaticScroll();
     userUpwardScrollUntilRef.current = 0;
+    scrollbarDragActiveRef.current = false;
     isNearBottomRef.current = true;
     setShowScrollBottom(false);
     const el = scrollRef.current;
     if (!el) return;
     el.scrollTop = el.scrollHeight;
+    lastObservedScrollTopRef.current = el.scrollTop;
+    lastObservedScrollHeightRef.current = el.scrollHeight;
     if (el.clientHeight === 0 || typeof requestAnimationFrame !== 'function') {
       return;
     }
@@ -1210,6 +1218,8 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
       }
       const shAfter = node.scrollHeight;
       const distAfter = shAfter - node.scrollTop - node.clientHeight;
+      lastObservedScrollTopRef.current = node.scrollTop;
+      lastObservedScrollHeightRef.current = shAfter;
       if (shAfter === state.lastScrollHeight && distAfter <= 0.5) {
         state.stableFrames += 1;
       } else {
@@ -1220,6 +1230,8 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
         if (node.scrollHeight - node.scrollTop - node.clientHeight > 0.5) {
           node.scrollTop = node.scrollHeight;
         }
+        lastObservedScrollTopRef.current = node.scrollTop;
+        lastObservedScrollHeightRef.current = node.scrollHeight;
         isNearBottomRef.current = true;
         setShowScrollBottom(false);
         programmaticScrollRef.current = { kind: 'none', rafId: 0 };
@@ -1235,10 +1247,13 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
     if (!el) return;
     cancelProgrammaticScroll();
     userUpwardScrollUntilRef.current = 0;
+    scrollbarDragActiveRef.current = false;
     isNearBottomRef.current = true;
     setShowScrollBottom(false);
     if (el.clientHeight === 0 || typeof requestAnimationFrame !== 'function') {
       el.scrollTop = el.scrollHeight;
+      lastObservedScrollTopRef.current = el.scrollTop;
+      lastObservedScrollHeightRef.current = el.scrollHeight;
       return;
     }
     if (el.scrollHeight - el.scrollTop - el.clientHeight <= 1) {
@@ -1269,11 +1284,23 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
       const dist = sh - st - node.clientHeight;
       const elapsed = chatScrollNowMs() - state.startedAt;
 
+      // Once smooth flight has nearly reached bottom during live token streaming, hand off cleanly
+      // to 0-lag instant bottom pinning so high-frequency line wraps never restart ease-in curves.
+      if (streamingActiveRef.current && dist <= 20) {
+        node.scrollTop = sh;
+        lastObservedScrollTopRef.current = node.scrollTop;
+        lastObservedScrollHeightRef.current = node.scrollHeight;
+        isNearBottomRef.current = true;
+        setShowScrollBottom(false);
+        programmaticScrollRef.current = { kind: 'none', rafId: 0 };
+        return;
+      }
+
       if (sh !== state.lastTargetHeight) {
         state.lastTargetHeight = sh;
         state.stalledFrames = 0;
         state.settledFrames = 0;
-        if (elapsed < 1400) {
+        if (elapsed < 1100) {
           node.scrollTo({ top: sh, behavior: 'smooth' });
         } else {
           node.scrollTop = sh;
@@ -1285,6 +1312,8 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
         }
         if (state.settledFrames >= 3) {
           node.scrollTop = node.scrollHeight;
+          lastObservedScrollTopRef.current = node.scrollTop;
+          lastObservedScrollHeightRef.current = node.scrollHeight;
           isNearBottomRef.current = true;
           setShowScrollBottom(false);
           programmaticScrollRef.current = { kind: 'none', rafId: 0 };
@@ -1297,13 +1326,15 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
         } else {
           state.stalledFrames = 0;
         }
-        if (state.stalledFrames >= 6 || elapsed >= 1600) {
+        if (state.stalledFrames >= 6 || elapsed >= 1400) {
           node.scrollTop = sh;
           state.lastTargetHeight = node.scrollHeight;
           state.stalledFrames = 0;
         }
       }
       state.lastScrollTop = node.scrollTop;
+      lastObservedScrollTopRef.current = node.scrollTop;
+      lastObservedScrollHeightRef.current = node.scrollHeight;
       state.rafId = requestAnimationFrame(step);
     };
     state.rafId = requestAnimationFrame(step);
@@ -1393,6 +1424,8 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
         if (node.scrollHeight - node.scrollTop - node.clientHeight > 0.5) {
           node.scrollTop = node.scrollHeight;
         }
+        lastObservedScrollTopRef.current = node.scrollTop;
+        lastObservedScrollHeightRef.current = node.scrollHeight;
         return;
       }
       if (state.kind === 'smooth-to-bottom') {
@@ -1400,14 +1433,26 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
           state.lastTargetHeight = node.scrollHeight;
           state.stalledFrames = 0;
           state.settledFrames = 0;
-          node.scrollTo({ top: node.scrollHeight, behavior: 'smooth' });
+          if (chatScrollNowMs() - state.startedAt < 1100) {
+            node.scrollTo({ top: node.scrollHeight, behavior: 'smooth' });
+          } else {
+            node.scrollTop = node.scrollHeight;
+            lastObservedScrollTopRef.current = node.scrollTop;
+            lastObservedScrollHeightRef.current = node.scrollHeight;
+          }
         }
         return;
       }
-      if (isNearBottomRef.current && chatScrollNowMs() >= userUpwardScrollUntilRef.current) {
+      if (
+        isNearBottomRef.current &&
+        !scrollbarDragActiveRef.current &&
+        chatScrollNowMs() >= userUpwardScrollUntilRef.current
+      ) {
         if (node.scrollHeight - node.scrollTop - node.clientHeight > 0.5) {
           node.scrollTop = node.scrollHeight;
         }
+        lastObservedScrollTopRef.current = node.scrollTop;
+        lastObservedScrollHeightRef.current = node.scrollHeight;
       }
     });
     ro.observe(el);
@@ -1581,10 +1626,14 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
     (isLocalCliProvider(byok.provider) && Boolean(byok.model.trim())) || byok.apiKey.trim()
   );
   const stageMeta = STAGE_META[stage];
-  const sketchElementCount = useMemo(
-    () => (atOpen ? countSanitizedSemanticSketchElements(project.sketchSceneJson) : 0),
-    [atOpen, project.sketchSceneJson]
-  );
+  const sketchElementCount = useMemo(() => {
+    if (!atOpen) return 0;
+    const liveCount = countSanitizedSemanticSketchElements(project.sketchSceneJson);
+    if (liveCount > 0) return liveCount;
+    return isHydratingSummary && typeof project.sketchElementCountSummary === 'number'
+      ? project.sketchElementCountSummary
+      : 0;
+  }, [atOpen, isHydratingSummary, project.sketchElementCountSummary, project.sketchSceneJson]);
   const hasPrototypeFiles =
     Object.keys(project.files || {}).length > 0 ||
     Boolean(isHydratingSummary && (project.screenCount ?? 0) > 0);
@@ -1994,9 +2043,19 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
           const el = scrollRef.current;
           if (!el) return;
           const rect = el.getBoundingClientRect();
-          if (e.clientX >= rect.left + el.clientWidth - 2) {
-            userUpwardScrollUntilRef.current = chatScrollNowMs() + 400;
+          const hitClassicScrollbar = e.clientX >= rect.left + el.clientWidth - 2;
+          const hitOverlayScrollbar = e.target === el && e.clientX >= rect.right - 18;
+          if (hitClassicScrollbar || hitOverlayScrollbar) {
+            scrollbarDragActiveRef.current = true;
+            userUpwardScrollUntilRef.current = chatScrollNowMs() + 500;
             cancelProgrammaticScroll();
+            if (typeof window !== 'undefined') {
+              const clearDrag = () => {
+                scrollbarDragActiveRef.current = false;
+              };
+              window.addEventListener('pointerup', clearDrag, { once: true });
+              window.addEventListener('pointercancel', clearDrag, { once: true });
+            }
           }
         }}
         onKeyDown={(e) => {
@@ -2016,14 +2075,27 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
               state.lastTargetHeight = el.scrollHeight;
               state.stalledFrames = 0;
               state.settledFrames = 0;
-              el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+              if (chatScrollNowMs() - state.startedAt < 1100) {
+                el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+              } else {
+                el.scrollTop = el.scrollHeight;
+                lastObservedScrollTopRef.current = el.scrollTop;
+                lastObservedScrollHeightRef.current = el.scrollHeight;
+              }
             }
             return;
           }
-          if (state.kind === 'instant-pin' || isNearBottomRef.current) {
+          if (
+            state.kind === 'instant-pin' ||
+            (isNearBottomRef.current &&
+              !scrollbarDragActiveRef.current &&
+              chatScrollNowMs() >= userUpwardScrollUntilRef.current)
+          ) {
             if (el.scrollHeight - el.scrollTop - el.clientHeight > 0.5) {
               el.scrollTop = el.scrollHeight;
             }
+            lastObservedScrollTopRef.current = el.scrollTop;
+            lastObservedScrollHeightRef.current = el.scrollHeight;
           }
         }}
         onScroll={() => {
@@ -2035,15 +2107,44 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
             if (distFromBottom > 0.5) {
               el.scrollTop = el.scrollHeight;
             }
+            lastObservedScrollTopRef.current = el.scrollTop;
+            lastObservedScrollHeightRef.current = el.scrollHeight;
             isNearBottomRef.current = true;
             setShowScrollBottom(false);
             return;
           }
           if (mode === 'smooth-to-bottom') {
+            lastObservedScrollTopRef.current = el.scrollTop;
+            lastObservedScrollHeightRef.current = el.scrollHeight;
             isNearBottomRef.current = true;
             setShowScrollBottom(false);
             return;
           }
+          const prevTop = lastObservedScrollTopRef.current;
+          const prevHeight = lastObservedScrollHeightRef.current;
+          const curTop = el.scrollTop;
+          const curHeight = el.scrollHeight;
+          if (scrollbarDragActiveRef.current && curTop < prevTop - 0.5) {
+            userUpwardScrollUntilRef.current = chatScrollNowMs() + 260;
+          }
+          const userMovingUp =
+            curTop < prevTop - 1 ||
+            scrollbarDragActiveRef.current ||
+            chatScrollNowMs() < userUpwardScrollUntilRef.current;
+          if (
+            isNearBottomRef.current &&
+            !userMovingUp &&
+            curHeight > prevHeight + 0.5 &&
+            distFromBottom > 0.5
+          ) {
+            el.scrollTop = curHeight;
+            lastObservedScrollTopRef.current = el.scrollTop;
+            lastObservedScrollHeightRef.current = el.scrollHeight;
+            setShowScrollBottom(false);
+            return;
+          }
+          lastObservedScrollTopRef.current = curTop;
+          lastObservedScrollHeightRef.current = curHeight;
           const nearBottom = distFromBottom <= CHAT_NEAR_BOTTOM_THRESHOLD_PX;
           isNearBottomRef.current = nearBottom;
           setShowScrollBottom(!nearBottom);

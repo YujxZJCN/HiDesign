@@ -4052,12 +4052,15 @@ export const OpenDesignApp: React.FC<{
     [handleUnauthorized, notify, updateProjectsState]
   );
 
-  const handleDigestComments = useCallback(() => {
-    const proj = activeProjectRef.current;
+  const handleDigestComments = useCallback(async () => {
+    let proj = activeProjectRef.current;
     if (!proj) return;
     if (streamingActiveRef.current) {
       notify('已有任务正在运行，请等待完成后再消化批注');
       return;
+    }
+    if (proj.listSummaryOnly) {
+      proj = (await hydrateSummaryProject(proj.id)) || proj;
     }
     const open = proj.comments.filter((c) => c.status === 'open');
     if (open.length === 0) return;
@@ -4095,7 +4098,7 @@ export const OpenDesignApp: React.FC<{
         }));
       });
     });
-  }, [isLiveModel, mutateAndPersistProject, notify, promptMissingModelConfig, runAgentStream]);
+  }, [hydrateSummaryProject, isLiveModel, mutateAndPersistProject, notify, promptMissingModelConfig, runAgentStream]);
 
   const handleAddScreenFile = useCallback(
     (
@@ -4906,6 +4909,10 @@ export const OpenDesignApp: React.FC<{
       return;
     }
     flushOffstageSketchOpsRef.current?.(activeProjectId);
+    const currentBeforeSync = projectsRef.current.find((p) => p.id === activeProjectId);
+    if (currentBeforeSync?.listSummaryOnly) {
+      await hydrateSummaryProject(activeProjectId);
+    }
     const { ok, project: latest } = await mutateAndPersistProject(activeProjectId, (curr) => ({
       ...curr,
       activeStage: 'sketch',
@@ -4963,7 +4970,7 @@ export const OpenDesignApp: React.FC<{
           : `请严格结合已定稿的产品简报${activeTension ? `、主方向「${activeTension.title}」` : ''}${scopeText}，按以下线框配置在草图画布绘制清晰的低保真线框结构（${wfDirective}；仅更新草图画布，不要生成 HTML）。`,
       });
     }
-  }, [activeProjectId, isLiveModel, mutateAndPersistProject, notify, promptMissingModelConfig, runAgentStream]);
+  }, [activeProjectId, hydrateSummaryProject, isLiveModel, mutateAndPersistProject, notify, promptMissingModelConfig, runAgentStream]);
 
   const buildPrototypeArchDirective = (
     proj: ProjectRecord,
@@ -5024,6 +5031,10 @@ export const OpenDesignApp: React.FC<{
     if (!isLiveModel) {
       promptMissingModelConfig('生成或同步原型');
       return;
+    }
+    const currentBeforeSync = projectsRef.current.find((p) => p.id === activeProjectId);
+    if (currentBeforeSync?.listSummaryOnly) {
+      await hydrateSummaryProject(activeProjectId);
     }
     const { ok, project: latest } = await mutateAndPersistProject(activeProjectId, (curr) => ({
       ...curr,
@@ -5088,7 +5099,7 @@ export const OpenDesignApp: React.FC<{
           : `请严格基于已定稿的产品简报${activeTension ? `、主方向「${activeTension.title}」` : ''}${scopeText}与「${dsDisplayName}」设计规范，编写一套可直接对外演示、交互完整、所有按钮均真实可响应的 HTML5 可交互原型${archDirective}，严禁出现空链接或跳转至宿主首页的标签。`,
       });
     }
-  }, [activeProjectId, catalog?.designSystems, isLiveModel, mutateAndPersistProject, notify, promptMissingModelConfig, runAgentStream]);
+  }, [activeProjectId, catalog?.designSystems, hydrateSummaryProject, isLiveModel, mutateAndPersistProject, notify, promptMissingModelConfig, runAgentStream]);
 
   // Explicit user-triggered forward / sync: Stage 2 (草图) -> Stage 3 (原型)
   const handleSyncPrototypeFromSketch = useCallback(
@@ -5105,6 +5116,10 @@ export const OpenDesignApp: React.FC<{
       if (!isLiveModel) {
         promptMissingModelConfig('将草图转为原型');
         return;
+      }
+      const currentBeforeSync = projectsRef.current.find((p) => p.id === activeProjectId);
+      if (currentBeforeSync?.listSummaryOnly) {
+        await hydrateSummaryProject(activeProjectId);
       }
       const serializedFromCanvas = payload?.scene
         ? serializeExcalidrawSketchScene(payload.scene)
@@ -5187,7 +5202,7 @@ export const OpenDesignApp: React.FC<{
         });
       }
     },
-    [activeProjectId, catalog?.designSystems, isLiveModel, mutateAndPersistProject, notify, promptMissingModelConfig, runAgentStream]
+    [activeProjectId, catalog?.designSystems, hydrateSummaryProject, isLiveModel, mutateAndPersistProject, notify, promptMissingModelConfig, runAgentStream]
   );
 
   // Execute a 1-click Chat Handoff Card proposed by the Agent when user requested cross-stage work
@@ -6029,7 +6044,12 @@ export const OpenDesignApp: React.FC<{
   );
 
   const openCritiqueCount = useMemo(
-    () => (activeProject ? activeProject.critiques.filter((c) => !c.resolved).length : 0),
+    () =>
+      activeProject
+        ? activeProject.listSummaryOnly && typeof activeProject.openCritiqueCountSummary === 'number'
+          ? activeProject.openCritiqueCountSummary
+          : activeProject.critiques.filter((c) => !c.resolved).length
+        : 0,
     [activeProject]
   );
 
@@ -6720,8 +6740,11 @@ export const OpenDesignApp: React.FC<{
   );
 
   const handleGenerateIdeaSpec = useCallback(async () => {
-    const proj = activeProjectRef.current;
+    let proj = activeProjectRef.current;
     if (!proj) return;
+    if (proj.listSummaryOnly) {
+      proj = (await hydrateSummaryProject(proj.id)) || proj;
+    }
     const isEnNow = localeRef.current === 'en';
     await runAgentStream(proj, {
       stageOverride: 'idea',
@@ -6730,7 +6753,7 @@ export const OpenDesignApp: React.FC<{
         ? `Based on the project brief "${proj.productGraph.brief}", call update_product_graph to define 3 differentiated product direction cards (each with a clear target audience and core differentiator), and call emit_genui_decision to output 1 complementary feature-module checklist (4–5 concrete modules, multi-choice, ~3 core modules pre-selected, tagged "Core" / "Optional"). Stay in the Brief stage without generating HTML.`
         : `请基于项目简报「${proj.productGraph.brief}」，使用 update_product_graph 工具梳理 3 个差异化的产品方向卡片（包含明确的目标人群与核心差异），并用 emit_genui_decision 输出 1 组与三个方向正交互补的产品功能模块勾选清单（4–5 个具体模块，优先使用 multi-choice，默认勾选约 3 个核心模块，标签使用「核心」/「可选」）。保持在当前「想法」阶段，无需生成 HTML。`,
     });
-  }, [runAgentStream]);
+  }, [hydrateSummaryProject, runAgentStream]);
 
   const handleUpdateIdeaScope = useCallback(
     (surfaceId: string, selectedIds: string[]) => {
@@ -7849,15 +7872,29 @@ export const OpenDesignApp: React.FC<{
                     promptMissingModelConfig('执行设计走查');
                     return;
                   }
-                  if (Object.keys(activeProject.files || {}).length === 0) {
+                  const hasAnyPages =
+                    Object.keys(activeProject.files || {}).length > 0 ||
+                    Boolean(activeProject.listSummaryOnly && (activeProject.screenCount ?? 0) > 0);
+                  if (!hasAnyPages) {
                     notify('请先在「3 原型」生成页面后再执行设计走查');
                     return;
                   }
-                  void mutateAndPersistProject(activeProject.id, (latest) => ({
-                    ...latest,
-                    activeStage: 'prototype',
-                  })).then(({ ok, project: protoProj }) => {
+                  void (async () => {
+                    if (activeProject.listSummaryOnly) {
+                      await hydrateSummaryProject(activeProject.id);
+                    }
+                    const { ok, project: protoProj } = await mutateAndPersistProject(
+                      activeProject.id,
+                      (latest) => ({
+                        ...latest,
+                        activeStage: 'prototype',
+                      })
+                    );
                     if (!ok || !protoProj) return;
+                    if (Object.keys(protoProj.files || {}).length === 0) {
+                      notify('请先在「3 原型」生成页面后再执行设计走查');
+                      return;
+                    }
                     const isEnNow = localeRef.current === 'en';
                     void runAgentStream(protoProj, {
                       stageOverride: 'prototype',
@@ -7868,7 +7905,7 @@ export const OpenDesignApp: React.FC<{
                         ? 'Run a thorough design system compliance, visual hierarchy, craft/anti-slop, and usability critique across the prototype screens (include filePath per screen when multi-page, and submit findings via run_design_review).'
                         : '请对当前原型项目执行全面的设计规范、信息层级、视觉质感、反模板化与可用性走查（如涉及多页请标注对应 filePath，并使用 run_design_review 工具提交审查项）。',
                     });
-                  });
+                  })();
                 }}
                 onFixAntiSlop={(findings: AntiSlopFinding[], targetFilePath?: string) => {
                   if (findings.length === 0) return;

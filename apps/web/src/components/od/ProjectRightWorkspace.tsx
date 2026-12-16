@@ -1223,6 +1223,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     elementId: string;
     selector?: string;
     yPct?: number;
+    expiresAt: number;
   } | null>(null);
   const touchScreenDragRef = useRef<{
     pointerId: number;
@@ -2065,17 +2066,19 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     const queuedScroll = pendingAnchorScrollRef.current;
     if (queuedScroll && queuedScroll.filePath === targetFp) {
       pendingAnchorScrollRef.current = null;
-      win.postMessage(
-        {
-          type: 'HIDESIGN_SCROLL_TO_ANCHOR',
-          filePath: targetFp,
-          elementId: queuedScroll.elementId,
-          selector: queuedScroll.selector,
-          yPct: queuedScroll.yPct,
-          behavior: 'instant',
-        },
-        '*'
-      );
+      if (Date.now() <= queuedScroll.expiresAt) {
+        win.postMessage(
+          {
+            type: 'HIDESIGN_SCROLL_TO_ANCHOR',
+            filePath: targetFp,
+            elementId: queuedScroll.elementId,
+            selector: queuedScroll.selector,
+            yPct: queuedScroll.yPct,
+            behavior: 'instant',
+          },
+          '*'
+        );
+      }
     }
   }, []);
 
@@ -2090,6 +2093,16 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
         yPct: cmt.yPct,
         behavior,
       };
+      // Always retain queued anchor scroll until <iframe onLoad> (or expiry) so cold pre-onLoad
+      // about:blank iframes never swallow the request, while ALSO posting immediately for warm
+      // or SSR-preloaded iframes whose load event already fired before React hydration.
+      pendingAnchorScrollRef.current = {
+        filePath: targetFp,
+        elementId: cmt.elementId,
+        selector: cmt.selector,
+        yPct: cmt.yPct,
+        expiresAt: Date.now() + 2500,
+      };
       const targetIframe =
         iframeMapRef.current.get(targetFp) ||
         (targetFp === syncStateRef.current.activeFilePath ? iframeRef.current : null);
@@ -2098,21 +2111,13 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
         targetIframe?.contentWindow &&
         !targetIframe.classList.contains('hidden')
       ) {
-        pendingAnchorScrollRef.current = null;
         targetIframe.contentWindow.postMessage(payload, '*');
         if (typeof window !== 'undefined') {
           window.requestAnimationFrame(() => {
             targetIframe.contentWindow?.postMessage(payload, '*');
           });
         }
-        return;
       }
-      pendingAnchorScrollRef.current = {
-        filePath: targetFp,
-        elementId: cmt.elementId,
-        selector: cmt.selector,
-        yPct: cmt.yPct,
-      };
     },
     []
   );
@@ -2517,14 +2522,18 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     };
   }, [viewport, activeFilePath, needsAnchorTracking]);
 
-  // Flush queued comment anchor scroll when switching to an already-warm screen iframe (display:none -> block)
+  // Flush queued comment anchor scroll when switching to an already-warm or SSR-hydrated screen iframe
+  // (display:none -> block), while keeping pendingAnchorScrollRef alive until onLoad/expiry for cold iframes!
   useEffect(() => {
     if (stage !== 'prototype' || showCode || Boolean(inspectMetaFile)) return;
     const queued = pendingAnchorScrollRef.current;
     if (!queued || queued.filePath !== activeFilePath) return;
+    if (Date.now() > queued.expiresAt) {
+      pendingAnchorScrollRef.current = null;
+      return;
+    }
     const targetIframe = iframeMapRef.current.get(activeFilePath) || iframeRef.current;
     if (!targetIframe?.contentWindow) return;
-    pendingAnchorScrollRef.current = null;
     const sendScroll = () => {
       targetIframe.contentWindow?.postMessage(
         {
@@ -3810,7 +3819,17 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       onSelectScreenFile(matched.filePath);
       return;
     }
+    if (isHydratingTargetScreen) {
+      return;
+    }
     const applyFocus = () => {
+      if (editMode) {
+        flushPendingManualEdit();
+        setEditMode(false);
+        setSelectedEditTarget(null);
+      }
+      setDrawOverlayOpen(false);
+      setDeckMode(false);
       setShowCode(false);
       setInspectMetaFile(null);
       setShowPins(true);
@@ -3836,6 +3855,9 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     stage,
     activeFilePath,
     isHydratingSummary,
+    isHydratingTargetScreen,
+    editMode,
+    flushPendingManualEdit,
     project.comments,
     project.files,
     screens,
@@ -4316,7 +4338,9 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
               </span>
             )}
             <span className="rounded bg-black/[0.06] px-1 font-mono text-[10px] tabular-nums text-[#3a3935]">
-              {project.versions.length}
+              {isHydratingSummary && typeof project.versionCountSummary === 'number'
+                ? project.versionCountSummary
+                : project.versions.length}
             </span>
           </button>
 
@@ -4463,7 +4487,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                       content="单选 1 个主定位方向作为后续重心，可手动编辑或单独换一个。"
                     />
                   </div>
-                  {canWriteProject && onGenerateIdeaSpec && project.productGraph.tensionCards.length > 0 && (
+                  {canWriteProject && onGenerateIdeaSpec && project.productGraph.tensionCards.length > 0 && !isHydratingSummary && (
                     <button
                       type="button"
                       disabled={agentBusy || Boolean(shufflingTensionId)}
@@ -4475,17 +4499,16 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                   )}
                 </div>
 
-                {project.productGraph.tensionCards.length === 0 ? (
-                  isHydratingSummary ? (
-                    <div className="grid grid-cols-1 gap-3 md:grid-cols-3" aria-busy="true">
-                      {[0, 1, 2].map((idx) => (
-                        <div
-                          key={idx}
-                          className="h-36 rounded-[8px] border border-black/[0.07] bg-white/60 p-4"
-                        />
-                      ))}
-                    </div>
-                  ) : (
+                {isHydratingSummary ? (
+                  <div className="grid grid-cols-1 gap-3 md:grid-cols-3" aria-busy="true">
+                    {[0, 1, 2].map((idx) => (
+                      <div
+                        key={idx}
+                        className="h-36 rounded-[8px] border border-black/[0.07] bg-white/60 p-4"
+                      />
+                    ))}
+                  </div>
+                ) : project.productGraph.tensionCards.length === 0 ? (
                   <div className="flex flex-col items-start justify-between gap-3 rounded-[8px] border border-dashed border-black/[0.12] bg-[#faf9f6] p-5 sm:flex-row sm:items-center">
                     <div className="flex items-center gap-1.5 text-[13px] font-medium text-[#181715]">
                       {agentStage === 'idea' && <Loader2 className="h-3.5 w-3.5 animate-spin text-[#57554e]" />}
@@ -4537,7 +4560,6 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                         </span>
                       ))}
                   </div>
-                  )
                 ) : (
                   <div
                     className={`grid grid-cols-1 gap-3 md:grid-cols-3 ${
@@ -4920,7 +4942,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
               </section>
 
               {/* STEP 03 · 产品功能 (Feature modules checklist — moved out of Chat onto Right Spec Sheet!) */}
-              {(primaryIdeaSurface || project.productGraph.tensionCards.length > 0) && (
+              {(isHydratingSummary || primaryIdeaSurface || project.productGraph.tensionCards.length > 0) && (
                 <section className="space-y-3 border-t border-black/[0.07] pt-6">
                   <div className="flex items-center gap-2">
                     <span className="font-mono text-[11px] font-medium tabular-nums text-[#8a8880]">
@@ -5975,7 +5997,8 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
               key={project.id}
               projectId={project.id}
               previewRevision={sketchPreviewRevision}
-              deferCanvasMount={Boolean(isHydratingSummary && !project.sketchSceneJson)}
+              deferCanvasMount={isHydratingSummary}
+              summaryElementCount={workflow.sketchElementCount}
               scene={sketchScene}
               sceneRevision={sketchRevision}
               onSceneChange={!isHydratingSummary && canWriteProject ? onSketchSceneChange : undefined}
@@ -8301,7 +8324,9 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                         ? designMd
                         : inspectMetaFile === 'tokens.css'
                           ? tokensCss
-                          : project.sketchSceneJson}
+                          : isHydratingSummary && !project.sketchSceneJson
+                            ? '/* 正在加载草图数据... */'
+                            : project.sketchSceneJson}
                     </code>
                   </pre>
                 </div>

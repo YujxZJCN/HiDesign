@@ -23,12 +23,16 @@ import {
 } from '../packages/shared/src/index.ts';
 import { getProjectById, saveProject } from '../packages/db/src/repository.ts';
 import {
+  buildManualEditBridge,
+} from '../packages/open-design-kit/src/edit-mode/bridge.ts';
+import {
   injectHiDesignPreviewBridges,
   stampSourceIds,
 } from '../packages/open-design-kit/src/edit-mode/inject.ts';
 import {
   CHAT_NEAR_BOTTOM_THRESHOLD_PX,
   CHAT_PREPAINT_SCROLL_SCRIPT,
+  CHAT_TAIL_VISIBLE_TURNS,
   ProjectChatPane,
   type StreamingChatState,
 } from '../apps/web/src/components/od/ProjectChatPane.tsx';
@@ -360,12 +364,18 @@ test('1. listSummaryOnly metadata preserves screenCount, messageCount, hasSketch
       assert.equal(summary.screenCount, 4, `${activeStage}: summary must preserve screenCount=4`);
       assert.equal(summary.messageCount, 72, `${activeStage}: summary must preserve messageCount=72`);
       assert.equal(summary.hasSketch, true, `${activeStage}: summary must preserve hasSketch=true`);
+      assert.equal(summary.sketchElementCount, 3, `${activeStage}: summary must preserve sketchElementCount=3`);
+      assert.equal(summary.versionCount, 15, `${activeStage}: summary must preserve versionCount=15`);
+      assert.equal(summary.openCritiqueCount, 1, `${activeStage}: summary must preserve openCritiqueCount=1`);
 
       const shell = stripProjectForListSummary(summary);
       assert.equal(shell.listSummaryOnly, true);
       assert.equal(shell.screenCount, 4);
       assert.equal(shell.messageCount, 72);
       assert.equal(shell.hasSketchSummary, true);
+      assert.equal(shell.sketchElementCountSummary, 3);
+      assert.equal(shell.versionCountSummary, 15);
+      assert.equal(shell.openCritiqueCountSummary, 1);
       assert.equal(shell.messages.length, 0);
 
       // normalizeProjectScreens MUST NOT prune the 4 screens against the 0-file or 1-file summary stub!
@@ -381,6 +391,7 @@ test('1. listSummaryOnly metadata preserves screenCount, messageCount, hasSketch
       // evaluateStageWorkflow MUST report true hasSketch + hasPrototype + 4 screens without false drift banners!
       const wf = evaluateStageWorkflow(normalizedShell);
       assert.equal(wf.hasSketch, true, `${activeStage}: workflow.hasSketch must remain true on summary shell`);
+      assert.equal(wf.sketchElementCount, 3, `${activeStage}: workflow.sketchElementCount must remain 3 on summary shell`);
       assert.equal(wf.hasPrototype, true, `${activeStage}: workflow.hasPrototype must remain true on summary shell`);
       assert.equal(wf.prototypeScreenCount, 4);
       assert.equal(wf.stageStatus.sketch, 'synced');
@@ -399,11 +410,17 @@ test('1. listSummaryOnly metadata preserves screenCount, messageCount, hasSketch
       screenCount: 4,
       messageCount: 72,
       hasSketchSummary: true,
+      sketchElementCountSummary: 3,
+      versionCountSummary: 15,
+      openCritiqueCountSummary: 1,
     });
     assert.equal('listSummaryOnly' in saved, false);
     assert.equal('screenCount' in saved, false);
     assert.equal('messageCount' in saved, false);
     assert.equal('hasSketchSummary' in saved, false);
+    assert.equal('sketchElementCountSummary' in saved, false);
+    assert.equal('versionCountSummary' in saved, false);
+    assert.equal('openCritiqueCountSummary' in saved, false);
 
     const reloaded = await getProjectById(full.id);
     assert.ok(reloaded);
@@ -411,6 +428,9 @@ test('1. listSummaryOnly metadata preserves screenCount, messageCount, hasSketch
     assert.equal(reloaded!.screenCount, undefined);
     assert.equal(reloaded!.messageCount, undefined);
     assert.equal(reloaded!.hasSketchSummary, undefined);
+    assert.equal(reloaded!.sketchElementCountSummary, undefined);
+    assert.equal(reloaded!.versionCountSummary, undefined);
+    assert.equal(reloaded!.openCritiqueCountSummary, undefined);
   } finally {
     if (prevDataDir === undefined) delete process.env.HIDESIGN_DATA_DIR;
     else process.env.HIDESIGN_DATA_DIR = prevDataDir;
@@ -513,7 +533,11 @@ test('2. ProjectChatPane SSR contracts: zero empty-state flash & stable header/c
   const cvMatches = hydratedHtml.match(/class="chat-turn-cv\b/g) || [];
   const tailMatches = hydratedHtml.match(/class="chat-turn-cv chat-turn-tail\b/g) || [];
   assert.equal(cvMatches.length, 72, 'all 72 turns must preserve .chat-turn-cv');
-  assert.equal(tailMatches.length, 10, 'only the bottom 10 tail turns must carry .chat-turn-tail');
+  assert.equal(
+    tailMatches.length,
+    CHAT_TAIL_VISIBLE_TURNS,
+    `only the bottom ${CHAT_TAIL_VISIBLE_TURNS} tail turns must carry .chat-turn-tail`
+  );
   assert.equal(
     hydratedHtml.includes('定价页计费周期默认态'),
     true,
@@ -627,6 +651,21 @@ test('3. ProjectRightWorkspace, SketchCanvasHost, CommandPaletteModal, CritiqueD
     'Stage 1 must hide inline Brief edit trigger until full non-truncated brief hydrates'
   );
   assert.equal(
+    ideaHtml.includes('产品方向 01'),
+    false,
+    'Stage 1 must render Step 02 skeleton rather than flashing 4-of-5 truncated tension cards'
+  );
+  assert.equal(
+    ideaHtml.includes('重新梳理方向与功能'),
+    false,
+    'Stage 1 must hide regenerate trigger until full non-truncated brief hydrates'
+  );
+  assert.equal(
+    ideaHtml.includes('>15</span>'),
+    true,
+    'Top workspace header must display real versionCountSummary (15) rather than flashing 0 during hydration'
+  );
+  assert.equal(
     ideaHtml.includes('核心模块 01'),
     false,
     'Stage 1 must render Step 03 skeleton rather than flashing 4 description-stripped options'
@@ -678,15 +717,37 @@ test('3. ProjectRightWorkspace, SketchCanvasHost, CommandPaletteModal, CritiqueD
   assert.equal(protoFromIdeaShellHtml.includes('升级结账'), true);
   assert.equal(protoFromIdeaShellHtml.includes('空间设置'), true);
 
-  // 3. SketchCanvasHost with deferCanvasMount=true renders static studio shell cleanly
+  // 3. SketchCanvasHost & Stage 2 on listSummaryOnly shell: preserves real element count (3, never 0)
+  //    even when sketchSceneJson was omitted on a Stage 1/3 summary shell
+  const sketchFromIdeaShellHtml = renderToStaticMarkup(
+    React.createElement(ProjectRightWorkspace, {
+      ...commonWsProps,
+      project: { ...ideaSummaryShell, activeStage: 'sketch' },
+      stage: 'sketch',
+      workflow: wfIdeaSummary,
+    })
+  );
+  assert.equal(
+    sketchFromIdeaShellHtml.includes('草图画布 (3)'),
+    true,
+    'Stage 2 stamp bar must preserve sketchElementCountSummary (3) rather than flashing 草图画布 (0)'
+  );
+  assert.equal(
+    sketchFromIdeaShellHtml.includes('草图 · 3 元素'),
+    true,
+    'Stage 2 bottom dock must preserve sketchElementCountSummary (3) rather than flashing 0 元素'
+  );
+
   const deferredSketchHtml = renderToStaticMarkup(
     React.createElement(SketchCanvasHost, {
       projectId: 'proj-ws-guards',
       deferCanvasMount: true,
+      summaryElementCount: 3,
       scene: { elements: [], appState: {}, files: {} },
     })
   );
   assert.equal(deferredSketchHtml.includes('data-hidesign-sketch-backdrop="true"'), true);
+  assert.equal(deferredSketchHtml.includes('草图画布 (3)'), true);
 
   // 4. CommandPaletteModal with listSummaryOnly projects shows real screenCount ("4 页") and all 4 screen commands
   const cmdHtml = renderToStaticMarkup(
@@ -709,6 +770,8 @@ test('3. ProjectRightWorkspace, SketchCanvasHost, CommandPaletteModal, CritiqueD
   );
   assert.equal(cmdHtml.includes('4 页'), true, 'CommandPaletteModal must display screenCount (4 页), never 0 页');
   assert.equal(cmdHtml.includes('0 页'), false);
+  assert.equal(cmdHtml.includes('1 待处理'), true);
+  assert.equal(cmdHtml.includes('15 个快照'), true);
   assert.equal(cmdHtml.includes('0 待处理'), false);
   assert.equal(cmdHtml.includes('0 个快照'), false);
   assert.equal(cmdHtml.includes('打开页面：定价方案'), true);
@@ -977,6 +1040,36 @@ test('4. inject.ts HIDESIGN_SCROLL_TO_ANCHOR scrolls both inner containers and i
   );
   const anchorMsg = postedToParent.find((p) => p.type === 'HIDESIGN_ANCHOR_SNAPSHOTS');
   assert.ok(anchorMsg, 'must immediately emit updated HIDESIGN_ANCHOR_SNAPSHOTS after scrolling');
+
+  // Verify HIDESIGN_NAV_PARAMS with #hash ALSO scrolls via container-local scrollTo without calling scrollIntoView
+  winScrollY = 0;
+  innerScrollTop = 0;
+  (mockDoc as { getElementById: (id: string) => unknown }).getElementById = (id: string) =>
+    id === 'deep-pricing-faq' ? targetEl : null;
+  for (const listener of msgListeners) {
+    listener({
+      data: {
+        type: 'HIDESIGN_NAV_PARAMS',
+        query: '',
+        hash: '#deep-pricing-faq',
+      },
+    });
+  }
+  assert.equal(scrollIntoViewCalled, false, 'HIDESIGN_NAV_PARAMS #hash must never call Element.scrollIntoView');
+  assert.ok(innerScrollTop > 400 && winScrollY > 900, 'HIDESIGN_NAV_PARAMS #hash must scroll inner & iframe containers');
+
+  // Verify bridge.ts od-edit-selected-target with scrollIntoView: true never calls Element.prototype.scrollIntoView
+  const bridgeHtml = buildManualEditBridge(true);
+  assert.equal(
+    bridgeHtml.includes('.scrollIntoView('),
+    false,
+    'bridge.ts must never invoke Element.prototype.scrollIntoView inside preview iframe'
+  );
+  assert.equal(
+    runtimeBridgeScript.includes('.scrollIntoView('),
+    false,
+    'inject.ts runtime bridge must never invoke Element.prototype.scrollIntoView inside preview iframe'
+  );
 });
 
 // ============================================================================
@@ -1203,6 +1296,17 @@ test(
       };
       await saveProject(richB);
       projBId = richB.id;
+
+      const richSketchC: ProjectRecord = {
+        ...buildRichMultiStageProject('proj-e2e-gamma-sketch'),
+        name: '高密线框流程工作台',
+        slug: 'sketch-flow-studio',
+        activeStage: 'sketch',
+        stageSync: {
+          prototypeSyncedSketchRev: 'stale-old-sketch-rev',
+        },
+      };
+      await saveProject(richSketchC);
       await globalThis.__hidesignFlushPendingProjectStoreWrites?.(tmpDataDir);
     } finally {
       if (prevDataDir === undefined) delete process.env.HIDESIGN_DATA_DIR;
@@ -2122,6 +2226,234 @@ test(
         shareScrollCheck.anchorY >= 20 && shareScrollCheck.anchorY <= shareScrollCheck.viewportHeight - 30
       );
       assert.equal(shareScrollCheck.hostScrollY, 0, 'Public share host window must NEVER scroll');
+
+      // ======================================================================
+      // PATH 11: Attack Review Case #2 — Open Stage 2 (`activeStage: 'sketch'`)
+      //          unhydrated `listSummaryOnly` project under slow network (550ms)
+      //          and immediately trigger "按草图更新原型" BEFORE hydration completes!
+      // ======================================================================
+      await cdp.send('Page.navigate', { url: `${baseUrl}/` });
+      await waitFor('Home loaded with Stage 2 Project C', () =>
+        cdp!.eval<boolean>(
+          `Boolean(document.body && (document.body.innerText || '').includes('高密线框流程工作台'))`
+        )
+      );
+      await cdp.eval(`(() => {
+        const origFetch = window.fetch.bind(window);
+        window.__capturedAgentStreamBody = null;
+        window.fetch = async (...args) => {
+          const url = String(args[0] instanceof Request ? args[0].url : args[0]);
+          if (url.includes('/api/projects/proj-e2e-gamma-sketch')) {
+            await new Promise((r) => setTimeout(r, 550));
+          }
+          if (url.includes('/api/agent/stream')) {
+            const init = args[1] || {};
+            window.__capturedAgentStreamBody = typeof init.body === 'string' ? JSON.parse(init.body) : null;
+            const encoder = new TextEncoder();
+            const stream = new ReadableStream({
+              async start(controller) {
+                for (let lineIdx = 0; lineIdx < 18; lineIdx++) {
+                  controller.enqueue(encoder.encode('data: ' + JSON.stringify({ type: 'text', delta: '第 ' + (lineIdx + 1) + ' 行高频流式输出验证\\n\\n' }) + '\\n\\n'));
+                  await new Promise((r) => setTimeout(r, 30));
+                }
+                controller.enqueue(encoder.encode('data: ' + JSON.stringify({ type: 'error', code: 'MODEL_ERROR', message: '模拟流完成' }) + '\\n\\n'));
+                controller.close();
+              }
+            });
+            return new Response(stream, {
+              status: 200,
+              headers: { 'Content-Type': 'text/event-stream' }
+            });
+          }
+          return origFetch(...args);
+        };
+        const heading = Array.from(document.querySelectorAll('h3, span, div')).find(
+          (n) => n.childElementCount === 0 && (n.textContent || '').trim() === '高密线框流程工作台'
+        );
+        const clickable = heading?.closest('[role="button"], button, article, div[class*="cursor-pointer"]') || heading;
+        clickable?.click();
+      })()`);
+
+      // While still inside the 550ms hydration window, verify SketchCanvasHost deferred Excalidraw mount
+      // (static stamp bar buttons are disabled so user strokes cannot be silently lost) AND click "生成线框"/"按当前配置重新生成"
+      // or switch to Stage 3 / trigger handleSyncPrototypeFromSketch before hydration completes!
+      const preHydrationStage2 = await waitFor('Stage 2 summary shell mounted', () =>
+        cdp!.eval<{ hasDeferredShell: boolean; stampText: string } | null>(`(() => {
+          const stampBar = document.querySelector('[data-hidesign-top-region="sketch-stamp-bar"]');
+          const dock = document.querySelector('[data-hidesign-bottom-dock="sketch-action-bar"]');
+          if (!stampBar || !dock) return null;
+          const stampBtns = Array.from(stampBar.querySelectorAll('button'));
+          const allStampBtnsDisabled = stampBtns.length > 0 && stampBtns.every((b) => b.disabled);
+          return {
+            hasDeferredShell: allStampBtnsDisabled,
+            stampText: (stampBar.textContent || '').trim(),
+          };
+        })()`)
+      );
+      assert.equal(
+        preHydrationStage2.hasDeferredShell,
+        true,
+        'Stage 2 must keep SketchCanvasHost deferred static shell while listSummaryOnly hydration is in flight'
+      );
+      assert.equal(
+        preHydrationStage2.stampText.includes('草图画布 (3)'),
+        true,
+        `Stage 2 summary shell must display accurate element count (3), got "${preHydrationStage2.stampText}"`
+      );
+
+      // Wait for hydration + interactive Excalidraw mount, scroll chat to scrollTop=0, then click "按最新草图更新原型"
+      // to exercise 18-line high-frequency SSE streaming handoff from smooth-to-bottom -> 0-lag instant bottom pin!
+      await waitFor('Project C 72 turns hydrated & Excalidraw mounted', async () => {
+        const m = await readChatScrollMetrics();
+        if (!m || m.turnCount < 72) return null;
+        const hasSyncBtn = await cdp!.eval<boolean>(`(() => {
+          const dock = document.querySelector('[data-hidesign-bottom-dock="sketch-action-bar"]');
+          return Array.from(dock?.querySelectorAll('button') || []).some((b) =>
+            (b.textContent || '').includes('更新原型')
+          );
+        })()`);
+        return hasSyncBtn ? m : null;
+      });
+      await cdp.eval(`(() => {
+        const el = document.querySelector('[data-hidesign-chat-scroll="true"]');
+        el.scrollTop = 0;
+        el.dispatchEvent(new Event('scroll'));
+        const dock = document.querySelector('[data-hidesign-bottom-dock="sketch-action-bar"]');
+        const syncBtn = Array.from(dock?.querySelectorAll('button') || []).find((b) =>
+          (b.textContent || '').includes('更新原型')
+        );
+        syncBtn?.click();
+      })()`);
+      const afterFastStream = await waitFor(
+        'Project C 18-line fast stream finished pinned to bottom (distFromBottom <= 1)',
+        async () => {
+          const m = await readChatScrollMetrics();
+          return m && m.turnCount >= 74 && m.distFromBottom <= 1 ? m : null;
+        },
+        8000
+      );
+      assert.ok(afterFastStream.distFromBottom <= 1);
+      const capturedPrompt = await cdp.eval<string>(
+        `String((window.__capturedAgentStreamBody && window.__capturedAgentStreamBody.prompt) || '')`
+      );
+      assert.equal(
+        capturedPrompt.includes('index.html') &&
+          capturedPrompt.includes('pricing.html') &&
+          capturedPrompt.includes('checkout.html') &&
+          capturedPrompt.includes('settings.html'),
+        true,
+        `Expected handleSyncPrototypeFromSketch prompt to include all 4 hydrated files, got "${capturedPrompt}"`
+      );
+
+      // Test macOS 16px right-edge overlay scrollbar thumb pointerdown (clientX = rect.right - 8, target === el)
+      const overlayScrollbarCancelled = await cdp.eval<boolean>(`(async () => {
+        const el = document.querySelector('[data-hidesign-chat-scroll="true"]');
+        el.scrollTop = 0;
+        el.dispatchEvent(new Event('scroll'));
+        await new Promise((r) => requestAnimationFrame(r));
+        const btn = Array.from(document.querySelectorAll('button')).find((b) =>
+          (b.textContent || '').includes('回到底部')
+        );
+        btn?.click();
+        await new Promise((r) => setTimeout(r, 45));
+        const rect = el.getBoundingClientRect();
+        el.dispatchEvent(new PointerEvent('pointerdown', {
+          clientX: rect.right - 8,
+          clientY: rect.top + 120,
+          bubbles: true,
+        }));
+        window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+        await new Promise((r) => setTimeout(r, 180));
+        return (el.scrollHeight - el.scrollTop - el.clientHeight) > 150;
+      })()`);
+      assert.equal(
+        overlayScrollbarCancelled,
+        true,
+        'Pointerdown on 16px macOS overlay scrollbar thumb zone (rect.right - 8) must cancel smooth flight'
+      );
+
+      // ======================================================================
+      // PATH 12: Attack Review Case #3 — Cold-Iframe Comment Jump from Stage 1
+      //          (`idea`) on a <768px Mobile Viewport (390x844)!
+      //          (mobilePane: 'chat' -> 'canvas', stage: 'idea' -> 'prototype',
+      //           cold pricing.html srcDoc load -> 2200px footer anchor scroll!)
+      // ======================================================================
+      await cdp.send('Emulation.setDeviceMetricsOverride', {
+        width: 390,
+        height: 844,
+        deviceScaleFactor: 2,
+        mobile: true,
+      });
+      await cdp.send('Page.navigate', { url: `${baseUrl}/p/${projBId}` });
+      await waitFor('Mobile Stage 1 Project B loaded on Chat tab', async () => {
+        const m = await readChatScrollMetrics();
+        return m && m.turnCount === 72 && m.clientHeight > 200 ? m : null;
+      });
+      // Switch to mobile Canvas tab so top Stage 1 header "分享" button is clickable, open ShareHandoffModal,
+      // switch back to mobile Chat tab behind modal (or trigger jump from Stage 1 where ZERO Stage 3 iframes exist!)
+      await cdp.eval(`(() => {
+        window.__mobileColdAnchorSnapshot = null;
+        window.addEventListener('message', (e) => {
+          const d = e.data;
+          if (d && d.type === 'HIDESIGN_ANCHOR_SNAPSHOTS' && d.filePath === 'pricing.html' && Array.isArray(d.snapshots)) {
+            const faq = d.snapshots.find((s) => s && s.elementId === 'od-el-deep-faq');
+            if (faq && faq.position && d.viewport) {
+              window.__mobileColdAnchorSnapshot = {
+                anchorY: faq.position.y,
+                viewportHeight: d.viewport.height,
+              };
+            }
+          }
+        });
+        const canvasTab = Array.from(document.querySelectorAll('button')).find(
+          (b) => (b.textContent || '').trim() === '画布'
+        );
+        canvasTab?.click();
+      })()`);
+      await sleep(100);
+      // Confirm ZERO prototype iframes exist while on Stage 1 ('idea')!
+      const preJumpIframeCount = await cdp.eval<number>(
+        `document.querySelectorAll('iframe').length`
+      );
+      assert.equal(preJumpIframeCount, 0, 'Stage 1 must have zero mounted prototype iframes before cold jump');
+
+      await cdp.eval(`(() => {
+        const shareBtn = Array.from(document.querySelectorAll('button')).find(
+          (b) => (b.textContent || '').includes('分享')
+        );
+        shareBtn?.click();
+      })()`);
+      await waitFor('ShareHandoffModal opened on mobile Stage 1', () =>
+        cdp!.eval<boolean>(`Boolean(document.body && (document.body.innerText || '').includes('画布与访客批注'))`)
+      );
+      await cdp.eval(`(() => {
+        const jumpBtn = Array.from(document.querySelectorAll('button')).find(
+          (b) => (b.textContent || '').trim() === '跳转'
+        );
+        jumpBtn?.click();
+      })()`);
+
+      const mobileColdJumpCheck = await waitFor(
+        'Mobile cold-iframe jump from Stage 1 -> Stage 3 pricing.html scrolled 2200px footer into viewport',
+        () =>
+          cdp!.eval<{ anchorY: number; viewportHeight: number; hostScrollY: number } | null>(`(() => {
+            const snap = window.__mobileColdAnchorSnapshot;
+            if (!snap) return null;
+            if (snap.anchorY < 20 || snap.anchorY > snap.viewportHeight - 30) return null;
+            return {
+              anchorY: snap.anchorY,
+              viewportHeight: snap.viewportHeight,
+              hostScrollY: window.scrollY || 0,
+            };
+          })()`),
+        6000
+      );
+      assert.ok(
+        mobileColdJumpCheck.anchorY >= 20 &&
+          mobileColdJumpCheck.anchorY <= mobileColdJumpCheck.viewportHeight - 30,
+        `Cold-iframe jump from Stage 1 on mobile must scroll 2200px footer into viewport, got ${JSON.stringify(mobileColdJumpCheck)}`
+      );
+      assert.equal(mobileColdJumpCheck.hostScrollY, 0);
     } finally {
       cdp?.close();
       if (chromeProc) {

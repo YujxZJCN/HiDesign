@@ -947,7 +947,10 @@ function stripTransientListSummaryFields(record: ProjectRecord): ProjectRecord {
     record.listSummaryOnly === undefined &&
     record.screenCount === undefined &&
     record.messageCount === undefined &&
-    record.hasSketchSummary === undefined
+    record.hasSketchSummary === undefined &&
+    record.sketchElementCountSummary === undefined &&
+    record.versionCountSummary === undefined &&
+    record.openCritiqueCountSummary === undefined
   ) {
     return record;
   }
@@ -956,6 +959,9 @@ function stripTransientListSummaryFields(record: ProjectRecord): ProjectRecord {
     screenCount: _screenCount,
     messageCount: _messageCount,
     hasSketchSummary: _hasSketchSummary,
+    sketchElementCountSummary: _sketchElementCountSummary,
+    versionCountSummary: _versionCountSummary,
+    openCritiqueCountSummary: _openCritiqueCountSummary,
     ...clean
   } = record;
   return clean;

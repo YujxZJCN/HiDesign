@@ -148,6 +148,7 @@ export default function PublicSharePage() {
     elementId: string;
     selector?: string;
     yPct?: number;
+    expiresAt: number;
   } | null>(null);
   const scrollShareIframeToComment = useCallback(
     (
@@ -161,10 +162,11 @@ export default function PublicSharePage() {
         elementId: cmt.elementId,
         selector: cmt.selector,
         yPct: cmt.yPct,
+        expiresAt: Date.now() + 2500,
       };
-      if (!switchingScreen && iframeRef.current?.contentWindow) {
-        pendingShareAnchorScrollRef.current = null;
-        iframeRef.current.contentWindow.postMessage(
+      const el = iframeRef.current;
+      if (!switchingScreen && el?.contentWindow) {
+        el.contentWindow.postMessage(
           {
             type: 'HIDESIGN_SCROLL_TO_ANCHOR',
             filePath: targetFp,
@@ -1027,8 +1029,8 @@ export default function PublicSharePage() {
                 srcDoc={sharedSrcDoc}
                 sandbox="allow-scripts allow-forms"
                 className="block h-full w-full border-0"
-                onLoad={() => {
-                  const win = iframeRef.current?.contentWindow;
+                onLoad={(e) => {
+                  const win = e.currentTarget.contentWindow || iframeRef.current?.contentWindow;
                   if (!win) return;
                   const info = resolveEffectiveThemePolarity(
                     project.productGraph.tweaks,
@@ -1071,17 +1073,19 @@ export default function PublicSharePage() {
                   const queuedScroll = pendingShareAnchorScrollRef.current;
                   if (queuedScroll && queuedScroll.filePath === activeFile) {
                     pendingShareAnchorScrollRef.current = null;
-                    win.postMessage(
-                      {
-                        type: 'HIDESIGN_SCROLL_TO_ANCHOR',
-                        filePath: activeFile,
-                        elementId: queuedScroll.elementId,
-                        selector: queuedScroll.selector,
-                        yPct: queuedScroll.yPct,
-                        behavior: 'instant',
-                      },
-                      '*'
-                    );
+                    if (Date.now() <= queuedScroll.expiresAt) {
+                      win.postMessage(
+                        {
+                          type: 'HIDESIGN_SCROLL_TO_ANCHOR',
+                          filePath: activeFile,
+                          elementId: queuedScroll.elementId,
+                          selector: queuedScroll.selector,
+                          yPct: queuedScroll.yPct,
+                          behavior: 'instant',
+                        },
+                        '*'
+                      );
+                    }
                   }
                 }}
               />

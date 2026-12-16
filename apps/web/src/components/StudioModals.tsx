@@ -1914,6 +1914,7 @@ export const ShareHandoffModal: React.FC<{
   const prevOpenRef = useRef(false);
   const prevProjectIdRef = useRef(project.id);
   const prevHydratingRef = useRef(isHydrating);
+  const userPickedFileRef = useRef(false);
   useEffect(() => {
     const justOpened = open && !prevOpenRef.current;
     const projectChanged = open && prevProjectIdRef.current !== project.id;
@@ -1922,22 +1923,32 @@ export const ShareHandoffModal: React.FC<{
     prevProjectIdRef.current = project.id;
     prevHydratingRef.current = isHydrating;
     if (justOpened || projectChanged) {
+      userPickedFileRef.current = false;
       setTab('share');
       setConfirmRotate(false);
     }
-    if (justOpened || projectChanged || finishedHydrating) {
+    if (justOpened || projectChanged || (finishedHydrating && !userPickedFileRef.current)) {
       setSelectedFilePath(
-        project.activeScreenFilePath && project.activeScreenFilePath in project.files
+        project.activeScreenFilePath &&
+          (project.activeScreenFilePath in project.files ||
+            (isHydrating &&
+              project.productGraph.screens.some((s) => s.filePath === project.activeScreenFilePath)))
           ? project.activeScreenFilePath
           : resolveEntryScreenFilePath(project)
       );
     }
-  }, [open, isHydrating, project.id, project.activeScreenFilePath, project.files]);
+  }, [open, isHydrating, project.id, project.activeScreenFilePath, project.files, project.productGraph.screens]);
 
   const effectiveFilePath =
-    selectedFilePath in project.files
+    selectedFilePath in project.files ||
+    (isHydrating && project.productGraph.screens.some((s) => s.filePath === selectedFilePath))
       ? selectedFilePath
       : resolveEntryScreenFilePath(project);
+  const isHydratingSelectedScreen = Boolean(
+    isHydrating &&
+      !(effectiveFilePath in project.files) &&
+      ((project.screenCount ?? 0) > 0 || project.productGraph.screens.length > 0)
+  );
 
   useEffect(() => {
     if (open && bodyScrollRef.current) {
@@ -2213,7 +2224,10 @@ export const ShareHandoffModal: React.FC<{
               <select
                 aria-label="选择导出或预览的目标页面"
                 value={effectiveFilePath}
-                onChange={(e) => setSelectedFilePath(e.target.value)}
+                onChange={(e) => {
+                  userPickedFileRef.current = true;
+                  setSelectedFilePath(e.target.value);
+                }}
                 className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
               >
                 {project.productGraph.screens.map((scr) => (
@@ -2584,7 +2598,11 @@ export const ShareHandoffModal: React.FC<{
           )}
 
           {tab === 'react' &&
-            (hasExportableHtml ? (
+            (isHydratingSelectedScreen ? (
+              <div className="rounded-[9px] border border-dashed border-black/[0.12] bg-[#faf9f6] p-8 text-center text-[12.5px] text-[#68665f]">
+                正在加载页面源码...
+              </div>
+            ) : hasExportableHtml ? (
               <CodeBox
                 title={`${project.slug}-${effectiveFilePath.replace(/\.html$/i, '')}.tsx`}
                 code={reactTsx}
@@ -2605,7 +2623,11 @@ export const ShareHandoffModal: React.FC<{
             ))}
 
           {tab === 'html' &&
-            (hasExportableHtml ? (
+            (isHydratingSelectedScreen ? (
+              <div className="rounded-[9px] border border-dashed border-black/[0.12] bg-[#faf9f6] p-8 text-center text-[12.5px] text-[#68665f]">
+                正在加载页面源码...
+              </div>
+            ) : hasExportableHtml ? (
               <div className="space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
                   <span className="min-w-0 flex-1 text-[#68665f]">
@@ -2685,15 +2707,20 @@ export const ShareHandoffModal: React.FC<{
             </div>
           )}
 
-          {tab === 'mcp' && (
-            <CodeBox
-              title="hidesign-handoff.mcp.json"
-              code={mcpPack}
-              copied={copied === 'mcp'}
-              onCopy={() => copy('mcp', mcpPack)}
-              onDownload={() => download('hidesign-handoff.mcp.json', mcpPack, 'application/json')}
-            />
-          )}
+          {tab === 'mcp' &&
+            (isHydrating ? (
+              <div className="rounded-[9px] border border-dashed border-black/[0.12] bg-[#faf9f6] p-8 text-center text-[12.5px] text-[#68665f]">
+                正在加载完整工程清单...
+              </div>
+            ) : (
+              <CodeBox
+                title="hidesign-handoff.mcp.json"
+                code={mcpPack}
+                copied={copied === 'mcp'}
+                onCopy={() => copy('mcp', mcpPack)}
+                onDownload={() => download('hidesign-handoff.mcp.json', mcpPack, 'application/json')}
+              />
+            ))}
         </div>
       </div>
     </div>

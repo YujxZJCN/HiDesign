@@ -367,6 +367,12 @@ export interface ProjectRecord {
   messageCount?: number;
   /** True when the project has semantic sketch elements even if sketchSceneJson is omitted in list summaries */
   hasSketchSummary?: boolean;
+  /** Semantic sketch element count preserved when sketchSceneJson is omitted in list summaries */
+  sketchElementCountSummary?: number;
+  /** Total snapshot version count preserved when versions are omitted in list summaries */
+  versionCountSummary?: number;
+  /** Open unresolved critique count preserved when critiques are omitted in list summaries */
+  openCritiqueCountSummary?: number;
   /** True when loaded via lightweight `ProjectListSummary` (`?summary=1`) prior to full hydration */
   listSummaryOnly?: boolean;
   versions: ArtifactVersionRecord[];
@@ -397,6 +403,9 @@ export interface ProjectListSummary {
   screenCount: number;
   messageCount?: number;
   hasSketch?: boolean;
+  sketchElementCount?: number;
+  versionCount?: number;
+  openCritiqueCount?: number;
   coverFilePath: string;
   coverHtml: string;
   sketchSceneJson: string;

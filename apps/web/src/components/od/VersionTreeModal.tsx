@@ -998,6 +998,18 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
   const effectiveProjectKey = projectId || projectName;
   useEffect(() => {
     if (open && hydrating) {
+      if (initializedProjectKeyRef.current !== effectiveProjectKey) {
+        setSelectedVerId(null);
+        setCompareLeftId(null);
+        setCompareRightId(LIVE_TARGET_ID);
+        setSearchQuery('');
+        setCreateOpen(false);
+        setForkOpen(false);
+        setMoreMenuOpen(false);
+        setEnvPopoverOpen(false);
+        setEditingLabel(false);
+        setConfirmDeleteId(null);
+      }
       return;
     }
     const needsOpenInit =
@@ -2130,7 +2142,7 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
     );
   };
 
-  const canCreateAnySnapshot = hasLiveSketch || liveFilePaths.length > 0;
+  const canCreateAnySnapshot = !hydrating && (hasLiveSketch || liveFilePaths.length > 0);
   const isVisualCompareMode =
     viewMode === 'split' || viewMode === 'slider' || viewMode === 'overlay';
 
