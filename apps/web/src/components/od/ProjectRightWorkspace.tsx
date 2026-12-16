@@ -8531,10 +8531,10 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                   </div>
                 </div>
               ) : !hasPrototypeFiles ? (
-                <div className="flex h-full flex-col items-center justify-center bg-[#fafaf9] px-6 text-center sm:px-8">
+                <div className="thin-scroll flex h-full flex-col items-center overflow-y-auto bg-[#fafaf9] px-6 py-6 text-center sm:px-8">
                   <div
                     data-hidesign-prototype-empty-state="true"
-                    className="flex w-full max-w-[440px] flex-col items-center gap-3"
+                    className="my-auto flex w-full max-w-[440px] flex-col items-center gap-3"
                   >
                     {agentStage === 'prototype' ? (
                       <>
@@ -8580,6 +8580,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                           {canWriteProject && !isLiveModel && (
                             <InfoTip
                               size="xs"
+                              side="top"
                               label="空白原型说明"
                               content="未配置模型或本地 CLI 时可新建空白页手动编写，配置后可按想法或草图自动生成。"
                             />
@@ -8652,7 +8653,10 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                             </p>
                           </div>
                         )}
-                        <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+                        <div
+                          data-hidesign-prototype-empty-ctas="true"
+                          className="flex flex-wrap items-center justify-center gap-2 pt-2"
+                        >
                           {canWriteProject &&
                             (isLiveModel ? (
                               workflow.hasSketch && workflow.showSketchSyncBanner ? (
@@ -8661,7 +8665,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                                     type="button"
                                     disabled={agentBusy}
                                     onClick={() => void onSyncPrototypeFromIdea()}
-                                    className="rounded-[7px] bg-[#141413] px-3.5 py-2 text-[12px] font-medium text-white transition hover:bg-[#2b2b28] disabled:opacity-40"
+                                    className="inline-flex items-center justify-center rounded-[7px] border border-transparent bg-[#141413] px-3.5 py-2 text-[12px] font-medium text-white transition hover:bg-[#2b2b28] disabled:opacity-40"
                                   >
                                     跳过旧草图，按新想法生成首屏
                                   </button>
@@ -8669,7 +8673,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                                     type="button"
                                     disabled={agentBusy}
                                     onClick={() => void onSyncPrototypeFromSketch()}
-                                    className="rounded-[7px] border border-black/[0.12] bg-white px-3 py-2 text-[12px] text-[#3d3d3a] transition hover:border-black/[0.28] hover:text-[#141413] disabled:opacity-40"
+                                    className="inline-flex items-center justify-center rounded-[7px] border border-black/[0.12] bg-white px-3 py-2 text-[12px] text-[#3d3d3a] transition hover:border-black/[0.28] hover:text-[#141413] disabled:opacity-40"
                                   >
                                     按现有草图生成
                                   </button>
@@ -8683,7 +8687,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                                       ? onSyncPrototypeFromSketch()
                                       : onSyncPrototypeFromIdea())
                                   }
-                                  className="rounded-[7px] bg-[#141413] px-3.5 py-2 text-[12px] font-medium text-white transition hover:bg-[#2b2b28] disabled:opacity-40"
+                                  className="inline-flex items-center justify-center rounded-[7px] border border-transparent bg-[#141413] px-3.5 py-2 text-[12px] font-medium text-white transition hover:bg-[#2b2b28] disabled:opacity-40"
                                 >
                                   {workflow.hasSketch ? '按已有草图生成首屏' : '按想法从零生成首屏'}
                                 </button>
@@ -8692,7 +8696,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                               <button
                                 type="button"
                                 onClick={onOpenModelSettings}
-                                className="rounded-[7px] bg-[#141413] px-3.5 py-2 text-[12px] font-medium text-white transition hover:bg-[#2b2b28]"
+                                className="inline-flex items-center justify-center rounded-[7px] border border-transparent bg-[#141413] px-3.5 py-2 text-[12px] font-medium text-white transition hover:bg-[#2b2b28]"
                               >
                                 配置模型或本地 CLI
                               </button>
@@ -8700,9 +8704,9 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                           <button
                             type="button"
                             onClick={() => onChangeStage('sketch')}
-                            className="inline-flex items-center gap-1 rounded-[7px] border border-black/[0.12] bg-white px-3 py-2 text-[12px] text-[#3d3d3a] transition hover:border-black/[0.28] hover:text-[#141413]"
+                            className="inline-flex items-center justify-center gap-1 rounded-[7px] border border-black/[0.12] bg-white px-3 py-2 text-[12px] text-[#3d3d3a] transition hover:border-black/[0.28] hover:text-[#141413]"
                           >
-                            <ArrowLeft className="h-3.5 w-3.5" />
+                            <ArrowLeft className="h-3.5 w-3.5 shrink-0" />
                             <span>
                               {canWriteProject && workflow.hasSketch && workflow.showSketchSyncBanner
                                 ? '先返回更新草图'
@@ -8720,7 +8724,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                                 setNewScreenGenerateAi(false);
                                 setAddingScreen(true);
                               }}
-                              className="rounded-[7px] border border-black/[0.12] bg-white px-3.5 py-2 text-[12px] text-[#3d3d3a] transition hover:border-black/[0.28] hover:text-[#141413]"
+                              className="inline-flex items-center justify-center rounded-[7px] border border-black/[0.12] bg-white px-3.5 py-2 text-[12px] text-[#3d3d3a] transition hover:border-black/[0.28] hover:text-[#141413]"
                             >
                               + 新建空白页
                             </button>

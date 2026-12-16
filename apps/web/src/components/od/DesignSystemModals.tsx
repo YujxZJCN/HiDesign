@@ -180,7 +180,7 @@ const ColorFieldControl: React.FC<{
   const { localizeNode } = useI18n();
   const valid = isValidCssColorInput(value);
   return localizeNode(
-    <label className="space-y-1">
+    <label className="block space-y-1">
       <div className="flex items-center justify-between gap-1">
         <span className="text-[11px] font-medium text-[#57554e]">{label}</span>
         <span className="font-mono text-[9.5px] text-[#9c9a92]">{tokenHint}</span>
