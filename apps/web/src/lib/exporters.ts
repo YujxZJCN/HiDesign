@@ -322,7 +322,9 @@ const OFFLINE_MULTI_PAGE_NAV_SCRIPT = `<script id="hidesign-offline-nav">(functi
         if (!navQuery || !navHash) {
           var hostAnchor = (typeof el.getAttribute === 'function' && el.getAttribute('href'))
             ? el
-            : (el.closest ? el.closest('a[href]') : null);
+            : (e.target && e.target.closest ? e.target.closest('a[href]') : null) ||
+              (el.closest ? el.closest('a[href]') : null) ||
+              (el.querySelector ? el.querySelector('a[href]') : null);
           if (hostAnchor && typeof hostAnchor.getAttribute === 'function') {
             var parsedHost = parseOfflineTarget(hostAnchor.getAttribute('href'));
             if (parsedHost && parsedHost.targetScreen === parsedNav.targetScreen) {
@@ -1367,10 +1369,13 @@ export function buildInteractiveMultiPageBundleHtml(
         } catch (e) {}
       }
 
+      var bundleLoadSeq = 0;
+
       function loadCurrent() {
         var cur = currentEntry();
         var scr = byPath[cur.filePath] || screens[0];
         if (!scr) return;
+        bundleLoadSeq += 1;
         var bootJson = JSON.stringify({
           store: sharedStore,
           query: cur.query || '',
@@ -1378,9 +1383,10 @@ export function buildInteractiveMultiPageBundleHtml(
         }).replace(/</g, '\\u003c');
         var bootTag = '<script data-od-sandbox-shim>window.__HD_BOOT_ENV__=' + bootJson + ';<' + '/script>';
         var tokenMarker = '<style data-od-sandbox-shim id="hidesign-design-tokens">';
-        frame.srcdoc = scr.srcDoc.indexOf(tokenMarker) >= 0
+        var nextDoc = scr.srcDoc.indexOf(tokenMarker) >= 0
           ? scr.srcDoc.replace(tokenMarker, function (m) { return bootTag + m; })
           : (bootTag + scr.srcDoc);
+        frame.srcdoc = nextDoc + '\\n<!-- hd-bundle-seq:' + bundleLoadSeq + ' -->';
         renderTabs();
       }
 

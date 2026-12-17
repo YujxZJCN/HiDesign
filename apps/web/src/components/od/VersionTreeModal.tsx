@@ -1826,24 +1826,35 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
     [filterStage, filterFilePath, filterBranch, filterAuthor, onlyPinned, hideBackups, searchQuery]
   );
 
-  // Interactive cross-page jump inside Standalone Preview (`预览` mode)
+  // Interactive cross-page jump & back/forward history inside Standalone Preview (`预览` mode)
   const previewSessionCounterRef = useRef(0);
   const lastPreviewSessionVerIdRef = useRef<string | null>(null);
   const isInternalPreviewNavRef = useRef(false);
+  const previewHistoryRef = useRef<{
+    entries: Array<{
+      versionId: string;
+      navParams: { filePath: string; query?: string; hash?: string } | null;
+    }>;
+    index: number;
+  }>({ entries: [], index: -1 });
   if (!open) {
     lastPreviewSessionVerIdRef.current = null;
     isInternalPreviewNavRef.current = false;
+    previewHistoryRef.current = { entries: [], index: -1 };
   } else if ((selectedVer?.id ?? null) !== lastPreviewSessionVerIdRef.current) {
     lastPreviewSessionVerIdRef.current = selectedVer?.id ?? null;
     if (isInternalPreviewNavRef.current) {
       isInternalPreviewNavRef.current = false;
     } else {
       previewSessionCounterRef.current += 1;
+      previewHistoryRef.current = selectedVer
+        ? { entries: [{ versionId: selectedVer.id, navParams: null }], index: 0 }
+        : { entries: [], index: -1 };
     }
   }
 
   const handlePreviewNavigateTarget = useCallback(
-    (rawTargetFilePath: string, nav?: { query?: string; hash?: string }) => {
+    (rawTargetFilePath: string, nav?: { query?: string; hash?: string; reload?: boolean }) => {
       if (!selectedVer || selectedVer.kind === 'excalidraw_scene') return;
       const { targetFilePath, groupMatch, resolved: latestMatch } =
         resolveVersionPreviewTargetSnapshot(
@@ -1853,26 +1864,44 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
           rawTargetFilePath
         );
       if (targetFilePath === selectedVer.filePath) {
-        setPreviewNavParams(
+        const nextNavParams =
           nav?.query || nav?.hash
             ? {
                 filePath: selectedVer.filePath,
                 query: nav.query,
                 hash: nav.hash,
               }
-            : null
-        );
+            : null;
+        setPreviewNavParams(nextNavParams);
+        if (!nav?.reload) {
+          const hist = previewHistoryRef.current;
+          const base =
+            hist.index >= 0
+              ? hist.entries.slice(0, hist.index + 1)
+              : [{ versionId: selectedVer.id, navParams: previewNavParams }];
+          const nextEntries = [...base, { versionId: selectedVer.id, navParams: nextNavParams }];
+          previewHistoryRef.current = { entries: nextEntries, index: nextEntries.length - 1 };
+        }
         return;
       }
       const urlSuffix = `${nav?.query || ''}${nav?.hash || ''}`;
       if (previewNavTimerRef.current !== null) clearTimeout(previewNavTimerRef.current);
       if (latestMatch) {
-        ensureVersionVisibleInFilters(latestMatch);
-        setPreviewNavParams(
+        const nextNavParams =
           nav?.query || nav?.hash
             ? { filePath: latestMatch.filePath, query: nav.query, hash: nav.hash }
-            : null
-        );
+            : null;
+        if (!nav?.reload) {
+          const hist = previewHistoryRef.current;
+          const base =
+            hist.index >= 0
+              ? hist.entries.slice(0, hist.index + 1)
+              : [{ versionId: selectedVer.id, navParams: previewNavParams }];
+          const nextEntries = [...base, { versionId: latestMatch.filePath ? latestMatch.id : selectedVer.id, navParams: nextNavParams }];
+          previewHistoryRef.current = { entries: nextEntries, index: nextEntries.length - 1 };
+        }
+        ensureVersionVisibleInFilters(latestMatch);
+        setPreviewNavParams(nextNavParams);
         isInternalPreviewNavRef.current = true;
         selectVersionSmart(latestMatch);
         setViewMode('preview');
@@ -1899,6 +1928,7 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
     },
     [
       selectedVer,
+      previewNavParams,
       selectedGroupSiblings,
       versions,
       ensureVersionVisibleInFilters,
@@ -1907,6 +1937,27 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
       formatScreenCompact,
       isEn,
     ]
+  );
+
+  const handlePreviewHistoryNavigate = useCallback(
+    (direction: 'back' | 'forward') => {
+      const hist = previewHistoryRef.current;
+      const nextIdx = direction === 'back' ? hist.index - 1 : hist.index + 1;
+      if (nextIdx < 0 || nextIdx >= hist.entries.length) return;
+      const targetEntry = hist.entries[nextIdx];
+      if (!targetEntry) return;
+      const targetVer = versions.find((v) => v.id === targetEntry.versionId);
+      if (!targetVer || targetVer.kind === 'excalidraw_scene') return;
+      previewHistoryRef.current = { ...hist, index: nextIdx };
+      ensureVersionVisibleInFilters(targetVer);
+      setPreviewNavParams(targetEntry.navParams);
+      if (!selectedVer || targetVer.id !== selectedVer.id) {
+        isInternalPreviewNavRef.current = true;
+        selectVersionSmart(targetVer);
+      }
+      setViewMode('preview');
+    },
+    [versions, selectedVer, ensureVersionVisibleInFilters, selectVersionSmart]
   );
 
   // Declarative 4-state coverage & theme info for the compact Layer-2 `⚙ 预览环境` popover
@@ -4396,6 +4447,7 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
                       previewThemePolarity={previewThemePolarity}
                       onPreviewThemePolarityChange={setPreviewThemePolarity}
                       onPreviewNavigateTarget={handlePreviewNavigateTarget}
+                      onPreviewHistoryNavigate={handlePreviewHistoryNavigate}
                       previewSessionKey={previewSessionCounterRef.current}
                       hideInlineEnvBar
                       compareOptions={compareSideOptions}

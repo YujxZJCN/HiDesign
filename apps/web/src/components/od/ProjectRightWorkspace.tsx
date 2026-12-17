@@ -3310,6 +3310,11 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
         }
         if (query !== prevQuery) {
           setNavEnvRev((r) => r + 1);
+        } else if (!deckMode && iframeRef.current?.contentWindow) {
+          const cached = warmSrcDocCacheRef.current.get(activeFilePath);
+          if (cached) cached.hashFrag = hash;
+          const inPl = inPlaceSyncedByFileRef.current.get(activeFilePath);
+          if (inPl) inPl.hashFrag = hash;
         }
         return;
       }
@@ -3325,6 +3330,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     [
       activeFilePath,
       inspectMetaFile,
+      deckMode,
       project.files,
       hasUnsavedCodeEdits,
       flushPendingManualEdit,
