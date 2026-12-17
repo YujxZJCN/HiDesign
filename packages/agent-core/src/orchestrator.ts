@@ -1177,11 +1177,647 @@ export interface PrototypeHtmlAuditResult {
   sanitizedHtml: string;
 }
 
+const AUDIT_REGEX_PRECEDING_KEYWORDS = new Set([
+  'return', 'throw', 'case', 'delete', 'void', 'typeof',
+  'instanceof', 'in', 'of', 'new', 'yield', 'await', 'else', 'do',
+]);
+const AUDIT_CONTROL_PAREN_KEYWORDS = new Set(['if', 'for', 'while', 'switch', 'with']);
+
+function canAuditStartRegex(prevToken: string): boolean {
+  if (!prevToken) return true;
+  if (AUDIT_REGEX_PRECEDING_KEYWORDS.has(prevToken)) return true;
+  if (prevToken === ')' || prevToken === ']' || prevToken === '++' || prevToken === '--') {
+    return false;
+  }
+  return /[({[;:?,=!&|^~+\-*%<>]/.test(prevToken[prevToken.length - 1]);
+}
+
+function canAuditEndExpression(tok: string): boolean {
+  if (!tok) return false;
+  if (
+    tok === ')' ||
+    tok === ']' ||
+    tok === '}' ||
+    tok === '"' ||
+    tok === '`' ||
+    tok === '/re/' ||
+    tok === '++' ||
+    tok === '--'
+  ) {
+    return true;
+  }
+  if (/^[0-9]/.test(tok)) return true;
+  if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(tok)) {
+    return (
+      !AUDIT_REGEX_PRECEDING_KEYWORDS.has(tok) &&
+      tok !== 'function' &&
+      tok !== 'class' &&
+      tok !== 'var' &&
+      tok !== 'let' &&
+      tok !== 'const'
+    );
+  }
+  return false;
+}
+
+function findAuditMatchingDelimiter(
+  code: string,
+  openIdx: number,
+  openCh: '(' | '[',
+  closeCh: ')' | ']'
+): number {
+  const n = code.length;
+  let depth = 1;
+  let j = openIdx + 1;
+  let prevTok: string = openCh;
+  while (j < n) {
+    const c = code[j];
+    if (/\s/.test(c)) {
+      j += 1;
+      continue;
+    }
+    if (c === '/' && code[j + 1] === '/') {
+      j += 2;
+      while (j < n && code[j] !== '\n' && code[j] !== '\r') j += 1;
+      continue;
+    }
+    if (c === '/' && code[j + 1] === '*') {
+      j += 2;
+      while (j < n && !(code[j] === '*' && code[j + 1] === '/')) j += 1;
+      if (j < n) j += 2;
+      continue;
+    }
+    if (c === '/' && canAuditStartRegex(prevTok)) {
+      j += 1;
+      let inClass = false;
+      while (j < n) {
+        const rc = code[j];
+        if (rc === '\\') {
+          j += 2;
+          continue;
+        }
+        if (rc === '\n' || rc === '\r') break;
+        if (rc === '[') inClass = true;
+        else if (rc === ']') inClass = false;
+        else if (rc === '/' && !inClass) {
+          j += 1;
+          while (j < n && /[A-Za-z]/.test(code[j])) j += 1;
+          break;
+        }
+        j += 1;
+      }
+      prevTok = '/re/';
+      continue;
+    }
+    if (c === "'" || c === '"' || c === '`') {
+      const q = c;
+      j += 1;
+      while (j < n) {
+        if (code[j] === '\\') {
+          j += 2;
+          continue;
+        }
+        if (code[j] === q) {
+          j += 1;
+          break;
+        }
+        j += 1;
+      }
+      prevTok = '"';
+      continue;
+    }
+    if (/[A-Za-z_$]/.test(c)) {
+      const s = j;
+      j += 1;
+      while (j < n && /[A-Za-z0-9_$]/.test(code[j])) j += 1;
+      prevTok = code.slice(s, j);
+      continue;
+    }
+    if (c === openCh) depth += 1;
+    else if (c === closeCh) {
+      depth -= 1;
+      if (depth === 0) return j;
+    }
+    prevTok = c;
+    j += 1;
+  }
+  return -1;
+}
+
+const FORBIDDEN_LOCATION_TAIL_RE =
+  /^\s*(?:=(?![=>])|(?:\.|\?\.)\s*(?:href|pathname|search)\s*=(?![=>])|(?:\.|\?\.)\s*(?:assign|replace|reload)\s*(?:\?\.\s*)?\()/;
+
+function hasForbiddenTopLevelLocationNavigation(code: string): boolean {
+  if (!/\blocation\b/.test(code)) return false;
+  const n = code.length;
+  let i = 0;
+  let prevToken = '';
+  let prevPrevToken = '';
+  let sawNewline = false;
+  let braceDepth = 0;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let pendingClassBrace = false;
+  let pendingBodyShadowLocation = false;
+  const tplBraceStack: number[] = [];
+  const braceKindStack: Array<'block' | 'object' | 'class' | 'tpl'> = [];
+  const funcBraceDepthStack: number[] = [0];
+  const paramParenDepths = new Set<number>();
+  const destructuringBracketDepths = new Set<number>();
+  const shadowedLocationBraceDepths: number[] = [];
+  const conciseArrowShadowFloors: Array<{ braceDepth: number; parenDepth: number; bracketDepth: number }> = [];
+  const declStack: Array<{
+    kind: 'var' | 'let' | 'const';
+    braceDepth: number;
+    parenDepth: number;
+    bracketDepth: number;
+    inInit: boolean;
+    sawBindingIdent: boolean;
+  }> = [];
+
+  const setPrev = (tok: string): void => {
+    prevPrevToken = prevToken;
+    prevToken = tok;
+    sawNewline = false;
+  };
+
+  const popExpiredConciseArrows = (onTerm?: string): void => {
+    while (conciseArrowShadowFloors.length > 0) {
+      const top = conciseArrowShadowFloors[conciseArrowShadowFloors.length - 1];
+      const below =
+        braceDepth < top.braceDepth ||
+        parenDepth < top.parenDepth ||
+        bracketDepth < top.bracketDepth;
+      const atTerm =
+        braceDepth === top.braceDepth &&
+        parenDepth === top.parenDepth &&
+        bracketDepth === top.bracketDepth &&
+        (onTerm === ',' || onTerm === ';');
+      if (below || atTerm) conciseArrowShadowFloors.pop();
+      else break;
+    }
+  };
+
+  const consumeTplSegment = (): void => {
+    while (i < n) {
+      const ch = code[i];
+      if (ch === '\\') {
+        i += 2;
+        continue;
+      }
+      if (ch === '$' && code[i + 1] === '{') {
+        i += 2;
+        braceDepth += 1;
+        tplBraceStack.push(braceDepth);
+        braceKindStack.push('tpl');
+        setPrev('${');
+        return;
+      }
+      i += 1;
+      if (ch === '`') {
+        setPrev('`');
+        return;
+      }
+    }
+  };
+
+  while (i < n) {
+    const ch = code[i];
+    if (/\s/.test(ch)) {
+      while (i < n && /\s/.test(code[i])) {
+        if (code[i] === '\n' || code[i] === '\r') sawNewline = true;
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === '/' && code[i + 1] === '/') {
+      i += 2;
+      while (i < n && code[i] !== '\n' && code[i] !== '\r') i += 1;
+      continue;
+    }
+    if (ch === '/' && code[i + 1] === '*') {
+      i += 2;
+      while (i < n && !(code[i] === '*' && code[i + 1] === '/')) {
+        if (code[i] === '\n' || code[i] === '\r') sawNewline = true;
+        i += 1;
+      }
+      if (i < n) i += 2;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      const q = ch;
+      i += 1;
+      while (i < n) {
+        if (code[i] === '\\') {
+          i += 2;
+          continue;
+        }
+        if (code[i] === q) {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      setPrev('"');
+      continue;
+    }
+    if (ch === '`') {
+      i += 1;
+      consumeTplSegment();
+      continue;
+    }
+    if (ch === '(') {
+      parenDepth += 1;
+      const closeIdx = findAuditMatchingDelimiter(code, i, '(', ')');
+      const afterClose = closeIdx >= 0 ? code.slice(closeIdx + 1) : '';
+      const parentKind = braceKindStack[braceKindStack.length - 1];
+      const isFuncOrCatch =
+        prevToken === 'function' ||
+        prevToken === 'catch' ||
+        (prevPrevToken === 'function' && (prevToken === '*' || /^[A-Za-z_$]/.test(prevToken))) ||
+        (Boolean(prevToken) &&
+          /^[A-Za-z_$]/.test(prevToken) &&
+          !AUDIT_CONTROL_PAREN_KEYWORDS.has(prevToken) &&
+          (parentKind === 'object' || parentKind === 'class') &&
+          /^\s*\{/.test(afterClose));
+      if (isFuncOrCatch || /^\s*=>/.test(afterClose)) {
+        paramParenDepths.add(parenDepth);
+      }
+      i += 1;
+      setPrev('(');
+      continue;
+    }
+    if (ch === ')') {
+      paramParenDepths.delete(parenDepth);
+      while (declStack.length > 0 && declStack[declStack.length - 1].parenDepth >= parenDepth) {
+        declStack.pop();
+      }
+      if (parenDepth > 0) parenDepth -= 1;
+      popExpiredConciseArrows();
+      i += 1;
+      setPrev(')');
+      continue;
+    }
+    if (ch === '[') {
+      bracketDepth += 1;
+      const closeIdx = findAuditMatchingDelimiter(code, i, '[', ']');
+      if (closeIdx >= 0 && /^\s*=(?![=>])/.test(code.slice(closeIdx + 1))) {
+        destructuringBracketDepths.add(bracketDepth);
+      }
+      i += 1;
+      setPrev('[');
+      continue;
+    }
+    if (ch === ']') {
+      destructuringBracketDepths.delete(bracketDepth);
+      if (bracketDepth > 0) bracketDepth -= 1;
+      popExpiredConciseArrows();
+      i += 1;
+      setPrev(']');
+      continue;
+    }
+    if (ch === '{') {
+      const parentKind = braceKindStack[braceKindStack.length - 1];
+      let nextKind: 'block' | 'object' | 'class' = 'object';
+      if (pendingClassBrace) {
+        nextKind = 'class';
+        pendingClassBrace = false;
+      } else if (
+        prevToken === '' ||
+        prevToken === ';' ||
+        prevToken === ')' ||
+        prevToken === '=>' ||
+        prevToken === 'else' ||
+        prevToken === 'do' ||
+        prevToken === 'try' ||
+        prevToken === 'finally' ||
+        ((prevToken === '{' || prevToken === '}' || prevToken === ':') && parentKind !== 'object')
+      ) {
+        nextKind = 'block';
+      }
+      braceDepth += 1;
+      braceKindStack.push(nextKind);
+      if (nextKind === 'block' && (prevToken === ')' || prevToken === '=>')) {
+        funcBraceDepthStack.push(braceDepth);
+      }
+      if (pendingBodyShadowLocation && nextKind === 'block') {
+        shadowedLocationBraceDepths.push(braceDepth);
+        pendingBodyShadowLocation = false;
+      }
+      i += 1;
+      setPrev('{');
+      continue;
+    }
+    if (ch === '}') {
+      if (tplBraceStack.length > 0 && tplBraceStack[tplBraceStack.length - 1] === braceDepth) {
+        tplBraceStack.pop();
+        braceKindStack.pop();
+        while (declStack.length > 0 && declStack[declStack.length - 1].braceDepth >= braceDepth) {
+          declStack.pop();
+        }
+        while (
+          shadowedLocationBraceDepths.length > 0 &&
+          shadowedLocationBraceDepths[shadowedLocationBraceDepths.length - 1] >= braceDepth
+        ) {
+          shadowedLocationBraceDepths.pop();
+        }
+        braceDepth -= 1;
+        popExpiredConciseArrows();
+        i += 1;
+        consumeTplSegment();
+        continue;
+      }
+      const closedKind = braceKindStack.pop();
+      while (declStack.length > 0 && declStack[declStack.length - 1].braceDepth >= braceDepth) {
+        declStack.pop();
+      }
+      while (
+        shadowedLocationBraceDepths.length > 0 &&
+        shadowedLocationBraceDepths[shadowedLocationBraceDepths.length - 1] >= braceDepth
+      ) {
+        shadowedLocationBraceDepths.pop();
+      }
+      if (
+        funcBraceDepthStack.length > 1 &&
+        funcBraceDepthStack[funcBraceDepthStack.length - 1] === braceDepth
+      ) {
+        funcBraceDepthStack.pop();
+      }
+      if (braceDepth > 0) braceDepth -= 1;
+      popExpiredConciseArrows();
+      i += 1;
+      setPrev(closedKind === 'object' ? '})' : '}');
+      continue;
+    }
+    if (ch === '/' && canAuditStartRegex(prevToken)) {
+      i += 1;
+      let inClass = false;
+      while (i < n) {
+        const rc = code[i];
+        if (rc === '\\') {
+          i += 2;
+          continue;
+        }
+        if (rc === '\n' || rc === '\r') break;
+        if (rc === '[') inClass = true;
+        else if (rc === ']') inClass = false;
+        else if (rc === '/' && !inClass) {
+          i += 1;
+          while (i < n && /[A-Za-z]/.test(code[i])) i += 1;
+          break;
+        }
+        i += 1;
+      }
+      setPrev('/re/');
+      continue;
+    }
+    if (/^[0-9]/.test(ch)) {
+      i += 1;
+      while (i < n && /[0-9a-fA-FxXoObBeE._n]/.test(code[i])) i += 1;
+      setPrev('0');
+      continue;
+    }
+    if (/[A-Za-z_$]/.test(ch)) {
+      const start = i;
+      i += 1;
+      while (i < n && /[A-Za-z0-9_$]/.test(code[i])) i += 1;
+      const ident = code.slice(start, i);
+      const rest = code.slice(i);
+
+      const topDeclBefore = declStack[declStack.length - 1];
+      if (
+        topDeclBefore &&
+        sawNewline &&
+        braceDepth === topDeclBefore.braceDepth &&
+        parenDepth === topDeclBefore.parenDepth &&
+        bracketDepth === topDeclBefore.bracketDepth &&
+        ident !== 'in' &&
+        ident !== 'of' &&
+        ident !== 'instanceof' &&
+        ((topDeclBefore.inInit && canAuditEndExpression(prevToken)) ||
+          (!topDeclBefore.inInit &&
+            topDeclBefore.sawBindingIdent &&
+            prevToken !== ',' &&
+            prevToken !== '{' &&
+            prevToken !== '[' &&
+            prevToken !== ':'))
+      ) {
+        declStack.pop();
+      }
+
+      if (prevToken !== '.' && prevToken !== '?.') {
+        if (ident === 'class') {
+          pendingClassBrace = true;
+        } else if (ident === 'var' || ident === 'let' || ident === 'const') {
+          declStack.push({
+            kind: ident,
+            braceDepth,
+            parenDepth,
+            bracketDepth,
+            inInit: false,
+            sawBindingIdent: false,
+          });
+          setPrev(ident);
+          continue;
+        } else if (
+          (ident === 'in' || ident === 'of') &&
+          declStack.length > 0 &&
+          declStack[declStack.length - 1].braceDepth === braceDepth &&
+          declStack[declStack.length - 1].parenDepth === parenDepth
+        ) {
+          declStack[declStack.length - 1].inInit = true;
+          setPrev(ident);
+          continue;
+        }
+      }
+
+      const activeDecl = declStack[declStack.length - 1];
+      const inDeclaratorBinding = Boolean(
+        activeDecl &&
+          !activeDecl.inInit &&
+          braceDepth >= activeDecl.braceDepth &&
+          parenDepth === activeDecl.parenDepth
+      );
+      if (
+        inDeclaratorBinding &&
+        activeDecl &&
+        braceDepth === activeDecl.braceDepth &&
+        bracketDepth === activeDecl.bracketDepth
+      ) {
+        activeDecl.sawBindingIdent = true;
+      }
+
+      const inParamList = paramParenDepths.has(parenDepth);
+      const isObjectPropertyKey =
+        braceKindStack[braceKindStack.length - 1] === 'object' && /^\s*:/.test(rest);
+      const isSingleArrowParam = prevToken !== '.' && prevToken !== '?.' && /^\s*=>/.test(rest);
+
+      if (ident === 'location' && prevToken !== '.' && prevToken !== '?.') {
+        if (prevToken === 'function' || prevToken === 'class') {
+          shadowedLocationBraceDepths.push(braceDepth);
+          setPrev(ident);
+          continue;
+        }
+        if (inDeclaratorBinding && !isObjectPropertyKey) {
+          const targetScope =
+            activeDecl?.kind === 'var'
+              ? funcBraceDepthStack[funcBraceDepthStack.length - 1] ?? 0
+              : activeDecl?.braceDepth ?? braceDepth;
+          shadowedLocationBraceDepths.push(targetScope);
+          setPrev(ident);
+          continue;
+        }
+        if ((inParamList && !isObjectPropertyKey) || isSingleArrowParam) {
+          pendingBodyShadowLocation = true;
+          setPrev(ident);
+          continue;
+        }
+      }
+
+      if (
+        (ident === 'window' ||
+          ident === 'self' ||
+          ident === 'globalThis' ||
+          ident === 'document' ||
+          ident === 'top' ||
+          ident === 'parent') &&
+        prevToken !== '.' &&
+        prevToken !== '?.' &&
+        !inDeclaratorBinding &&
+        !inParamList
+      ) {
+        const wm = rest.match(/^(\s*(?:\.|\?\.)\s*location)\b(?![A-Za-z0-9_$])/);
+        if (wm) {
+          const afterLoc = rest.slice(wm[1].length);
+          if (FORBIDDEN_LOCATION_TAIL_RE.test(afterLoc)) {
+            return true;
+          }
+          i += wm[1].length;
+          setPrev('ident');
+          continue;
+        }
+      }
+
+      const curBraceKind = braceKindStack[braceKindStack.length - 1];
+      const inNonAssignmentPattern =
+        inDeclaratorBinding ||
+        inParamList ||
+        curBraceKind === 'object' ||
+        curBraceKind === 'class' ||
+        destructuringBracketDepths.has(bracketDepth);
+      const isShadowed =
+        shadowedLocationBraceDepths.length > 0 || conciseArrowShadowFloors.length > 0;
+
+      if (
+        ident === 'location' &&
+        prevToken !== '.' &&
+        prevToken !== '?.' &&
+        prevToken !== 'function' &&
+        prevToken !== 'var' &&
+        prevToken !== 'let' &&
+        prevToken !== 'const' &&
+        prevToken !== 'class' &&
+        !inNonAssignmentPattern &&
+        !isShadowed &&
+        FORBIDDEN_LOCATION_TAIL_RE.test(rest)
+      ) {
+        return true;
+      }
+
+      setPrev(ident);
+      continue;
+    }
+    if (ch === '=' && code[i + 1] === '>') {
+      if (pendingBodyShadowLocation && !/^\s*\{/.test(code.slice(i + 2))) {
+        conciseArrowShadowFloors.push({ braceDepth, parenDepth, bracketDepth });
+        pendingBodyShadowLocation = false;
+      }
+      i += 2;
+      setPrev('=>');
+      continue;
+    }
+    if (
+      (ch === '?' && code[i + 1] === '.') ||
+      (ch === '+' && code[i + 1] === '+') ||
+      (ch === '-' && code[i + 1] === '-') ||
+      (ch === '=' && code[i + 1] === '=') ||
+      (ch === '!' && code[i + 1] === '=')
+    ) {
+      const len = (ch === '=' || ch === '!') && code[i + 2] === '=' ? 3 : 2;
+      const tok = code.slice(i, i + len);
+      i += len;
+      setPrev(tok);
+      continue;
+    }
+    if (ch === '=') {
+      const topDecl = declStack[declStack.length - 1];
+      if (
+        topDecl &&
+        !topDecl.inInit &&
+        braceDepth === topDecl.braceDepth &&
+        parenDepth === topDecl.parenDepth &&
+        bracketDepth === topDecl.bracketDepth
+      ) {
+        topDecl.inInit = true;
+      }
+      i += 1;
+      setPrev('=');
+      continue;
+    }
+    if (ch === ',') {
+      popExpiredConciseArrows(',');
+      const topDecl = declStack[declStack.length - 1];
+      if (
+        topDecl &&
+        braceDepth === topDecl.braceDepth &&
+        parenDepth === topDecl.parenDepth &&
+        bracketDepth === topDecl.bracketDepth
+      ) {
+        topDecl.inInit = false;
+        topDecl.sawBindingIdent = false;
+      }
+      i += 1;
+      setPrev(',');
+      continue;
+    }
+    if (ch === ';') {
+      popExpiredConciseArrows(';');
+      while (
+        declStack.length > 0 &&
+        declStack[declStack.length - 1].braceDepth === braceDepth &&
+        declStack[declStack.length - 1].parenDepth === parenDepth &&
+        declStack[declStack.length - 1].bracketDepth === bracketDepth
+      ) {
+        declStack.pop();
+      }
+      i += 1;
+      setPrev(';');
+      continue;
+    }
+    setPrev(ch);
+    i += 1;
+  }
+
+  return false;
+}
+
+function decodeAuditAttrEntities(raw: string): string {
+  if (!raw.includes('&')) return raw;
+  return raw
+    .replace(/&quot;|&#34;|&#x22;/gi, '"')
+    .replace(/&apos;|&#39;|&#x27;/gi, "'")
+    .replace(/&lt;|&#60;|&#x3c;/gi, '<')
+    .replace(/&gt;|&#62;|&#x3e;/gi, '>')
+    .replace(/&amp;|&#38;|&#x26;/gi, '&');
+}
+
 /**
  * Validates AI-authored prototype HTML before saving:
- * 1. Verifies every inline <script> parses cleanly via `new Function(...)` (blocks broken JS syntax!).
+ * 1. Verifies every inline <script> parses cleanly via `new Function(...)` (blocks broken JS syntax!)
+ *    and blocks top-level `location` navigation escapes across `<script>` and HTML `on*` attributes
+ *    (without false-positives on `order.location = ...` or local `let location = ...`).
  * 2. Auto-neutralizes bare host-leaking `<a href="/">` links into `#` and warns about missing multi-screen
- *    targets across both `data-nav-target` and `<a href="*.html">` (normalizing `./`, `/`, `?query`, `#hash`).
+ *    targets across `data-nav-target`, `<a href="*.html">`, `<form action="*.html">`, and `HiDesignNav.go(...)`.
  */
 export function auditPrototypeHtml(
   html: string,
@@ -1222,18 +1858,43 @@ export function auditPrototypeHtml(
       };
     }
 
-    // Block direct location.href / location.assign / location.replace navigations that hijack sandboxed srcdoc iframes into host "/"
-    if (
-      /\b(?:window\.|top\.|parent\.)?location(?:\.href|\.pathname)?\s*=(?!=)|\b(?:window\.|top\.|parent\.)?location\.(?:assign|replace|reload)\s*\(/i.test(
-        body
-      )
-    ) {
+    // Block direct top-level location navigations that hijack sandboxed srcdoc iframes into host "/"
+    if (hasForbiddenTopLevelLocationNavigation(body)) {
       return {
-        syntaxError: `Inline <script> #${scriptIdx} contains forbidden location navigation (window.location/location.href assignment or assign/replace/reload). Remove it and rely strictly on data-nav-target="<file>.html" (automatically handled by HiDesign) or in-page JS view state.`,
+        syntaxError: `Inline <script> #${scriptIdx} contains forbidden location navigation (window.location/location.href/location.search assignment or assign/replace/reload). Remove it and rely strictly on data-nav-target="<file>.html" (or window.HiDesignNav.go) or in-page JS view state.`,
         warnings,
         antiSlopFindings: [],
         sanitizedHtml: html,
       };
+    }
+  }
+
+  // 1b. Check HTML inline on* event handler attributes outside raw <script>/<style>/<textarea>/<title>/comments
+  if (/\bon[a-z]+\s*=/i.test(html) && /\blocation\b/.test(html)) {
+    const markupOnly = html.replace(
+      /<!--[\s\S]*?(?:-->|$)|<script\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?(?:<\/script\s*>|$)|<style\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?(?:<\/style\s*>|$)|<textarea\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?(?:<\/textarea\s*>|$)|<title\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?(?:<\/title\s*>|$)/gi,
+      ''
+    );
+    const tagRe = /<([A-Za-z][A-Za-z0-9:-]*)\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/g;
+    let tm: RegExpExecArray | null;
+    while ((tm = tagRe.exec(markupOnly)) !== null) {
+      const tagName = tm[1];
+      const tagAttrs = tm[2] || '';
+      if (!/\bon[a-z]+\s*=/i.test(tagAttrs) || !/\blocation\b/.test(tagAttrs)) continue;
+      const onAttrRe = /\b(on[a-z]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi;
+      let am: RegExpExecArray | null;
+      while ((am = onAttrRe.exec(tagAttrs)) !== null) {
+        const attrName = am[1];
+        const rawCode = decodeAuditAttrEntities(am[2] ?? am[3] ?? '');
+        if (hasForbiddenTopLevelLocationNavigation(rawCode)) {
+          return {
+            syntaxError: `Inline event handler (<${tagName} ${attrName}="...">) contains forbidden location navigation (window.location/location.href/location.search assignment or assign/replace/reload). Remove it and rely strictly on data-nav-target="<file>.html" (or window.HiDesignNav.go) or in-page JS view state.`,
+            warnings,
+            antiSlopFindings: [],
+            sanitizedHtml: html,
+          };
+        }
+      }
     }
   }
 
@@ -1255,7 +1916,7 @@ export function auditPrototypeHtml(
     );
   }
 
-  // 3. Warn if data-nav-target or <a href="*.html"> references screens not yet present in project.files
+  // 3. Warn if data-nav-target, <a href="*.html">, <form action="*.html">, or HiDesignNav.go(...) references screens not yet present in project.files
   const htmlWithoutStyle = sanitizedHtml.replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '');
   const missingTargets = new Set<string>();
   const checkTarget = (raw: string) => {
@@ -1277,6 +1938,30 @@ export function auditPrototypeHtml(
     if (rawHref && /\.html?(?:[?#]|$)/i.test(rawHref)) {
       checkTarget(rawHref);
     }
+  }
+  const formActionRe = /<form\b[^>]*?\baction\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>/gi;
+  let formMatch: RegExpExecArray | null;
+  while ((formMatch = formActionRe.exec(htmlWithoutStyle)) !== null) {
+    const rawAction = (formMatch[1] ?? formMatch[2] ?? '').trim();
+    if (rawAction && /\.html?(?:[?#]|$)/i.test(rawAction)) {
+      checkTarget(rawAction);
+    }
+  }
+  const submitterActionRe =
+    /<(?:button|input)\b[^>]*?\bformaction\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>/gi;
+  let subMatch: RegExpExecArray | null;
+  while ((subMatch = submitterActionRe.exec(htmlWithoutStyle)) !== null) {
+    const rawFormAction = (subMatch[1] ?? subMatch[2] ?? '').trim();
+    if (rawFormAction && /\.html?(?:[?#]|$)/i.test(rawFormAction)) {
+      checkTarget(rawFormAction);
+    }
+  }
+  const navGoRe =
+    /\bHiDesignNav(?:\?\.|\.)go(?:\?\.)?\s*\(\s*(?:"([^"]*)"|'([^']*)'|`([^`$]*)(?:`|\$\{))/g;
+  let goMatch: RegExpExecArray | null;
+  while ((goMatch = navGoRe.exec(htmlWithoutStyle)) !== null) {
+    const rawGo = (goMatch[1] ?? goMatch[2] ?? goMatch[3] ?? '').trim();
+    if (rawGo) checkTarget(rawGo);
   }
   if (missingTargets.size > 0) {
     warnings.push(

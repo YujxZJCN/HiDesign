@@ -207,8 +207,9 @@ const OFFLINE_MULTI_PAGE_NAV_SCRIPT = `<script id="hidesign-offline-nav">(functi
     }
   } catch(e){}
 
-  function normalizeOfflineTarget(raw) {
+  function parseOfflineTarget(raw) {
     var s = String(raw || '').trim();
+    s = s.replace(/^https?:\\/\\/hidesign\\.local\\//i, '');
     if (!s || s.charAt(0) === '#' || /^(?:[a-z][a-z0-9+.-]*:|\\/\\/)/i.test(s)) return null;
     var hash = '', query = '';
     var hi = s.indexOf('#');
@@ -221,8 +222,16 @@ const OFFLINE_MULTI_PAGE_NAV_SCRIPT = `<script id="hidesign-offline-nav">(functi
     }
     if (!clean || clean.indexOf('..') >= 0) return null;
     if (/\\.htm$/i.test(clean)) clean = clean.slice(0, -4) + '.html';
-    else if (!/\\.html$/i.test(clean)) clean += '.html';
-    return './' + clean + query + hash;
+    else if (!/\\.html$/i.test(clean)) {
+      if (/\\.[a-z0-9]{1,8}$/i.test(clean)) return null;
+      clean += '.html';
+    }
+    return { targetScreen: clean, query: query, hash: hash };
+  }
+
+  function normalizeOfflineTarget(raw) {
+    var parsed = parseOfflineTarget(raw);
+    return parsed ? ('./' + parsed.targetScreen + parsed.query + parsed.hash) : null;
   }
 
   // Offline HiDesignNav & HiDesignStore shims (using sessionStorage when running standalone)
@@ -279,8 +288,24 @@ const OFFLINE_MULTI_PAGE_NAV_SCRIPT = `<script id="hidesign-offline-nav">(functi
   if (!window.HiDesignStore) {
     var subs = [];
     window.HiDesignStore = {
-      get: function(k, fb){ var s = readStore(); return Object.prototype.hasOwnProperty.call(s, k) ? s[k] : fb; },
-      set: function(k, v){ var s = readStore(); s[k] = v; writeStore(s); subs.forEach(function(fn){ try{ fn(s, k); }catch(e){} }); },
+      get: function(k, fb){ var s = readStore(); return Object.prototype.hasOwnProperty.call(s, k) && s[k] !== undefined ? s[k] : fb; },
+      set: function(k, v){
+        if (!k) return;
+        var sk = String(k);
+        var s = readStore();
+        if (v === undefined) delete s[sk];
+        else s[sk] = v;
+        writeStore(s);
+        subs.forEach(function(fn){ try{ fn(s, sk); }catch(e){} });
+      },
+      remove: function(k){
+        if (!k) return;
+        var sk = String(k);
+        var s = readStore();
+        delete s[sk];
+        writeStore(s);
+        subs.forEach(function(fn){ try{ fn(s, sk); }catch(e){} });
+      },
       getAll: function(){ return readStore(); },
       clear: function(){ writeStore({}); subs.forEach(function(fn){ try{ fn({}, '*'); }catch(e){} }); },
       subscribe: function(fn){ if (typeof fn !== 'function') return function(){}; subs.push(fn); return function(){ var i = subs.indexOf(fn); if (i >= 0) subs.splice(i, 1); }; }
@@ -290,10 +315,25 @@ const OFFLINE_MULTI_PAGE_NAV_SCRIPT = `<script id="hidesign-offline-nav">(functi
   document.addEventListener('click', function(e){
     var el = e.target && e.target.closest ? e.target.closest('[data-nav-target]') : null;
     if (el) {
-      var href = normalizeOfflineTarget(el.getAttribute('data-nav-target'));
-      if (href) {
+      var parsedNav = parseOfflineTarget(el.getAttribute('data-nav-target'));
+      if (parsedNav) {
+        var navQuery = parsedNav.query || '';
+        var navHash = parsedNav.hash || '';
+        if (!navQuery || !navHash) {
+          var hostAnchor = (typeof el.getAttribute === 'function' && el.getAttribute('href'))
+            ? el
+            : (el.closest ? el.closest('a[href]') : null);
+          if (hostAnchor && typeof hostAnchor.getAttribute === 'function') {
+            var parsedHost = parseOfflineTarget(hostAnchor.getAttribute('href'));
+            if (parsedHost && parsedHost.targetScreen === parsedNav.targetScreen) {
+              if (!navQuery && parsedHost.query) navQuery = parsedHost.query;
+              if (!navHash && parsedHost.hash) navHash = parsedHost.hash;
+            }
+          }
+        }
         e.preventDefault();
-        window.location.href = href;
+        if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+        window.location.href = './' + parsedNav.targetScreen + navQuery + navHash;
       }
       return;
     }
@@ -1065,7 +1105,12 @@ function normalizeTarget(raw: string | null): ScreenKey | null {
   while (cleaned.startsWith('./') || cleaned.startsWith('/')) {
     cleaned = cleaned.startsWith('./') ? cleaned.slice(2) : cleaned.slice(1);
   }
-  if (!cleaned.endsWith('.html')) cleaned += '.html';
+  if (!cleaned || cleaned.includes('..')) return null;
+  if (/\\.htm$/i.test(cleaned)) cleaned = cleaned.slice(0, -4) + '.html';
+  else if (!/\\.html$/i.test(cleaned)) {
+    if (/\\.[a-z0-9]{1,8}$/i.test(cleaned)) return null;
+    cleaned += '.html';
+  }
   return cleaned in SCREENS ? (cleaned as ScreenKey) : null;
 }
 
@@ -1339,10 +1384,38 @@ export function buildInteractiveMultiPageBundleHtml(
         renderTabs();
       }
 
-      function navigateTo(targetScreen, query, hash) {
-        if (!byPath[targetScreen]) return;
+      function normalizeBundleTarget(raw) {
+        var s = String(raw || '').trim();
+        s = s.replace(/^https?:\\/\\/hidesign\\.local\\//i, '');
+        if (!s || s.charAt(0) === '#' || /^(?:[a-z][a-z0-9+.-]*:|\\/\\/)/i.test(s)) return null;
+        var hi = s.indexOf('#');
+        if (hi >= 0) s = s.slice(0, hi);
+        var qi = s.indexOf('?');
+        if (qi >= 0) s = s.slice(0, qi);
+        s = s.trim();
+        while (s.indexOf('./') === 0 || s.indexOf('/') === 0) {
+          s = s.indexOf('./') === 0 ? s.slice(2) : s.slice(1);
+        }
+        if (!s || s.indexOf('..') >= 0) return null;
+        if (/\\.htm$/i.test(s)) s = s.slice(0, -4) + '.html';
+        else if (!/\\.html$/i.test(s)) {
+          if (/\\.[a-z0-9]{1,8}$/i.test(s)) return null;
+          s += '.html';
+        }
+        return s;
+      }
+
+      function navigateTo(targetScreen, query, hash, isReload) {
+        var norm = byPath[targetScreen] ? targetScreen : normalizeBundleTarget(targetScreen);
+        if (!norm || !byPath[norm]) return;
+        if (isReload && currentEntry().filePath === norm) {
+          currentEntry().query = query || '';
+          currentEntry().hash = hash || '';
+          loadCurrent();
+          return;
+        }
         navHistory = navHistory.slice(0, histIdx + 1);
-        navHistory.push({ filePath: targetScreen, query: query || '', hash: hash || '' });
+        navHistory.push({ filePath: norm, query: query || '', hash: hash || '' });
         histIdx = navHistory.length - 1;
         loadCurrent();
       }
@@ -1369,10 +1442,11 @@ export function buildInteractiveMultiPageBundleHtml(
       });
 
       window.addEventListener('message', function (ev) {
+        if (frame.contentWindow && ev.source !== frame.contentWindow) return;
         var msg = ev.data;
         if (!msg || typeof msg !== 'object') return;
         if (msg.type === 'HIDESIGN_NAVIGATE' && msg.targetScreen) {
-          navigateTo(msg.targetScreen, msg.query || '', msg.hash || '');
+          navigateTo(msg.targetScreen, msg.query || '', msg.hash || '', Boolean(msg.reload));
         } else if (msg.type === 'HIDESIGN_HISTORY_NAV') {
           if (msg.direction === 'back' && histIdx > 0) { histIdx -= 1; loadCurrent(); }
           if (msg.direction === 'forward' && histIdx < navHistory.length - 1) { histIdx += 1; loadCurrent(); }

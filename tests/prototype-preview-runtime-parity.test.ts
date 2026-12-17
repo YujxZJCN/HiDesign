@@ -6,6 +6,7 @@ import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { spawn } from 'node:child_process';
 import {
   injectHiDesignPreviewBridges,
@@ -24,6 +25,82 @@ import {
 
 function extractAllInlineScripts(html: string): string[] {
   return Array.from(html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)).map((m) => m[1]);
+}
+
+function decodePngNonWhiteRatio(base64Png: string): {
+  width: number;
+  height: number;
+  nonWhiteRatio: number;
+  exactNonWhiteRatio: number;
+} {
+  const buf = Buffer.from(base64Png, 'base64');
+  assert.equal(buf.subarray(0, 8).toString('hex'), '89504e470d0a1a0a', 'Expected valid PNG header');
+  let pos = 8;
+  let width = 0;
+  let height = 0;
+  let colorType = 6;
+  const idatParts: Buffer[] = [];
+  while (pos + 8 <= buf.length) {
+    const len = buf.readUInt32BE(pos);
+    const type = buf.toString('ascii', pos + 4, pos + 8);
+    const chunk = buf.subarray(pos + 8, pos + 8 + len);
+    pos += 12 + len;
+    if (type === 'IHDR') {
+      width = chunk.readUInt32BE(0);
+      height = chunk.readUInt32BE(4);
+      colorType = chunk[9];
+    } else if (type === 'IDAT') {
+      idatParts.push(chunk);
+    } else if (type === 'IEND') {
+      break;
+    }
+  }
+  const bpp = colorType === 6 ? 4 : colorType === 2 ? 3 : colorType === 4 ? 2 : 1;
+  const raw = zlib.inflateSync(Buffer.concat(idatParts));
+  const stride = width * bpp;
+  let prevRow = new Uint8Array(stride);
+  let curRow = new Uint8Array(stride);
+  let visibleNonWhite = 0;
+  let exactNonWhite = 0;
+  for (let y = 0; y < height; y += 1) {
+    const rowOff = y * (1 + stride);
+    const filter = raw[rowOff];
+    for (let x = 0; x < stride; x += 1) {
+      const byte = raw[rowOff + 1 + x];
+      const a = x >= bpp ? curRow[x - bpp] : 0;
+      const b = prevRow[x];
+      const c = x >= bpp ? prevRow[x - bpp] : 0;
+      if (filter === 0) curRow[x] = byte;
+      else if (filter === 1) curRow[x] = (byte + a) & 0xff;
+      else if (filter === 2) curRow[x] = (byte + b) & 0xff;
+      else if (filter === 3) curRow[x] = (byte + ((a + b) >> 1)) & 0xff;
+      else {
+        const p = a + b - c;
+        const pa = Math.abs(p - a);
+        const pb = Math.abs(p - b);
+        const pc = Math.abs(p - c);
+        const pr = pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+        curRow[x] = (byte + pr) & 0xff;
+      }
+    }
+    for (let px = 0; px < width; px += 1) {
+      const r = curRow[px * bpp];
+      const g = bpp >= 3 ? curRow[px * bpp + 1] : r;
+      const bl = bpp >= 3 ? curRow[px * bpp + 2] : r;
+      if (!(r === 255 && g === 255 && bl === 255)) exactNonWhite += 1;
+      if (r < 252 || g < 252 || bl < 252) visibleNonWhite += 1;
+    }
+    const tmp = prevRow;
+    prevRow = curRow;
+    curRow = tmp;
+  }
+  const total = Math.max(1, width * height);
+  return {
+    width,
+    height,
+    nonWhiteRatio: visibleNonWhite / total,
+    exactNonWhiteRatio: exactNonWhite / total,
+  };
 }
 
 test('injectHiDesignPreviewBridges runs pre-author <head> bootstrap before prototype <script> and shims null-origin localStorage/sessionStorage/cookie/history', () => {
@@ -1158,13 +1235,14 @@ test(
             );
             const results: T[] = [];
             for (const f of frames) {
-              const fc = await SimpleCdpSession.connect(f.webSocketDebuggerUrl!);
+              let fc: SimpleCdpSession | null = null;
               try {
+                fc = await SimpleCdpSession.connect(f.webSocketDebuggerUrl!);
                 results.push(await fc.evalJson<T>(expr));
               } catch {
                 // ignore detached transitional frame
               } finally {
-                fc.close();
+                fc?.close();
               }
             }
             return results;
@@ -1259,8 +1337,9 @@ test(
                 (t) => t.type === 'iframe' && t.url === 'about:srcdoc' && t.webSocketDebuggerUrl
               );
               for (const f of frames) {
-                const fc = await SimpleCdpSession.connect(f.webSocketDebuggerUrl!);
+                let fc: SimpleCdpSession | null = null;
                 try {
+                  fc = await SimpleCdpSession.connect(f.webSocketDebuggerUrl!);
                   const docTitle = await fc.evalJson<string>('document.title || ""');
                   if (docTitle.includes(titleSubstr)) {
                     return await fc.evalJson<T>(expr);
@@ -1268,13 +1347,74 @@ test(
                 } catch {
                   // ignore transitional frame
                 } finally {
-                  fc.close();
+                  fc?.close();
                 }
               }
               await new Promise((r) => setTimeout(r, 100));
             }
             throw new Error(`Could not find warm iframe with title containing "${titleSubstr}"`);
           };
+
+          const assertActiveFrameRenderedPixels = async (
+            titleSubstr: string,
+            contextLabel: string
+          ): Promise<void> => {
+            const box = await evalInWarmFrameByTitle<{
+              bodyH: number;
+              bodyW: number;
+              innerW: number;
+              innerH: number;
+            }>(
+              titleSubstr,
+              `({ bodyH: document.body?.getBoundingClientRect().height || 0, bodyW: document.body?.getBoundingClientRect().width || 0, innerW: window.innerWidth || 0, innerH: window.innerHeight || 0 })`
+            );
+            assert.ok(
+              box.bodyH > 100 && box.bodyW > 100 && box.innerW > 100,
+              `[${contextLabel}] Expected non-zero OOPIF layout box (got ${JSON.stringify(box)})`
+            );
+            const hostRect = await cdp!.evalJson<{
+              x: number;
+              y: number;
+              width: number;
+              height: number;
+            } | null>(`(() => {
+              const iframes = Array.from(document.querySelectorAll('iframe'));
+              const vis = iframes.find((el) => {
+                const cs = getComputedStyle(el);
+                const r = el.getBoundingClientRect();
+                return cs.display !== 'none' && cs.visibility !== 'hidden' && r.width > 100 && r.height > 100;
+              });
+              if (!vis) return null;
+              const r = vis.getBoundingClientRect();
+              return { x: Math.max(0, Math.round(r.left)), y: Math.max(0, Math.round(r.top)), width: Math.round(r.width), height: Math.round(r.height) };
+            })()`);
+            assert.ok(hostRect, `[${contextLabel}] Expected visible host iframe bounding rect`);
+            const shot = (await cdp!.send('Page.captureScreenshot', {
+              format: 'png',
+              clip: { ...hostRect, scale: 1 },
+            })) as { data: string };
+            const px = decodePngNonWhiteRatio(shot.data);
+            assert.ok(
+              px.nonWhiteRatio > 0.015 && px.exactNonWhiteRatio > 0.05,
+              `[${contextLabel}] Expected non-blank composited pixels (got ${JSON.stringify(px)})`
+            );
+          };
+
+          await assertActiveFrameRenderedPixels('今日出炉', 'Stage3 bakery index initial');
+
+          // Pre-warm pickup.html and history.html before returning to index.html so Stage 3 exercises warm-pool display:none -> block + reloadRev remount!
+          await evalInWarmFrameByTitle(
+            '今日出炉',
+            `document.querySelector('[data-nav-target="history.html"]').click();`
+          );
+          await new Promise((r) => setTimeout(r, 260));
+          await assertActiveFrameRenderedPixels('买单记录', 'Stage3 bakery history prewarm');
+          await evalInWarmFrameByTitle(
+            '买单记录',
+            `document.querySelector('header [data-nav-target="index.html"]').click();`
+          );
+          await new Promise((r) => setTimeout(r, 260));
+          await assertActiveFrameRenderedPixels('今日出炉', 'Stage3 bakery index after prewarm');
 
           // Round-trip across all 4 pages inside live ProjectRightWorkspace warm iframe pool:
           // index.html (+croissant -> ¥32) -> checkout.html (pay) -> pickup.html (628 419 -> redeem) -> history.html (再来一单) -> warm index.html!
@@ -1287,6 +1427,7 @@ test(
             `document.getElementById('sum')?.innerText || ''`
           );
           assert.equal(wsCheckoutSum, '¥32');
+          await assertActiveFrameRenderedPixels('确认预订', 'Stage3 bakery checkout');
 
           await evalInWarmFrameByTitle('确认预订', `document.getElementById('pay').click();`);
           await new Promise((r) => setTimeout(r, 80));
@@ -1298,12 +1439,14 @@ test(
             `document.getElementById('code')?.innerText || ''`
           );
           assert.equal(wsPickupCode, '628 419');
+          await assertActiveFrameRenderedPixels('自提凭证', 'Stage3 bakery pickup round 1');
           await evalInWarmFrameByTitle(
             '自提凭证',
             `document.getElementById('verify').click(); document.getElementById('ok').click(); document.querySelector('footer [data-nav-target="history.html"]').click();`
           );
 
           await new Promise((r) => setTimeout(r, 300));
+          await assertActiveFrameRenderedPixels('买单记录', 'Stage3 bakery history after redeem');
           await evalInWarmFrameByTitle(
             '买单记录',
             `document.querySelector('#today button.outline').click(); document.getElementById('go').click();`
@@ -1327,6 +1470,7 @@ test(
             true,
             'Warm index.html in ProjectRightWorkspace must refresh when returning from history.html after store mutation!'
           );
+          await assertActiveFrameRenderedPixels('今日出炉', 'Stage3 bakery warm index refreshed');
 
           // 4c. Public Share Page (/share/<slug>) parity + multi-page round-trip back to index.html!
           await cdp.send('Page.navigate', {
@@ -1381,14 +1525,15 @@ test(
           );
         } finally {
           nextProc?.kill('SIGKILL');
-          fs.rmSync(tmpDataDir, { recursive: true, force: true });
+          fs.rmSync(tmpDataDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 80 });
         }
       }
     } finally {
       cdp?.close();
       chrome.kill('SIGKILL');
       srv.close();
-      fs.rmSync(profileDir, { recursive: true, force: true });
+      await new Promise((r) => setTimeout(r, 80));
+      fs.rmSync(profileDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 80 });
     }
   }
 );
