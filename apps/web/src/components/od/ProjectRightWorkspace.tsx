@@ -91,10 +91,12 @@ import type {
 import { GenUISurfaceCard } from '@hidesign/open-design-kit/genui';
 import { KitLocaleProvider } from '@hidesign/open-design-kit/i18n';
 import {
+  applyDesignTweaksPatch,
   buildExplicitTweaksCss,
   buildExplicitTweaksVars,
   computeSketchContentRev,
   countSketchScreenFrames,
+  DEFAULT_DESIGN_TWEAKS,
   evaluateStageWorkflow,
   formatCollaboratorDisplayName,
   generateSafeScreenFilePath,
@@ -435,7 +437,9 @@ const TweaksInspectorDrawer: React.FC<TweaksInspectorDrawerProps> = React.memo(
     const onPreviewRef = useRef(onPreviewTweaks);
     onPreviewRef.current = onPreviewTweaks;
 
-    const effectiveTweaks: DesignTweaks = draft ? { ...tweaks, ...draft } : tweaks;
+    const effectiveTweaks: DesignTweaks = draft
+      ? applyDesignTweaksPatch(tweaks, draft)
+      : tweaks;
 
     const flushDraft = useCallback(() => {
       sliderWindowCleanupRef.current?.();
@@ -523,7 +527,7 @@ const TweaksInspectorDrawer: React.FC<TweaksInspectorDrawerProps> = React.memo(
       const merged = { ...(draftRef.current || {}), ...patch };
       draftRef.current = merged;
       setDraft(merged);
-      onPreviewRef.current({ ...tweaksRef.current, ...merged });
+      onPreviewRef.current(applyDesignTweaksPatch(tweaksRef.current, merged));
       if (timerRef.current) {
         clearTimeout(timerRef.current);
         timerRef.current = null;
@@ -541,18 +545,21 @@ const TweaksInspectorDrawer: React.FC<TweaksInspectorDrawerProps> = React.memo(
     }, []);
 
     const commitWithPendingDraft = useCallback((patch: Partial<DesignTweaks>) => {
+      sliderWindowCleanupRef.current?.();
+      sliderWindowCleanupRef.current = null;
+      sliderPointerActiveRef.current = false;
       if (timerRef.current) {
         clearTimeout(timerRef.current);
         timerRef.current = null;
       }
       const pending = draftRef.current;
       draftRef.current = null;
+      const mergedPatch = pending ? { ...pending, ...patch } : patch;
       if (pending) {
         setDraft(null);
-        onCommitRef.current({ ...pending, ...patch });
-      } else {
-        onCommitRef.current(patch);
       }
+      onPreviewRef.current(applyDesignTweaksPatch(tweaksRef.current, mergedPatch));
+      onCommitRef.current(mergedPatch);
     }, []);
 
     return localizeNode(
@@ -599,9 +606,10 @@ const TweaksInspectorDrawer: React.FC<TweaksInspectorDrawerProps> = React.memo(
               ).map((fm) => (
                 <button
                   key={fm.id}
+                  type="button"
                   onClick={() => commitWithPendingDraft({ fontMood: fm.id })}
                   className={`rounded-[6px] border px-2 py-1 text-[11px] transition ${
-                    (tweaks.fontMood || 'design-system') === fm.id
+                    (effectiveTweaks.fontMood || 'design-system') === fm.id
                       ? 'border-[#141413] bg-[#141413] font-medium text-white'
                       : 'border-black/[0.08] bg-[#fafaf9] text-[#575652] hover:border-black/[0.22]'
                   }`}
@@ -613,38 +621,69 @@ const TweaksInspectorDrawer: React.FC<TweaksInspectorDrawerProps> = React.memo(
           </div>
 
           <div>
-            <div className="mb-1.5 flex justify-between text-[11px] text-[#666560]">
+            <div className="mb-1.5 flex items-center justify-between text-[11px] text-[#666560]">
               <span>主强调色</span>
-              <span className="font-mono text-[#8e8d87]">
-                {tweaks.accentColor || '跟随规范'}
-              </span>
+              {effectiveTweaks.accentColor ? (
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="font-mono text-[#8e8d87]">
+                    <RawText>{effectiveTweaks.accentColor}</RawText>
+                  </span>
+                  <button
+                    type="button"
+                    data-reset-tweak="accentColor"
+                    onClick={() => commitWithPendingDraft({ accentColor: undefined })}
+                    className="rounded px-1 py-0.5 text-[10.5px] text-[#666560] underline decoration-black/20 underline-offset-2 transition hover:bg-black/[0.04] hover:text-[#141413]"
+                  >
+                    跟随规范
+                  </button>
+                </span>
+              ) : (
+                <span className="font-mono text-[#8e8d87]">跟随规范</span>
+              )}
             </div>
             <div className="flex items-center gap-1.5">
               {['#141413', '#1d4ed8', '#15803d', '#b45309', '#be123c', '#0f766e'].map((c) => (
                 <button
                   key={c}
-                  onClick={() => commitWithPendingDraft({ accentColor: c })}
+                  type="button"
+                  onClick={() =>
+                    commitWithPendingDraft({
+                      accentColor: effectiveTweaks.accentColor === c ? undefined : c,
+                    })
+                  }
                   className={`grid h-5 w-5 place-items-center rounded-full border ${
-                    tweaks.accentColor === c
+                    effectiveTweaks.accentColor === c
                       ? 'border-[#141413] ring-2 ring-black/15'
                       : 'border-black/10'
                   }`}
                   style={{ background: c }}
                 >
-                  {tweaks.accentColor === c && <Check className="h-3 w-3 text-white" />}
+                  {effectiveTweaks.accentColor === c && <Check className="h-3 w-3 text-white" />}
                 </button>
               ))}
             </div>
           </div>
 
           <div>
-            <div className="mb-1 flex justify-between text-[11px] text-[#666560]">
+            <div className="mb-1 flex items-center justify-between text-[11px] text-[#666560]">
               <span>圆角半径</span>
-              <span className="font-mono tabular-nums">
-                {typeof effectiveTweaks.radiusPx === 'number'
-                  ? `${effectiveTweaks.radiusPx}px`
-                  : '跟随规范'}
-              </span>
+              {typeof effectiveTweaks.radiusPx === 'number' ? (
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="font-mono tabular-nums">
+                    <RawText>{`${effectiveTweaks.radiusPx}px`}</RawText>
+                  </span>
+                  <button
+                    type="button"
+                    data-reset-tweak="radiusPx"
+                    onClick={() => commitWithPendingDraft({ radiusPx: undefined })}
+                    className="rounded px-1 py-0.5 text-[10.5px] text-[#666560] underline decoration-black/20 underline-offset-2 transition hover:bg-black/[0.04] hover:text-[#141413]"
+                  >
+                    跟随规范
+                  </button>
+                </span>
+              ) : (
+                <span className="font-mono tabular-nums text-[#8e8d87]">跟随规范</span>
+              )}
             </div>
             <input
               type="range"
@@ -663,17 +702,33 @@ const TweaksInspectorDrawer: React.FC<TweaksInspectorDrawerProps> = React.memo(
           </div>
 
           <div>
-            <div className="mb-1 flex justify-between text-[11px] text-[#666560]">
+            <div className="mb-1 flex items-center justify-between text-[11px] text-[#666560]">
               <span>留白密度</span>
-              <span className="font-mono tabular-nums">
-                {Math.round(effectiveTweaks.densityScale * 100)}%
-              </span>
+              {Math.round(effectiveTweaks.densityScale * 100) !== 100 ? (
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="font-mono tabular-nums">
+                    <RawText>{`${Math.round(effectiveTweaks.densityScale * 100)}%`}</RawText>
+                  </span>
+                  <button
+                    type="button"
+                    data-reset-tweak="densityScale"
+                    onClick={() => commitWithPendingDraft({ densityScale: 1 })}
+                    className="rounded px-1 py-0.5 font-mono text-[10.5px] text-[#666560] underline decoration-black/20 underline-offset-2 transition hover:bg-black/[0.04] hover:text-[#141413]"
+                  >
+                    <RawText>100%</RawText>
+                  </button>
+                </span>
+              ) : (
+                <span className="font-mono tabular-nums">
+                  <RawText>{`${Math.round(effectiveTweaks.densityScale * 100)}%`}</RawText>
+                </span>
+              )}
             </div>
             <input
               type="range"
               min={0.85}
               max={1.25}
-              step={0.02}
+              step={0.01}
               value={effectiveTweaks.densityScale}
               onPointerDown={beginSliderGesture}
               onMouseDown={beginSliderGesture}
@@ -724,6 +779,8 @@ const TweaksInspectorDrawer: React.FC<TweaksInspectorDrawerProps> = React.memo(
           </div>
 
           <button
+            type="button"
+            data-reset-all-tweaks="true"
             onClick={() => {
               cancelDraft();
               onResetTweaks();
@@ -2585,6 +2642,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       tweaksPreviewRafRef.current = 0;
     }
     pendingTweaksPreviewRef.current = null;
+    postTweaksPreviewImmediate({ ...DEFAULT_DESIGN_TWEAKS });
     onUpdateTweaksRef.current({
       accentColor: undefined,
       radiusPx: undefined,
@@ -2593,7 +2651,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       darkMode: false,
       themePolarity: 'auto',
     });
-  }, [canWriteProject]);
+  }, [canWriteProject, postTweaksPreviewImmediate]);
 
   const handleCloseTweaks = useCallback(() => setShowTweaks(false), []);
 

@@ -3121,12 +3121,14 @@ export async function executeUpdateDesignSystemTool(
       t.accentColor !== undefined ||
       t.radiusPx !== undefined ||
       t.fontMood !== 'design-system' ||
-      t.darkMode !== false
+      t.darkMode !== false ||
+      (t.themePolarity !== undefined && t.themePolarity !== 'auto')
     ) {
       project.productGraph.tweaks = {
         densityScale: t.densityScale,
         fontMood: 'design-system',
         darkMode: false,
+        themePolarity: 'auto',
       };
       projectMutated = true;
     }

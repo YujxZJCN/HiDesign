@@ -145,7 +145,7 @@ export function buildCompactProjectSyncPatch(
     if (key === 'name') {
       patch.name = project.name;
     } else if (key === 'shareEnabled' || key === 'shareSlug') {
-      patch.shareEnabled = project.shareEnabled;
+      patch.shareEnabled = Boolean(project.shareEnabled);
       patch.shareSlug = project.shareSlug;
     } else if (
       key === 'sketchSceneJson' ||

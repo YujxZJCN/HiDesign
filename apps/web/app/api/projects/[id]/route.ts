@@ -116,13 +116,24 @@ export async function PUT(
     if (!saved) {
       return NextResponse.json({ error: 'Project not found' }, { status: 404 });
     }
-    const changedKeys = Object.keys(safePatch).filter(
-      (k) =>
-        k !== 'collabClientId' &&
-        k !== 'baseFiles' &&
-        k !== 'baseProductGraph' &&
-        k !== 'knownVersionIds'
+    const changedKeySet = new Set(
+      Object.keys(safePatch).filter(
+        (k) =>
+          k !== 'collabClientId' &&
+          k !== 'baseFiles' &&
+          k !== 'baseProductGraph' &&
+          k !== 'knownVersionIds' &&
+          k !== 'clearedProjectKeys'
+      )
     );
+    if (Array.isArray(safePatch.clearedProjectKeys)) {
+      for (const ck of safePatch.clearedProjectKeys) {
+        if (ck === 'stageSync' || ck === 'activeVersionByKey') {
+          changedKeySet.add(ck);
+        }
+      }
+    }
+    const changedKeys = Array.from(changedKeySet);
     publishCollabProjectUpdate({
       workspaceId: user.workspaceId,
       projectId: saved.id,
