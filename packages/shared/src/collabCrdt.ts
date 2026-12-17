@@ -1875,14 +1875,24 @@ function mergeSurfacesThreeWay(
         mergedResolved = Array.from(finalSet);
       }
 
-      out.push({
+      const mergedDescription =
+        incS.description !== baseS.description ? incS.description : curS.description;
+      const mergedSurface: GenUIDecisionSurface = {
         ...curS,
         title: incS.title !== baseS.title ? incS.title : curS.title,
-        description:
-          incS.description !== baseS.description ? incS.description : curS.description,
         options: mergedOptions,
-        resolvedValue: mergedResolved,
-      });
+      };
+      if (mergedDescription !== undefined) {
+        mergedSurface.description = mergedDescription;
+      } else {
+        delete mergedSurface.description;
+      }
+      if (mergedResolved !== undefined) {
+        mergedSurface.resolvedValue = mergedResolved;
+      } else {
+        delete mergedSurface.resolvedValue;
+      }
+      out.push(mergedSurface);
     }
   }
   return out;
@@ -1891,7 +1901,9 @@ function mergeSurfacesThreeWay(
 /**
  * Merges `ProductGraph` field-by-field relative to `baseGraph` so two users simultaneously
  * editing different Idea fields (e.g., User A edits Brief while User B toggles Scope or picks
- * a Design System / edits Direction Card #2) NEVER clobber each other.
+ * a Design System / edits Direction Card #2) NEVER clobber each other, and intentional resets
+ * of optional fields (`tweaks.accentColor`, `tweaks.radiusPx`, `designSystemLocked`,
+ * `wireframeConfig`, `prototypeConfig`) persist cleanly without resurrecting stale values.
  */
 export function mergeProductGraphThreeWay(
   baseGraph: Partial<ProductGraph> | undefined,
@@ -1907,7 +1919,6 @@ export function mergeProductGraphThreeWay(
     const baseVal = baseGraph[key];
     const curVal = currentGraph[key];
     const incVal = incomingGraph[key];
-    if (baseVal === undefined) return incVal;
     const incChanged = !jsonEqual(incVal, baseVal);
     const curChanged = !jsonEqual(curVal, baseVal);
     if (incChanged) return incVal;
@@ -1921,34 +1932,94 @@ export function mergeProductGraphThreeWay(
     mergedBrief = threeWayMergeText(baseGraph.brief, currentGraph.brief, incomingGraph.brief).merged;
   }
 
-  // Tweaks field-by-field merge
+  // Tweaks field-by-field merge (deleting cleared optional overrides cleanly)
   const baseTweaks = baseGraph.tweaks;
   const curTweaks = currentGraph.tweaks;
   const incTweaks = incomingGraph.tweaks;
-  const mergedTweaks = baseTweaks
-    ? {
-        ...curTweaks,
-        ...incTweaks,
-        accentColor:
+  const mergedTweaks: ProductGraph['tweaks'] = baseTweaks
+    ? (() => {
+        const nextAccent =
           incTweaks.accentColor !== baseTweaks.accentColor
             ? incTweaks.accentColor
-            : curTweaks.accentColor,
-        radiusPx:
-          incTweaks.radiusPx !== baseTweaks.radiusPx ? incTweaks.radiusPx : curTweaks.radiusPx,
-        densityScale:
+            : curTweaks.accentColor;
+        const nextRadius =
+          incTweaks.radiusPx !== baseTweaks.radiusPx ? incTweaks.radiusPx : curTweaks.radiusPx;
+        const nextDensity =
           incTweaks.densityScale !== baseTweaks.densityScale
             ? incTweaks.densityScale
-            : curTweaks.densityScale,
-        fontMood:
-          incTweaks.fontMood !== baseTweaks.fontMood ? incTweaks.fontMood : curTweaks.fontMood,
-        darkMode:
-          incTweaks.darkMode !== baseTweaks.darkMode ? incTweaks.darkMode : curTweaks.darkMode,
-        themePolarity:
+            : curTweaks.densityScale;
+        const nextFontMood =
+          incTweaks.fontMood !== baseTweaks.fontMood ? incTweaks.fontMood : curTweaks.fontMood;
+        const nextDarkMode =
+          incTweaks.darkMode !== baseTweaks.darkMode ? incTweaks.darkMode : curTweaks.darkMode;
+        const nextPolarity =
           incTweaks.themePolarity !== baseTweaks.themePolarity
             ? incTweaks.themePolarity
-            : curTweaks.themePolarity,
-      }
-    : incTweaks;
+            : curTweaks.themePolarity;
+        const outTw: ProductGraph['tweaks'] = {
+          ...curTweaks,
+          ...incTweaks,
+          densityScale: nextDensity,
+          fontMood: nextFontMood,
+          darkMode: nextDarkMode,
+        };
+        if (nextAccent !== undefined) outTw.accentColor = nextAccent;
+        else delete outTw.accentColor;
+        if (nextRadius !== undefined) outTw.radiusPx = nextRadius;
+        else delete outTw.radiusPx;
+        if (nextPolarity !== undefined) outTw.themePolarity = nextPolarity;
+        else delete outTw.themePolarity;
+        return outTw;
+      })()
+    : (() => {
+        const outTw = { ...incTweaks };
+        if (outTw.accentColor === undefined) delete outTw.accentColor;
+        if (outTw.radiusPx === undefined) delete outTw.radiusPx;
+        if (outTw.themePolarity === undefined) delete outTw.themePolarity;
+        return outTw;
+      })();
+
+  // WireframeConfig field-by-field 3-way merge (`device` & `layout`)
+  const mergedWireframeConfig = ((): ProductGraph['wireframeConfig'] => {
+    const baseWf = baseGraph.wireframeConfig;
+    const curWf = currentGraph.wireframeConfig;
+    const incWf = incomingGraph.wireframeConfig;
+    const incChanged = !jsonEqual(incWf, baseWf);
+    const curChanged = !jsonEqual(curWf, baseWf);
+    if (!incChanged) return curWf;
+    if (!curChanged) return incWf;
+    if (!incWf) return undefined;
+    if (!curWf) return incWf;
+    const nextDevice = incWf.device !== baseWf?.device ? incWf.device : curWf.device;
+    const nextLayout = incWf.layout !== baseWf?.layout ? incWf.layout : curWf.layout;
+    const outWf: NonNullable<ProductGraph['wireframeConfig']> = {};
+    if (nextDevice !== undefined) outWf.device = nextDevice;
+    if (nextLayout !== undefined) outWf.layout = nextLayout;
+    return outWf;
+  })();
+
+  // PrototypeConfig field-by-field 3-way merge (`architecture` & `entryFilePath`)
+  const mergedPrototypeConfig = ((): ProductGraph['prototypeConfig'] => {
+    const baseCfg = baseGraph.prototypeConfig;
+    const curCfg = currentGraph.prototypeConfig;
+    const incCfg = incomingGraph.prototypeConfig;
+    const incChanged = !jsonEqual(incCfg, baseCfg);
+    const curChanged = !jsonEqual(curCfg, baseCfg);
+    if (!incChanged) return curCfg;
+    if (!curChanged) return incCfg;
+    if (!incCfg) return undefined;
+    if (!curCfg) return incCfg;
+    const nextArch =
+      incCfg.architecture !== baseCfg?.architecture ? incCfg.architecture : curCfg.architecture;
+    const nextEntry =
+      incCfg.entryFilePath !== baseCfg?.entryFilePath
+        ? incCfg.entryFilePath
+        : curCfg.entryFilePath;
+    return {
+      architecture: nextArch,
+      ...(nextEntry ? { entryFilePath: nextEntry } : {}),
+    };
+  })();
 
   const mergedTensionCards = Array.isArray(baseGraph.tensionCards)
     ? mergeTensionCardsThreeWay(
@@ -1966,19 +2037,34 @@ export function mergeProductGraphThreeWay(
       )
     : incomingGraph.genuiSurfaces;
 
-  return {
+  const mergedDesignSystemLocked = pickScalar('designSystemLocked');
+
+  const outGraph: ProductGraph = {
     ...currentGraph,
     ...incomingGraph,
     brief: mergedBrief,
     activeTensionId: pickScalar('activeTensionId'),
     designSystemSlug: pickScalar('designSystemSlug'),
-    designSystemLocked: pickScalar('designSystemLocked'),
     wireframeTemplateSlug: pickScalar('wireframeTemplateSlug'),
-    wireframeConfig: pickScalar('wireframeConfig'),
     prototypeTemplateSlug: pickScalar('prototypeTemplateSlug'),
-    prototypeConfig: pickScalar('prototypeConfig'),
     tweaks: mergedTweaks,
     tensionCards: mergedTensionCards,
     genuiSurfaces: mergedSurfaces,
   };
+  if (mergedDesignSystemLocked !== undefined) {
+    outGraph.designSystemLocked = mergedDesignSystemLocked;
+  } else {
+    delete outGraph.designSystemLocked;
+  }
+  if (mergedWireframeConfig !== undefined) {
+    outGraph.wireframeConfig = mergedWireframeConfig;
+  } else {
+    delete outGraph.wireframeConfig;
+  }
+  if (mergedPrototypeConfig !== undefined) {
+    outGraph.prototypeConfig = mergedPrototypeConfig;
+  } else {
+    delete outGraph.prototypeConfig;
+  }
+  return outGraph;
 }

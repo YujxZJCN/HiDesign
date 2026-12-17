@@ -80,12 +80,157 @@ export function getTweaksThemePolarity(tweaks?: Partial<DesignTweaks> | null): T
   return tweaks.darkMode ? 'dark' : 'auto';
 }
 
+export const DEFAULT_DESIGN_TWEAKS: Readonly<DesignTweaks> = Object.freeze({
+  densityScale: 1,
+  fontMood: 'design-system',
+  darkMode: false,
+  themePolarity: 'auto',
+});
+
+export interface DesignTweaksPatch {
+  accentColor?: string | null;
+  radiusPx?: number | null;
+  densityScale?: number;
+  fontMood?: DesignTweaks['fontMood'];
+  darkMode?: boolean;
+  themePolarity?: ThemePolarity | null;
+  [extraKey: string]: unknown;
+}
+
+const VALID_TWEAK_FONT_MOODS = new Set<DesignTweaks['fontMood']>([
+  'design-system',
+  'sans',
+  'editorial',
+  'mono',
+]);
+
+/**
+ * Applies a partial or full `DesignTweaks` patch onto `existing` while cleanly deleting optional
+ * override keys (`accentColor`, `radiusPx`, `themePolarity`) whenever they are reset to
+ * `undefined`, `null`, or `''` — ensuring in-memory React state, JSON wire serialization, and
+ * persisted storage never diverge or resurrect cleared tweaks.
+ */
+export function applyDesignTweaksPatch(
+  existing: Partial<DesignTweaks> | undefined | null,
+  patch: DesignTweaksPatch | undefined | null,
+  opts?: { replaceOptionalIfOmitted?: boolean }
+): DesignTweaks {
+  const baseObj =
+    existing && typeof existing === 'object' && !Array.isArray(existing)
+      ? (existing as Record<string, unknown>)
+      : {};
+  const patchObj =
+    patch && typeof patch === 'object' && !Array.isArray(patch)
+      ? (patch as Record<string, unknown>)
+      : {};
+
+  const out: Record<string, unknown> = opts?.replaceOptionalIfOmitted
+    ? { ...patchObj }
+    : { ...baseObj, ...patchObj };
+
+  for (const [k, v] of Object.entries(out)) {
+    if (v === undefined) {
+      delete out[k];
+    }
+  }
+
+  // accentColor (optional non-empty string)
+  if ('accentColor' in patchObj) {
+    const raw = patchObj.accentColor;
+    if (typeof raw === 'string' && raw.trim()) {
+      out.accentColor = raw.trim();
+    } else {
+      delete out.accentColor;
+    }
+  } else if (opts?.replaceOptionalIfOmitted) {
+    delete out.accentColor;
+  } else if (typeof out.accentColor === 'string') {
+    const trimmed = out.accentColor.trim();
+    if (trimmed) out.accentColor = trimmed;
+    else delete out.accentColor;
+  } else {
+    delete out.accentColor;
+  }
+
+  // radiusPx (optional finite number)
+  if ('radiusPx' in patchObj) {
+    const raw = patchObj.radiusPx;
+    if (typeof raw === 'number' && Number.isFinite(raw)) {
+      out.radiusPx = raw;
+    } else {
+      delete out.radiusPx;
+    }
+  } else if (opts?.replaceOptionalIfOmitted) {
+    delete out.radiusPx;
+  } else if (!(typeof out.radiusPx === 'number' && Number.isFinite(out.radiusPx))) {
+    delete out.radiusPx;
+  }
+
+  // densityScale (required finite number, defaults to 1)
+  if (typeof patchObj.densityScale === 'number' && Number.isFinite(patchObj.densityScale)) {
+    out.densityScale = patchObj.densityScale;
+  } else if (typeof baseObj.densityScale === 'number' && Number.isFinite(baseObj.densityScale)) {
+    out.densityScale = baseObj.densityScale;
+  } else {
+    out.densityScale = 1;
+  }
+
+  // fontMood (required enum, defaults to 'design-system')
+  if (
+    typeof patchObj.fontMood === 'string' &&
+    VALID_TWEAK_FONT_MOODS.has(patchObj.fontMood as DesignTweaks['fontMood'])
+  ) {
+    out.fontMood = patchObj.fontMood;
+  } else if (
+    typeof baseObj.fontMood === 'string' &&
+    VALID_TWEAK_FONT_MOODS.has(baseObj.fontMood as DesignTweaks['fontMood'])
+  ) {
+    out.fontMood = baseObj.fontMood;
+  } else {
+    out.fontMood = 'design-system';
+  }
+
+  // themePolarity (optional 'auto' | 'light' | 'dark') & darkMode (required boolean)
+  if ('themePolarity' in patchObj) {
+    const rawPol = patchObj.themePolarity;
+    if (rawPol === 'auto' || rawPol === 'light' || rawPol === 'dark') {
+      out.themePolarity = rawPol;
+    } else {
+      delete out.themePolarity;
+    }
+  } else if (opts?.replaceOptionalIfOmitted) {
+    delete out.themePolarity;
+  } else if (
+    out.themePolarity !== 'auto' &&
+    out.themePolarity !== 'light' &&
+    out.themePolarity !== 'dark'
+  ) {
+    delete out.themePolarity;
+  }
+
+  if (typeof patchObj.darkMode === 'boolean') {
+    out.darkMode = patchObj.darkMode;
+  } else if (
+    'themePolarity' in patchObj &&
+    (patchObj.themePolarity === 'auto' ||
+      patchObj.themePolarity === 'light' ||
+      patchObj.themePolarity === 'dark')
+  ) {
+    out.darkMode = patchObj.themePolarity === 'dark';
+  } else if (typeof baseObj.darkMode === 'boolean') {
+    out.darkMode = baseObj.darkMode;
+  } else {
+    out.darkMode = out.themePolarity === 'dark';
+  }
+
+  return out as unknown as DesignTweaks;
+}
+
 export function withThemePolarity(tweaks: DesignTweaks, polarity: ThemePolarity): DesignTweaks {
-  return {
-    ...tweaks,
+  return applyDesignTweaksPatch(tweaks, {
     themePolarity: polarity,
     darkMode: polarity === 'dark',
-  };
+  });
 }
 
 function resolveCssVarFromMap(

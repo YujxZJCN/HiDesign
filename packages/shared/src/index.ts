@@ -714,8 +714,8 @@ export interface CreateCustomDesignSystemRequest {
   slugHint?: string;
   category?: string;
   description?: string;
-  tags?: string[];
-  source?: DesignSystemSourceMeta;
+  tags?: string[] | null;
+  source?: DesignSystemSourceMeta | null;
   accentColor?: string;
   bgColor?: string;
   surfaceColor?: string;
@@ -742,8 +742,8 @@ export interface UpdateCustomDesignSystemRequest {
   name?: string;
   category?: string;
   description?: string;
-  tags?: string[];
-  source?: DesignSystemSourceMeta;
+  tags?: string[] | null;
+  source?: DesignSystemSourceMeta | null;
   accentColor?: string;
   bgColor?: string;
   surfaceColor?: string;

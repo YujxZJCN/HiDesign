@@ -278,7 +278,7 @@ function buildClonedDesignSystemName(sourceName: string, existingNames: Set<stri
   return `${base.slice(0, 38)}（副本）`;
 }
 
-function sanitizeDesignSystemTags(raw?: string[]): string[] | undefined {
+function sanitizeDesignSystemTags(raw?: string[] | null): string[] | undefined {
   if (!Array.isArray(raw)) return undefined;
   const cleaned = Array.from(
     new Set(
@@ -746,7 +746,9 @@ export async function updateCustomDesignSystem(
 
   const nextName = input.name?.trim().slice(0, 48) || existing.manifest.name;
   const nextCategory =
-    input.category?.trim().slice(0, 24) || existing.manifest.category || '自定义品牌';
+    typeof input.category === 'string'
+      ? input.category.trim().slice(0, 24) || '自定义品牌'
+      : existing.manifest.category || '自定义品牌';
   const nextDescription =
     input.description !== undefined
       ? input.description.trim().slice(0, 240)
@@ -768,6 +770,9 @@ export async function updateCustomDesignSystem(
   };
   if (input.tags !== undefined && !nextTags) {
     delete nextManifest.tags;
+  }
+  if (input.source !== undefined && !nextSource) {
+    delete nextManifest.source;
   }
 
   const hasStructuredTokenPatch = Boolean(

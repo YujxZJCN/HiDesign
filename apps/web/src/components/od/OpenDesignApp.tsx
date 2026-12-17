@@ -9,6 +9,7 @@ import {
 } from '@hidesign/open-design-kit';
 import {
   addScopeOptionToProject,
+  applyDesignTweaksPatch,
   applySketchElementPatchesCrdt,
   applyScopeOptionUpdate,
   applyTensionCardUpdate,
@@ -625,6 +626,20 @@ export const OpenDesignApp: React.FC<{
   const activeRunIdRef = useRef<string | null>(null);
   const userRequestedStopRef = useRef(false);
   const pageUnloadingRef = useRef(false);
+  const patchDispatchSeqRef = useRef(0);
+  const pendingUnloadReplayPatchesRef = useRef<
+    Map<
+      number,
+      {
+        projectId: string;
+        putUrl: string;
+        patch: ProjectPatchPayload;
+        bodyStr: string;
+        byteLength: number;
+        dispatched: boolean;
+      }
+    >
+  >(new Map());
   const sketchFlushRef = useRef<(() => Promise<void>) | null>(null);
   const tweaksFlushRef = useRef<(() => void) | null>(null);
   const manualEditFlushRef = useRef<(() => void) | null>(null);
@@ -645,11 +660,98 @@ export const OpenDesignApp: React.FC<{
   >(null);
 
   // Track real page reload/close so an aborted fetch on refresh NEVER flashes a fake network error,
-  // NEVER cancels the server-side Agent run, and flushes pending Direct Edit / Tweaks drafts with keepalive.
+  // NEVER cancels the server-side Agent run, flushes pending Direct Edit / Tweaks drafts with keepalive,
+  // and coalesces any unacknowledged <60 KiB PUT patches into at most ONE ordered `keepalive: true` request
+  // per project so rapid edits + instant Cmd+R / reload NEVER race or drop the final state.
   useEffect(() => {
     const markUnloading = () => {
       pageUnloadingRef.current = true;
       flushSyncLocalDrafts();
+      if (pendingUnloadReplayPatchesRef.current.size > 0) {
+        const entries = Array.from(pendingUnloadReplayPatchesRef.current.values());
+        pendingUnloadReplayPatchesRef.current.clear();
+        const byProject = new Map<string, typeof entries>();
+        for (let i = 0; i < entries.length; i += 1) {
+          const item = entries[i];
+          const bucket = byProject.get(item.projectId);
+          if (bucket) bucket.push(item);
+          else byProject.set(item.projectId, [item]);
+        }
+        let usedBytes = 0;
+        for (const [, bucket] of byProject.entries()) {
+          let finalUrl = bucket[bucket.length - 1].putUrl;
+          let finalBody = bucket[bucket.length - 1].bodyStr;
+          let finalBytes = bucket[bucket.length - 1].byteLength;
+          if (bucket.length > 1) {
+            const anyDispatched = bucket.some((b) => b.dispatched);
+            let combined: ProjectPatchPayload = {};
+            for (let i = 0; i < bucket.length; i += 1) {
+              const cur = bucket[i].patch;
+              const prevBaseGraph = combined.baseProductGraph;
+              const prevFiles = combined.files;
+              const prevBaseFiles = combined.baseFiles;
+              const prevUpdatedFiles = combined.updatedFilePaths;
+              const prevDeletedFiles = combined.deletedFilePaths;
+              const prevClearedKeys = combined.clearedProjectKeys;
+              combined = { ...combined, ...cur };
+              if (!anyDispatched && prevBaseGraph && cur.baseProductGraph) {
+                combined.baseProductGraph = prevBaseGraph;
+              }
+              if (prevFiles || cur.files) {
+                const nextFiles: Record<string, string> = { ...(prevFiles || {}), ...(cur.files || {}) };
+                for (const delFp of cur.deletedFilePaths || []) {
+                  delete nextFiles[delFp];
+                }
+                combined.files = nextFiles;
+              }
+              if (prevBaseFiles || cur.baseFiles) {
+                combined.baseFiles = { ...(cur.baseFiles || {}), ...(prevBaseFiles || {}) };
+              }
+              if (prevUpdatedFiles || cur.updatedFilePaths || prevDeletedFiles || cur.deletedFilePaths) {
+                const upSet = new Set([...(prevUpdatedFiles || []), ...(cur.updatedFilePaths || [])]);
+                const delSet = new Set([...(prevDeletedFiles || []), ...(cur.deletedFilePaths || [])]);
+                for (const fp of cur.updatedFilePaths || []) delSet.delete(fp);
+                for (const fp of cur.deletedFilePaths || []) upSet.delete(fp);
+                if (upSet.size > 0) combined.updatedFilePaths = Array.from(upSet);
+                if (delSet.size > 0) combined.deletedFilePaths = Array.from(delSet);
+              }
+              if (prevClearedKeys || cur.clearedProjectKeys) {
+                const cleared = new Set([...(prevClearedKeys || []), ...(cur.clearedProjectKeys || [])]);
+                if ('stageSync' in cur && cur.stageSync !== undefined) cleared.delete('stageSync');
+                if ('activeVersionByKey' in cur && cur.activeVersionByKey !== undefined) {
+                  cleared.delete('activeVersionByKey');
+                }
+                if (cleared.size > 0) {
+                  combined.clearedProjectKeys = Array.from(cleared);
+                } else {
+                  delete combined.clearedProjectKeys;
+                }
+              }
+              if (!bucket[i].putUrl.includes('compact=1')) {
+                finalUrl = bucket[i].putUrl;
+              }
+            }
+            const candidateBody = JSON.stringify(combined);
+            const candidateBytes = utf8ByteLength(candidateBody);
+            if (candidateBytes < 60_000) {
+              finalBody = candidateBody;
+              finalBytes = candidateBytes;
+            }
+          }
+          if (usedBytes + finalBytes >= 60_000) continue;
+          usedBytes += finalBytes;
+          try {
+            void fetch(finalUrl, {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: finalBody,
+              keepalive: true,
+            }).catch(() => undefined);
+          } catch {
+            // ignore unload fetch errors
+          }
+        }
+      }
     };
     const markVisible = () => {
       pageUnloadingRef.current = false;
@@ -662,7 +764,7 @@ export const OpenDesignApp: React.FC<{
       window.removeEventListener('pagehide', markUnloading);
       window.removeEventListener('pageshow', markVisible);
     };
-  }, []);
+  }, [flushSyncLocalDrafts]);
 
   // Modals & Drawers
   const [modelModalOpen, setModelModalOpen] = useState(false);
@@ -2379,13 +2481,14 @@ export const OpenDesignApp: React.FC<{
       if (Object.keys(patch).length === 0) {
         return Promise.resolve({ ok: true });
       }
+      const wantKeepalive = Boolean(opts?.keepalive || pageUnloadingRef.current);
       let effectivePatch: ProjectPatchPayload = patch;
       let bodyStr = JSON.stringify(effectivePatch);
       // On pagehide/unmount keepalive saves for large Excalidraw sketches (100+ elements easily
       // exceed Chrome's hard 64 KiB keepalive limit), emit a field-level CRDT element delta against
       // the last server-persisted sketch so drags/edits survive tab close under 60 KiB UTF-8.
       if (
-        opts?.keepalive &&
+        wantKeepalive &&
         typeof patch.sketchSceneJson === 'string' &&
         !patch.replaceSketchScene &&
         !patch.backupServerBeforeOverwrite &&
@@ -2409,13 +2512,15 @@ export const OpenDesignApp: React.FC<{
           }
         }
       }
-      const useKeepalive = Boolean(opts?.keepalive && utf8ByteLength(bodyStr) < 60_000);
+      const useKeepalive = Boolean(wantKeepalive && utf8ByteLength(bodyStr) < 60_000);
       const isSilent = Boolean(opts?.silent);
       const shouldSyncServerProject = Boolean(
         effectivePatch.versions !== undefined ||
           effectivePatch.deletedVersionIds !== undefined ||
           effectivePatch.versionMetadataPatches !== undefined ||
           effectivePatch.activeVersionByKey !== undefined ||
+          effectivePatch.changedActiveVersionKeys !== undefined ||
+          effectivePatch.clearedProjectKeys !== undefined ||
           effectivePatch.files !== undefined ||
           effectivePatch.backupServerBeforeOverwrite === true
       );
@@ -2481,8 +2586,56 @@ export const OpenDesignApp: React.FC<{
         }
       };
 
+      if (useKeepalive && pageUnloadingRef.current && pendingUnloadReplayPatchesRef.current.size === 0) {
+        // Dispatch keepalive fetch synchronously inside beforeunload/pagehide when no prior patches
+        // are pending; otherwise queue into pendingUnloadReplayPatchesRef so markUnloading coalesces
+        // all pending patches for this project into a single ordered keepalive request.
+        const keepaliveTask = fetch(putUrl, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: bodyStr,
+          keepalive: true,
+        })
+          .then((res) => ({ ok: res.ok }))
+          .catch(() => ({ ok: false }));
+        persistChainRef.current = Promise.all([persistChainRef.current, keepaliveTask]).then(
+          () => undefined,
+          () => undefined
+        );
+        return keepaliveTask;
+      }
+
+      const bodyByteLength = utf8ByteLength(bodyStr);
+      const patchDispatchId =
+        bodyByteLength < 60_000 ? ++patchDispatchSeqRef.current : 0;
+      if (patchDispatchId > 0) {
+        pendingUnloadReplayPatchesRef.current.set(patchDispatchId, {
+          projectId,
+          putUrl,
+          patch: effectivePatch,
+          bodyStr,
+          byteLength: bodyByteLength,
+          dispatched: false,
+        });
+      }
+
       // Serialize PUT requests to guarantee strict ordering (e.g. click Direction -> immediate Advance)
       const task = persistChainRef.current.then(async (): Promise<{ ok: boolean; project?: ProjectRecord }> => {
+        if (
+          patchDispatchId > 0 &&
+          pageUnloadingRef.current &&
+          !pendingUnloadReplayPatchesRef.current.has(patchDispatchId)
+        ) {
+          // Already upgraded & dispatched synchronously via `keepalive: true` in beforeunload/pagehide
+          return { ok: true };
+        }
+        const pendingEntry =
+          patchDispatchId > 0
+            ? pendingUnloadReplayPatchesRef.current.get(patchDispatchId)
+            : undefined;
+        if (pendingEntry) {
+          pendingEntry.dispatched = true;
+        }
         if (!isSilent) setSaving(true);
         try {
           const res = await fetch(putUrl, {
@@ -2491,6 +2644,9 @@ export const OpenDesignApp: React.FC<{
             body: bodyStr,
             ...(useKeepalive ? { keepalive: true } : {}),
           });
+          if (patchDispatchId > 0) {
+            pendingUnloadReplayPatchesRef.current.delete(patchDispatchId);
+          }
           if (res.status === 401) {
             rollbackToPrevIfUnchanged();
             handleUnauthorized();
@@ -2583,7 +2739,10 @@ export const OpenDesignApp: React.FC<{
           }
           return { ok: true };
         } catch (err) {
-          if (!useKeepalive) {
+          if (patchDispatchId > 0 && !pageUnloadingRef.current) {
+            pendingUnloadReplayPatchesRef.current.delete(patchDispatchId);
+          }
+          if (!useKeepalive && !pageUnloadingRef.current) {
             rollbackToPrevIfUnchanged();
             notify(`保存异常：${err instanceof Error ? err.message : '网络中断'}`);
           }
@@ -4410,8 +4569,8 @@ export const OpenDesignApp: React.FC<{
         );
         nextArch = mergedArch;
         const nextEntry =
-          patch.entryFilePath !== undefined
-            ? patch.entryFilePath
+          'entryFilePath' in patch
+            ? patch.entryFilePath?.trim() || undefined
             : normalized.productGraph.prototypeConfig?.entryFilePath;
         return normalizeProjectScreens({
           ...normalized,
@@ -4868,12 +5027,16 @@ export const OpenDesignApp: React.FC<{
           ...latest.productGraph,
           designSystemSlug: slug,
           designSystemLocked: true,
-          tweaks: {
-            densityScale: latest.productGraph.tweaks.densityScale,
-            fontMood: 'design-system',
-            darkMode: false,
-            themePolarity: 'auto',
-          },
+          tweaks: applyDesignTweaksPatch(
+            latest.productGraph.tweaks,
+            {
+              densityScale: latest.productGraph.tweaks.densityScale,
+              fontMood: 'design-system',
+              darkMode: false,
+              themePolarity: 'auto',
+            },
+            { replaceOptionalIfOmitted: true }
+          ),
         },
       }));
       notify(
@@ -5716,7 +5879,17 @@ export const OpenDesignApp: React.FC<{
           if (p.id !== projectId) return p;
           const mergedRemote = versionsTouched
             ? preserveHydratedVersionContents(p, remoteProj)
-            : ({ ...p, ...(projectPatch || {}) } as ProjectRecord);
+            : (() => {
+                const patched = { ...p, ...(projectPatch || {}) } as ProjectRecord;
+                if (
+                  projectPatch &&
+                  changedKeys?.includes('stageSync') &&
+                  !('stageSync' in projectPatch)
+                ) {
+                  delete patched.stageSync;
+                }
+                return patched;
+              })();
           const keepScreen =
             p.activeScreenFilePath && p.activeScreenFilePath in (mergedRemote.files || {})
               ? p.activeScreenFilePath
@@ -6456,13 +6629,17 @@ export const OpenDesignApp: React.FC<{
     (patch: Partial<DesignTweaks>) => {
       const targetId = activeProjectRef.current?.id;
       if (!targetId) return;
-      void mutateAndPersistProject(targetId, (latest) => ({
-        ...latest,
-        productGraph: {
-          ...latest.productGraph,
-          tweaks: { ...latest.productGraph.tweaks, ...patch },
-        },
-      }));
+      void mutateAndPersistProject(
+        targetId,
+        (latest) => ({
+          ...latest,
+          productGraph: {
+            ...latest.productGraph,
+            tweaks: applyDesignTweaksPatch(latest.productGraph.tweaks, patch),
+          },
+        }),
+        pageUnloadingRef.current ? { keepalive: true } : undefined
+      );
     },
     [mutateAndPersistProject]
   );
@@ -7497,11 +7674,10 @@ export const OpenDesignApp: React.FC<{
                       ...latest,
                       productGraph: {
                         ...latest.productGraph,
-                        tweaks: {
-                          ...latest.productGraph.tweaks,
+                        tweaks: applyDesignTweaksPatch(latest.productGraph.tweaks, {
                           themePolarity: polarity,
                           darkMode: polarity === 'dark',
-                        },
+                        }),
                       },
                     }));
                   }
