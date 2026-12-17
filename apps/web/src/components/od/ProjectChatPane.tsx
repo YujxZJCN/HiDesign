@@ -1146,7 +1146,13 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
   const [attachments, setAttachments] = useState<ReferenceImageAttachment[]>([]);
   const [imageError, setImageError] = useState<string | null>(null);
   const [contextRefs, setContextRefs] = useState<ContextChipRef[]>([]);
-  const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const [showScrollBottom, setShowScrollBottomState] = useState(false);
+  const showScrollBottomRef = useRef(false);
+  const setShowScrollBottom = useCallback((next: boolean) => {
+    if (showScrollBottomRef.current === next) return;
+    showScrollBottomRef.current = next;
+    setShowScrollBottomState(next);
+  }, []);
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const isNearBottomRef = useRef(true);
@@ -1618,6 +1624,13 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
   }, [startSmoothScrollToBottom]);
 
   const designSystems = useMemo(() => catalog?.designSystems || [], [catalog?.designSystems]);
+  const filteredInlineDesignSystems = useMemo(
+    () =>
+      dsSearch.trim()
+        ? designSystems.filter((ds) => matchesDesignSystemCatalogSearch(ds, dsSearch))
+        : designSystems,
+    [designSystems, dsSearch]
+  );
   const activeDsItem = useMemo(
     () => findDesignSystemBySlug(project.productGraph.designSystemSlug, designSystems) || null,
     [project.productGraph.designSystemSlug, designSystems]
@@ -1910,9 +1923,7 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
             </div>
             <div className="thin-scroll -mx-1 mt-0.5 grid max-h-64 grid-cols-2 gap-0.5 overflow-y-auto p-1">
               {(() => {
-                const filteredList = dsSearch.trim()
-                  ? designSystems.filter((ds) => matchesDesignSystemCatalogSearch(ds, dsSearch))
-                  : designSystems;
+                const filteredList = filteredInlineDesignSystems;
                 if (filteredList.length === 0) {
                   return (
                     <div className="col-span-2 py-5 text-center text-[11.5px] text-[#8e8d87]">

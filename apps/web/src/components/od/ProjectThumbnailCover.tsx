@@ -6,8 +6,11 @@ import {
   buildPrototypeThumbnailSrcDoc,
   buildSketchThumbnailPreview,
   computeThumbnailViewportScale,
+  createThumbnailWarmPool,
   resolveThumbnailCoverMode,
+  THUMBNAIL_PRELOAD_ROOT_MARGIN,
   THUMBNAIL_VIRTUAL_WIDTH,
+  type ThumbnailWarmPool,
 } from '../../lib/thumbnailScale';
 import { useI18n } from '../../lib/i18n';
 import { renderSketchShapeSvg, SketchSvgPatternDefs } from './VersionVisualStage';
@@ -29,6 +32,142 @@ const SKETCH_PAPER_DOT_STYLE: React.CSSProperties = {
   backgroundImage: 'radial-gradient(rgba(24,23,21,0.07) 1px, transparent 1px)',
   backgroundSize: '14px 14px',
 };
+
+type BoxSizeListener = (width: number, height: number) => void;
+
+let sharedBoxResizeObserver: ResizeObserver | null = null;
+const boxSizeListeners = new Map<Element, BoxSizeListener>();
+const pendingBoxSizeUpdates = new Map<Element, { width: number; height: number }>();
+let boxResizeRafId = 0;
+
+function flushPendingBoxSizes(): void {
+  boxResizeRafId = 0;
+  for (const [el, size] of pendingBoxSizeUpdates.entries()) {
+    const cb = boxSizeListeners.get(el);
+    if (cb) cb(size.width, size.height);
+  }
+  pendingBoxSizeUpdates.clear();
+}
+
+function observeThumbnailBoxSize(el: HTMLElement, onSize: BoxSizeListener): () => void {
+  if (typeof ResizeObserver === 'undefined') return () => undefined;
+  boxSizeListeners.set(el, onSize);
+  if (!sharedBoxResizeObserver) {
+    sharedBoxResizeObserver = new ResizeObserver((entries) => {
+      for (let i = 0; i < entries.length; i += 1) {
+        const entry = entries[i];
+        const w = entry.contentRect.width;
+        const h = entry.contentRect.height;
+        if (w > 0 && h > 0) {
+          pendingBoxSizeUpdates.set(entry.target, { width: w, height: h });
+        }
+      }
+      if (pendingBoxSizeUpdates.size > 0 && !boxResizeRafId && typeof window !== 'undefined') {
+        boxResizeRafId = window.requestAnimationFrame(flushPendingBoxSizes);
+      }
+    });
+  }
+  sharedBoxResizeObserver.observe(el);
+  return () => {
+    boxSizeListeners.delete(el);
+    pendingBoxSizeUpdates.delete(el);
+    sharedBoxResizeObserver?.unobserve(el);
+    if (boxSizeListeners.size === 0) {
+      if (boxResizeRafId && typeof window !== 'undefined') {
+        window.cancelAnimationFrame(boxResizeRafId);
+        boxResizeRafId = 0;
+      }
+      sharedBoxResizeObserver?.disconnect();
+      sharedBoxResizeObserver = null;
+    }
+  };
+}
+
+let browserWarmPool: ThumbnailWarmPool | null = null;
+function getBrowserThumbnailWarmPool(): ThumbnailWarmPool {
+  if (!browserWarmPool) {
+    browserWarmPool = createThumbnailWarmPool();
+  }
+  return browserWarmPool;
+}
+
+interface SharedScrollRootObserver {
+  io: IntersectionObserver;
+  callbacks: Map<Element, (isIntersecting: boolean) => void>;
+  detachScroll: () => void;
+}
+
+const scrollRootObservers = new Map<Element | null, SharedScrollRootObserver>();
+
+function findNearestScrollRoot(el: HTMLElement): HTMLElement | null {
+  const marked = el.closest('[data-hidesign-scroll-root="true"]');
+  if (marked instanceof HTMLElement) return marked;
+  let cur: HTMLElement | null = el.parentElement;
+  while (cur && cur !== document.body && cur !== document.documentElement) {
+    const oy = window.getComputedStyle(cur).overflowY;
+    if (oy === 'auto' || oy === 'scroll' || oy === 'overlay') {
+      return cur;
+    }
+    cur = cur.parentElement;
+  }
+  return null;
+}
+
+function observeThumbnailViewportBand(
+  el: HTMLElement,
+  onIntersectChange: (isIntersecting: boolean) => void
+): () => void {
+  const root = findNearestScrollRoot(el);
+  let controller = scrollRootObservers.get(root);
+  if (!controller) {
+    const callbacks = new Map<Element, (isIntersecting: boolean) => void>();
+    const io = new IntersectionObserver(
+      (entries) => {
+        for (let i = 0; i < entries.length; i += 1) {
+          const entry = entries[i];
+          const cb = callbacks.get(entry.target);
+          if (cb) cb(entry.isIntersecting);
+        }
+      },
+      {
+        root,
+        rootMargin: THUMBNAIL_PRELOAD_ROOT_MARGIN,
+      }
+    );
+    const pool = getBrowserThumbnailWarmPool();
+    let detachScroll: () => void = () => undefined;
+    if (root) {
+      const onScroll = () => {
+        pool.notifyScrollPosition(root.scrollTop);
+      };
+      root.addEventListener('scroll', onScroll, { passive: true });
+      detachScroll = () => root.removeEventListener('scroll', onScroll);
+    } else if (typeof window !== 'undefined') {
+      const onWinScroll = () => {
+        pool.notifyScrollPosition(window.scrollY || 0);
+      };
+      window.addEventListener('scroll', onWinScroll, { passive: true });
+      detachScroll = () => window.removeEventListener('scroll', onWinScroll);
+    }
+    controller = { io, callbacks, detachScroll };
+    scrollRootObservers.set(root, controller);
+  }
+
+  controller.callbacks.set(el, onIntersectChange);
+  controller.io.observe(el);
+
+  return () => {
+    const active = scrollRootObservers.get(root);
+    if (!active) return;
+    active.callbacks.delete(el);
+    active.io.unobserve(el);
+    if (active.callbacks.size === 0) {
+      active.detachScroll();
+      active.io.disconnect();
+      scrollRootObservers.delete(root);
+    }
+  };
+}
 
 /**
  * Renders a crisp, edge-to-edge miniature preview of a project that strictly follows
@@ -94,68 +233,46 @@ export const ProjectThumbnailCover: React.FC<ProjectThumbnailCoverProps> = React
       setIsNearViewport(true);
       return;
     }
-    let unloadTimer: ReturnType<typeof setTimeout> | null = null;
-    const clearUnloadTimer = () => {
-      if (unloadTimer !== null) {
-        clearTimeout(unloadTimer);
-        unloadTimer = null;
-      }
-    };
-    const io = new IntersectionObserver(
-      (entries) => {
-        const anyVisible = entries.some((entry) => entry.isIntersecting);
-        if (anyVisible) {
-          clearUnloadTimer();
-          setIsNearViewport(true);
-        } else if (entries.length > 0) {
-          clearUnloadTimer();
-          unloadTimer = setTimeout(() => {
-            unloadTimer = null;
-            setIsNearViewport(false);
-          }, 150);
-        }
-      },
-      { rootMargin: '240px' }
-    );
-    io.observe(el);
+    const pool = getBrowserThumbnailWarmPool();
+    const slotId = `thumb-${svgPrefix}`;
+    pool.register(slotId, {
+      onMount: () => setIsNearViewport(true),
+      onEvict: () => setIsNearViewport(false),
+    });
+    const unobserveViewport = observeThumbnailViewportBand(el, (isIntersecting) => {
+      pool.setIntersecting(slotId, isIntersecting);
+    });
     return () => {
-      clearUnloadTimer();
-      io.disconnect();
+      unobserveViewport();
+      pool.unregister(slotId);
     };
-  }, [isPrototypeCover]);
+  }, [isPrototypeCover, svgPrefix]);
 
   useIsomorphicLayoutEffect(() => {
     if (!isPrototypeCover) return;
     const el = containerRef.current;
     if (!el) return;
 
-    let rafId = 0;
-    const measure = () => {
-      rafId = 0;
-      const rect = el.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) {
+    const commitSize = (width: number, height: number) => {
+      if (width > 0 && height > 0) {
         setBoxSize((prev) =>
-          prev &&
-          Math.abs(prev.width - rect.width) < 0.5 &&
-          Math.abs(prev.height - rect.height) < 0.5
+          prev && Math.abs(prev.width - width) < 0.5 && Math.abs(prev.height - height) < 0.5
             ? prev
-            : { width: rect.width, height: rect.height }
+            : { width, height }
         );
       }
     };
-    const scheduleMeasure = () => {
-      if (rafId) return;
-      rafId = window.requestAnimationFrame(measure);
-    };
 
-    measure();
-    if (typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(scheduleMeasure);
-    ro.observe(el);
-    return () => {
-      if (rafId) window.cancelAnimationFrame(rafId);
-      ro.disconnect();
-    };
+    const cw = el.clientWidth;
+    const ch = el.clientHeight;
+    if (cw > 0 && ch > 0) {
+      commitSize(cw, ch);
+    } else {
+      const rect = el.getBoundingClientRect();
+      commitSize(rect.width, rect.height);
+    }
+
+    return observeThumbnailBoxSize(el, commitSize);
   }, [isPrototypeCover]);
 
   const safeHtml = useMemo(() => {
@@ -163,7 +280,7 @@ export const ProjectThumbnailCover: React.FC<ProjectThumbnailCoverProps> = React
     return buildPrototypeThumbnailSrcDoc({ html, tokensCss, tweaks });
   }, [isPrototypeCover, isNearViewport, tokensPending, html, tokensCss, tweaks]);
 
-  // 1. Live Prototype HTML Preview (exact 100% width/height fill, single mount after tokens settle)
+  // 1. Live Prototype HTML Preview (exact 100% width/height fill, warm-pooled with zero mid-scroll reload)
   if (isPrototypeCover) {
     const metrics = computeThumbnailViewportScale(
       boxSize?.width ?? 360,
@@ -174,7 +291,7 @@ export const ProjectThumbnailCover: React.FC<ProjectThumbnailCoverProps> = React
       <div
         ref={containerRef}
         data-hidesign-thumb-kind="prototype"
-        className="relative aspect-[16/10] w-full overflow-hidden border-b border-[#ededed] bg-[#f8f8f7]"
+        className="relative aspect-[16/10] w-full overflow-hidden border-b border-[#ededed] bg-[#f8f8f7] [contain:layout_style_paint]"
       >
         {!tokensPending && safeHtml && (
           <div
@@ -190,7 +307,6 @@ export const ProjectThumbnailCover: React.FC<ProjectThumbnailCoverProps> = React
               title={`thumb-${title}`}
               srcDoc={safeHtml}
               sandbox="allow-scripts"
-              loading="lazy"
               tabIndex={-1}
               className="block h-full w-full border-0 bg-white"
             />
@@ -206,7 +322,7 @@ export const ProjectThumbnailCover: React.FC<ProjectThumbnailCoverProps> = React
     return (
       <div
         data-hidesign-thumb-kind="sketch"
-        className="relative flex aspect-[16/10] w-full flex-col overflow-hidden border-b border-[#ededed] bg-[#fcfbf9]"
+        className="relative flex aspect-[16/10] w-full flex-col overflow-hidden border-b border-[#ededed] bg-[#fcfbf9] [contain:layout_style_paint]"
         style={SKETCH_PAPER_DOT_STYLE}
       >
         <div className="min-h-0 flex-1 px-3 pt-2.5 pb-1">
@@ -260,7 +376,7 @@ export const ProjectThumbnailCover: React.FC<ProjectThumbnailCoverProps> = React
     return (
       <div
         data-hidesign-thumb-kind="idea"
-        className="relative flex aspect-[16/10] w-full flex-col justify-between overflow-hidden border-b border-black/[0.06] bg-[#faf9f6] p-4"
+        className="relative flex aspect-[16/10] w-full flex-col justify-between overflow-hidden border-b border-black/[0.06] bg-[#faf9f6] p-4 [contain:layout_style_paint]"
       >
         <div className="space-y-1.5">
           <div className="flex min-w-0 items-center gap-1.5 pr-20 text-[10.5px] font-medium text-[#68665f] sm:pr-0">
@@ -329,7 +445,7 @@ export const ProjectThumbnailCover: React.FC<ProjectThumbnailCoverProps> = React
     <div
       data-hidesign-thumb-kind="blank"
       data-hidesign-thumb-stage={activeStage || 'empty'}
-      className={`flex aspect-[16/10] w-full flex-col items-center justify-center border-b border-black/[0.06] px-4 text-center ${blankSurfaceClass}`}
+      className={`flex aspect-[16/10] w-full flex-col items-center justify-center border-b border-black/[0.06] px-4 text-center [contain:layout_style_paint] ${blankSurfaceClass}`}
       style={activeStage === 'sketch' ? SKETCH_PAPER_DOT_STYLE : undefined}
     >
       <span className="text-[12px] font-medium text-[#68665f]">{t(blankLabel)}</span>

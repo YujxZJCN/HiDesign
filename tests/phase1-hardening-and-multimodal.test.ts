@@ -1330,30 +1330,42 @@ test('Phase 1.4: /api/health, Docker/GHCR production contracts, and keyless 3-st
     assert.ok(homeMarkup.includes('data-hidesign-showcase-cta="hero"'));
     assert.ok(homeMarkup.includes('data-hidesign-showcase-cta="home-empty"'));
 
-    // Showcase CTA remains accessible when isLiveModel=true and projects.length > 0
+    // Populated workspace with live model keeps Recent Projects header clean (no "载入三阶段示范" / "Try 3-Stage Showcase" clutter)
+    const { I18nProvider } = await import('../apps/web/src/lib/i18n.tsx');
+    const populatedHomeProps = {
+      railOpen: false,
+      section: 'home' as const,
+      projects: [stripProjectForListSummary(toProjectListSummary(project))],
+      catalog: null,
+      tokensBySlug: {},
+      isLiveModel: true,
+      modelLabel: 'Claude Sonnet',
+      creating: false,
+      onChangeSection: () => {},
+      onOpenProject: () => {},
+      onRenameProject: async () => {},
+      onDuplicateProject: async () => {},
+      onDeleteProject: async () => {},
+      onCreateFromHero: async () => {},
+      onPreviewDesignSystem: () => {},
+      onOpenCreateDesignSystem: () => {},
+      onOpenModelSettings: () => {},
+      onCreateShowcase: async () => {},
+    };
     const populatedLiveHomeMarkup = renderToStaticMarkup(
-      React.createElement(EntryHomeView, {
-        railOpen: false,
-        section: 'home',
-        projects: [stripProjectForListSummary(toProjectListSummary(project))],
-        catalog: null,
-        tokensBySlug: {},
-        isLiveModel: true,
-        modelLabel: 'Claude Sonnet',
-        creating: false,
-        onChangeSection: () => {},
-        onOpenProject: () => {},
-        onRenameProject: async () => {},
-        onDuplicateProject: async () => {},
-        onDeleteProject: async () => {},
-        onCreateFromHero: async () => {},
-        onPreviewDesignSystem: () => {},
-        onOpenCreateDesignSystem: () => {},
-        onOpenModelSettings: () => {},
-        onCreateShowcase: async () => {},
-      })
+      React.createElement(EntryHomeView, populatedHomeProps)
     );
-    assert.ok(populatedLiveHomeMarkup.includes('data-hidesign-showcase-cta="recent-header"'));
+    const populatedLiveHomeEnMarkup = renderToStaticMarkup(
+      React.createElement(
+        I18nProvider,
+        { initialLocale: 'en' },
+        React.createElement(EntryHomeView, populatedHomeProps)
+      )
+    );
+    assert.equal(populatedLiveHomeMarkup.includes('data-hidesign-showcase-cta="recent-header"'), false);
+    assert.equal(populatedLiveHomeMarkup.includes('载入三阶段示范'), false);
+    assert.equal(populatedLiveHomeEnMarkup.includes('data-hidesign-showcase-cta="recent-header"'), false);
+    assert.equal(populatedLiveHomeEnMarkup.includes('Try 3-Stage Showcase'), false);
 
     // Deleting 1 screen from the 3-screen Showcase updates screenCount accurately from 3 -> 2
     const afterScreenDelete = await updateProjectAtomic(project.id, 'ws-demo', (curr) => {

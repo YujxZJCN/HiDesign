@@ -139,6 +139,8 @@ const MarkdownTableBlock: React.FC<{ headers: string[]; rows: string[][] }> = ({
   const { tx } = useI18n();
   const scrollRef = useRef<HTMLDivElement>(null);
   const [overflowRight, setOverflowRight] = useState(false);
+  const overflowRightRef = useRef(false);
+  const scrollRafRef = useRef(0);
   const [hasOverflow, setHasOverflow] = useState(false);
 
   useEffect(() => {
@@ -148,8 +150,10 @@ const MarkdownTableBlock: React.FC<{ headers: string[]; rows: string[][] }> = ({
     const measure = () => {
       rafId = 0;
       const overflows = el.scrollWidth > el.clientWidth + 4;
-      setHasOverflow(overflows);
-      setOverflowRight(overflows && el.scrollLeft + el.clientWidth < el.scrollWidth - 4);
+      const nextRight = overflows && el.scrollLeft + el.clientWidth < el.scrollWidth - 4;
+      overflowRightRef.current = nextRight;
+      setHasOverflow((prev) => (prev === overflows ? prev : overflows));
+      setOverflowRight((prev) => (prev === nextRight ? prev : nextRight));
     };
     const scheduleMeasure = () => {
       if (rafId) return;
@@ -160,6 +164,10 @@ const MarkdownTableBlock: React.FC<{ headers: string[]; rows: string[][] }> = ({
     ro?.observe(el);
     return () => {
       if (rafId) window.cancelAnimationFrame(rafId);
+      if (scrollRafRef.current) {
+        window.cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = 0;
+      }
       ro?.disconnect();
     };
   }, [headers, rows]);
@@ -178,9 +186,18 @@ const MarkdownTableBlock: React.FC<{ headers: string[]; rows: string[][] }> = ({
     <div className="relative overflow-hidden rounded-[7px] border border-black/[0.08] bg-white">
       <div
         ref={scrollRef}
-        onScroll={(e) => {
-          const el = e.currentTarget;
-          setOverflowRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 4);
+        onScroll={() => {
+          if (scrollRafRef.current) return;
+          scrollRafRef.current = window.requestAnimationFrame(() => {
+            scrollRafRef.current = 0;
+            const el = scrollRef.current;
+            if (!el) return;
+            const nextRight = el.scrollLeft + el.clientWidth < el.scrollWidth - 4;
+            if (overflowRightRef.current !== nextRight) {
+              overflowRightRef.current = nextRight;
+              setOverflowRight(nextRight);
+            }
+          });
         }}
         className="thin-scroll overflow-x-auto"
       >

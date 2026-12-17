@@ -6,7 +6,9 @@ import {
   buildPrototypeThumbnailSrcDoc,
   buildSketchThumbnailPreview,
   computeThumbnailViewportScale,
+  createThumbnailWarmPool,
   MAX_THUMBNAIL_TOKEN_BATCH,
+  MAX_WARM_THUMBNAIL_IFRAMES,
   mergeSettledDesignTokens,
   resolveThumbnailCoverMode,
   selectMissingTokenSlugs,
@@ -624,4 +626,245 @@ test('ProjectThumbnailCover SSR upholds strict stage switching, high-fidelity sh
     '#242320',
     'transparent label without backdropShapes must fall back to readable dark ink instead of invisible transparent'
   );
+});
+
+test('createThumbnailWarmPool eliminates mid-scroll reload thrashing, cancels fast-scroll pass-through cards, trickles on slow scroll, and evicts excess offscreen iframes in strict LRU order', () => {
+  assert.ok(MAX_WARM_THUMBNAIL_IFRAMES >= 24);
+
+  let clock = 1000;
+  let nextRafId = 1;
+  const rafQueue = new Map<number, () => void>();
+  let nextTimerId = 1;
+  const timers = new Map<number, { fireAt: number; cb: () => void }>();
+
+  const flushOneRaf = () => {
+    if (rafQueue.size === 0) return false;
+    const callbacks = [...rafQueue.values()];
+    rafQueue.clear();
+    for (const cb of callbacks) cb();
+    return true;
+  };
+
+  const advanceTime = (ms: number) => {
+    clock += ms;
+    for (const [id, t] of [...timers.entries()]) {
+      if (t.fireAt <= clock) {
+        timers.delete(id);
+        t.cb();
+      }
+    }
+  };
+
+  const pool = createThumbnailWarmPool({
+    maxWarmIframes: 4,
+    initialImmediateBudget: 2,
+    mountsPerIdleFrame: 2,
+    slowScrollFrameStride: 2,
+    fastVelocityPxPerMs: 0.65,
+    scrollIdleMs: 120,
+    now: () => clock,
+    requestFrame: (cb) => {
+      const id = nextRafId++;
+      rafQueue.set(id, cb);
+      return id;
+    },
+    cancelFrame: (id) => {
+      rafQueue.delete(id);
+    },
+    setTimer: (cb, ms) => {
+      const id = nextTimerId++;
+      timers.set(id, { fireAt: clock + ms, cb });
+      return id as unknown as ReturnType<typeof setTimeout>;
+    },
+    clearTimer: (id) => {
+      timers.delete(id as unknown as number);
+    },
+  });
+
+  const mounted = new Set<string>();
+  const mountCounts = new Map<string, number>();
+  const evictCounts = new Map<string, number>();
+
+  const registerCard = (id: string) => {
+    mountCounts.set(id, 0);
+    evictCounts.set(id, 0);
+    pool.register(id, {
+      onMount: () => {
+        mounted.add(id);
+        mountCounts.set(id, (mountCounts.get(id) || 0) + 1);
+      },
+      onEvict: () => {
+        mounted.delete(id);
+        evictCounts.set(id, (evictCounts.get(id) || 0) + 1);
+      },
+    });
+  };
+
+  for (let i = 1; i <= 8; i += 1) {
+    registerCard(`c${i}`);
+  }
+
+  // 1. Stationary initial render: first 2 cards mount synchronously, cards 3 & 4 stagger into next rAF
+  pool.setIntersecting('c1', true);
+  pool.setIntersecting('c2', true);
+  pool.setIntersecting('c3', true);
+  pool.setIntersecting('c4', true);
+  assert.deepEqual([...mounted], ['c1', 'c2'], 'visible immediate budget mounts synchronously');
+  assert.equal(pool.getStats().queuedCount, 2);
+
+  flushOneRaf();
+  assert.deepEqual([...mounted], ['c1', 'c2', 'c3', 'c4'], 'lookahead cards drain smoothly on rAF');
+
+  // 2. Repeated back-and-forth scrolling within maxWarmIframes (4) -> ZERO unmounts, ZERO reloads!
+  pool.setIntersecting('c1', false);
+  pool.setIntersecting('c2', false);
+  pool.setIntersecting('c1', true);
+  pool.setIntersecting('c2', true);
+  assert.equal(evictCounts.get('c1'), 0);
+  assert.equal(evictCounts.get('c2'), 0);
+  assert.equal(mountCounts.get('c1'), 1);
+  assert.equal(mountCounts.get('c2'), 1);
+
+  // 3. Fast flick across pass-through cards c5 & c6 to destination c7 & c8:
+  //    - Zero mounts happen mid-flick
+  //    - Pass-through c5 & c6 exit intersection before idle and NEVER mount at all!
+  pool.notifyScrollPosition(0);
+  advanceTime(16);
+  pool.notifyScrollPosition(400); // velocity = 25 px/ms >> 0.65 (fast!)
+  assert.equal(pool.getStats().scrollState, 'fast');
+
+  // Cards c1..c4 leave viewport in sequence (c1 oldest offscreen, then c2, c3, c4)
+  pool.setIntersecting('c1', false);
+  pool.setIntersecting('c2', false);
+  pool.setIntersecting('c3', false);
+  pool.setIntersecting('c4', false);
+
+  // Pass-through cards c5 & c6 enter and exit mid-flick
+  pool.setIntersecting('c5', true);
+  pool.setIntersecting('c6', true);
+  assert.equal(mounted.has('c5'), false, 'must never mount iframes during fast scroll');
+  assert.equal(mounted.has('c6'), false);
+  pool.setIntersecting('c5', false);
+  pool.setIntersecting('c6', false);
+
+  // Destination cards c7 & c8 enter viewport; 1-frame turnaround velocity dip does not prematurely flush
+  pool.setIntersecting('c7', true);
+  pool.setIntersecting('c8', true);
+  advanceTime(16);
+  pool.notifyScrollPosition(402); // brief turnaround frame (velocity 0.125) stays gated in 'fast'
+  assert.equal(pool.getStats().scrollState, 'fast');
+  assert.equal(mounted.has('c7'), false);
+
+  // Scroll settles after 120ms -> c7 & c8 mount on rAF, and oldest offscreen c1 & c2 are LRU-evicted!
+  advanceTime(125);
+  assert.equal(pool.getStats().scrollState, 'idle');
+  flushOneRaf();
+  assert.equal(mountCounts.get('c5'), 0, 'pass-through card c5 must never have mounted');
+  assert.equal(mountCounts.get('c6'), 0, 'pass-through card c6 must never have mounted');
+  assert.equal(mounted.has('c7'), true);
+  assert.equal(mounted.has('c8'), true);
+  assert.equal(mounted.size, 4, 'mounted pool must stay bounded at maxWarmIframes=4');
+  assert.equal(mounted.has('c1'), false, 'oldest offscreen c1 must be evicted first');
+  assert.equal(mounted.has('c2'), false, 'second-oldest offscreen c2 must be evicted second');
+  assert.equal(mounted.has('c3'), true, 'more recent warm c3 stays retained');
+  assert.equal(mounted.has('c4'), true, 'more recent warm c4 stays retained');
+
+  // 4. Sustained slow reading scroll trickles lookahead mounts without waiting for full stop
+  pool.notifyScrollPosition(400);
+  advanceTime(20);
+  pool.notifyScrollPosition(404); // 0.2 px/ms -> 'slow'
+  assert.equal(pool.getStats().scrollState, 'slow');
+  pool.setIntersecting('c5', true);
+  flushOneRaf(); // stride frame 1 (no mount yet)
+  assert.equal(mounted.has('c5'), false);
+  flushOneRaf(); // stride frame 2 -> mounts 1 card gently
+  assert.equal(mounted.has('c5'), true);
+
+  // 5. Never evicts currently visible/intersecting cards even if >maxWarmIframes (6 > 4) intersect simultaneously
+  pool.setIntersecting('c3', true);
+  pool.setIntersecting('c4', true);
+  pool.setIntersecting('c6', true);
+  advanceTime(130);
+  while (flushOneRaf()) {
+    // drain all
+  }
+  assert.equal(mounted.size, 6, '6 simultaneously visible cards remain mounted without self-eviction thrash');
+  // Once c3 & c4 scroll offscreen while idle, pool trims back down to maxWarmIframes (4) immediately
+  pool.setIntersecting('c3', false);
+  assert.equal(mounted.size, 5);
+  assert.equal(mounted.has('c3'), false);
+  pool.setIntersecting('c4', false);
+  assert.equal(mounted.size, 4);
+  assert.equal(mounted.has('c4'), false);
+
+  // 6. Unregister & dispose clean up accurately
+  pool.unregister('c7');
+  assert.equal(pool.getStats().mountedCount, 3);
+  pool.dispose();
+  assert.equal(pool.getStats().registeredCount, 0);
+  assert.equal(pool.getStats().mountedCount, 0);
+});
+
+test('buildPrototypeThumbnailSrcDoc and buildSketchThumbnailPreview LRU caches preserve exact outputs across tweaks/tokens variants and settle CSS animations', async () => {
+  const vm = await import('node:vm');
+  const html = '<!doctype html><html><head><style>@keyframes spin{to{transform:rotate(360deg)}}</style></head><body><div>Card</div></body></html>';
+
+  const docLight = buildPrototypeThumbnailSrcDoc({
+    html,
+    tokensCss: ':root{--accent:#111;}',
+    tweaks: { accentColor: '#111', darkMode: false, densityScale: 1, fontMood: 'design-system' },
+  });
+  const docLightHit = buildPrototypeThumbnailSrcDoc({
+    html,
+    tokensCss: ':root{--accent:#111;}',
+    tweaks: { fontMood: 'design-system', densityScale: 1, darkMode: false, accentColor: '#111' },
+  });
+  const docDark = buildPrototypeThumbnailSrcDoc({
+    html,
+    tokensCss: ':root{--accent:#111;}',
+    tweaks: { accentColor: '#111', darkMode: true, densityScale: 1, fontMood: 'design-system' },
+  });
+
+  assert.equal(docLightHit, docLight, 'identical tweaks with reordered keys must hit exact cached srcDoc');
+  assert.notEqual(docDark, docLight, 'dark-mode tweak variant must not collide with light-mode cache entry');
+  assert.match(docLight, /hidesign-thumb-settled/, 'shim must inject CSS animation/transition settle style after load');
+  assert.match(docLight, /document\.getAnimations/, 'shim must finish finite entrance animations and pause infinite ones');
+
+  const shimMatch = docLight.match(/<script data-hidesign-thumb-shim="true">([\s\S]*?)<\/script>/);
+  assert.ok(shimMatch?.[1]);
+  assert.doesNotThrow(() => new vm.Script(shimMatch![1]), 'thumbnail shim JS must compile cleanly');
+
+  // Exercise >70 distinct HTML inputs and >52 sketch scenes to test LRU eviction without corruption
+  for (let i = 0; i < 72; i += 1) {
+    const out = buildPrototypeThumbnailSrcDoc({ html: `<!doctype html><html><body>Item ${i}</body></html>` });
+    assert.ok(out.includes(`Item ${i}`));
+  }
+  for (let i = 0; i < 54; i += 1) {
+    const scene = JSON.stringify({
+      elements: [{ id: `r-${i}`, type: 'rectangle', x: i * 5, y: 0, width: 100, height: 60 }],
+    });
+    const p1 = buildSketchThumbnailPreview(scene);
+    const p2 = buildSketchThumbnailPreview(scene);
+    assert.deepEqual(p1, p2);
+    assert.notEqual(p1, p2, 'cached sketch preview must return a fresh wrapper object');
+  }
+
+  // Site-wide scroll hardening wiring contracts
+  const repoRoot = path.resolve(process.cwd());
+  const [homeSrc, thumbSrc, cmdSrc, mdSrc, chatSrc] = await Promise.all([
+    fs.readFile(path.join(repoRoot, 'apps/web/src/components/od/EntryHomeView.tsx'), 'utf8'),
+    fs.readFile(path.join(repoRoot, 'apps/web/src/components/od/ProjectThumbnailCover.tsx'), 'utf8'),
+    fs.readFile(path.join(repoRoot, 'apps/web/src/components/od/CommandPaletteModal.tsx'), 'utf8'),
+    fs.readFile(path.join(repoRoot, 'apps/web/src/components/od/ChatMarkdown.tsx'), 'utf8'),
+    fs.readFile(path.join(repoRoot, 'apps/web/src/components/od/ProjectChatPane.tsx'), 'utf8'),
+  ]);
+
+  assert.match(homeSrc, /data-hidesign-scroll-root="true"/);
+  assert.match(homeSrc, /const ProjectGridCard: React\.FC<ProjectGridCardProps> = React\.memo/);
+  assert.match(homeSrc, /const DesignSystemGridCard: React\.FC<DesignSystemGridCardProps> = React\.memo/);
+  assert.equal(homeSrc.includes('backdrop-blur-sm'), false, 'project cards must not layer backdrop-blur over scaled iframes');
+  assert.equal(thumbSrc.includes('loading="lazy"'), false, 'native iframe lazy loading must not override idle warm-pool preloading');
+  assert.match(cmdSrc, /lastPointerPosRef/, 'CommandPaletteModal must guard hover activeIdx updates against stationary-cursor scrolling');
+  assert.match(mdSrc, /scrollRafRef/, 'ChatMarkdown table horizontal scroll must coalesce overflow checks to rAF');
+  assert.match(chatSrc, /showScrollBottomRef/, 'ProjectChatPane scroll handler must skip redundant setShowScrollBottom calls');
 });

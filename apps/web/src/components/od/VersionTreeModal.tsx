@@ -2850,7 +2850,7 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
                                 return next;
                               })
                             }
-                            className="my-0.5 flex min-w-0 flex-1 items-center justify-between gap-2 rounded-[7px] border border-dashed border-black/[0.1] bg-white/70 px-2.5 py-2 text-left text-[11px] text-[#68665f] transition hover:border-black/[0.24] hover:bg-white hover:text-[#181715]"
+                            className="my-0.5 flex min-w-0 flex-1 items-center justify-between gap-2 rounded-[7px] border border-dashed border-black/[0.1] bg-white/70 px-2.5 py-2 text-left text-[11px] text-[#68665f] transition-colors [contain:layout_style_paint] hover:border-black/[0.24] hover:bg-white hover:text-[#181715]"
                           >
                             <span className="inline-flex min-w-0 flex-1 items-center gap-1.5">
                               <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[#8a8880]" />
@@ -2957,7 +2957,7 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
                                 setMobileTab('stage');
                               }
                             }}
-                            className={`my-0.5 min-w-0 flex-1 cursor-pointer rounded-[8px] border px-2.5 py-2 transition ${
+                            className={`my-0.5 min-w-0 flex-1 cursor-pointer rounded-[8px] border px-2.5 py-2 transition-colors [contain:layout_style_paint] ${
                               isGroupSelected
                                 ? 'border-[#181715] bg-white shadow-[0_2px_10px_rgba(24,23,21,0.08)]'
                                 : 'border-transparent bg-transparent hover:border-black/[0.09] hover:bg-white/90'
@@ -3115,7 +3115,7 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
                               setMobileTab('stage');
                             }
                           }}
-                          className={`my-0.5 min-w-0 flex-1 cursor-pointer rounded-[8px] border px-2.5 py-2 transition ${
+                          className={`my-0.5 min-w-0 flex-1 cursor-pointer rounded-[8px] border px-2.5 py-2 transition-colors [contain:layout_style_paint] ${
                             isSelected
                               ? 'border-[#181715] bg-white shadow-[0_2px_10px_rgba(24,23,21,0.08)]'
                               : 'border-transparent bg-transparent hover:border-black/[0.09] hover:bg-white/90'
