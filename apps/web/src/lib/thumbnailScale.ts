@@ -921,8 +921,9 @@ export function mergeSettledDesignTokens(
 
 export const MAX_WARM_THUMBNAIL_IFRAMES = 36;
 export const THUMBNAIL_PRELOAD_ROOT_MARGIN = '900px 0px';
-export const THUMBNAIL_SCROLL_FAST_VELOCITY_PX_PER_MS = 0.65;
-export const THUMBNAIL_SCROLL_IDLE_MS = 120;
+export const THUMBNAIL_VISIBLE_ROOT_MARGIN = '48px 0px';
+export const THUMBNAIL_SCROLL_FAST_VELOCITY_PX_PER_MS = 0.22;
+export const THUMBNAIL_SCROLL_IDLE_MS = 180;
 
 export interface ThumbnailWarmPoolSlotCallbacks {
   onMount: () => void;
@@ -948,6 +949,7 @@ interface InternalPoolSlot {
   callbacks: ThumbnailWarmPoolSlotCallbacks;
   mounted: boolean;
   intersecting: boolean;
+  visible: boolean;
   queued: boolean;
   lastOffscreenSeq: number;
 }
@@ -956,7 +958,9 @@ export interface ThumbnailWarmPool {
   register: (id: string, callbacks: ThumbnailWarmPoolSlotCallbacks) => void;
   unregister: (id: string) => void;
   setIntersecting: (id: string, isIntersecting: boolean) => void;
+  setVisible: (id: string, isVisible: boolean) => void;
   notifyScrollPosition: (scrollTop: number) => void;
+  resetScrollState: (scrollTop?: number) => void;
   getStats: () => {
     registeredCount: number;
     mountedCount: number;
@@ -968,9 +972,9 @@ export interface ThumbnailWarmPool {
 
 export function createThumbnailWarmPool(opts: ThumbnailWarmPoolOptions = {}): ThumbnailWarmPool {
   const maxWarmIframes = Math.max(1, opts.maxWarmIframes ?? MAX_WARM_THUMBNAIL_IFRAMES);
-  const initialImmediateBudget = Math.max(0, opts.initialImmediateBudget ?? 6);
-  const mountsPerIdleFrame = Math.max(1, opts.mountsPerIdleFrame ?? 2);
-  const slowScrollFrameStride = Math.max(1, opts.slowScrollFrameStride ?? 3);
+  const initialImmediateBudget = Math.max(0, opts.initialImmediateBudget ?? 0);
+  const mountsPerIdleFrame = Math.max(1, opts.mountsPerIdleFrame ?? 1);
+  const slowScrollFrameStride = Math.max(1, opts.slowScrollFrameStride ?? 6);
   const fastVelocityPxPerMs = opts.fastVelocityPxPerMs ?? THUMBNAIL_SCROLL_FAST_VELOCITY_PX_PER_MS;
   const scrollIdleMs = Math.max(16, opts.scrollIdleMs ?? THUMBNAIL_SCROLL_IDLE_MS);
 
@@ -1009,6 +1013,7 @@ export function createThumbnailWarmPool(opts: ThumbnailWarmPoolOptions = {}): Th
   let drainRafId = 0;
   let slowStrideCounter = 0;
   let slowSampleStreak = 0;
+  let anyVisibleTracked = false;
 
   const cancelDrainRaf = () => {
     if (drainRafId) {
@@ -1038,11 +1043,33 @@ export function createThumbnailWarmPool(opts: ThumbnailWarmPoolOptions = {}): Th
     if (idx >= 0) mountQueue.splice(idx, 1);
   };
 
+  const popNextQueuedSlot = (): InternalPoolSlot | null => {
+    if (anyVisibleTracked) {
+      for (let i = 0; i < mountQueue.length; i += 1) {
+        const candidate = slots.get(mountQueue[i]);
+        if (candidate && !candidate.mounted && candidate.intersecting && candidate.visible) {
+          mountQueue.splice(i, 1);
+          candidate.queued = false;
+          return candidate;
+        }
+      }
+    }
+    while (mountQueue.length > 0) {
+      const nextId = mountQueue.shift()!;
+      const slot = slots.get(nextId);
+      if (!slot) continue;
+      slot.queued = false;
+      if (slot.mounted || !slot.intersecting) continue;
+      return slot;
+    }
+    return null;
+  };
+
   const evictExcessOffscreen = (forceCap = maxWarmIframes) => {
     if (mountedCount <= forceCap) return;
     const candidates: InternalPoolSlot[] = [];
     for (const slot of slots.values()) {
-      if (slot.mounted && !slot.intersecting) {
+      if (slot.mounted && !slot.intersecting && !slot.visible) {
         candidates.push(slot);
       }
     }
@@ -1083,11 +1110,8 @@ export function createThumbnailWarmPool(opts: ThumbnailWarmPoolOptions = {}): Th
 
       let mountedThisFrame = 0;
       while (mountQueue.length > 0 && mountedThisFrame < budget) {
-        const nextId = mountQueue.shift()!;
-        const slot = slots.get(nextId);
-        if (!slot) continue;
-        slot.queued = false;
-        if (slot.mounted || !slot.intersecting) continue;
+        const slot = popNextQueuedSlot();
+        if (!slot) break;
         mountSlotNow(slot);
         mountedThisFrame += 1;
       }
@@ -1123,6 +1147,7 @@ export function createThumbnailWarmPool(opts: ThumbnailWarmPoolOptions = {}): Th
         callbacks,
         mounted: false,
         intersecting: false,
+        visible: false,
         queued: false,
         lastOffscreenSeq: 0,
       });
@@ -1144,9 +1169,19 @@ export function createThumbnailWarmPool(opts: ThumbnailWarmPoolOptions = {}): Th
         cancelIdleTimer();
         mountQueue.length = 0;
         scrollState = 'idle';
-        lastScrollTop = null;
         immediateBurstUsed = 0;
         slowSampleStreak = 0;
+        anyVisibleTracked = false;
+      }
+    },
+
+    setVisible(id, isVisible) {
+      const slot = slots.get(id);
+      if (!slot) return;
+      anyVisibleTracked = true;
+      slot.visible = isVisible;
+      if (isVisible && slot.queued) {
+        scheduleDrain();
       }
     },
 
@@ -1158,11 +1193,12 @@ export function createThumbnailWarmPool(opts: ThumbnailWarmPoolOptions = {}): Th
 
       if (isIntersecting) {
         if (slot.mounted) return;
-        // Immediate synchronous first-paint path for visible top cards when stationary
+        // Immediate synchronous first-paint path when configured (skips offscreen preload cards when visibility is tracked)
         if (
           scrollState === 'idle' &&
           mountedCount < initialImmediateBudget &&
-          immediateBurstUsed < initialImmediateBudget
+          immediateBurstUsed < initialImmediateBudget &&
+          (!anyVisibleTracked || slot.visible)
         ) {
           immediateBurstUsed += 1;
           scheduleImmediateBurstReset();
@@ -1172,6 +1208,7 @@ export function createThumbnailWarmPool(opts: ThumbnailWarmPoolOptions = {}): Th
         }
         enqueueSlot(slot);
       } else {
+        slot.visible = false;
         if (wasIntersecting) {
           slot.lastOffscreenSeq = ++seq;
         }
@@ -1192,9 +1229,17 @@ export function createThumbnailWarmPool(opts: ThumbnailWarmPoolOptions = {}): Th
 
     notifyScrollPosition(scrollTop) {
       const ts = nowFn();
-      if (scrollState === 'idle') {
-        const baselineTop = lastScrollTop ?? 0;
-        const firstFrameVelocity = Math.abs(scrollTop - baselineTop) / 16;
+      if (lastScrollTop === null) {
+        lastScrollTop = scrollTop;
+        lastScrollAt = ts;
+        if (scrollState === 'idle') {
+          scrollState = 'slow';
+          slowSampleStreak = 0;
+          scheduleDrain();
+        }
+      } else if (scrollState === 'idle') {
+        const dt = Math.max(16, Math.min(64, ts - lastScrollAt || 16));
+        const firstFrameVelocity = Math.abs(scrollTop - lastScrollTop) / dt;
         scrollState = firstFrameVelocity > fastVelocityPxPerMs ? 'fast' : 'slow';
         slowSampleStreak = 0;
         if (scrollState === 'fast') {
@@ -1202,7 +1247,9 @@ export function createThumbnailWarmPool(opts: ThumbnailWarmPoolOptions = {}): Th
         } else {
           scheduleDrain();
         }
-      } else if (lastScrollTop !== null) {
+        lastScrollTop = scrollTop;
+        lastScrollAt = ts;
+      } else {
         const dt = Math.max(1, ts - lastScrollAt);
         const dy = Math.abs(scrollTop - lastScrollTop);
         const velocity = dy / dt;
@@ -1221,9 +1268,9 @@ export function createThumbnailWarmPool(opts: ThumbnailWarmPoolOptions = {}): Th
             scheduleDrain();
           }
         }
+        lastScrollTop = scrollTop;
+        lastScrollAt = ts;
       }
-      lastScrollTop = scrollTop;
-      lastScrollAt = ts;
 
       cancelIdleTimer();
       idleTimer = setTimerFn(() => {
@@ -1234,6 +1281,17 @@ export function createThumbnailWarmPool(opts: ThumbnailWarmPoolOptions = {}): Th
         evictExcessOffscreen(maxWarmIframes);
         scheduleDrain();
       }, scrollIdleMs);
+    },
+
+    resetScrollState(scrollTop) {
+      cancelIdleTimer();
+      scrollState = 'idle';
+      slowStrideCounter = 0;
+      slowSampleStreak = 0;
+      lastScrollTop = typeof scrollTop === 'number' ? scrollTop : null;
+      lastScrollAt = nowFn();
+      evictExcessOffscreen(maxWarmIframes);
+      scheduleDrain();
     },
 
     getStats() {
@@ -1255,6 +1313,7 @@ export function createThumbnailWarmPool(opts: ThumbnailWarmPoolOptions = {}): Th
       lastScrollTop = null;
       immediateBurstUsed = 0;
       slowSampleStreak = 0;
+      anyVisibleTracked = false;
     },
   };
 }

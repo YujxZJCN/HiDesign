@@ -2100,7 +2100,10 @@ export const ShareHandoffModal: React.FC<{
     const resolved = c.status === 'resolved_by_agent';
     const screenTitle = project.productGraph.screens.find((s) => s.filePath === c.filePath)?.title;
     return (
-      <div key={c.id} className="flex items-start justify-between gap-3 p-3 text-[12px]">
+      <div
+        key={c.id}
+        className="flex items-start justify-between gap-3 p-3 text-[12px] [contain:layout_style_paint]"
+      >
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-medium text-[#181715]">
@@ -3178,7 +3181,7 @@ export const CritiqueDrawer: React.FC<{
           visibleCritiques.map((c) => (
             <div
               key={c.id}
-              className={`rounded-[8px] border p-3 text-[12px] transition ${
+              className={`rounded-[8px] border p-3 text-[12px] transition-colors [contain:layout_style_paint] ${
                 c.resolved
                   ? 'border-black/[0.06] bg-white opacity-75'
                   : 'border-black/[0.08] bg-[#faf9f6]'

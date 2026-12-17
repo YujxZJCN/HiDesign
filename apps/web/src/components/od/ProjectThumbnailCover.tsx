@@ -10,6 +10,7 @@ import {
   resolveThumbnailCoverMode,
   THUMBNAIL_PRELOAD_ROOT_MARGIN,
   THUMBNAIL_VIRTUAL_WIDTH,
+  THUMBNAIL_VISIBLE_ROOT_MARGIN,
   type ThumbnailWarmPool,
 } from '../../lib/thumbnailScale';
 import { useI18n } from '../../lib/i18n';
@@ -91,9 +92,24 @@ function getBrowserThumbnailWarmPool(): ThumbnailWarmPool {
   return browserWarmPool;
 }
 
+export function resetBrowserThumbnailScrollState(scrollTop = 0): void {
+  browserWarmPool?.resetScrollState(scrollTop);
+  for (const [root, ctrl] of scrollRootObservers.entries()) {
+    ctrl.syncScrollHeight(root);
+  }
+}
+
+interface ViewportBandCallbacks {
+  onPreloadChange: (isIntersecting: boolean) => void;
+  onVisibleChange?: (isVisible: boolean) => void;
+}
+
 interface SharedScrollRootObserver {
-  io: IntersectionObserver;
-  callbacks: Map<Element, (isIntersecting: boolean) => void>;
+  visibleIo: IntersectionObserver;
+  preloadIo: IntersectionObserver;
+  visibleCallbacks: Map<Element, (isVisible: boolean) => void>;
+  preloadCallbacks: Map<Element, (isIntersecting: boolean) => void>;
+  syncScrollHeight: (targetRoot: Element | null) => void;
   detachScroll: () => void;
 }
 
@@ -113,19 +129,42 @@ function findNearestScrollRoot(el: HTMLElement): HTMLElement | null {
   return null;
 }
 
+function readRootScrollHeight(root: Element | null): number {
+  if (root instanceof HTMLElement) return root.scrollHeight;
+  if (typeof document !== 'undefined' && document.documentElement) {
+    return document.documentElement.scrollHeight;
+  }
+  return 0;
+}
+
 function observeThumbnailViewportBand(
   el: HTMLElement,
-  onIntersectChange: (isIntersecting: boolean) => void
+  handlers: ViewportBandCallbacks
 ): () => void {
   const root = findNearestScrollRoot(el);
   let controller = scrollRootObservers.get(root);
   if (!controller) {
-    const callbacks = new Map<Element, (isIntersecting: boolean) => void>();
-    const io = new IntersectionObserver(
+    const visibleCallbacks = new Map<Element, (isVisible: boolean) => void>();
+    const preloadCallbacks = new Map<Element, (isIntersecting: boolean) => void>();
+    // Observe visible band FIRST so visibleIo callbacks precede preloadIo callbacks in the same frame
+    const visibleIo = new IntersectionObserver(
       (entries) => {
         for (let i = 0; i < entries.length; i += 1) {
           const entry = entries[i];
-          const cb = callbacks.get(entry.target);
+          const cb = visibleCallbacks.get(entry.target);
+          if (cb) cb(entry.isIntersecting);
+        }
+      },
+      {
+        root,
+        rootMargin: THUMBNAIL_VISIBLE_ROOT_MARGIN,
+      }
+    );
+    const preloadIo = new IntersectionObserver(
+      (entries) => {
+        for (let i = 0; i < entries.length; i += 1) {
+          const entry = entries[i];
+          const cb = preloadCallbacks.get(entry.target);
           if (cb) cb(entry.isIntersecting);
         }
       },
@@ -135,35 +174,67 @@ function observeThumbnailViewportBand(
       }
     );
     const pool = getBrowserThumbnailWarmPool();
+    let lastScrollHeight = readRootScrollHeight(root);
+    const syncScrollHeight = (targetRoot: Element | null) => {
+      lastScrollHeight = readRootScrollHeight(targetRoot);
+    };
     let detachScroll: () => void = () => undefined;
     if (root) {
       const onScroll = () => {
+        const nextHeight = root.scrollHeight;
+        if (Math.abs(nextHeight - lastScrollHeight) > 2) {
+          lastScrollHeight = nextHeight;
+          pool.resetScrollState(root.scrollTop);
+          return;
+        }
         pool.notifyScrollPosition(root.scrollTop);
       };
       root.addEventListener('scroll', onScroll, { passive: true });
       detachScroll = () => root.removeEventListener('scroll', onScroll);
     } else if (typeof window !== 'undefined') {
       const onWinScroll = () => {
-        pool.notifyScrollPosition(window.scrollY || 0);
+        const nextHeight = readRootScrollHeight(null);
+        const curTop = window.scrollY || 0;
+        if (Math.abs(nextHeight - lastScrollHeight) > 2) {
+          lastScrollHeight = nextHeight;
+          pool.resetScrollState(curTop);
+          return;
+        }
+        pool.notifyScrollPosition(curTop);
       };
       window.addEventListener('scroll', onWinScroll, { passive: true });
       detachScroll = () => window.removeEventListener('scroll', onWinScroll);
     }
-    controller = { io, callbacks, detachScroll };
+    controller = {
+      visibleIo,
+      preloadIo,
+      visibleCallbacks,
+      preloadCallbacks,
+      syncScrollHeight,
+      detachScroll,
+    };
     scrollRootObservers.set(root, controller);
   }
 
-  controller.callbacks.set(el, onIntersectChange);
-  controller.io.observe(el);
+  if (handlers.onVisibleChange) {
+    controller.visibleCallbacks.set(el, handlers.onVisibleChange);
+    controller.visibleIo.observe(el);
+  }
+  controller.preloadCallbacks.set(el, handlers.onPreloadChange);
+  controller.preloadIo.observe(el);
 
   return () => {
     const active = scrollRootObservers.get(root);
     if (!active) return;
-    active.callbacks.delete(el);
-    active.io.unobserve(el);
-    if (active.callbacks.size === 0) {
+    if (active.visibleCallbacks.delete(el)) {
+      active.visibleIo.unobserve(el);
+    }
+    active.preloadCallbacks.delete(el);
+    active.preloadIo.unobserve(el);
+    if (active.preloadCallbacks.size === 0 && active.visibleCallbacks.size === 0) {
       active.detachScroll();
-      active.io.disconnect();
+      active.visibleIo.disconnect();
+      active.preloadIo.disconnect();
       scrollRootObservers.delete(root);
     }
   };
@@ -196,6 +267,9 @@ export const ProjectThumbnailCover: React.FC<ProjectThumbnailCoverProps> = React
   const [isNearViewport, setIsNearViewport] = useState(
     () => typeof IntersectionObserver === 'undefined'
   );
+  const [isSketchActivated, setIsSketchActivated] = useState(
+    () => typeof IntersectionObserver === 'undefined'
+  );
   const svgPrefix = useId().replace(/[^a-zA-Z0-9_-]/g, '');
 
   const hasHtml = Boolean(html && html.trim().length > 0);
@@ -222,6 +296,7 @@ export const ProjectThumbnailCover: React.FC<ProjectThumbnailCoverProps> = React
   });
 
   const isPrototypeCover = coverKind === 'prototype';
+  const isSketchCover = coverKind === 'sketch' && Boolean(sketchThumb);
 
   useEffect(() => {
     if (!isPrototypeCover) {
@@ -239,8 +314,13 @@ export const ProjectThumbnailCover: React.FC<ProjectThumbnailCoverProps> = React
       onMount: () => setIsNearViewport(true),
       onEvict: () => setIsNearViewport(false),
     });
-    const unobserveViewport = observeThumbnailViewportBand(el, (isIntersecting) => {
-      pool.setIntersecting(slotId, isIntersecting);
+    const unobserveViewport = observeThumbnailViewportBand(el, {
+      onVisibleChange: (isVisible) => {
+        pool.setVisible(slotId, isVisible);
+      },
+      onPreloadChange: (isIntersecting) => {
+        pool.setIntersecting(slotId, isIntersecting);
+      },
     });
     return () => {
       unobserveViewport();
@@ -248,8 +328,25 @@ export const ProjectThumbnailCover: React.FC<ProjectThumbnailCoverProps> = React
     };
   }, [isPrototypeCover, svgPrefix]);
 
+  useEffect(() => {
+    if (!isSketchCover || isSketchActivated) return;
+    const el = containerRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') {
+      setIsSketchActivated(true);
+      return;
+    }
+    const unobserve = observeThumbnailViewportBand(el, {
+      onPreloadChange: (isIntersecting) => {
+        if (isIntersecting) {
+          setIsSketchActivated(true);
+        }
+      },
+    });
+    return unobserve;
+  }, [isSketchCover, isSketchActivated]);
+
   useIsomorphicLayoutEffect(() => {
-    if (!isPrototypeCover) return;
+    if (!isPrototypeCover || !isNearViewport) return;
     const el = containerRef.current;
     if (!el) return;
 
@@ -273,7 +370,7 @@ export const ProjectThumbnailCover: React.FC<ProjectThumbnailCoverProps> = React
     }
 
     return observeThumbnailBoxSize(el, commitSize);
-  }, [isPrototypeCover]);
+  }, [isPrototypeCover, isNearViewport]);
 
   const safeHtml = useMemo(() => {
     if (!isPrototypeCover || !isNearViewport || tokensPending) return '';
@@ -321,33 +418,36 @@ export const ProjectThumbnailCover: React.FC<ProjectThumbnailCoverProps> = React
   if (coverKind === 'sketch' && sketchThumb) {
     return (
       <div
+        ref={containerRef}
         data-hidesign-thumb-kind="sketch"
         className="relative flex aspect-[16/10] w-full flex-col overflow-hidden border-b border-[#ededed] bg-[#fcfbf9] [contain:layout_style_paint]"
         style={SKETCH_PAPER_DOT_STYLE}
       >
         <div className="min-h-0 flex-1 px-3 pt-2.5 pb-1">
-          <svg
-            viewBox={sketchThumb.viewBox}
-            preserveAspectRatio="xMidYMid meet"
-            className="h-full w-full"
-            aria-hidden="true"
-          >
-            <SketchSvgPatternDefs prefix={svgPrefix} />
-            {sketchThumb.shapes.map((s, idx) =>
-              renderSketchShapeSvg(s, {
-                key: `t-${s.key}-${idx}`,
-                svgPrefix,
-                stroke: s.stroke,
-                fill: s.fill,
-                fillOpacity: s.fill === 'none' ? 0 : 1,
-                strokeOpacity: 0.92,
-                strokeWidth: Math.max(0.75, Math.min(1.4, (s.strokeWidth ?? 1.5) * 0.65)),
-                preserveStyle: true,
-                backdropShapes: sketchThumb.shapes,
-                shapeIndex: idx,
-              })
-            )}
-          </svg>
+          {isSketchActivated && (
+            <svg
+              viewBox={sketchThumb.viewBox}
+              preserveAspectRatio="xMidYMid meet"
+              className="h-full w-full"
+              aria-hidden="true"
+            >
+              <SketchSvgPatternDefs prefix={svgPrefix} />
+              {sketchThumb.shapes.map((s, idx) =>
+                renderSketchShapeSvg(s, {
+                  key: `t-${s.key}-${idx}`,
+                  svgPrefix,
+                  stroke: s.stroke,
+                  fill: s.fill,
+                  fillOpacity: s.fill === 'none' ? 0 : 1,
+                  strokeOpacity: 0.92,
+                  strokeWidth: Math.max(0.75, Math.min(1.4, (s.strokeWidth ?? 1.5) * 0.65)),
+                  preserveStyle: true,
+                  backdropShapes: sketchThumb.shapes,
+                  shapeIndex: idx,
+                })
+              )}
+            </svg>
+          )}
         </div>
         <div
           data-hidesign-sketch-badge-bar="true"

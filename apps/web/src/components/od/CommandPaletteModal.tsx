@@ -138,7 +138,17 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     }
   }, [open]);
 
-  const items = useMemo<CommandItem[]>(() => {
+  const dsBySlug = useMemo(() => {
+    const map = new Map<string, DesignSystemCatalogItem>();
+    for (let i = 0; i < designSystems.length; i += 1) {
+      const ds = designSystems[i];
+      map.set(ds.slug, ds);
+      map.set(ds.slug.toLowerCase(), ds);
+    }
+    return map;
+  }, [designSystems]);
+
+  const baseLocalizedItems = useMemo<Array<CommandItem & { searchHaystackLower: string }>>(() => {
     if (!open) return [];
     const list: CommandItem[] = [
       ...(canWriteProject
@@ -484,10 +494,13 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     }
 
     for (const p of projects) {
-      const ds = findDesignSystemBySlug(p.productGraph.designSystemSlug, designSystems);
+      const cleanedSlug = (p.productGraph.designSystemSlug || '').trim();
+      const ds = cleanedSlug
+        ? (dsBySlug.get(cleanedSlug) ?? dsBySlug.get(cleanedSlug.toLowerCase()))
+        : undefined;
       const dsLabel = formatDesignSystemCompactLabel(
-        p.productGraph.designSystemSlug,
-        designSystems,
+        cleanedSlug,
+        ds ? [ds] : undefined,
         locale
       );
       const pageCount =
@@ -509,21 +522,20 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     }
 
     if (canWriteDesignSystem && onEditDesignSystem) {
-      const activeCustomSlug =
-        activeProject &&
-        findDesignSystemBySlug(activeProject.productGraph.designSystemSlug, designSystems)
-          ?.isCustom
-          ? findDesignSystemBySlug(activeProject.productGraph.designSystemSlug, designSystems)
-              ?.slug
-          : undefined;
+      const activeProjSlug = (activeProject?.productGraph.designSystemSlug || '').trim();
+      const activeDsEntry = activeProjSlug
+        ? (dsBySlug.get(activeProjSlug) ?? dsBySlug.get(activeProjSlug.toLowerCase()))
+        : undefined;
+      const activeCustomSlug = activeDsEntry?.isCustom ? activeDsEntry.slug : undefined;
       for (const ds of designSystems) {
         if (!ds.isCustom || ds.slug === activeCustomSlug) continue;
+        const cmdHint = formatDesignSystemCommandHint(ds, locale);
         list.push({
           id: `edit-ds-${ds.slug}`,
           group: '编辑设计规范',
           label: `编辑自建规范：${formatDesignSystemFullName(ds.slug, [ds], locale)}`,
-          hint: formatDesignSystemCommandHint(ds, locale) || '配色 / 圆角 / 文档',
-          rawHint: Boolean(formatDesignSystemCommandHint(ds, locale)),
+          hint: cmdHint || '配色 / 圆角 / 文档',
+          rawHint: Boolean(cmdHint),
           searchText: `edit custom design system 编辑规范 自定义 修改 ${getDesignSystemCommandSearchText(ds)}`,
           icon: <Pencil className="h-3.5 w-3.5" />,
           run: () => onEditDesignSystem(ds),
@@ -546,34 +558,33 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       }
     }
 
-    const localized = list.map((it) => ({
-      ...it,
-      group: t(it.group),
-      label: it.rawLabel ? it.label : t(it.label),
-      hint: it.hint ? (it.rawHint ? it.hint : t(it.hint)) : undefined,
-      hintSuffix: it.hintSuffix ? t(it.hintSuffix) : undefined,
-      searchText: [it.searchText, it.rawLabel ? '' : it.label, it.group, it.hint]
+    return list.map((it) => {
+      const group = t(it.group);
+      const label = it.rawLabel ? it.label : t(it.label);
+      const hint = it.hint ? (it.rawHint ? it.hint : t(it.hint)) : undefined;
+      const hintSuffix = it.hintSuffix ? t(it.hintSuffix) : undefined;
+      const searchText = [it.searchText, it.rawLabel ? '' : it.label, it.group, it.hint]
         .filter(Boolean)
-        .join(' '),
-    }));
-
-    const q = query.trim().toLowerCase();
-    if (!q) return localized.slice(0, 14);
-    return localized
-      .filter(
-        (it) =>
-          it.label.toLowerCase().includes(q) ||
-          (it.hint || '').toLowerCase().includes(q) ||
-          (it.hintSuffix || '').toLowerCase().includes(q) ||
-          (it.searchText || '').toLowerCase().includes(q) ||
-          it.group.toLowerCase().includes(q)
-      )
-      .slice(0, 14);
+        .join(' ');
+      const searchHaystackLower = [label, hint, hintSuffix, searchText, group]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      return {
+        ...it,
+        group,
+        label,
+        hint,
+        hintSuffix,
+        searchText,
+        searchHaystackLower,
+      };
+    });
   }, [
     projects,
     activeProject,
     designSystems,
-    query,
+    dsBySlug,
     onOpenProject,
     onNewProject,
     onChangeStage,
@@ -605,6 +616,21 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     toggleLocale,
     t,
   ]);
+
+  const items = useMemo<CommandItem[]>(() => {
+    if (!open || baseLocalizedItems.length === 0) return [];
+    const q = query.trim().toLowerCase();
+    if (!q) return baseLocalizedItems.slice(0, 14);
+    const matched: CommandItem[] = [];
+    for (let i = 0; i < baseLocalizedItems.length; i += 1) {
+      const it = baseLocalizedItems[i];
+      if (it.searchHaystackLower.includes(q)) {
+        matched.push(it);
+        if (matched.length >= 14) break;
+      }
+    }
+    return matched;
+  }, [open, baseLocalizedItems, query]);
 
   useEffect(() => {
     setActiveIdx(0);
@@ -706,7 +732,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                   if (idx !== activeIdx) setActiveIdx(idx);
                 }}
                 onClick={() => execute(item)}
-                className={`flex w-full items-center justify-between gap-3 rounded-[7px] px-2.5 py-2 text-left text-[12.5px] transition-colors ${
+                className={`flex w-full items-center justify-between gap-3 rounded-[7px] px-2.5 py-2 text-left text-[12.5px] transition-colors [contain:layout_style_paint] ${
                   idx === activeIdx
                     ? 'bg-[#f4f3ef] font-medium text-[#181715]'
                     : 'text-[#3d3c37] hover:bg-[#faf9f6]'

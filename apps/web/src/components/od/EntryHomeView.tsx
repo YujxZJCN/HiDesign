@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUp,
   Check,
@@ -35,7 +35,10 @@ import {
   type ReferenceImageAttachment,
   type StageMode,
 } from '@hidesign/shared';
-import { ProjectThumbnailCover } from './ProjectThumbnailCover';
+import {
+  ProjectThumbnailCover,
+  resetBrowserThumbnailScrollState,
+} from './ProjectThumbnailCover';
 import { HiDesignMark } from './HiDesignMark';
 import { InfoTip } from './InfoTip';
 import { compressImageFileToDataUrl } from '../../lib/imageUtils';
@@ -161,6 +164,32 @@ const QUICK_STARTERS: Array<{
 function getStageLabel(st: StageMode): string {
   return st === 'idea' ? '想法' : st === 'sketch' ? '草图' : '原型';
 }
+
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+
+const SidebarRecentProjectItem: React.FC<{
+  projectId: string;
+  name: string;
+  activeStage: StageMode;
+  onOpenProject: (projectId: string) => void;
+}> = React.memo(({ projectId, name, activeStage, onOpenProject }) => {
+  const { localizeNode } = useI18n();
+  return localizeNode(
+    <button
+      type="button"
+      onClick={() => onOpenProject(projectId)}
+      className="group flex w-full items-center justify-between gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-[12.5px] text-[#575652] transition-colors [content-visibility:auto] [contain-intrinsic-size:auto_32px] hover:bg-black/[0.04] hover:text-[#141413]"
+    >
+      <span className="truncate">
+        <RawText>{name}</RawText>
+      </span>
+      <span className="shrink-0 whitespace-nowrap text-[10.5px] text-[#9b9a94]">
+        {getStageLabel(activeStage)}
+      </span>
+    </button>
+  );
+});
+SidebarRecentProjectItem.displayName = 'SidebarRecentProjectItem';
 
 interface ProjectGridCardProps {
   proj: ProjectRecord;
@@ -426,7 +455,7 @@ const DesignSystemGridCard: React.FC<DesignSystemGridCardProps> = React.memo(({
 
   return localizeNode(
     <div
-      className={`flex flex-col justify-between rounded-[10px] border p-3.5 text-left transition-colors duration-150 [contain:layout_style_paint] ${
+      className={`flex flex-col justify-between rounded-[10px] border p-3.5 text-left transition-colors duration-150 [contain:layout_style_paint] [content-visibility:auto] [contain-intrinsic-size:auto_168px] ${
         isPicked
           ? 'border-[#141413] bg-[#fafaf9]'
           : 'border-black/[0.08] bg-white hover:border-black/[0.2]'
@@ -624,6 +653,18 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
   const [dsSourceFilter, setDsSourceFilter] = useState<DesignSystemSourceFilter>('all');
   const [dsPolarityFilter, setDsPolarityFilter] = useState<DesignSystemPolarityFilter>('all');
   const heroFileRef = useRef<HTMLInputElement>(null);
+  const mainScrollRef = useRef<HTMLElement>(null);
+  const prevSectionRef = useRef<HomeSection>(section);
+
+  useIsomorphicLayoutEffect(() => {
+    if (prevSectionRef.current !== section) {
+      prevSectionRef.current = section;
+      if (mainScrollRef.current) {
+        mainScrollRef.current.scrollTop = 0;
+      }
+      resetBrowserThumbnailScrollState(0);
+    }
+  }, [section]);
 
   useEffect(() => {
     if (!canWriteProject) {
@@ -665,6 +706,16 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
   }, [isEn]);
 
   const designSystems = useMemo(() => catalog?.designSystems || [], [catalog?.designSystems]);
+  const dsCompactLabelBySlug = useMemo(() => {
+    const map = new Map<string, string>();
+    for (let i = 0; i < designSystems.length; i += 1) {
+      const ds = designSystems[i];
+      const label = formatDesignSystemCompactLabel(ds.slug, [ds], locale);
+      map.set(ds.slug, label);
+      map.set(ds.slug.toLowerCase(), label);
+    }
+    return map;
+  }, [designSystems, locale]);
   const selectedDsItem = useMemo(
     () => findDesignSystemBySlug(selectedDs, designSystems) || null,
     [selectedDs, designSystems]
@@ -815,7 +866,11 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
 
   const renderProjectCard = (proj: ProjectRecord, detailed = false) => {
     const dsSlug = (proj.productGraph.designSystemSlug || '').trim();
-    const dsLabel = formatDesignSystemCompactLabel(dsSlug, designSystems, locale);
+    const dsLabel = dsSlug
+      ? (dsCompactLabelBySlug.get(dsSlug) ??
+          dsCompactLabelBySlug.get(dsSlug.toLowerCase()) ??
+          formatDesignSystemCompactLabel(dsSlug, undefined, locale))
+      : '';
     const tokensPending =
       Boolean(dsSlug) && !Object.prototype.hasOwnProperty.call(tokensBySlug, dsSlug);
     return (
@@ -914,16 +969,13 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
                 <div className="px-2.5 py-1.5 text-[12px] text-[#9b9a94]">暂无项目</div>
               ) : (
                 projects.map((p) => (
-                  <button
+                  <SidebarRecentProjectItem
                     key={p.id}
-                    onClick={() => onOpenProject(p.id)}
-                    className="group flex w-full items-center justify-between gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-[12.5px] text-[#575652] transition hover:bg-black/[0.04] hover:text-[#141413]"
-                  >
-                    <span className="truncate"><RawText>{p.name}</RawText></span>
-                    <span className="shrink-0 whitespace-nowrap text-[10.5px] text-[#9b9a94]">
-                      {stageLabel(p.activeStage)}
-                    </span>
-                  </button>
+                    projectId={p.id}
+                    name={p.name}
+                    activeStage={p.activeStage}
+                    onOpenProject={onOpenProject}
+                  />
                 ))
               )}
             </div>
@@ -950,6 +1002,7 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
 
       {/* Main Content Surface */}
       <main
+        ref={mainScrollRef}
         data-hidesign-scroll-root="true"
         className="od-safe-pb-3 thin-scroll min-w-0 flex-1 overflow-y-auto bg-[#fcfbf9]"
       >

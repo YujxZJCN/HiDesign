@@ -430,7 +430,7 @@ export const NotificationBell: React.NamedExoticComponent<NotificationBellProps>
                         void handleMarkRead(ntf);
                       }
                     }}
-                    className={`group flex cursor-pointer items-start gap-2.5 px-3.5 py-2.5 text-left transition hover:bg-[#faf9f6] ${
+                    className={`group flex cursor-pointer items-start gap-2.5 px-3.5 py-2.5 text-left transition-colors [contain:layout_style_paint] hover:bg-[#faf9f6] ${
                       isUnread ? 'bg-[#fdf8f5]' : 'bg-white'
                     }`}
                   >
