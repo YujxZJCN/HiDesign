@@ -274,7 +274,11 @@ export async function POST(
     if (body.action === 'duplicate') {
       const denied = checkWorkspacePermission(user, 'project:write');
       if (denied) return denied;
-      const cloned = await duplicateProject(id, user.workspaceId);
+      const reqLocale = resolveRequestUiLocale(
+        request.headers,
+        (body as { locale?: unknown }).locale
+      );
+      const cloned = await duplicateProject(id, user.workspaceId, { locale: reqLocale });
       if (!cloned) return NextResponse.json({ error: 'Project not found' }, { status: 404 });
       return NextResponse.json(
         { project: lite ? stripHistoricalVersionContent(cloned) : cloned },

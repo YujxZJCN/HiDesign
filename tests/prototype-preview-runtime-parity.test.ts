@@ -1188,6 +1188,9 @@ test(
           const clonedProjects = JSON.parse(JSON.stringify(realProjects));
           const clonedBakery = clonedProjects.find((p: any) => p.id === 'proj-1797437301512-r3m');
           if (clonedBakery) {
+            clonedBakery.activeStage = 'prototype';
+            clonedBakery.activeScreenFilePath = 'index.html';
+            clonedBakery.updatedAt = new Date().toISOString();
             clonedBakery.shareEnabled = true;
             clonedBakery.shareSlug = clonedBakery.shareSlug || 'bakery-test-share-slug';
           }

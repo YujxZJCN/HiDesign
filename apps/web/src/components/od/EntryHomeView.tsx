@@ -184,12 +184,12 @@ const SidebarRecentProjectItem: React.FC<{
   nowMs: number;
   onOpenProject: (projectId: string) => void;
 }> = React.memo(({ projectId, name, activeStage, updatedAt, nowMs, onOpenProject }) => {
-  const { locale, localizeNode } = useI18n();
+  const { locale, t } = useI18n();
   const modifiedMeta = useMemo(
     () => formatProjectUpdatedAt(updatedAt, locale, nowMs),
     [updatedAt, locale, nowMs]
   );
-  return localizeNode(
+  return (
     <button
       type="button"
       suppressHydrationWarning
@@ -201,7 +201,7 @@ const SidebarRecentProjectItem: React.FC<{
         <RawText>{name}</RawText>
       </span>
       <span className="shrink-0 whitespace-nowrap text-[10.5px] text-[#9b9a94]">
-        {getStageLabel(activeStage)}
+        {t(getStageLabel(activeStage))}
       </span>
     </button>
   );
@@ -280,6 +280,7 @@ const ProjectGridCard: React.FC<ProjectGridCardProps> = React.memo(({
       className="group relative cursor-pointer overflow-hidden rounded-[8px] border border-black/[0.09] bg-white transition-[border-color,box-shadow] duration-150 [contain:layout_style_paint] hover:border-black/[0.24] hover:shadow-[0_6px_18px_-8px_rgba(24,23,21,0.12)]"
     >
       <ProjectThumbnailCover
+        data-i18n-raw="true"
         activeStage={proj.activeStage}
         html={activeHtml}
         title={proj.name}
@@ -390,7 +391,7 @@ const ProjectGridCard: React.FC<ProjectGridCardProps> = React.memo(({
               <span className="flex min-w-0 items-center gap-1 font-mono">
                 {dsLabel && (
                   <>
-                    <span className="truncate" title={dsLabel}>
+                    <span data-i18n-raw="true" className="truncate" title={dsLabel}>
                       <RawText>{dsLabel}</RawText>
                     </span>
                     <span className="shrink-0">·</span>
@@ -406,6 +407,7 @@ const ProjectGridCard: React.FC<ProjectGridCardProps> = React.memo(({
               <span className="shrink-0">{getStageLabel(proj.activeStage)}</span>
             </div>
             <div
+              data-i18n-raw="true"
               className="mt-1.5 truncate text-[13.5px] font-medium text-[#141413]"
               title={proj.name}
             >
@@ -433,6 +435,7 @@ const ProjectGridCard: React.FC<ProjectGridCardProps> = React.memo(({
           <>
             <div className="flex items-center justify-between gap-2">
               <div
+                data-i18n-raw="true"
                 className="truncate text-[13px] font-medium text-[#141413]"
                 title={proj.name}
               >
@@ -449,6 +452,7 @@ const ProjectGridCard: React.FC<ProjectGridCardProps> = React.memo(({
               <div className="mt-2 flex items-center justify-between gap-2 border-t border-black/[0.05] pt-1.5 text-[11px] text-[#8e8d87]">
                 {dsLabel ? (
                   <span
+                    data-i18n-raw="true"
                     className="min-w-0 truncate font-mono text-[10.5px] text-[#8e8d87]"
                     title={dsLabel}
                   >
@@ -556,6 +560,7 @@ const DesignSystemGridCard: React.FC<DesignSystemGridCardProps> = React.memo(({
         </div>
         <div className="mt-3">
           <div
+            data-i18n-raw="true"
             className="truncate text-[13px] font-medium text-[#141413]"
             title={dsDisplayName}
           >
