@@ -4291,3 +4291,130 @@ export function formatProjectUpdatedAt(
     tooltip,
   };
 }
+
+/**
+ * Normalizes a candidate project rename, returning `null` when blank or identical (after trim)
+ * to `currentName` so callers skip no-op mutations and spurious rename toasts.
+ */
+export function normalizeProjectRename(
+  currentName: string | null | undefined,
+  rawNextName: string | null | undefined
+): string | null {
+  const trimmed = typeof rawNextName === 'string' ? rawNextName.trim() : '';
+  if (!trimmed) return null;
+  if (typeof currentName === 'string' && trimmed === currentName) return null;
+  return trimmed;
+}
+
+export interface MergeRefreshedProjectSummariesOptions {
+  inFlightPatchCountByProject?: ReadonlyMap<string, number>;
+  openProjectIds?: readonly string[];
+}
+
+export interface MergeRefreshedProjectSummariesResult {
+  projects: ProjectRecord[];
+  staleOpenIdsToRefresh: string[];
+}
+
+/**
+ * Reconciles a passive `GET /api/projects?lite=1&summary=1` list with local state while enforcing
+ * monotonic `updatedAt` protection so late-arriving responses never roll back newer settled mutations.
+ */
+export function mergeRefreshedProjectSummaries(
+  prev: ProjectRecord[],
+  serverList: ProjectRecord[],
+  options?: MergeRefreshedProjectSummariesOptions
+): MergeRefreshedProjectSummariesResult {
+  const inFlightMap = options?.inFlightPatchCountByProject;
+  const openIds = options?.openProjectIds || [];
+  const serverIds = new Set(serverList.map((p) => p.id));
+  const staleOpenIdsSet = new Set<string>();
+  const prevById = new Map(prev.map((p) => [p.id, p]));
+  let changed = serverList.length !== prev.length;
+  const merged: ProjectRecord[] = [];
+
+  for (let i = 0; i < serverList.length; i += 1) {
+    const sp = serverList[i];
+    const existing = prevById.get(sp.id);
+    if (!existing) {
+      changed = true;
+      merged.push(sp);
+      continue;
+    }
+    const inFlight = (inFlightMap?.get(existing.id) || 0) > 0;
+    if (inFlight) {
+      if (prev[i] !== existing) changed = true;
+      merged.push(existing);
+      continue;
+    }
+    const serverTs = parseProjectUpdatedAtMs(sp.updatedAt);
+    const existingTs = parseProjectUpdatedAtMs(existing.updatedAt);
+    if (
+      Number.isFinite(existingTs) &&
+      (!Number.isFinite(serverTs) || existingTs > serverTs)
+    ) {
+      if (prev[i] !== existing) changed = true;
+      merged.push(existing);
+      continue;
+    }
+    const serverIsNewer =
+      sp.updatedAt !== existing.updatedAt &&
+      Number.isFinite(serverTs) &&
+      (!Number.isFinite(existingTs) || serverTs > existingTs);
+    const stageMatchesOrPinnedOpen =
+      sp.activeStage === existing.activeStage ||
+      (!existing.listSummaryOnly && openIds.includes(existing.id));
+    if (
+      !serverIsNewer &&
+      sp.name === existing.name &&
+      stageMatchesOrPinnedOpen &&
+      sp.shareEnabled === existing.shareEnabled &&
+      sp.shareSlug === existing.shareSlug
+    ) {
+      if (prev[i] !== existing) changed = true;
+      merged.push(existing);
+      continue;
+    }
+    changed = true;
+    if (!existing.listSummaryOnly) {
+      if (openIds.includes(existing.id)) {
+        if (serverIsNewer) staleOpenIdsSet.add(existing.id);
+        merged.push({
+          ...existing,
+          name: sp.name,
+          shareEnabled: sp.shareEnabled,
+          shareSlug: sp.shareSlug,
+          ...(serverIsNewer
+            ? {
+                updatedAt: sp.updatedAt,
+                productGraph: {
+                  ...existing.productGraph,
+                  brief: sp.productGraph.brief,
+                  designSystemSlug: sp.productGraph.designSystemSlug,
+                  screens: sp.productGraph.screens,
+                  tweaks: sp.productGraph.tweaks,
+                },
+              }
+            : {}),
+          screenCount: sp.screenCount ?? Object.keys(existing.files || {}).length,
+        });
+      } else {
+        merged.push(sp);
+      }
+    } else {
+      merged.push(sp);
+    }
+  }
+
+  for (const p of prev) {
+    if (!serverIds.has(p.id) && (inFlightMap?.get(p.id) || 0) > 0) {
+      changed = true;
+      merged.push(p);
+    }
+  }
+
+  return {
+    projects: changed ? merged : prev,
+    staleOpenIdsToRefresh: Array.from(staleOpenIdsSet),
+  };
+}

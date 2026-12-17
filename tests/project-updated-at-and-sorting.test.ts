@@ -14,6 +14,8 @@ import {
   formatProjectUpdatedAt,
   isViewNavigationOnlyProjectPatch,
   mergeAgentResultIntoLatestProject,
+  mergeRefreshedProjectSummaries,
+  normalizeProjectRename,
   parseProjectUpdatedAtMs,
   sortProjects,
   translateUiText,
@@ -763,6 +765,662 @@ test('Review regressions: mergeAgentResultIntoLatestProject advances updatedAt a
       [oldProj.id, midProj.id]
     );
   });
+});
+
+test('mergeRefreshedProjectSummaries enforces updatedAt monotonicity against stale passive GETs and normalizeProjectRename rejects blank/no-op renames', () => {
+  const makeSummaryProj = (
+    id: string,
+    name: string,
+    updatedAt: string,
+    activeStage: ProjectRecord['activeStage'] = 'prototype',
+    listSummaryOnly = true
+  ): ProjectRecord => ({
+    id,
+    workspaceId: 'ws-demo',
+    name,
+    slug: id,
+    activeStage,
+    activeScreenFilePath: 'index.html',
+    shareSlug: `share-${id}`,
+    shareEnabled: false,
+    sketchSceneJson: '',
+    productGraph: {
+      brief: `Brief for ${name}`,
+      activeTensionId: '',
+      tensionCards: [],
+      genuiSurfaces: [],
+      designSystemSlug: 'claude',
+      wireframeTemplateSlug: 'wireframe-sketch',
+      prototypeTemplateSlug: 'web-prototype',
+      tweaks: { densityScale: 1, fontMood: 'design-system', darkMode: false },
+      screens: [
+        {
+          id: 's1',
+          code: '01',
+          title: 'Home',
+          route: '/index',
+          filePath: 'index.html',
+          purpose: 'Main',
+        },
+      ],
+    },
+    files: listSummaryOnly
+      ? {}
+      : { 'index.html': '<!doctype html><html><body><h1>Hydrated</h1></body></html>' },
+    listSummaryOnly,
+    screenCount: 1,
+    versions: [],
+    comments: [],
+    critiques: [],
+    messages: [],
+    updatedAt,
+  });
+
+  // 1. normalizeProjectRename unit edge cases
+  assert.equal(normalizeProjectRename('Alpha Studio', ''), null);
+  assert.equal(normalizeProjectRename('Alpha Studio', '    '), null);
+  assert.equal(normalizeProjectRename('Alpha Studio', 'Alpha Studio'), null);
+  assert.equal(normalizeProjectRename('Alpha Studio', '  Alpha Studio  '), null);
+  assert.equal(normalizeProjectRename('alpha studio', 'Alpha Studio'), 'Alpha Studio');
+  assert.equal(normalizeProjectRename('Alpha Studio', '  Alpha Studio v2  '), 'Alpha Studio v2');
+  assert.equal(normalizeProjectRename(undefined, '  Fresh Name  '), 'Fresh Name');
+
+  // 2. Late passive GET resolving AFTER a newer local mutation already settled (inFlight === 0, existingTs > serverTs):
+  //    even when sp.name !== existing.name AND sp.activeStage !== existing.activeStage, existing MUST NOT regress!
+  const settledRenamedSummary = makeSummaryProj(
+    'p-1',
+    'Alpha Renamed Locally',
+    '2026-12-17T18:10:05.000Z',
+    'prototype',
+    true
+  );
+  const settledHydratedClosed = makeSummaryProj(
+    'p-2',
+    'Beta Edited Locally',
+    '2026-12-17T18:10:03.000Z',
+    'sketch',
+    false
+  );
+  const staleServerList = [
+    makeSummaryProj('p-1', 'Alpha Old Name', '2026-12-17T18:09:50.000Z', 'idea', true),
+    makeSummaryProj('p-2', 'Beta Old Name', '2026-12-17T18:09:40.000Z', 'idea', true),
+  ];
+  const prevSettled = [settledRenamedSummary, settledHydratedClosed];
+  const staleMerge = mergeRefreshedProjectSummaries(prevSettled, staleServerList, {
+    inFlightPatchCountByProject: new Map(),
+    openProjectIds: [],
+  });
+  assert.equal(
+    staleMerge.projects,
+    prevSettled,
+    'Stale passive GET older than settled local state must return referentially identical prev without rolling back name/stage/updatedAt'
+  );
+  assert.equal(staleMerge.projects[0]?.name, 'Alpha Renamed Locally');
+  assert.equal(staleMerge.projects[0]?.activeStage, 'prototype');
+  assert.equal(staleMerge.projects[0]?.updatedAt, '2026-12-17T18:10:05.000Z');
+  assert.equal(staleMerge.projects[1]?.listSummaryOnly, false);
+  assert.deepEqual(staleMerge.staleOpenIdsToRefresh, []);
+
+  // 3. Corrupt/empty server updatedAt never clobbers valid local updatedAt; corrupt local updatedAt heals from valid server updatedAt
+  const corruptServerMerge = mergeRefreshedProjectSummaries(
+    [settledRenamedSummary],
+    [makeSummaryProj('p-1', 'Corrupt Server Snapshot', '', 'idea', true)]
+  );
+  assert.equal(corruptServerMerge.projects[0]?.name, 'Alpha Renamed Locally');
+  assert.equal(corruptServerMerge.projects[0]?.updatedAt, '2026-12-17T18:10:05.000Z');
+
+  const corruptLocal = makeSummaryProj('p-1', 'Corrupt Local', '', 'idea', true);
+  const healedMerge = mergeRefreshedProjectSummaries(
+    [corruptLocal],
+    [makeSummaryProj('p-1', 'Valid Server', '2026-12-17T18:12:00.000Z', 'prototype', true)]
+  );
+  assert.equal(healedMerge.projects[0]?.name, 'Valid Server');
+  assert.equal(healedMerge.projects[0]?.updatedAt, '2026-12-17T18:12:00.000Z');
+
+  // 4. Genuine newer edit from Tab B (serverTs > existingTs) promotes summary card AND flags open hydrated tab for background refresh
+  const openHydrated = makeSummaryProj(
+    'p-open',
+    'Open Tab Draft',
+    '2026-12-17T18:00:00.000Z',
+    'sketch',
+    false
+  );
+  const tabBNewer = makeSummaryProj(
+    'p-open',
+    'Renamed In Tab B',
+    '2026-12-17T18:15:00.000Z',
+    'prototype',
+    true
+  );
+  const newerServerMerge = mergeRefreshedProjectSummaries([openHydrated], [tabBNewer], {
+    openProjectIds: ['p-open'],
+  });
+  assert.deepEqual(newerServerMerge.staleOpenIdsToRefresh, ['p-open']);
+  assert.equal(newerServerMerge.projects[0]?.name, 'Renamed In Tab B');
+  assert.equal(newerServerMerge.projects[0]?.updatedAt, '2026-12-17T18:15:00.000Z');
+  assert.equal(
+    newerServerMerge.projects[0]?.activeStage,
+    'sketch',
+    'Open hydrated tab keeps its own viewed activeStage while syncing newer updatedAt and name'
+  );
+  assert.ok(
+    newerServerMerge.projects[0]?.files['index.html'],
+    'Open hydrated tab keeps full files payload in memory until refreshActiveProject resolves'
+  );
+
+  // 5. Same-timestamp stage difference on an open hydrated tab does NOT churn object identity on repeated focus syncs
+  const sameTsDiffStageServer = makeSummaryProj(
+    'p-open',
+    'Open Tab Draft',
+    '2026-12-17T18:00:00.000Z',
+    'prototype',
+    true
+  );
+  const pinnedOpenNoChurn = mergeRefreshedProjectSummaries(
+    [openHydrated],
+    [sameTsDiffStageServer],
+    { openProjectIds: ['p-open'] }
+  );
+  assert.equal(
+    pinnedOpenNoChurn.projects[0],
+    openHydrated,
+    'Open hydrated tab viewing a different stage at identical updatedAt must not clone/re-render on passive focus sync'
+  );
+});
+
+test('Live-mounted EntryHomeView refreshes nowMs on projects mutations, window focus, and visible visibilitychange (preventing stale >60s calendar-date fallback) and skips no-op inline renames', async () => {
+  const { createRoot } = await import('react-dom/client');
+  const act: typeof React.act = (React as any).act || (await import('react-dom/test-utils')).act;
+  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+
+  class LiveDomText {
+    nodeType = 3;
+    nodeName = '#text';
+    ownerDocument: any;
+    parentNode: any = null;
+    _data: string;
+    constructor(doc: any, text: string) {
+      this.ownerDocument = doc;
+      this._data = text;
+    }
+    get nodeValue() {
+      return this._data;
+    }
+    set nodeValue(v: string) {
+      this._data = String(v);
+    }
+    get textContent() {
+      return this._data;
+    }
+    set textContent(v: string) {
+      this._data = String(v);
+    }
+  }
+
+  class LiveDomElement {
+    nodeType = 1;
+    tagName: string;
+    namespaceURI = 'http://www.w3.org/1999/xhtml';
+    ownerDocument: any;
+    parentNode: any = null;
+    childNodes: any[] = [];
+    attrs = new Map<string, string>();
+    style: Record<string, any> = {};
+    listeners = new Map<string, Array<{ fn: (e: any) => void; capture: boolean }>>();
+    _value = '';
+    type = '';
+    scrollTop = 0;
+
+    constructor(doc: any, tag: string) {
+      this.ownerDocument = doc;
+      this.tagName = tag.toUpperCase();
+    }
+    get nodeName() {
+      return this.tagName;
+    }
+    get parentElement() {
+      return this.parentNode && this.parentNode.nodeType === 1 ? this.parentNode : null;
+    }
+    get children(): LiveDomElement[] {
+      return this.childNodes.filter((n): n is LiveDomElement => n.nodeType === 1);
+    }
+    get options(): LiveDomElement[] {
+      return this.findAll((c) => c.tagName === 'OPTION');
+    }
+    get firstChild() {
+      return this.childNodes[0] || null;
+    }
+    get nextSibling() {
+      if (!this.parentNode) return null;
+      const i = this.parentNode.childNodes.indexOf(this);
+      return i >= 0 && i < this.parentNode.childNodes.length - 1
+        ? this.parentNode.childNodes[i + 1]
+        : null;
+    }
+    get value() {
+      return this._value;
+    }
+    set value(v: string) {
+      this._value = String(v ?? '');
+    }
+    get textContent(): string {
+      return this.childNodes.map((c) => c.textContent).join('');
+    }
+    set textContent(v: string) {
+      this.childNodes = v ? [this.appendChild(new LiveDomText(this.ownerDocument, v))] : [];
+    }
+    focus() {
+      this.ownerDocument.activeElement = this;
+    }
+    blur() {
+      if (this.ownerDocument.activeElement === this) this.ownerDocument.activeElement = null;
+    }
+    appendChild(child: any) {
+      if (child.parentNode) child.parentNode.removeChild(child);
+      child.parentNode = this;
+      this.childNodes.push(child);
+      return child;
+    }
+    insertBefore(child: any, ref: any) {
+      if (!ref) return this.appendChild(child);
+      if (child.parentNode) child.parentNode.removeChild(child);
+      const i = this.childNodes.indexOf(ref);
+      child.parentNode = this;
+      if (i >= 0) this.childNodes.splice(i, 0, child);
+      else this.childNodes.push(child);
+      return child;
+    }
+    removeChild(child: any) {
+      const i = this.childNodes.indexOf(child);
+      if (i >= 0) {
+        this.childNodes.splice(i, 1);
+        child.parentNode = null;
+      }
+      return child;
+    }
+    setAttribute(k: string, v: string) {
+      const sv = String(v);
+      this.attrs.set(k, sv);
+      if (k === 'type') this.type = sv;
+      if (k === 'value') this._value = sv;
+    }
+    setAttributeNS(_ns: string | null, k: string, v: string) {
+      this.setAttribute(k, v);
+    }
+    getAttribute(k: string) {
+      return this.attrs.has(k) ? this.attrs.get(k)! : null;
+    }
+    removeAttribute(k: string) {
+      this.attrs.delete(k);
+    }
+    hasAttribute(k: string) {
+      return this.attrs.has(k);
+    }
+    contains(other: any): boolean {
+      let cur = other;
+      while (cur) {
+        if (cur === this) return true;
+        cur = cur.parentNode;
+      }
+      return false;
+    }
+    addEventListener(type: string, fn: (e: any) => void, opts?: any) {
+      const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+      const arr = this.listeners.get(type) || [];
+      arr.push({ fn, capture });
+      this.listeners.set(type, arr);
+    }
+    removeEventListener(type: string, fn: (e: any) => void, opts?: any) {
+      const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+      const arr = this.listeners.get(type) || [];
+      const idx = arr.findIndex((x) => x.fn === fn && x.capture === capture);
+      if (idx >= 0) arr.splice(idx, 1);
+    }
+    findAll(pred: (el: LiveDomElement) => boolean): LiveDomElement[] {
+      const out: LiveDomElement[] = [];
+      const walk = (n: LiveDomElement) => {
+        for (const c of n.children) {
+          if (pred(c)) out.push(c);
+          walk(c);
+        }
+      };
+      walk(this);
+      return out;
+    }
+  }
+
+  const prevWin = (globalThis as any).window;
+  const prevDoc = (globalThis as any).document;
+  const prevHTMLElement = (globalThis as any).HTMLElement;
+  const prevHTMLInputElement = (globalThis as any).HTMLInputElement;
+  const prevHTMLTextAreaElement = (globalThis as any).HTMLTextAreaElement;
+  const realDateNow = Date.now;
+
+  const winListeners = new Map<string, Array<{ fn: (e: any) => void; capture: boolean }>>();
+  const docListeners = new Map<string, Array<{ fn: (e: any) => void; capture: boolean }>>();
+  const doc: any = {
+    nodeType: 9,
+    nodeName: '#document',
+    visibilityState: 'visible',
+    activeElement: null as any,
+    defaultView: null as any,
+    createElement(tag: string) {
+      return new LiveDomElement(doc, tag);
+    },
+    createElementNS(_ns: string, tag: string) {
+      return new LiveDomElement(doc, tag);
+    },
+    createTextNode(text: string) {
+      return new LiveDomText(doc, text);
+    },
+    addEventListener(type: string, fn: (e: any) => void, opts?: any) {
+      const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+      const arr = docListeners.get(type) || [];
+      arr.push({ fn, capture });
+      docListeners.set(type, arr);
+    },
+    removeEventListener(type: string, fn: (e: any) => void, opts?: any) {
+      const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+      const arr = docListeners.get(type) || [];
+      const idx = arr.findIndex((x) => x.fn === fn && x.capture === capture);
+      if (idx >= 0) arr.splice(idx, 1);
+    },
+    dispatchDocument(type: string) {
+      for (const entry of [...(docListeners.get(type) || [])]) {
+        entry.fn({ type });
+      }
+    },
+  };
+  doc.documentElement = new LiveDomElement(doc, 'html');
+  doc.body = new LiveDomElement(doc, 'body');
+  doc.documentElement.appendChild(doc.body);
+
+  const win: any = {
+    document: doc,
+    innerWidth: 1280,
+    navigator: { userAgent: 'node' },
+    HTMLElement: LiveDomElement,
+    HTMLIFrameElement: class DummyIframe {},
+    HTMLInputElement: LiveDomElement,
+    HTMLTextAreaElement: LiveDomElement,
+    Event: class {
+      type: string;
+      constructor(t: string) {
+        this.type = t;
+      }
+    },
+    getComputedStyle: () => ({ overflowY: 'visible' }),
+    addEventListener(type: string, fn: (e: any) => void, opts?: any) {
+      const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+      const arr = winListeners.get(type) || [];
+      arr.push({ fn, capture });
+      winListeners.set(type, arr);
+    },
+    removeEventListener(type: string, fn: (e: any) => void, opts?: any) {
+      const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+      const arr = winListeners.get(type) || [];
+      const idx = arr.findIndex((x) => x.fn === fn && x.capture === capture);
+      if (idx >= 0) arr.splice(idx, 1);
+    },
+    dispatchWindow(type: string) {
+      for (const entry of [...(winListeners.get(type) || [])]) {
+        entry.fn({ type });
+      }
+    },
+  };
+  doc.defaultView = win;
+
+  (globalThis as any).window = win;
+  (globalThis as any).document = doc;
+  Object.defineProperty(globalThis, 'navigator', { value: win.navigator, configurable: true });
+  (globalThis as any).HTMLElement = LiveDomElement;
+  (globalThis as any).HTMLInputElement = LiveDomElement;
+  (globalThis as any).HTMLTextAreaElement = LiveDomElement;
+
+  const findReactProps = (el: LiveDomElement): any => {
+    const key = Object.keys(el).find((k) => k.startsWith('__reactProps$'));
+    return key ? (el as any)[key] : null;
+  };
+
+  let fakeNow = new Date(2026, 11, 17, 14, 0, 0, 0).getTime();
+  Date.now = () => fakeNow;
+
+  const container = doc.createElement('div');
+  doc.body.appendChild(container);
+  const root = createRoot(container as any);
+
+  try {
+    const catalog = makeTestCatalog();
+    const renameCalls: Array<{ id: string; nextName: string }> = [];
+
+    const makeProj = (id: string, name: string, updatedAtMs: number): ProjectRecord => ({
+      id,
+      workspaceId: 'ws-demo',
+      name,
+      slug: id,
+      activeStage: 'prototype',
+      activeScreenFilePath: 'index.html',
+      shareSlug: `share-${id}`,
+      shareEnabled: false,
+      sketchSceneJson: '',
+      productGraph: {
+        brief: `Brief for ${name}`,
+        activeTensionId: '',
+        tensionCards: [],
+        genuiSurfaces: [],
+        designSystemSlug: 'claude',
+        wireframeTemplateSlug: 'wireframe-sketch',
+        prototypeTemplateSlug: 'web-prototype',
+        tweaks: { densityScale: 1, fontMood: 'design-system', darkMode: false },
+        screens: [
+          {
+            id: 's1',
+            code: '01',
+            title: 'Home',
+            route: '/index',
+            filePath: 'index.html',
+            purpose: 'Main',
+          },
+        ],
+      },
+      files: { 'index.html': '<!doctype html><html><body><h1>Main</h1></body></html>' },
+      versions: [],
+      comments: [],
+      critiques: [],
+      messages: [],
+      updatedAt: new Date(updatedAtMs).toISOString(),
+    });
+
+    const renderHome = async (projectsList: ProjectRecord[], locale: 'zh' | 'en' = 'zh') => {
+      await act(async () => {
+        root.render(
+          React.createElement(
+            I18nProvider,
+            { key: locale, initialLocale: locale },
+            React.createElement(EntryHomeView, {
+              railOpen: true,
+              section: 'projects',
+              projects: projectsList,
+              catalog,
+              tokensBySlug: { claude: ':root{}', vercel: ':root{}' },
+              isLiveModel: true,
+              modelLabel: 'claude-sonnet-4',
+              creating: false,
+              onChangeSection: () => {},
+              onOpenProject: () => {},
+              onRenameProject: async (id, nextName) => {
+                renameCalls.push({ id, nextName });
+              },
+              onDuplicateProject: async () => {},
+              onDeleteProject: async () => {},
+              onCreateFromHero: async () => {},
+              onPreviewDesignSystem: () => {},
+              onOpenCreateDesignSystem: () => {},
+              onOpenModelSettings: () => {},
+            })
+          )
+        );
+      });
+    };
+
+    // 0. Boot empty (projects = []), sit idle for 2 minutes, then populate with a brand-new project (ts = fakeNow):
+    //    empty state registers zero focus/visibility listeners; populating refreshes nowMs & registers listeners!
+    await renderHome([]);
+    assert.equal(winListeners.get('focus')?.length || 0, 0);
+    assert.equal(docListeners.get('visibilitychange')?.length || 0, 0);
+    fakeNow += 120_000;
+
+    const initialProjects = [
+      makeProj('p-alpha', 'Alpha Studio', fakeNow - 10_000),
+      makeProj('p-beta', 'Beta Console', fakeNow - 20_000),
+    ];
+    await renderHome(initialProjects);
+    assert.equal(winListeners.get('focus')?.length, 1);
+    assert.equal(docListeners.get('visibilitychange')?.length, 1);
+
+    const getTimeLabels = () =>
+      container.findAll((el: LiveDomElement) => el.tagName === 'TIME').map((el: LiveDomElement) => el.textContent);
+    assert.deepEqual(getTimeLabels(), ['刚刚修改', '刚刚修改']);
+
+    // 1. Simulate 3 minutes in a backgrounded/throttled tab (setInterval has NOT fired!) followed by
+    //    projects updating with a freshly modified project (ts = fakeNow = T0 + 180_000 > T0 + 60_000).
+    //    Without refreshing nowMs on [projects], diffMs = -180_000 < -60_000 would render "修改于 12月17日 14:03"!
+    fakeNow += 180_000;
+    const afterBackgroundMutation = [
+      makeProj('p-alpha', 'Alpha Studio', fakeNow),
+      initialProjects[1]!,
+    ];
+    await renderHome(afterBackgroundMutation);
+    assert.deepEqual(
+      getTimeLabels(),
+      ['刚刚修改', '修改于 3 分钟前'],
+      'Updating projects after throttled background pause must refresh nowMs so fresh ts renders "刚刚修改" instead of calendar fallback'
+    );
+
+    // 2. Simulate 7 more minutes elapsed while tab is hidden -> hidden visibilitychange ignores refresh;
+    //    visible visibilitychange immediately refreshes nowMs even with zero projects prop change!
+    fakeNow += 7 * 60_000;
+    doc.visibilityState = 'hidden';
+    await act(async () => {
+      doc.dispatchDocument('visibilitychange');
+    });
+    assert.equal(
+      getTimeLabels()[0],
+      '刚刚修改',
+      'visibilitychange while document.visibilityState === "hidden" must not wastefully refresh nowMs'
+    );
+
+    doc.visibilityState = 'visible';
+    await act(async () => {
+      doc.dispatchDocument('visibilitychange');
+    });
+    assert.equal(
+      getTimeLabels()[0],
+      '修改于 7 分钟前',
+      'visibilitychange when tab becomes visible must immediately advance stale relative timestamps'
+    );
+
+    // 3. Simulate laptop sleep/wake + window focus (+2 hours, zero projects prop change)
+    fakeNow += 2 * 3600_000;
+    await act(async () => {
+      win.dispatchWindow('focus');
+    });
+    assert.equal(
+      getTimeLabels()[0],
+      '修改于 2 小时前',
+      'window focus after laptop wake must immediately refresh nowMs'
+    );
+
+    // 4. Inline rename no-op guard: unchanged name, surrounding-whitespace unchanged name, and blank string skip onRenameProject!
+    const clickRenameButtonForFirstCard = async () => {
+      const renameBtn = container.findAll(
+        (el: LiveDomElement) => el.tagName === 'BUTTON' && el.getAttribute('title') === '重命名'
+      )[0];
+      assert.ok(renameBtn, 'Expected inline rename button on ProjectGridCard');
+      await act(async () => {
+        findReactProps(renameBtn).onClick({ stopPropagation: () => {} });
+      });
+    };
+
+    for (const noopDraft of ['Alpha Studio', '   Alpha Studio   ', '   ']) {
+      await clickRenameButtonForFirstCard();
+      const inputEl = container.findAll((el: LiveDomElement) => el.tagName === 'INPUT' && el.value === 'Alpha Studio')[0];
+      assert.ok(inputEl, 'Expected inline rename input prefilled with current project name');
+      await act(async () => {
+        findReactProps(inputEl).onChange({ target: { value: noopDraft } });
+      });
+      const formEl = container.findAll((el: LiveDomElement) => el.tagName === 'FORM')[0];
+      assert.ok(formEl, 'Expected inline rename form');
+      await act(async () => {
+        findReactProps(formEl).onSubmit({ preventDefault: () => {} });
+      });
+      assert.equal(
+        renameCalls.length,
+        0,
+        `No-op or blank rename "${noopDraft}" must NOT invoke onRenameProject`
+      );
+      assert.equal(
+        container.findAll((el: LiveDomElement) => el.tagName === 'FORM').length,
+        0,
+        'Submitting no-op rename must still exit inline rename mode cleanly'
+      );
+    }
+
+    // Genuine rename trims whitespace and invokes onRenameProject once
+    await clickRenameButtonForFirstCard();
+    const inputForRealRename = container.findAll(
+      (el: LiveDomElement) => el.tagName === 'INPUT' && el.value === 'Alpha Studio'
+    )[0];
+    assert.ok(inputForRealRename);
+    await act(async () => {
+      findReactProps(inputForRealRename).onChange({ target: { value: '  Alpha Studio Pro  ' } });
+    });
+    const formForRealRename = container.findAll((el: LiveDomElement) => el.tagName === 'FORM')[0];
+    assert.ok(formForRealRename);
+    await act(async () => {
+      findReactProps(formForRealRename).onSubmit({ preventDefault: () => {} });
+    });
+    assert.deepEqual(renameCalls, [{ id: 'p-alpha', nextName: 'Alpha Studio Pro' }]);
+
+    // 5. English mode parity after another >60s throttled pause + fresh project mutation ("Updated just now", zero CJK)
+    fakeNow += 150_000;
+    await renderHome(
+      [makeProj('p-alpha', 'Alpha Studio Pro', fakeNow), initialProjects[1]!],
+      'en'
+    );
+    assert.equal(getTimeLabels()[0], 'Updated just now');
+    assert.equal(CJK_RE.test(getTimeLabels()[0] || ''), false);
+
+    // Source wiring contracts on OpenDesignApp.tsx for monotonicity helper & no-op rename toast guard
+    const appSrc = await fs.readFile(
+      path.resolve(process.cwd(), 'apps/web/src/components/od/OpenDesignApp.tsx'),
+      'utf8'
+    );
+    assert.match(appSrc, /mergeRefreshedProjectSummaries\(prev,\s*serverList/);
+    assert.match(appSrc, /normalizeProjectRename\(existing\?\.name,\s*nextName\)/);
+    assert.match(appSrc, /if \(ok && didRename\) notify\(/);
+
+    await act(async () => {
+      root.unmount();
+    });
+    assert.equal(
+      winListeners.get('focus')?.length || 0,
+      0,
+      'Unmounting EntryHomeView must detach window focus listener cleanly'
+    );
+    assert.equal(
+      docListeners.get('visibilitychange')?.length || 0,
+      0,
+      'Unmounting EntryHomeView must detach document visibilitychange listener cleanly'
+    );
+  } finally {
+    Date.now = realDateNow;
+    (globalThis as any).window = prevWin;
+    (globalThis as any).document = prevDoc;
+    (globalThis as any).HTMLElement = prevHTMLElement;
+    (globalThis as any).HTMLInputElement = prevHTMLInputElement;
+    (globalThis as any).HTMLTextAreaElement = prevHTMLTextAreaElement;
+  }
 });
 
 function findPostgresBinaries(): { initdb: string; pgCtl: string } | null {
