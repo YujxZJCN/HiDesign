@@ -39,11 +39,13 @@ import {
   isEffectiveWorkspaceOwner,
   isLocalCliProvider,
   isRawSketchSkeleton,
+  isViewNavigationOnlyProjectPatch,
   localizeSystemVersionLabel,
   mergeAgentResultIntoLatestProject,
   mergeCrdtSketchElementOrSlimPatch,
   mergeSketchElementsCrdt,
   mergeSketchSceneJsonCrdt,
+  parseProjectUpdatedAtMs,
   prepareStageSyncBeforeDesignSystemMutation,
   prepareStageSyncBeforeIdeaMutation,
   buildWireframePromptDirective,
@@ -96,6 +98,7 @@ import {
   type ProjectCommentRecord,
   type ProjectPatchPayload,
   type ProjectRecord,
+  type ProjectSortOrder,
   type PrototypeConfig,
   type PrototypeViewState,
   type ReferenceImageAttachment,
@@ -522,6 +525,8 @@ export const OpenDesignApp: React.FC<{
     initialBootstrap?.hydrated ? false : Boolean(initialProjectId)
   );
   const [homeSection, setHomeSection] = useState<HomeSection>('home');
+  const [homeProjectSort, setHomeProjectSort] = useState<ProjectSortOrder>('updated-desc');
+  const [homeProjectSearch, setHomeProjectSearch] = useState<string>('');
   const [heroSelectedDs, setHeroSelectedDs] = useState<string>('claude');
   const [heroDsLocked, setHeroDsLocked] = useState<boolean>(false);
   const handleSelectHeroDs = useCallback((slug: string) => {
@@ -533,6 +538,8 @@ export const OpenDesignApp: React.FC<{
     if (!initialProjectId || bootstrappedMissingProject) return [];
     return [initialProjectId];
   });
+  const openProjectIdsRef = useRef<string[]>(openProjectIds);
+  openProjectIdsRef.current = openProjectIds;
   const [activeProjectId, setActiveProjectId] = useState<string | null>(() => {
     if (!initialProjectId || bootstrappedMissingProject) return null;
     return initialProjectId;
@@ -1076,6 +1083,8 @@ export const OpenDesignApp: React.FC<{
       setDesignBundle({ designMd: '', tokensCss: '' });
       setHeroSelectedDs((prev) => (prev.startsWith('custom-') ? 'claude' : prev));
       setHeroDsLocked(false);
+      setHomeProjectSort('updated-desc');
+      setHomeProjectSearch('');
       // Strip workspace-private custom design systems immediately so they never linger across sessions
       setCatalog((prev) =>
         prev
@@ -2327,6 +2336,8 @@ export const OpenDesignApp: React.FC<{
         setDesignBundle({ designMd: '', tokensCss: '' });
         setHeroSelectedDs((prev) => (prev.startsWith('custom-') ? 'claude' : prev));
         setHeroDsLocked(false);
+        setHomeProjectSort('updated-desc');
+        setHomeProjectSearch('');
         setCatalog((prev) =>
           prev
             ? {
@@ -2743,7 +2754,7 @@ export const OpenDesignApp: React.FC<{
             ) {
               lastPersistedSketchByProjectRef.current.set(projectId, patch.sketchSceneJson);
             }
-            if (!useKeepalive) {
+            if (!useKeepalive || !pageUnloadingRef.current) {
               const okJson = (await res.json().catch(() => ({}))) as {
                 ok?: boolean;
                 updatedAt?: string;
@@ -2903,7 +2914,7 @@ export const OpenDesignApp: React.FC<{
           latest = refreshed;
         }
       }
-      const updated = updater(latest);
+      let updated = updater(latest);
       const patch = computeProjectPatch(latest, updated);
       if (opts?.explicitBaseFiles && 'files' in patch) {
         patch.baseFiles = {
@@ -2963,6 +2974,10 @@ export const OpenDesignApp: React.FC<{
       const nextSeq = (projectMutationSeqRef.current.get(projectId) || 0) + 1;
       projectMutationSeqRef.current.set(projectId, nextSeq);
       locallyMutatedProjectIdsRef.current.add(projectId);
+      const isViewOnly = isViewNavigationOnlyProjectPatch(patch);
+      if (updated !== latest && !isViewOnly) {
+        updated = { ...updated, updatedAt: new Date().toISOString() };
+      }
       if (updated !== latest) {
         updateProjectsState((prev) => prev.map((p) => (p.id === projectId ? updated : p)));
       }
@@ -5575,17 +5590,33 @@ export const OpenDesignApp: React.FC<{
           return;
         }
         if (!res.ok) return;
-        const json = (await res.json()) as { comments?: ProjectCommentRecord[] };
+        const json = (await res.json()) as {
+          comments?: ProjectCommentRecord[];
+          updatedAt?: string;
+        };
         if (Array.isArray(json.comments)) {
           const freshComments = json.comments;
+          const freshUpdatedAt =
+            typeof json.updatedAt === 'string' && json.updatedAt ? json.updatedAt : undefined;
+          const freshUpdatedMs = parseProjectUpdatedAtMs(freshUpdatedAt);
           const freshJson = JSON.stringify(freshComments);
           updateProjectsState((prev) => {
             let changed = false;
             const next = prev.map((p) => {
               if (p.id !== projectId) return p;
-              if (JSON.stringify(p.comments) === freshJson) return p;
+              const prevUpdatedMs = parseProjectUpdatedAtMs(p.updatedAt);
+              const shouldAdvanceUpdatedAt =
+                Boolean(freshUpdatedAt) &&
+                freshUpdatedAt !== p.updatedAt &&
+                Number.isFinite(freshUpdatedMs) &&
+                (!Number.isFinite(prevUpdatedMs) || freshUpdatedMs > prevUpdatedMs);
+              if (JSON.stringify(p.comments) === freshJson && !shouldAdvanceUpdatedAt) return p;
               changed = true;
-              return { ...p, comments: freshComments };
+              return {
+                ...p,
+                comments: freshComments,
+                ...(shouldAdvanceUpdatedAt && freshUpdatedAt ? { updatedAt: freshUpdatedAt } : {}),
+              };
             });
             return changed ? next : prev;
           });
@@ -5800,6 +5831,127 @@ export const OpenDesignApp: React.FC<{
       }
     };
   }, []);
+
+  const lastHomeFocusSyncAtRef = useRef(0);
+  const refreshHomeProjectSummariesSilently = useCallback(async () => {
+    if (abortControllerRef.current || pageUnloadingRef.current) return;
+    if (authRequired && !userRef.current) return;
+    const epochAtStart = workspaceLoadEpochRef.current;
+    try {
+      const res = await fetch('/api/projects?lite=1&summary=1', { cache: 'no-store' });
+      if (epochAtStart !== workspaceLoadEpochRef.current) return;
+      if (res.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+      if (!res.ok) return;
+      const json = (await res.json().catch(() => null)) as { projects?: ProjectRecord[] } | null;
+      if (!Array.isArray(json?.projects) || epochAtStart !== workspaceLoadEpochRef.current) return;
+      const serverList = json.projects;
+      const serverIds = new Set(serverList.map((p) => p.id));
+      const staleOpenIdsToRefresh: string[] = [];
+      updateProjectsState((prev) => {
+        const prevById = new Map(prev.map((p) => [p.id, p]));
+        let changed = serverList.length !== prev.length;
+        const merged: ProjectRecord[] = [];
+        for (let i = 0; i < serverList.length; i += 1) {
+          const sp = serverList[i];
+          const existing = prevById.get(sp.id);
+          if (!existing) {
+            changed = true;
+            merged.push(sp);
+            continue;
+          }
+          const inFlight = (inFlightPatchCountByProjectRef.current.get(existing.id) || 0) > 0;
+          if (inFlight) {
+            if (prev[i] !== existing) changed = true;
+            merged.push(existing);
+            continue;
+          }
+          const serverTs = parseProjectUpdatedAtMs(sp.updatedAt);
+          const existingTs = parseProjectUpdatedAtMs(existing.updatedAt);
+          const serverIsNewer =
+            sp.updatedAt !== existing.updatedAt &&
+            Number.isFinite(serverTs) &&
+            (!Number.isFinite(existingTs) || serverTs > existingTs);
+          if (
+            !serverIsNewer &&
+            sp.name === existing.name &&
+            sp.activeStage === existing.activeStage
+          ) {
+            if (prev[i] !== existing) changed = true;
+            merged.push(existing);
+            continue;
+          }
+          changed = true;
+          if (!existing.listSummaryOnly) {
+            if (openProjectIdsRef.current.includes(existing.id)) {
+              if (serverIsNewer) staleOpenIdsToRefresh.push(existing.id);
+              merged.push({
+                ...existing,
+                name: sp.name,
+                shareEnabled: sp.shareEnabled,
+                shareSlug: sp.shareSlug,
+                ...(serverIsNewer
+                  ? {
+                      updatedAt: sp.updatedAt,
+                      productGraph: {
+                        ...existing.productGraph,
+                        brief: sp.productGraph.brief,
+                        designSystemSlug: sp.productGraph.designSystemSlug,
+                        screens: sp.productGraph.screens,
+                        tweaks: sp.productGraph.tweaks,
+                      },
+                    }
+                  : {}),
+                screenCount: sp.screenCount ?? Object.keys(existing.files || {}).length,
+              });
+            } else {
+              merged.push(sp);
+            }
+          } else {
+            merged.push(sp);
+          }
+        }
+        for (const p of prev) {
+          if (!serverIds.has(p.id) && (inFlightPatchCountByProjectRef.current.get(p.id) || 0) > 0) {
+            changed = true;
+            merged.push(p);
+          }
+        }
+        return changed ? merged : prev;
+      });
+      for (const pid of staleOpenIdsToRefresh) {
+        void refreshActiveProjectRef.current?.(pid, { lite: !versionsOpenRef.current });
+      }
+    } catch {
+      // ignore transient network errors during passive Home focus sync
+    }
+  }, [authRequired, handleUnauthorized, updateProjectsState]);
+
+  // Quietly refresh passive Home/All Projects list on window focus / tab visibility so edits in another tab promote immediately
+  useEffect(() => {
+    if (activeView !== 'home') return;
+    const runThrottledSync = () => {
+      const now = Date.now();
+      if (now - lastHomeFocusSyncAtRef.current < 800) return;
+      lastHomeFocusSyncAtRef.current = now;
+      void refreshHomeProjectSummariesSilently();
+    };
+    const onFocus = () => {
+      runThrottledSync();
+    };
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      runThrottledSync();
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [activeView, refreshHomeProjectSummariesSilently]);
 
   // Quietly refresh guest share comments (and full version tree while Version Modal is open) on window focus
   useEffect(() => {
@@ -6056,6 +6208,7 @@ export const OpenDesignApp: React.FC<{
           changed = true;
           return {
             ...mergedRemote,
+            ...(effectiveIncomingUpdatedAt ? { updatedAt: effectiveIncomingUpdatedAt } : {}),
             sketchSceneJson: nextSketchJson,
             activeStage: p.activeStage,
             activeScreenFilePath: keepScreen,
@@ -6689,7 +6842,12 @@ export const OpenDesignApp: React.FC<{
             return p;
           }
           changed = true;
-          return { ...p, sketchSceneJson: serialized, stageSync: nextSync };
+          return {
+            ...p,
+            sketchSceneJson: serialized,
+            stageSync: nextSync,
+            ...(!meta?.isInitialSync ? { updatedAt: new Date().toISOString() } : {}),
+          };
         });
         return changed ? next : prev;
       });
@@ -7478,6 +7636,10 @@ export const OpenDesignApp: React.FC<{
               selectedDesignSystemSlug={heroSelectedDs}
               selectedDesignSystemLocked={heroDsLocked}
               onSelectDesignSystemSlug={handleSelectHeroDs}
+              projectSort={homeProjectSort}
+              onChangeProjectSort={setHomeProjectSort}
+              projectSearch={homeProjectSearch}
+              onChangeProjectSearch={setHomeProjectSearch}
               onChangeSection={setHomeSection}
               onOpenProject={openProjectTab}
               onRenameProject={handleRenameProject}
