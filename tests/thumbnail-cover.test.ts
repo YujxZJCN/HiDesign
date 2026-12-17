@@ -851,20 +851,149 @@ test('buildPrototypeThumbnailSrcDoc and buildSketchThumbnailPreview LRU caches p
 
   // Site-wide scroll hardening wiring contracts
   const repoRoot = path.resolve(process.cwd());
-  const [homeSrc, thumbSrc, cmdSrc, mdSrc, chatSrc] = await Promise.all([
+  const [homeSrc, thumbSrc, cmdSrc, mdSrc, chatSrc, shareSrc, rightWsSrc] = await Promise.all([
     fs.readFile(path.join(repoRoot, 'apps/web/src/components/od/EntryHomeView.tsx'), 'utf8'),
     fs.readFile(path.join(repoRoot, 'apps/web/src/components/od/ProjectThumbnailCover.tsx'), 'utf8'),
     fs.readFile(path.join(repoRoot, 'apps/web/src/components/od/CommandPaletteModal.tsx'), 'utf8'),
     fs.readFile(path.join(repoRoot, 'apps/web/src/components/od/ChatMarkdown.tsx'), 'utf8'),
     fs.readFile(path.join(repoRoot, 'apps/web/src/components/od/ProjectChatPane.tsx'), 'utf8'),
+    fs.readFile(path.join(repoRoot, 'apps/web/app/share/[slug]/page.tsx'), 'utf8'),
+    fs.readFile(path.join(repoRoot, 'apps/web/src/components/od/ProjectRightWorkspace.tsx'), 'utf8'),
   ]);
 
   assert.match(homeSrc, /data-hidesign-scroll-root="true"/);
   assert.match(homeSrc, /const ProjectGridCard: React\.FC<ProjectGridCardProps> = React\.memo/);
   assert.match(homeSrc, /const DesignSystemGridCard: React\.FC<DesignSystemGridCardProps> = React\.memo/);
+  assert.match(homeSrc, /const SidebarRecentProjectItem[\s\S]*?= React\.memo/);
+  assert.match(homeSrc, /mainScrollRef\.current\.scrollTop = 0/);
+  assert.match(homeSrc, /dsCompactLabelBySlug/);
   assert.equal(homeSrc.includes('backdrop-blur-sm'), false, 'project cards must not layer backdrop-blur over scaled iframes');
   assert.equal(thumbSrc.includes('loading="lazy"'), false, 'native iframe lazy loading must not override idle warm-pool preloading');
+  assert.match(thumbSrc, /THUMBNAIL_VISIBLE_ROOT_MARGIN/, 'ProjectThumbnailCover must track visible viewport priority band');
+  assert.match(thumbSrc, /pool\.resetScrollState/, 'ProjectThumbnailCover must reset scroll state on scrollHeight layout clamp');
+  assert.match(thumbSrc, /if \(!isPrototypeCover \|\| !isNearViewport\) return;/, 'offscreen unmounted prototype covers must skip synchronous layout/ResizeObserver');
   assert.match(cmdSrc, /lastPointerPosRef/, 'CommandPaletteModal must guard hover activeIdx updates against stationary-cursor scrolling');
+  assert.match(cmdSrc, /baseLocalizedItems/, 'CommandPaletteModal must memoize localized command catalog independently of query typing');
   assert.match(mdSrc, /scrollRafRef/, 'ChatMarkdown table horizontal scroll must coalesce overflow checks to rAF');
   assert.match(chatSrc, /showScrollBottomRef/, 'ProjectChatPane scroll handler must skip redundant setShowScrollBottom calls');
+  assert.equal(shareSrc.includes('transition-all duration-150'), false, 'Public Share comment pins must not transition left/top layout coordinates on scroll');
+  assert.match(rightWsSrc, /const IdeaDesignSystemPill: React\.FC<IdeaDesignSystemPillProps> = React\.memo/);
+});
+
+test('createThumbnailWarmPool production pacing: 1-iframe-per-rAF cold budget, viewport-first visible drain priority, non-zero scroll baseline, and layout-clamp resetScrollState', () => {
+  let clock = 5000;
+  let nextRafId = 1;
+  const rafQueue = new Map<number, () => void>();
+  let nextTimerId = 1;
+  const timers = new Map<number, { fireAt: number; cb: () => void }>();
+
+  const flushOneRaf = () => {
+    if (rafQueue.size === 0) return false;
+    const callbacks = [...rafQueue.values()];
+    rafQueue.clear();
+    for (const cb of callbacks) cb();
+    return true;
+  };
+
+  const advanceTime = (ms: number) => {
+    clock += ms;
+    for (const [id, t] of [...timers.entries()]) {
+      if (t.fireAt <= clock) {
+        timers.delete(id);
+        t.cb();
+      }
+    }
+  };
+
+  const pool = createThumbnailWarmPool({
+    now: () => clock,
+    requestFrame: (cb) => {
+      const id = nextRafId++;
+      rafQueue.set(id, cb);
+      return id;
+    },
+    cancelFrame: (id) => {
+      rafQueue.delete(id);
+    },
+    setTimer: (cb, ms) => {
+      const id = nextTimerId++;
+      timers.set(id, { fireAt: clock + ms, cb });
+      return id as unknown as ReturnType<typeof setTimeout>;
+    },
+    clearTimer: (id) => {
+      timers.delete(id as unknown as number);
+    },
+  });
+
+  const mountOrder: string[] = [];
+  for (const id of ['offscreen-above-1', 'offscreen-above-2', 'visible-1', 'visible-2']) {
+    pool.register(id, {
+      onMount: () => mountOrder.push(id),
+      onEvict: () => {},
+    });
+  }
+
+  // Offscreen preload-band cards enter queue BEFORE visible on-screen cards (downward scroll stop)
+  pool.setVisible('offscreen-above-1', false);
+  pool.setIntersecting('offscreen-above-1', true);
+  pool.setVisible('offscreen-above-2', false);
+  pool.setIntersecting('offscreen-above-2', true);
+  pool.setVisible('visible-1', true);
+  pool.setIntersecting('visible-1', true);
+  pool.setVisible('visible-2', true);
+  pool.setIntersecting('visible-2', true);
+
+  // Production default: 0 synchronous mounts on frame 0 (no 6-iframe synchronous Long Task!)
+  assert.equal(mountOrder.length, 0, 'cold frame 0 must not synchronously mount a multi-iframe burst');
+
+  // rAF #1 and #2 mount strictly 1 card per frame, prioritizing visible-1 & visible-2 BEFORE offscreen preload cards!
+  flushOneRaf();
+  assert.deepEqual(mountOrder, ['visible-1']);
+  flushOneRaf();
+  assert.deepEqual(mountOrder, ['visible-1', 'visible-2']);
+  flushOneRaf();
+  assert.deepEqual(mountOrder, ['visible-1', 'visible-2', 'offscreen-above-1']);
+  flushOneRaf();
+  assert.deepEqual(mountOrder, ['visible-1', 'visible-2', 'offscreen-above-1', 'offscreen-above-2']);
+
+  // First scroll sample on an already-scrolled container (lastScrollTop === null, scrollTop = 900)
+  // must establish baseline without hallucinating a 900px/16ms jump into 'fast' lockout
+  pool.notifyScrollPosition(900);
+  assert.equal(pool.getStats().scrollState, 'slow');
+
+  // Normal 480 px/s (0.48 px/ms > 0.22) browsing scroll gates mid-scroll mounts as 'fast'
+  advanceTime(16);
+  pool.notifyScrollPosition(908); // 8px / 16ms = 0.5 px/ms > 0.22
+  assert.equal(pool.getStats().scrollState, 'fast');
+
+  // Search filter / section switch layout clamp calls resetScrollState(0), clearing 'fast' lockout immediately
+  pool.register('search-hit-1', {
+    onMount: () => mountOrder.push('search-hit-1'),
+    onEvict: () => {},
+  });
+  pool.setVisible('search-hit-1', true);
+  pool.setIntersecting('search-hit-1', true);
+  assert.equal(mountOrder.includes('search-hit-1'), false, 'still gated while fast');
+
+  pool.resetScrollState(0);
+  assert.equal(pool.getStats().scrollState, 'idle');
+  flushOneRaf();
+  assert.equal(mountOrder.includes('search-hit-1'), true, 'search result mounts on very next rAF without waiting 180ms');
+
+  // Section transition ('home' -> 'projects'): useLayoutEffect resets scroll baseline to 0, then old cards
+  // unregister (slots.size momentarily hits 0) before new cards register — first fast scroll must stay 'fast'!
+  pool.resetScrollState(0);
+  for (const id of ['offscreen-above-1', 'offscreen-above-2', 'visible-1', 'visible-2', 'search-hit-1']) {
+    pool.unregister(id);
+  }
+  assert.equal(pool.getStats().registeredCount, 0);
+  pool.register('projects-card-1', {
+    onMount: () => mountOrder.push('projects-card-1'),
+    onEvict: () => {},
+  });
+  advanceTime(16);
+  pool.notifyScrollPosition(12); // 12px / 16ms = 0.75 px/ms > 0.22 -> immediately 'fast'
+  assert.equal(pool.getStats().scrollState, 'fast');
+
+  pool.dispose();
 });

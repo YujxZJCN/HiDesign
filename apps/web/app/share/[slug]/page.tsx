@@ -554,7 +554,12 @@ export default function PublicSharePage() {
         const nextMap = new Map<string, PreviewCommentSnapshot>();
         for (const snap of msg.snapshots) nextMap.set(snap.elementId, snap);
         setAnchorSnapshots(nextMap);
-        if (msg.viewport) setViewportSize(msg.viewport);
+        if (msg.viewport) {
+          const vp = msg.viewport;
+          setViewportSize((prev) =>
+            prev.width === vp.width && prev.height === vp.height ? prev : vp
+          );
+        }
         return;
       }
       if (msg.type === 'HIDESIGN_COMMENT_TARGET_PICKED') {
@@ -1135,7 +1140,7 @@ export default function PublicSharePage() {
                     <div
                       key={cmt.id}
                       style={{ left: leftStyle, top: topStyle, opacity: offscreen ? 0.25 : 1 }}
-                      className="pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 transition-all duration-150"
+                      className="pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 transition-opacity duration-150"
                     >
                       <button
                         type="button"
@@ -1172,7 +1177,7 @@ export default function PublicSharePage() {
                       top: resolvedSharePendingPin.topStyle,
                       opacity: resolvedSharePendingPin.offscreen ? 0.25 : 1,
                     }}
-                    className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 transition-all duration-100"
+                    className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 transition-opacity duration-100"
                   >
                     <span className="grid h-5 w-5 place-items-center rounded-full border-2 border-white bg-[#181715] text-[10px] font-semibold text-white shadow-md ring-4 ring-[#181715]/15">
                       +
@@ -1355,7 +1360,7 @@ export default function PublicSharePage() {
                             setActivePinId(c.id);
                             scrollShareIframeToComment(c, 'smooth', false);
                           }}
-                          className="cursor-pointer rounded-[8px] border border-black/[0.07] bg-[#faf9f6] p-2.5 transition hover:border-black/[0.2]"
+                          className="cursor-pointer rounded-[8px] border border-black/[0.07] bg-[#faf9f6] p-2.5 transition-colors [contain:layout_style_paint] hover:border-black/[0.2]"
                         >
                           <div className="flex items-center justify-between gap-2">
                             <span className="font-medium text-[#181715]">
@@ -1393,7 +1398,7 @@ export default function PublicSharePage() {
                             setActivePinId(c.id);
                             scrollShareIframeToComment(c, switching ? 'instant' : 'smooth', switching);
                           }}
-                          className="cursor-pointer rounded-[8px] border border-dashed border-black/[0.09] bg-white p-2.5 transition hover:border-black/[0.22] hover:bg-[#faf9f6]"
+                          className="cursor-pointer rounded-[8px] border border-dashed border-black/[0.09] bg-white p-2.5 transition-colors [contain:layout_style_paint] hover:border-black/[0.22] hover:bg-[#faf9f6]"
                         >
                           <div className="flex items-center justify-between gap-2">
                             <span className="font-medium text-[#181715]">

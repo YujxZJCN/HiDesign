@@ -1939,7 +1939,7 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
                     return (
                       <div
                         key={ds.slug}
-                        className={`flex min-w-0 items-center rounded-[6px] text-[12px] transition ${
+                        className={`flex min-w-0 items-center rounded-[6px] text-[12px] transition-colors [contain:layout_style_paint] ${
                           active
                             ? 'bg-[#141413] font-medium text-white'
                             : 'text-[#3d3d3a] hover:bg-[#f4f4f2]'
@@ -2010,7 +2010,7 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
                         onSelectDesignSystem(ds.slug, ds.swatch.accent);
                         setDsOpen(false);
                       }}
-                      className={`flex items-center gap-1.5 rounded-[6px] px-2 py-1.5 text-left text-[12px] transition ${
+                      className={`flex items-center gap-1.5 rounded-[6px] px-2 py-1.5 text-left text-[12px] transition-colors [contain:layout_style_paint] ${
                         active
                           ? 'bg-[#141413] font-medium text-white'
                           : 'text-[#3d3d3a] hover:bg-[#f4f4f2]'

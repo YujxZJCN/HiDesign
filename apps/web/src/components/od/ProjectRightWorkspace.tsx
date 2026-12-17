@@ -798,6 +798,192 @@ const TweaksInspectorDrawer: React.FC<TweaksInspectorDrawerProps> = React.memo(
 );
 TweaksInspectorDrawer.displayName = 'TweaksInspectorDrawer';
 
+interface IdeaDesignSystemPillProps {
+  ds: DesignSystemCatalogItem;
+  active: boolean;
+  isRecommended: boolean;
+  canWriteProject: boolean;
+  effectiveCanWriteDs: boolean;
+  onSelectDesignSystem: (slug: string, accent: string) => void;
+  onPreviewDesignSystem: (item: DesignSystemCatalogItem) => void;
+  onEditDesignSystem?: (item: DesignSystemCatalogItem, tab?: DesignSystemModalTab) => void;
+}
+
+const IdeaDesignSystemPill: React.FC<IdeaDesignSystemPillProps> = React.memo(({
+  ds,
+  active,
+  isRecommended,
+  canWriteProject,
+  effectiveCanWriteDs,
+  onSelectDesignSystem,
+  onPreviewDesignSystem,
+  onEditDesignSystem,
+}) => {
+  const { locale, isEn, tx, localizeNode } = useI18n();
+  const customShortBadge =
+    getDesignSystemSourceShortBadge(ds, locale) || tx('自建', 'Custom');
+
+  if (ds.isCustom) {
+    return localizeNode(
+      <div
+        className={`group flex min-w-0 items-center rounded-[7px] border text-[11.5px] transition-colors [contain:layout_style_paint] ${
+          active
+            ? 'border-[#141413] bg-[#141413] font-medium text-white'
+            : canWriteProject
+              ? 'border-black/[0.08] bg-white text-[#3d3d3a] hover:border-black/[0.22]'
+              : 'border-black/[0.08] bg-white/80 text-[#3d3d3a]'
+        }`}
+      >
+        <button
+          type="button"
+          disabled={!canWriteProject}
+          onClick={() => {
+            if (canWriteProject) onSelectDesignSystem(ds.slug, ds.swatch.accent);
+          }}
+          onDoubleClick={() =>
+            effectiveCanWriteDs && onEditDesignSystem
+              ? onEditDesignSystem(ds, 'edit')
+              : onPreviewDesignSystem(ds)
+          }
+          title={
+            canWriteProject
+              ? isEn
+                ? `${ds.name} (${customShortBadge})${ds.description ? ` — ${ds.description}` : ''} · Click to apply`
+                : `${ds.name}（${customShortBadge}）${ds.description ? ` — ${ds.description}` : ''} · 单击选用`
+              : isEn
+                ? `${ds.name} (${customShortBadge} · Read-only)`
+                : `${ds.name}（${customShortBadge} · 只读模式）`
+          }
+          className="flex min-w-0 flex-1 items-center gap-1.5 py-1.5 pr-1 pl-2.5 text-left disabled:cursor-not-allowed disabled:opacity-75"
+        >
+          <span
+            className="h-2.5 w-2.5 shrink-0 rounded-full border border-black/15"
+            style={{ background: ds.swatch.accent }}
+          />
+          <span className="min-w-0 truncate">
+            <RawText>{ds.name}</RawText>
+          </span>
+          {isRecommended && !active ? (
+            <span className="ml-auto shrink-0 rounded bg-black/[0.06] px-1 text-[9.5px] text-[#575652]">
+              推荐
+            </span>
+          ) : (
+            <span
+              className={`ml-auto shrink-0 rounded px-1 text-[9.5px] ${
+                active
+                  ? 'bg-white/15 text-white/85'
+                  : 'bg-black/[0.06] text-[#575652]'
+              }`}
+            >
+              {customShortBadge}
+            </span>
+          )}
+        </button>
+        <button
+          type="button"
+          onClick={() => onPreviewDesignSystem(ds)}
+          title="预览规范组件"
+          aria-label="预览规范组件"
+          className={`od-hover-reveal grid h-5 w-5 shrink-0 place-items-center rounded-[5px] opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 ${
+            effectiveCanWriteDs ? 'mr-0.5' : 'mr-1'
+          } ${
+            active
+              ? 'text-white/75 hover:bg-white/15 hover:text-white'
+              : 'text-[#8e8d87] hover:bg-black/[0.06] hover:text-[#141413]'
+          }`}
+        >
+          <Eye className="h-2.5 w-2.5" />
+        </button>
+        {effectiveCanWriteDs && (
+          <button
+            type="button"
+            onClick={() =>
+              onEditDesignSystem
+                ? onEditDesignSystem(ds, 'edit')
+                : onPreviewDesignSystem(ds)
+            }
+            title={`编辑「${ds.name}」规范`}
+            aria-label={`编辑「${ds.name}」规范`}
+            className={`mr-1 grid h-5 w-5 shrink-0 place-items-center rounded-[5px] transition-colors ${
+              active
+                ? 'text-white/75 hover:bg-white/15 hover:text-white'
+                : 'text-[#8e8d87] hover:bg-black/[0.06] hover:text-[#141413]'
+            }`}
+          >
+            <Pencil className="h-2.5 w-2.5" />
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  return localizeNode(
+    <div
+      className={`group flex items-center rounded-[7px] border text-[11.5px] transition-colors [contain:layout_style_paint] ${
+        active
+          ? 'border-[#141413] bg-[#141413] font-medium text-white'
+          : canWriteProject
+            ? 'border-black/[0.08] bg-white text-[#3d3d3a] hover:border-black/[0.22]'
+            : 'border-black/[0.08] bg-white/80 text-[#3d3d3a]'
+      }`}
+    >
+      <button
+        type="button"
+        disabled={!canWriteProject}
+        onClick={() => {
+          if (canWriteProject) onSelectDesignSystem(ds.slug, ds.swatch.accent);
+        }}
+        onDoubleClick={() => onPreviewDesignSystem(ds)}
+        title={
+          canWriteProject
+            ? isEn
+              ? `${ds.name} · ${
+                  isRecommended
+                    ? 'Recommended for active direction · Click to apply · Double-click to preview'
+                    : 'Click to apply · Double-click to preview'
+                }`
+              : `${ds.name}${ds.description ? ` — ${ds.description}` : ''} · ${
+                  isRecommended
+                    ? '当前方向推荐规范 · 单击选用 · 双击预览组件'
+                    : '单击选用 · 双击预览组件'
+                }`
+            : isEn
+              ? `${ds.name} (Read-only)`
+              : `${ds.name}（只读模式）`
+        }
+        className="flex min-w-0 flex-1 items-center gap-1.5 py-1.5 pr-1 pl-2.5 text-left disabled:cursor-not-allowed disabled:opacity-75"
+      >
+        <span
+          className="h-2.5 w-2.5 shrink-0 rounded-full border border-black/15"
+          style={{ background: ds.swatch.accent }}
+        />
+        <span className="min-w-0 truncate">
+          <RawText>{ds.name}</RawText>
+        </span>
+        {isRecommended && !active ? (
+          <span className="ml-auto shrink-0 rounded bg-black/[0.06] px-1 text-[9.5px] text-[#575652]">
+            推荐
+          </span>
+        ) : null}
+      </button>
+      <button
+        type="button"
+        onClick={() => onPreviewDesignSystem(ds)}
+        title="预览规范组件"
+        aria-label="预览规范组件"
+        className={`od-hover-reveal mr-1 grid h-5 w-5 shrink-0 place-items-center rounded-[5px] opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 ${
+          active
+            ? 'text-white/75 hover:bg-white/15 hover:text-white'
+            : 'text-[#8e8d87] hover:bg-black/[0.06] hover:text-[#141413]'
+        }`}
+      >
+        <Eye className="h-2.5 w-2.5" />
+      </button>
+    </div>
+  );
+});
+IdeaDesignSystemPill.displayName = 'IdeaDesignSystemPill';
+
 const EMPTY_SKETCH_COLLABORATORS: SketchCollaboratorInput[] = [];
 const EMPTY_SKETCH_SCENE: ExcalidrawSketchScene = { elements: [], appState: null, files: {} };
 const EMPTY_COLLAB_PEERS: CollabPresencePeer[] = [];
@@ -3731,7 +3917,12 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
           nextMap.set(snap.elementId, snap);
         }
         setAnchorSnapshots(nextMap);
-        if (msg.viewport) setFrameViewport(msg.viewport);
+        if (msg.viewport) {
+          const vp = msg.viewport;
+          setFrameViewport((prev) =>
+            prev.width === vp.width && prev.height === vp.height ? prev : vp
+          );
+        }
         return;
       }
 
@@ -5517,166 +5708,18 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                             const isRecommended = Boolean(
                               activeRecommendedSlug && activeRecommendedSlug === ds.slug
                             );
-                            const customShortBadge =
-                              getDesignSystemSourceShortBadge(ds, locale) || tx('自建', 'Custom');
-                            if (ds.isCustom) {
-                              return (
-                                <div
-                                  key={ds.slug}
-                                  className={`group flex min-w-0 items-center rounded-[7px] border text-[11.5px] transition ${
-                                    active
-                                      ? 'border-[#141413] bg-[#141413] font-medium text-white'
-                                      : canWriteProject
-                                        ? 'border-black/[0.08] bg-white text-[#3d3d3a] hover:border-black/[0.22]'
-                                        : 'border-black/[0.08] bg-white/80 text-[#3d3d3a]'
-                                  }`}
-                                >
-                                  <button
-                                    type="button"
-                                    disabled={!canWriteProject}
-                                    onClick={() => {
-                                      if (canWriteProject) onSelectDesignSystem(ds.slug, ds.swatch.accent);
-                                    }}
-                                    onDoubleClick={() =>
-                                      effectiveCanWriteDs && onEditDesignSystem
-                                        ? onEditDesignSystem(ds, 'edit')
-                                        : onPreviewDesignSystem(ds)
-                                    }
-                                    title={
-                                      canWriteProject
-                                        ? isEn
-                                          ? `${ds.name} (${customShortBadge})${ds.description ? ` — ${ds.description}` : ''} · Click to apply`
-                                          : `${ds.name}（${customShortBadge}）${ds.description ? ` — ${ds.description}` : ''} · 单击选用`
-                                        : isEn
-                                          ? `${ds.name} (${customShortBadge} · Read-only)`
-                                          : `${ds.name}（${customShortBadge} · 只读模式）`
-                                    }
-                                    className="flex min-w-0 flex-1 items-center gap-1.5 py-1.5 pr-1 pl-2.5 text-left disabled:cursor-not-allowed disabled:opacity-75"
-                                  >
-                                    <span
-                                      className="h-2.5 w-2.5 shrink-0 rounded-full border border-black/15"
-                                      style={{ background: ds.swatch.accent }}
-                                    />
-                                    <span className="min-w-0 truncate">
-                                      <RawText>{ds.name}</RawText>
-                                    </span>
-                                    {isRecommended && !active ? (
-                                      <span className="ml-auto shrink-0 rounded bg-black/[0.06] px-1 text-[9.5px] text-[#575652]">
-                                        推荐
-                                      </span>
-                                    ) : (
-                                      <span
-                                        className={`ml-auto shrink-0 rounded px-1 text-[9.5px] ${
-                                          active
-                                            ? 'bg-white/15 text-white/85'
-                                            : 'bg-black/[0.06] text-[#575652]'
-                                        }`}
-                                      >
-                                        {customShortBadge}
-                                      </span>
-                                    )}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => onPreviewDesignSystem(ds)}
-                                    title="预览规范组件"
-                                    aria-label="预览规范组件"
-                                    className={`od-hover-reveal grid h-5 w-5 shrink-0 place-items-center rounded-[5px] opacity-0 transition group-hover:opacity-100 focus-visible:opacity-100 ${
-                                      effectiveCanWriteDs ? 'mr-0.5' : 'mr-1'
-                                    } ${
-                                      active
-                                        ? 'text-white/75 hover:bg-white/15 hover:text-white'
-                                        : 'text-[#8e8d87] hover:bg-black/[0.06] hover:text-[#141413]'
-                                    }`}
-                                  >
-                                    <Eye className="h-2.5 w-2.5" />
-                                  </button>
-                                  {effectiveCanWriteDs && (
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        onEditDesignSystem
-                                          ? onEditDesignSystem(ds, 'edit')
-                                          : onPreviewDesignSystem(ds)
-                                      }
-                                      title={`编辑「${ds.name}」规范`}
-                                      aria-label={`编辑「${ds.name}」规范`}
-                                      className={`mr-1 grid h-5 w-5 shrink-0 place-items-center rounded-[5px] transition ${
-                                        active
-                                          ? 'text-white/75 hover:bg-white/15 hover:text-white'
-                                          : 'text-[#8e8d87] hover:bg-black/[0.06] hover:text-[#141413]'
-                                      }`}
-                                    >
-                                      <Pencil className="h-2.5 w-2.5" />
-                                    </button>
-                                  )}
-                                </div>
-                              );
-                            }
                             return (
-                              <div
+                              <IdeaDesignSystemPill
                                 key={ds.slug}
-                                className={`group flex items-center rounded-[7px] border text-[11.5px] transition ${
-                                  active
-                                    ? 'border-[#141413] bg-[#141413] font-medium text-white'
-                                    : canWriteProject
-                                      ? 'border-black/[0.08] bg-white text-[#3d3d3a] hover:border-black/[0.22]'
-                                      : 'border-black/[0.08] bg-white/80 text-[#3d3d3a]'
-                                }`}
-                              >
-                                <button
-                                  type="button"
-                                  disabled={!canWriteProject}
-                                  onClick={() => {
-                                    if (canWriteProject) onSelectDesignSystem(ds.slug, ds.swatch.accent);
-                                  }}
-                                  onDoubleClick={() => onPreviewDesignSystem(ds)}
-                                  title={
-                                    canWriteProject
-                                      ? isEn
-                                        ? `${ds.name} · ${
-                                            isRecommended
-                                              ? 'Recommended for active direction · Click to apply · Double-click to preview'
-                                              : 'Click to apply · Double-click to preview'
-                                          }`
-                                        : `${ds.name}${ds.description ? ` — ${ds.description}` : ''} · ${
-                                            isRecommended
-                                              ? '当前方向推荐规范 · 单击选用 · 双击预览组件'
-                                              : '单击选用 · 双击预览组件'
-                                          }`
-                                      : isEn
-                                        ? `${ds.name} (Read-only)`
-                                        : `${ds.name}（只读模式）`
-                                  }
-                                  className="flex min-w-0 flex-1 items-center gap-1.5 py-1.5 pr-1 pl-2.5 text-left disabled:cursor-not-allowed disabled:opacity-75"
-                                >
-                                  <span
-                                    className="h-2.5 w-2.5 shrink-0 rounded-full border border-black/15"
-                                    style={{ background: ds.swatch.accent }}
-                                  />
-                                  <span className="min-w-0 truncate">
-                                    <RawText>{ds.name}</RawText>
-                                  </span>
-                                  {isRecommended && !active ? (
-                                    <span className="ml-auto shrink-0 rounded bg-black/[0.06] px-1 text-[9.5px] text-[#575652]">
-                                      推荐
-                                    </span>
-                                  ) : null}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => onPreviewDesignSystem(ds)}
-                                  title="预览规范组件"
-                                  aria-label="预览规范组件"
-                                  className={`od-hover-reveal mr-1 grid h-5 w-5 shrink-0 place-items-center rounded-[5px] opacity-0 transition group-hover:opacity-100 focus-visible:opacity-100 ${
-                                    active
-                                      ? 'text-white/75 hover:bg-white/15 hover:text-white'
-                                      : 'text-[#8e8d87] hover:bg-black/[0.06] hover:text-[#141413]'
-                                  }`}
-                                >
-                                  <Eye className="h-2.5 w-2.5" />
-                                </button>
-                              </div>
+                                ds={ds}
+                                active={active}
+                                isRecommended={isRecommended}
+                                canWriteProject={canWriteProject}
+                                effectiveCanWriteDs={effectiveCanWriteDs}
+                                onSelectDesignSystem={onSelectDesignSystem}
+                                onPreviewDesignSystem={onPreviewDesignSystem}
+                                onEditDesignSystem={onEditDesignSystem}
+                              />
                             );
                           })}
                         </div>
@@ -8952,7 +8995,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                               top: topStyle,
                               opacity: offscreen ? 0.22 : 1,
                             }}
-                            className="pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 transition-all duration-100"
+                            className="pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 transition-opacity duration-100"
                           >
                             <button
                               type="button"
@@ -8991,7 +9034,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                             top: resolvedPendingPin.topStyle,
                             opacity: resolvedPendingPin.offscreen ? 0.25 : 1,
                           }}
-                          className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 transition-all duration-100"
+                          className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 transition-opacity duration-100"
                         >
                           <span className="grid h-5 w-5 place-items-center rounded-full border-2 border-white bg-[#141413] text-[10px] font-semibold text-white shadow-md ring-4 ring-[#141413]/15">
                             +
