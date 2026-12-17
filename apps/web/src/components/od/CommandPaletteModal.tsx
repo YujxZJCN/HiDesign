@@ -128,11 +128,13 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   const [query, setQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const lastPointerPosRef = useRef<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
     if (open) {
       setQuery('');
       setActiveIdx(0);
+      lastPointerPosRef.current = null;
     }
   }, [open]);
 
@@ -697,9 +699,14 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                 key={item.id}
                 type="button"
                 data-cmd-active={idx === activeIdx ? 'true' : undefined}
-                onMouseEnter={() => setActiveIdx(idx)}
+                onMouseMove={(e) => {
+                  const prev = lastPointerPosRef.current;
+                  if (prev && prev.x === e.clientX && prev.y === e.clientY) return;
+                  lastPointerPosRef.current = { x: e.clientX, y: e.clientY };
+                  if (idx !== activeIdx) setActiveIdx(idx);
+                }}
                 onClick={() => execute(item)}
-                className={`flex w-full items-center justify-between gap-3 rounded-[7px] px-2.5 py-2 text-left text-[12.5px] transition ${
+                className={`flex w-full items-center justify-between gap-3 rounded-[7px] px-2.5 py-2 text-left text-[12.5px] transition-colors ${
                   idx === activeIdx
                     ? 'bg-[#f4f3ef] font-medium text-[#181715]'
                     : 'text-[#3d3c37] hover:bg-[#faf9f6]'

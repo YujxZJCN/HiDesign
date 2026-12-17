@@ -93,21 +93,42 @@ export interface SketchThumbPreview {
   shapes: NormalizedSketchItem[];
 }
 
+const SKETCH_THUMB_CACHE_LIMIT = 48;
+const sketchThumbCache = new Map<string, SketchThumbPreview | null>();
+
 /**
  * Builds a high-fidelity lightweight SVG wireframe preview directly from a project's persisted
  * Excalidraw scene using the exact same semantic extractor & viewBox geometry as Version Studio.
+ * Cached in a bounded LRU map so switching home tabs or filtering never re-parses 100KB+ JSON.
  */
 export function buildSketchThumbnailPreview(sketchSceneJson?: string): SketchThumbPreview | null {
-  const cleanedJson = sanitizeExcalidrawSceneJson(sketchSceneJson).json;
-  const shapes = extractNormalizedSketchItemsRaw(cleanedJson);
-  if (shapes.length === 0) return null;
+  const raw = sketchSceneJson || '';
+  if (!raw.trim()) return null;
 
-  const live = extractLiveSketchElements(cleanedJson);
-  return {
-    viewBox: computeUnifiedSketchViewBox(shapes),
-    elementCount: countSemanticSketchElementsFromArray(live),
-    shapes,
-  };
+  if (sketchThumbCache.has(raw)) {
+    const cached = sketchThumbCache.get(raw) ?? null;
+    sketchThumbCache.delete(raw);
+    sketchThumbCache.set(raw, cached);
+    return cached ? { viewBox: cached.viewBox, elementCount: cached.elementCount, shapes: cached.shapes } : null;
+  }
+
+  const cleanedJson = sanitizeExcalidrawSceneJson(raw).json;
+  const shapes = extractNormalizedSketchItemsRaw(cleanedJson);
+  const built: SketchThumbPreview | null =
+    shapes.length === 0
+      ? null
+      : {
+          viewBox: computeUnifiedSketchViewBox(shapes),
+          elementCount: countSemanticSketchElementsFromArray(extractLiveSketchElements(cleanedJson)),
+          shapes,
+        };
+
+  if (sketchThumbCache.size >= SKETCH_THUMB_CACHE_LIMIT) {
+    const oldestKey = sketchThumbCache.keys().next().value;
+    if (oldestKey !== undefined) sketchThumbCache.delete(oldestKey);
+  }
+  sketchThumbCache.set(raw, built);
+  return built ? { viewBox: built.viewBox, elementCount: built.elementCount, shapes: built.shapes } : null;
 }
 
 const HTML_RAW_OR_COMMENT_RE =
@@ -595,6 +616,23 @@ const THUMBNAIL_READONLY_SHIM_SCRIPT = `<script data-hidesign-thumb-shim="true">
         }
       }
       activeRAFs.length = 0;
+      try {
+        if (typeof document.getAnimations === 'function') {
+          var anims = document.getAnimations();
+          for (var aIdx = 0; aIdx < anims.length; aIdx++) {
+            try { anims[aIdx].finish(); } catch (_) {
+              try { anims[aIdx].pause(); } catch (__) {}
+            }
+          }
+        }
+        if (!document.getElementById('hidesign-thumb-settled')) {
+          var settleStyle = document.createElement('style');
+          settleStyle.id = 'hidesign-thumb-settled';
+          settleStyle.textContent = '*,*::before,*::after{animation-play-state:paused!important;transition:none!important;}';
+          var targetRoot = document.head || document.documentElement || document.body;
+          if (targetRoot) targetRoot.appendChild(settleStyle);
+        }
+      } catch (_) {}
     }
 
     window.setInterval = function(fn, delay){
@@ -687,6 +725,31 @@ function syncThumbnailHtmlTagTheme(
   return `${doc.slice(0, htmlMatch.start)}<html${nextAttrs}>${doc.slice(htmlMatch.end)}`;
 }
 
+const PROTO_SRCDOC_CACHE_LIMIT = 64;
+const MAX_VARIANTS_PER_PROTO_HTML = 4;
+
+interface CachedProtoSrcDocVariant {
+  tokensCss: string;
+  tweaksKey: string;
+  srcDoc: string;
+}
+
+const protoSrcDocCache = new Map<string, CachedProtoSrcDocVariant[]>();
+
+function serializeThumbnailTweaksKey(tweaks?: DesignTweaks): string {
+  if (!tweaks) return '';
+  const record = tweaks as unknown as Record<string, unknown>;
+  const keys = Object.keys(record).sort();
+  let out = '';
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i];
+    const v = record[k];
+    if (v === undefined) continue;
+    out += `${k}:${JSON.stringify(v)}|`;
+  }
+  return out;
+}
+
 /**
  * Builds a sandbox-ready (`sandbox="allow-scripts"`) srcDoc for Home prototype thumbnails:
  * - Preserves prototype scripts so dynamic UI/state initializes faithfully.
@@ -694,11 +757,12 @@ function syncThumbnailHtmlTagTheme(
  *   so author JS expressions (`t <audio.duration`, `<head>` string templates, etc.) are never corrupted.
  * - Prepends base Design System tokens + read-only safety shim BEFORE any author script
  *   (blocking dialogs, media autoplay/detached `new Audio()`/AudioContext, form submits/navigation,
- *   focus-stealing/autofocus, polyfilling opaque-origin storage/cookies, and freezing idle timers).
+ *   focus-stealing/autofocus, polyfilling opaque-origin storage/cookies, and freezing idle timers + CSS animations).
  * - Converts blocking external font CDNs to non-blocking stylesheets and strips `<base>` / meta refresh.
  * - Sets definite `html { height: 100% !important }` + default pre-author `body { min-height: 100% }`
  *   so `body { min-height: 100vh }` / `100dvh` layouts never collapse, and places user tweaks +
  *   layout guard AFTER all author `<style>` blocks (even when `<head>` is absent or `<style>` is in `<body>`).
+ * - Memoized in a bounded O(1) LRU cache so tab switches, searches, and offscreen remounts never re-parse 90KB HTML.
  */
 export function buildPrototypeThumbnailSrcDoc(opts: {
   html: string;
@@ -708,13 +772,27 @@ export function buildPrototypeThumbnailSrcDoc(opts: {
   const source = opts.html || '';
   if (!source.trim()) return '';
 
+  const normTokens = opts.tokensCss || '';
+  const tweaksKey = serializeThumbnailTweaksKey(opts.tweaks);
+  const existingVariants = protoSrcDocCache.get(source);
+  if (existingVariants) {
+    protoSrcDocCache.delete(source);
+    protoSrcDocCache.set(source, existingVariants);
+    for (let i = 0; i < existingVariants.length; i += 1) {
+      const entry = existingVariants[i];
+      if (entry.tokensCss === normTokens && entry.tweaksKey === tweaksKey) {
+        return entry.srcDoc;
+      }
+    }
+  }
+
   let doc = rewriteHtmlScriptsForSandboxLocation(
     transformHtmlOutsideRawText(source, sanitizeThumbnailHtmlChunk)
   );
   const themeAttrs = getHtmlThemeAttributes(opts.tweaks, opts.tokensCss);
   doc = syncThumbnailHtmlTagTheme(doc, themeAttrs);
 
-  const safeTokensCss = escapeCssStyleClose(opts.tokensCss || '');
+  const safeTokensCss = escapeCssStyleClose(normTokens);
   const baseTokenBlock = `<style id="hidesign-design-tokens">${safeTokensCss}\n${BASE_TOKEN_ALIASES_CSS}\nhtml{height:100%;}body{min-height:100%;}</style>\n${THUMBNAIL_READONLY_SHIM_SCRIPT}`;
   const explicitTweaks = opts.tweaks
     ? escapeCssStyleClose(buildExplicitTweaksCss(opts.tweaks, opts.tokensCss))
@@ -751,13 +829,29 @@ export function buildPrototypeThumbnailSrcDoc(opts: {
     lastAuthorStyleEnd = seg.end;
   }
 
+  let built: string;
   if (lastAuthorStyleEnd >= 0) {
-    return `${doc.slice(0, lastAuthorStyleEnd)}\n${tailBlock}${doc.slice(lastAuthorStyleEnd)}`;
+    built = `${doc.slice(0, lastAuthorStyleEnd)}\n${tailBlock}${doc.slice(lastAuthorStyleEnd)}`;
+  } else if (closeHeadMatch) {
+    built = `${doc.slice(0, closeHeadMatch.start)}${tailBlock}\n${doc.slice(closeHeadMatch.start)}`;
+  } else {
+    built = `${doc}\n${tailBlock}`;
   }
-  if (closeHeadMatch) {
-    return `${doc.slice(0, closeHeadMatch.start)}${tailBlock}\n${doc.slice(closeHeadMatch.start)}`;
+
+  if (existingVariants) {
+    if (existingVariants.length >= MAX_VARIANTS_PER_PROTO_HTML) {
+      existingVariants.shift();
+    }
+    existingVariants.push({ tokensCss: normTokens, tweaksKey, srcDoc: built });
+  } else {
+    if (protoSrcDocCache.size >= PROTO_SRCDOC_CACHE_LIMIT) {
+      const oldestKey = protoSrcDocCache.keys().next().value;
+      if (oldestKey !== undefined) protoSrcDocCache.delete(oldestKey);
+    }
+    protoSrcDocCache.set(source, [{ tokensCss: normTokens, tweaksKey, srcDoc: built }]);
   }
-  return `${doc}\n${tailBlock}`;
+
+  return built;
 }
 
 /**
@@ -810,4 +904,357 @@ export function mergeSettledDesignTokens(
     changed = true;
   }
   return changed ? next : prev;
+}
+
+/* ============================================================================
+   Scroll-Aware Bounded Warm LRU Pool for Prototype Thumbnail Iframes
+   - Keeps up to `maxWarmIframes` (default 36) rendered thumbnail iframes warm
+     in memory so back-and-forth scrolling across typical & medium workspaces
+     (up to 36 prototype cards) has ZERO unmounts, ZERO reloads, and ZERO white flashes.
+   - Defers mounting newly encountered iframes while scroll velocity exceeds
+     `fastVelocityPxPerMs`, cancelling pass-through rows that leave the preload
+     band before scrolling settles, and staggering mounts across rAF frames
+     (`mountsPerIdleFrame`) so 6+ cards never mount on the same frame.
+   - Evicts oldest offscreen (`!intersecting`) iframes in strict LRU order once
+     mounted count exceeds `maxWarmIframes` and scrolling has settled.
+   ============================================================================ */
+
+export const MAX_WARM_THUMBNAIL_IFRAMES = 36;
+export const THUMBNAIL_PRELOAD_ROOT_MARGIN = '900px 0px';
+export const THUMBNAIL_SCROLL_FAST_VELOCITY_PX_PER_MS = 0.65;
+export const THUMBNAIL_SCROLL_IDLE_MS = 120;
+
+export interface ThumbnailWarmPoolSlotCallbacks {
+  onMount: () => void;
+  onEvict: () => void;
+}
+
+export interface ThumbnailWarmPoolOptions {
+  maxWarmIframes?: number;
+  initialImmediateBudget?: number;
+  mountsPerIdleFrame?: number;
+  slowScrollFrameStride?: number;
+  fastVelocityPxPerMs?: number;
+  scrollIdleMs?: number;
+  now?: () => number;
+  requestFrame?: (cb: () => void) => number;
+  cancelFrame?: (id: number) => void;
+  setTimer?: (cb: () => void, ms: number) => ReturnType<typeof setTimeout>;
+  clearTimer?: (id: ReturnType<typeof setTimeout>) => void;
+}
+
+interface InternalPoolSlot {
+  id: string;
+  callbacks: ThumbnailWarmPoolSlotCallbacks;
+  mounted: boolean;
+  intersecting: boolean;
+  queued: boolean;
+  lastOffscreenSeq: number;
+}
+
+export interface ThumbnailWarmPool {
+  register: (id: string, callbacks: ThumbnailWarmPoolSlotCallbacks) => void;
+  unregister: (id: string) => void;
+  setIntersecting: (id: string, isIntersecting: boolean) => void;
+  notifyScrollPosition: (scrollTop: number) => void;
+  getStats: () => {
+    registeredCount: number;
+    mountedCount: number;
+    queuedCount: number;
+    scrollState: 'idle' | 'slow' | 'fast';
+  };
+  dispose: () => void;
+}
+
+export function createThumbnailWarmPool(opts: ThumbnailWarmPoolOptions = {}): ThumbnailWarmPool {
+  const maxWarmIframes = Math.max(1, opts.maxWarmIframes ?? MAX_WARM_THUMBNAIL_IFRAMES);
+  const initialImmediateBudget = Math.max(0, opts.initialImmediateBudget ?? 6);
+  const mountsPerIdleFrame = Math.max(1, opts.mountsPerIdleFrame ?? 2);
+  const slowScrollFrameStride = Math.max(1, opts.slowScrollFrameStride ?? 3);
+  const fastVelocityPxPerMs = opts.fastVelocityPxPerMs ?? THUMBNAIL_SCROLL_FAST_VELOCITY_PX_PER_MS;
+  const scrollIdleMs = Math.max(16, opts.scrollIdleMs ?? THUMBNAIL_SCROLL_IDLE_MS);
+
+  const nowFn =
+    opts.now ??
+    (() => (typeof performance !== 'undefined' ? performance.now() : Date.now()));
+  const reqFrame =
+    opts.requestFrame ??
+    ((cb: () => void) =>
+      typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function'
+        ? window.requestAnimationFrame(() => cb())
+        : (setTimeout(cb, 16) as unknown as number));
+  const cancelFrameFn =
+    opts.cancelFrame ??
+    ((id: number) => {
+      if (typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(id);
+      } else {
+        clearTimeout(id as unknown as ReturnType<typeof setTimeout>);
+      }
+    });
+  const setTimerFn = opts.setTimer ?? ((cb: () => void, ms: number) => setTimeout(cb, ms));
+  const clearTimerFn = opts.clearTimer ?? ((id: ReturnType<typeof setTimeout>) => clearTimeout(id));
+
+  const slots = new Map<string, InternalPoolSlot>();
+  const mountQueue: string[] = [];
+  let mountedCount = 0;
+  let seq = 0;
+  let immediateBurstUsed = 0;
+  let immediateBurstResetQueued = false;
+
+  let scrollState: 'idle' | 'slow' | 'fast' = 'idle';
+  let lastScrollTop: number | null = null;
+  let lastScrollAt = 0;
+  let idleTimer: ReturnType<typeof setTimeout> | null = null;
+  let drainRafId = 0;
+  let slowStrideCounter = 0;
+  let slowSampleStreak = 0;
+
+  const cancelDrainRaf = () => {
+    if (drainRafId) {
+      cancelFrameFn(drainRafId);
+      drainRafId = 0;
+    }
+  };
+
+  const cancelIdleTimer = () => {
+    if (idleTimer !== null) {
+      clearTimerFn(idleTimer);
+      idleTimer = null;
+    }
+  };
+
+  const scheduleImmediateBurstReset = () => {
+    if (immediateBurstResetQueued) return;
+    immediateBurstResetQueued = true;
+    queueMicrotask(() => {
+      immediateBurstResetQueued = false;
+      immediateBurstUsed = 0;
+    });
+  };
+
+  const removeFromQueue = (id: string) => {
+    const idx = mountQueue.indexOf(id);
+    if (idx >= 0) mountQueue.splice(idx, 1);
+  };
+
+  const evictExcessOffscreen = (forceCap = maxWarmIframes) => {
+    if (mountedCount <= forceCap) return;
+    const candidates: InternalPoolSlot[] = [];
+    for (const slot of slots.values()) {
+      if (slot.mounted && !slot.intersecting) {
+        candidates.push(slot);
+      }
+    }
+    if (candidates.length === 0) return;
+    candidates.sort((a, b) => a.lastOffscreenSeq - b.lastOffscreenSeq);
+    for (let i = 0; i < candidates.length && mountedCount > forceCap; i += 1) {
+      const victim = candidates[i];
+      victim.mounted = false;
+      mountedCount = Math.max(0, mountedCount - 1);
+      victim.callbacks.onEvict();
+    }
+  };
+
+  const mountSlotNow = (slot: InternalPoolSlot) => {
+    if (slot.mounted || !slot.intersecting) return;
+    slot.queued = false;
+    slot.mounted = true;
+    mountedCount += 1;
+    slot.callbacks.onMount();
+  };
+
+  const scheduleDrain = () => {
+    if (drainRafId || mountQueue.length === 0 || scrollState === 'fast') return;
+    drainRafId = reqFrame(() => {
+      drainRafId = 0;
+      if (scrollState === 'fast') return;
+
+      let budget = mountsPerIdleFrame;
+      if (scrollState === 'slow') {
+        slowStrideCounter += 1;
+        if (slowStrideCounter < slowScrollFrameStride) {
+          scheduleDrain();
+          return;
+        }
+        slowStrideCounter = 0;
+        budget = 1;
+      }
+
+      let mountedThisFrame = 0;
+      while (mountQueue.length > 0 && mountedThisFrame < budget) {
+        const nextId = mountQueue.shift()!;
+        const slot = slots.get(nextId);
+        if (!slot) continue;
+        slot.queued = false;
+        if (slot.mounted || !slot.intersecting) continue;
+        mountSlotNow(slot);
+        mountedThisFrame += 1;
+      }
+
+      if (scrollState === 'idle') {
+        evictExcessOffscreen(maxWarmIframes);
+      } else if (mountedCount > maxWarmIframes + 8) {
+        evictExcessOffscreen(maxWarmIframes + 4);
+      }
+
+      if (mountQueue.length > 0 && (scrollState as 'idle' | 'slow' | 'fast') !== 'fast') {
+        scheduleDrain();
+      }
+    });
+  };
+
+  const enqueueSlot = (slot: InternalPoolSlot) => {
+    if (slot.mounted || slot.queued) return;
+    slot.queued = true;
+    mountQueue.push(slot.id);
+    scheduleDrain();
+  };
+
+  return {
+    register(id, callbacks) {
+      const existing = slots.get(id);
+      if (existing) {
+        existing.callbacks = callbacks;
+        return;
+      }
+      slots.set(id, {
+        id,
+        callbacks,
+        mounted: false,
+        intersecting: false,
+        queued: false,
+        lastOffscreenSeq: 0,
+      });
+    },
+
+    unregister(id) {
+      const slot = slots.get(id);
+      if (!slot) return;
+      if (slot.mounted) {
+        mountedCount = Math.max(0, mountedCount - 1);
+      }
+      if (slot.queued) {
+        slot.queued = false;
+        removeFromQueue(id);
+      }
+      slots.delete(id);
+      if (slots.size === 0) {
+        cancelDrainRaf();
+        cancelIdleTimer();
+        mountQueue.length = 0;
+        scrollState = 'idle';
+        lastScrollTop = null;
+        immediateBurstUsed = 0;
+        slowSampleStreak = 0;
+      }
+    },
+
+    setIntersecting(id, isIntersecting) {
+      const slot = slots.get(id);
+      if (!slot) return;
+      const wasIntersecting = slot.intersecting;
+      slot.intersecting = isIntersecting;
+
+      if (isIntersecting) {
+        if (slot.mounted) return;
+        // Immediate synchronous first-paint path for visible top cards when stationary
+        if (
+          scrollState === 'idle' &&
+          mountedCount < initialImmediateBudget &&
+          immediateBurstUsed < initialImmediateBudget
+        ) {
+          immediateBurstUsed += 1;
+          scheduleImmediateBurstReset();
+          mountSlotNow(slot);
+          evictExcessOffscreen(maxWarmIframes);
+          return;
+        }
+        enqueueSlot(slot);
+      } else {
+        if (wasIntersecting) {
+          slot.lastOffscreenSeq = ++seq;
+        }
+        if (slot.queued) {
+          slot.queued = false;
+          removeFromQueue(id);
+        }
+        if (slot.mounted) {
+          if (scrollState === 'idle') {
+            evictExcessOffscreen(maxWarmIframes);
+          } else if (mountedCount > maxWarmIframes + 12) {
+            // Hard safety ceiling during ultra-long continuous sweeps across 100+ projects
+            evictExcessOffscreen(maxWarmIframes + 6);
+          }
+        }
+      }
+    },
+
+    notifyScrollPosition(scrollTop) {
+      const ts = nowFn();
+      if (scrollState === 'idle') {
+        const baselineTop = lastScrollTop ?? 0;
+        const firstFrameVelocity = Math.abs(scrollTop - baselineTop) / 16;
+        scrollState = firstFrameVelocity > fastVelocityPxPerMs ? 'fast' : 'slow';
+        slowSampleStreak = 0;
+        if (scrollState === 'fast') {
+          cancelDrainRaf();
+        } else {
+          scheduleDrain();
+        }
+      } else if (lastScrollTop !== null) {
+        const dt = Math.max(1, ts - lastScrollAt);
+        const dy = Math.abs(scrollTop - lastScrollTop);
+        const velocity = dy / dt;
+        if (velocity > fastVelocityPxPerMs) {
+          scrollState = 'fast';
+          slowSampleStreak = 0;
+          cancelDrainRaf();
+        } else if (scrollState !== 'fast') {
+          scrollState = 'slow';
+          scheduleDrain();
+        } else {
+          slowSampleStreak += 1;
+          if (slowSampleStreak >= 6) {
+            scrollState = 'slow';
+            slowSampleStreak = 0;
+            scheduleDrain();
+          }
+        }
+      }
+      lastScrollTop = scrollTop;
+      lastScrollAt = ts;
+
+      cancelIdleTimer();
+      idleTimer = setTimerFn(() => {
+        idleTimer = null;
+        scrollState = 'idle';
+        slowStrideCounter = 0;
+        slowSampleStreak = 0;
+        evictExcessOffscreen(maxWarmIframes);
+        scheduleDrain();
+      }, scrollIdleMs);
+    },
+
+    getStats() {
+      return {
+        registeredCount: slots.size,
+        mountedCount,
+        queuedCount: mountQueue.length,
+        scrollState,
+      };
+    },
+
+    dispose() {
+      cancelDrainRaf();
+      cancelIdleTimer();
+      mountQueue.length = 0;
+      slots.clear();
+      mountedCount = 0;
+      scrollState = 'idle';
+      lastScrollTop = null;
+      immediateBurstUsed = 0;
+      slowSampleStreak = 0;
+    },
+  };
 }

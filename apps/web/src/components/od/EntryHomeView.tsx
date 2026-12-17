@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUp,
   Check,
@@ -158,6 +158,403 @@ const QUICK_STARTERS: Array<{
   },
 ];
 
+function getStageLabel(st: StageMode): string {
+  return st === 'idea' ? '想法' : st === 'sketch' ? '草图' : '原型';
+}
+
+interface ProjectGridCardProps {
+  proj: ProjectRecord;
+  detailed: boolean;
+  dsLabel: string;
+  tokensCss?: string;
+  tokensPending: boolean;
+  isRenaming: boolean;
+  isDeleting: boolean;
+  canWriteProject: boolean;
+  canDeleteProject: boolean;
+  onOpenProject: (projectId: string) => void;
+  onStartRename: (projectId: string) => void;
+  onCancelRename: () => void;
+  onCommitRename: (projectId: string, nextName: string) => void;
+  onDuplicateProject: (projectId: string) => Promise<void>;
+  onRequestDelete: (projectId: string) => void;
+  onCancelDelete: () => void;
+  onConfirmDelete: (projectId: string) => void;
+}
+
+const ProjectGridCard: React.FC<ProjectGridCardProps> = React.memo(({
+  proj,
+  detailed,
+  dsLabel,
+  tokensCss,
+  tokensPending,
+  isRenaming,
+  isDeleting,
+  canWriteProject,
+  canDeleteProject,
+  onOpenProject,
+  onStartRename,
+  onCancelRename,
+  onCommitRename,
+  onDuplicateProject,
+  onRequestDelete,
+  onCancelDelete,
+  onConfirmDelete,
+}) => {
+  const { isEn, localizeNode } = useI18n();
+  const [renameDraft, setRenameDraft] = useState(proj.name);
+
+  useEffect(() => {
+    if (isRenaming) {
+      setRenameDraft(proj.name);
+    }
+  }, [isRenaming, proj.name]);
+
+  const activeHtml = useMemo(
+    () =>
+      (proj.activeScreenFilePath && proj.files[proj.activeScreenFilePath]) ||
+      proj.files['index.html'] ||
+      Object.entries(proj.files).find(([fp]) => /\.html?$/i.test(fp))?.[1] ||
+      Object.values(proj.files)[0] ||
+      '',
+    [proj.activeScreenFilePath, proj.files]
+  );
+
+  return localizeNode(
+    <div
+      onClick={() => {
+        if (!isRenaming && !isDeleting) onOpenProject(proj.id);
+      }}
+      className="group relative cursor-pointer overflow-hidden rounded-[8px] border border-black/[0.09] bg-white transition-[border-color,box-shadow] duration-150 [contain:layout_style_paint] hover:border-black/[0.24] hover:shadow-[0_6px_18px_-8px_rgba(24,23,21,0.12)]"
+    >
+      <ProjectThumbnailCover
+        activeStage={proj.activeStage}
+        html={activeHtml}
+        title={proj.name}
+        sketchSceneJson={proj.sketchSceneJson}
+        productGraph={proj.productGraph}
+        tokensCss={tokensCss}
+        tokensPending={tokensPending}
+        tweaks={proj.productGraph.tweaks}
+      />
+
+      {/* Quiet Hover CRUD Actions (z-20 guarantees crisp layering above scaled iframe covers; od-hover-reveal keeps actions accessible on iPad/touch; avoids backdrop-filter GPU readbacks over scaled iframes during scroll) */}
+      {!isRenaming && !isDeleting && (canWriteProject || canDeleteProject) && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="od-hover-reveal absolute top-2 right-2 z-20 flex items-center gap-1 rounded-[7px] border border-black/[0.12] bg-white/95 p-0.5 opacity-100 shadow-[0_2px_10px_rgba(20,20,19,0.12)] transition-opacity duration-150 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100"
+        >
+          {canWriteProject && (
+            <>
+              <button
+                type="button"
+                onClick={() => onStartRename(proj.id)}
+                className="rounded-[5px] p-1 text-[#3d3d3a] hover:bg-black/[0.06] hover:text-[#141413]"
+                title="重命名"
+              >
+                <Pencil className="h-3 w-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => void onDuplicateProject(proj.id)}
+                className="rounded-[5px] p-1 text-[#3d3d3a] hover:bg-black/[0.06] hover:text-[#141413]"
+                title="复制项目"
+              >
+                <Copy className="h-3 w-3" />
+              </button>
+            </>
+          )}
+          {canDeleteProject && (
+            <button
+              type="button"
+              onClick={() => onRequestDelete(proj.id)}
+              className="rounded-[5px] p-1 text-[#3d3d3a] hover:bg-red-50 hover:text-red-600"
+              title="删除项目"
+            >
+              <Trash2 className="h-3 w-3" />
+            </button>
+          )}
+        </div>
+      )}
+
+      <div className="px-3.5 py-3">
+        {isDeleting ? (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex items-center justify-between gap-2 text-[12px]"
+          >
+            <span className="min-w-0 truncate text-red-700">
+              {isEn ? (
+                <>Delete &ldquo;<RawText>{proj.name}</RawText>&rdquo;?</>
+              ) : (
+                <>确认删除「<RawText>{proj.name}</RawText>」？</>
+              )}
+            </span>
+            <div className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                onClick={() => onConfirmDelete(proj.id)}
+                className="rounded-[5px] bg-red-600 px-2 py-0.5 text-[11px] font-medium whitespace-nowrap text-white"
+              >
+                删除
+              </button>
+              <button
+                type="button"
+                onClick={onCancelDelete}
+                className="rounded-[5px] px-1.5 py-0.5 text-[11px] whitespace-nowrap text-[#666560] hover:bg-black/[0.04]"
+              >
+                取消
+              </button>
+            </div>
+          </div>
+        ) : isRenaming ? (
+          <form
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={(e) => {
+              e.preventDefault();
+              onCommitRename(proj.id, renameDraft.trim());
+            }}
+            className="flex items-center gap-1.5"
+          >
+            <input
+              autoFocus
+              value={renameDraft}
+              onChange={(e) => setRenameDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') onCancelRename();
+              }}
+              className="flex-1 rounded-[5px] border border-black/[0.2] bg-white px-2 py-0.5 text-[12.5px] text-[#141413] outline-none"
+            />
+            <button
+              type="submit"
+              className="rounded-[5px] bg-[#141413] px-2 py-0.5 text-[11px] text-white"
+            >
+              保存
+            </button>
+          </form>
+        ) : detailed ? (
+          <>
+            <div className="flex items-center justify-between gap-2 text-[11px] text-[#8e8d87]">
+              <span className="flex min-w-0 items-center gap-1 font-mono">
+                {dsLabel && (
+                  <>
+                    <span className="truncate" title={dsLabel}>
+                      <RawText>{dsLabel}</RawText>
+                    </span>
+                    <span className="shrink-0">·</span>
+                  </>
+                )}
+                <span className="shrink-0">
+                  {proj.listSummaryOnly && typeof proj.screenCount === 'number'
+                    ? proj.screenCount
+                    : Object.keys(proj.files).length}{' '}
+                  页
+                </span>
+              </span>
+              <span className="shrink-0">{getStageLabel(proj.activeStage)}</span>
+            </div>
+            <div
+              className="mt-1.5 truncate text-[13.5px] font-medium text-[#141413]"
+              title={proj.name}
+            >
+              <RawText>{proj.name}</RawText>
+            </div>
+            <p className="mt-1 line-clamp-2 min-h-[36px] text-[12px] text-[#666560]">
+              <RawText>{proj.productGraph.brief}</RawText>
+            </p>
+          </>
+        ) : (
+          <>
+            <div className="flex items-center justify-between gap-2">
+              <div className="truncate text-[13px] font-medium text-[#141413]">
+                <RawText>{proj.name}</RawText>
+              </div>
+              <span className="shrink-0 text-[11px] text-[#8e8d87]">
+                {getStageLabel(proj.activeStage)}
+              </span>
+            </div>
+            <div className="mt-1 flex items-center justify-between gap-2 text-[11.5px] text-[#8e8d87]">
+              <span className="min-w-0 truncate"><RawText>{proj.productGraph.brief}</RawText></span>
+              {dsLabel && (
+                <span
+                  className="max-w-[45%] shrink-0 truncate font-mono text-[10.5px] text-[#a2a19b]"
+                  title={dsLabel}
+                >
+                  <RawText>{dsLabel}</RawText>
+                </span>
+              )}
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+});
+ProjectGridCard.displayName = 'ProjectGridCard';
+
+interface DesignSystemGridCardProps {
+  ds: DesignSystemCatalogItem;
+  isPicked: boolean;
+  canWriteDesignSystem: boolean;
+  canWriteProject: boolean;
+  onPreviewDesignSystem: (item: DesignSystemCatalogItem) => void;
+  onEditDesignSystem?: (item: DesignSystemCatalogItem) => void;
+  onDuplicateDesignSystem?: (item: DesignSystemCatalogItem) => void;
+  onUseDesignSystem: (slug: string) => void;
+}
+
+const DesignSystemGridCard: React.FC<DesignSystemGridCardProps> = React.memo(({
+  ds,
+  isPicked,
+  canWriteDesignSystem,
+  canWriteProject,
+  onPreviewDesignSystem,
+  onEditDesignSystem,
+  onDuplicateDesignSystem,
+  onUseDesignSystem,
+}) => {
+  const { locale, t, localizeNode } = useI18n();
+  const srcType = getDesignSystemSourceType(ds);
+  const srcBadge = ds.isCustom ? getDesignSystemSourceBadgeLabel(ds, locale) : '';
+  const dsDisplayName = formatDesignSystemFullName(ds.slug, [ds], locale);
+  const srcHost =
+    srcType === 'url-extract'
+      ? extractSourceDisplayHost(ds.source?.url)
+      : srcType === 'subscription'
+        ? ds.source?.subscriptionName || extractSourceDisplayHost(ds.source?.url)
+        : '';
+
+  return localizeNode(
+    <div
+      className={`flex flex-col justify-between rounded-[10px] border p-3.5 text-left transition-colors duration-150 [contain:layout_style_paint] ${
+        isPicked
+          ? 'border-[#141413] bg-[#fafaf9]'
+          : 'border-black/[0.08] bg-white hover:border-black/[0.2]'
+      }`}
+    >
+      <div>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1">
+            <span
+              className="h-3.5 w-3.5 rounded-full border border-black/10"
+              style={{ background: ds.swatch.accent }}
+            />
+            <span
+              className="h-3.5 w-3.5 rounded-full border border-black/10"
+              style={{ background: ds.swatch.bg }}
+            />
+            <span
+              className="h-3.5 w-3.5 rounded-full border border-black/10"
+              style={{ background: ds.swatch.ink }}
+            />
+          </div>
+          <div className="flex items-center gap-1">
+            {ds.isCustom && (
+              <span
+                className={`rounded px-1.5 py-0.5 text-[10px] ${
+                  srcType === 'url-extract'
+                    ? 'bg-sky-50 text-sky-800'
+                    : srcType === 'subscription'
+                      ? 'bg-emerald-50 text-emerald-800'
+                      : srcType === 'import'
+                        ? 'bg-amber-50 text-amber-800'
+                        : 'bg-black/[0.06] text-[#3d3d3a]'
+                }`}
+              >
+                {srcBadge}
+              </span>
+            )}
+            {isPicked && <Check className="h-3.5 w-3.5 text-[#141413]" />}
+          </div>
+        </div>
+        <div className="mt-3">
+          <div
+            className="truncate text-[13px] font-medium text-[#141413]"
+            title={dsDisplayName}
+          >
+            <RawText>{dsDisplayName}</RawText>
+          </div>
+          <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-[#8e8d87]">
+            <span className="truncate"><RawText>{t(ds.category)}</RawText></span>
+            {srcHost && (
+              <>
+                <span>·</span>
+                <span className="truncate font-mono text-[10.5px]">
+                  <RawText>{srcHost}</RawText>
+                </span>
+              </>
+            )}
+          </div>
+          {ds.tags && ds.tags.length > 0 ? (
+            <div className="mt-2 flex flex-wrap gap-1">
+              {ds.tags.slice(0, 3).map((tag) => (
+                <span
+                  key={tag}
+                  className="rounded bg-[#f4f3ef] px-1.5 py-0.5 text-[10px] text-[#666560]"
+                >
+                  <RawText>{formatDesignSystemTag(tag, locale)}</RawText>
+                </span>
+              ))}
+            </div>
+          ) : (
+            ds.isCustom && ds.description && (
+              <p className="mt-1.5 line-clamp-2 text-[11.5px] leading-relaxed text-[#666560]">
+                <RawText>{localizeDesignSystemDescription(ds.description, locale)}</RawText>
+              </p>
+            )
+          )}
+        </div>
+      </div>
+
+      <div className="mt-3.5 flex items-center gap-1.5 border-t border-black/[0.05] pt-2.5">
+        <button
+          type="button"
+          onClick={() => onPreviewDesignSystem(ds)}
+          className="inline-flex flex-1 items-center justify-center gap-1 rounded-[6px] border border-black/[0.09] bg-white py-1 text-[11.5px] text-[#3d3d3a] transition-colors hover:border-black/[0.25] hover:text-[#141413]"
+        >
+          <Eye className="h-3 w-3" /> 预览
+        </button>
+        {ds.isCustom ? (
+          canWriteDesignSystem && (
+            <button
+              type="button"
+              onClick={() =>
+                onEditDesignSystem ? onEditDesignSystem(ds) : onPreviewDesignSystem(ds)
+              }
+              className="inline-flex flex-1 items-center justify-center gap-1 rounded-[6px] border border-black/[0.12] bg-[#faf9f6] py-1 text-[11.5px] font-medium text-[#181715] transition-colors hover:border-black/[0.28] hover:bg-white"
+            >
+              <Pencil className="h-3 w-3" /> 编辑
+            </button>
+          )
+        ) : (
+          canWriteDesignSystem &&
+          onDuplicateDesignSystem && (
+            <button
+              type="button"
+              onClick={() => onDuplicateDesignSystem(ds)}
+              title="复制为可编辑的自建规范"
+              aria-label={`复制「${dsDisplayName}」为自建规范`}
+              className="inline-flex items-center justify-center rounded-[6px] border border-black/[0.09] bg-white px-2 py-1 text-[11.5px] text-[#575652] transition-colors hover:border-black/[0.25] hover:text-[#141413]"
+            >
+              <Copy className="h-3 w-3" />
+            </button>
+          )
+        )}
+        {canWriteProject && (
+          <button
+            type="button"
+            onClick={() => onUseDesignSystem(ds.slug)}
+            className="rounded-[6px] bg-[#141413] px-2.5 py-1 text-[11.5px] font-medium text-white hover:bg-[#2b2b28]"
+          >
+            选用
+          </button>
+        )}
+      </div>
+    </div>
+  );
+});
+DesignSystemGridCard.displayName = 'DesignSystemGridCard';
+
 export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
   railOpen,
   onCloseRail,
@@ -207,18 +604,20 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
   const selectedDs = selectedDesignSystemSlug ?? localSelectedDs;
   const effectiveDsLocked =
     selectedDesignSystemLocked !== undefined ? selectedDesignSystemLocked : localDsLocked;
-  const setSelectedDs = (nextSlug: string) => {
-    setLocalSelectedDs(nextSlug);
-    setLocalDsLocked(true);
-    onSelectDesignSystemSlug?.(nextSlug);
-  };
+  const setSelectedDs = useCallback(
+    (nextSlug: string) => {
+      setLocalSelectedDs(nextSlug);
+      setLocalDsLocked(true);
+      onSelectDesignSystemSlug?.(nextSlug);
+    },
+    [onSelectDesignSystemSlug]
+  );
   const [heroAttachments, setHeroAttachments] = useState<ReferenceImageAttachment[]>([]);
   const [heroImageError, setHeroImageError] = useState<string | null>(null);
   const placeholderIdxRef = useRef(0);
   const heroTextareaRef = useRef<HTMLTextAreaElement>(null);
   const [projectSearch, setProjectSearch] = useState('');
   const [renamingId, setRenamingId] = useState<string | null>(null);
-  const [renameDraft, setRenameDraft] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [dsSearch, setDsSearch] = useState('');
   const [dsCategory, setDsCategory] = useState<string>('all');
@@ -376,200 +775,70 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
     setHeroImageError(null);
   };
 
-  const stageLabel = (st: StageMode) =>
-    st === 'idea' ? '想法' : st === 'sketch' ? '草图' : '原型';
+  const stageLabel = getStageLabel;
+
+  const handleStartRename = useCallback((projectId: string) => {
+    setRenamingId(projectId);
+  }, []);
+  const handleCancelRename = useCallback(() => {
+    setRenamingId(null);
+  }, []);
+  const handleCommitRename = useCallback(
+    (projectId: string, nextName: string) => {
+      if (nextName) {
+        void onRenameProject(projectId, nextName);
+      }
+      setRenamingId(null);
+    },
+    [onRenameProject]
+  );
+  const handleRequestDelete = useCallback((projectId: string) => {
+    setConfirmDeleteId(projectId);
+  }, []);
+  const handleCancelDelete = useCallback(() => {
+    setConfirmDeleteId(null);
+  }, []);
+  const handleConfirmDelete = useCallback(
+    (projectId: string) => {
+      setConfirmDeleteId(null);
+      void onDeleteProject(projectId);
+    },
+    [onDeleteProject]
+  );
+  const handleUseDesignSystem = useCallback(
+    (slug: string) => {
+      setSelectedDs(slug);
+      onChangeSection('home');
+    },
+    [setSelectedDs, onChangeSection]
+  );
 
   const renderProjectCard = (proj: ProjectRecord, detailed = false) => {
-    const isRenaming = canWriteProject && renamingId === proj.id;
-    const isDeleting = canDeleteProject && confirmDeleteId === proj.id;
     const dsSlug = (proj.productGraph.designSystemSlug || '').trim();
     const dsLabel = formatDesignSystemCompactLabel(dsSlug, designSystems, locale);
-    const activeHtml =
-      (proj.activeScreenFilePath && proj.files[proj.activeScreenFilePath]) ||
-      proj.files['index.html'] ||
-      Object.entries(proj.files).find(([fp]) => /\.html?$/i.test(fp))?.[1] ||
-      Object.values(proj.files)[0] ||
-      '';
     const tokensPending =
       Boolean(dsSlug) && !Object.prototype.hasOwnProperty.call(tokensBySlug, dsSlug);
     return (
-      <div
+      <ProjectGridCard
         key={proj.id}
-        onClick={() => {
-          if (!isRenaming && !isDeleting) onOpenProject(proj.id);
-        }}
-        className="group relative cursor-pointer overflow-hidden rounded-[8px] border border-black/[0.09] bg-white transition hover:border-black/[0.24] hover:shadow-[0_6px_18px_-8px_rgba(24,23,21,0.12)]"
-      >
-        <ProjectThumbnailCover
-          activeStage={proj.activeStage}
-          html={activeHtml}
-          title={proj.name}
-          sketchSceneJson={proj.sketchSceneJson}
-          productGraph={proj.productGraph}
-          tokensCss={dsSlug ? tokensBySlug[dsSlug] : undefined}
-          tokensPending={tokensPending}
-          tweaks={proj.productGraph.tweaks}
-        />
-
-        {/* Quiet Hover CRUD Actions (z-20 guarantees crisp layering above scaled iframe covers; od-hover-reveal keeps actions accessible on iPad/touch) */}
-        {!isRenaming && !isDeleting && (canWriteProject || canDeleteProject) && (
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="od-hover-reveal absolute top-2 right-2 z-20 flex items-center gap-1 rounded-[7px] border border-black/[0.12] bg-white/95 p-0.5 opacity-100 shadow-[0_2px_10px_rgba(20,20,19,0.12)] backdrop-blur-sm transition sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100"
-          >
-            {canWriteProject && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRenamingId(proj.id);
-                    setRenameDraft(proj.name);
-                  }}
-                  className="rounded-[5px] p-1 text-[#3d3d3a] hover:bg-black/[0.06] hover:text-[#141413]"
-                  title="重命名"
-                >
-                  <Pencil className="h-3 w-3" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void onDuplicateProject(proj.id)}
-                  className="rounded-[5px] p-1 text-[#3d3d3a] hover:bg-black/[0.06] hover:text-[#141413]"
-                  title="复制项目"
-                >
-                  <Copy className="h-3 w-3" />
-                </button>
-              </>
-            )}
-            {canDeleteProject && (
-              <button
-                type="button"
-                onClick={() => setConfirmDeleteId(proj.id)}
-                className="rounded-[5px] p-1 text-[#3d3d3a] hover:bg-red-50 hover:text-red-600"
-                title="删除项目"
-              >
-                <Trash2 className="h-3 w-3" />
-              </button>
-            )}
-          </div>
-        )}
-
-        <div className="px-3.5 py-3">
-          {isDeleting ? (
-            <div
-              onClick={(e) => e.stopPropagation()}
-              className="flex items-center justify-between gap-2 text-[12px]"
-            >
-              <span className="min-w-0 truncate text-red-700">
-                {isEn ? (
-                  <>Delete &ldquo;<RawText>{proj.name}</RawText>&rdquo;?</>
-                ) : (
-                  <>确认删除「<RawText>{proj.name}</RawText>」？</>
-                )}
-              </span>
-              <div className="flex shrink-0 items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setConfirmDeleteId(null);
-                    void onDeleteProject(proj.id);
-                  }}
-                  className="rounded-[5px] bg-red-600 px-2 py-0.5 text-[11px] font-medium whitespace-nowrap text-white"
-                >
-                  删除
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmDeleteId(null)}
-                  className="rounded-[5px] px-1.5 py-0.5 text-[11px] whitespace-nowrap text-[#666560] hover:bg-black/[0.04]"
-                >
-                  取消
-                </button>
-              </div>
-            </div>
-          ) : isRenaming ? (
-            <form
-              onClick={(e) => e.stopPropagation()}
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (renameDraft.trim()) {
-                  void onRenameProject(proj.id, renameDraft.trim());
-                }
-                setRenamingId(null);
-              }}
-              className="flex items-center gap-1.5"
-            >
-              <input
-                autoFocus
-                value={renameDraft}
-                onChange={(e) => setRenameDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Escape') setRenamingId(null);
-                }}
-                className="flex-1 rounded-[5px] border border-black/[0.2] bg-white px-2 py-0.5 text-[12.5px] text-[#141413] outline-none"
-              />
-              <button
-                type="submit"
-                className="rounded-[5px] bg-[#141413] px-2 py-0.5 text-[11px] text-white"
-              >
-                保存
-              </button>
-            </form>
-          ) : detailed ? (
-            <>
-              <div className="flex items-center justify-between gap-2 text-[11px] text-[#8e8d87]">
-                <span className="flex min-w-0 items-center gap-1 font-mono">
-                  {dsLabel && (
-                    <>
-                      <span className="truncate" title={dsLabel}>
-                        <RawText>{dsLabel}</RawText>
-                      </span>
-                      <span className="shrink-0">·</span>
-                    </>
-                  )}
-                  <span className="shrink-0">
-                    {proj.listSummaryOnly && typeof proj.screenCount === 'number'
-                      ? proj.screenCount
-                      : Object.keys(proj.files).length}{' '}
-                    页
-                  </span>
-                </span>
-                <span className="shrink-0">{stageLabel(proj.activeStage)}</span>
-              </div>
-              <div
-                className="mt-1.5 truncate text-[13.5px] font-medium text-[#141413]"
-                title={proj.name}
-              >
-                <RawText>{proj.name}</RawText>
-              </div>
-              <p className="mt-1 line-clamp-2 min-h-[36px] text-[12px] text-[#666560]">
-                <RawText>{proj.productGraph.brief}</RawText>
-              </p>
-            </>
-          ) : (
-            <>
-              <div className="flex items-center justify-between gap-2">
-                <div className="truncate text-[13px] font-medium text-[#141413]">
-                  <RawText>{proj.name}</RawText>
-                </div>
-                <span className="shrink-0 text-[11px] text-[#8e8d87]">
-                  {stageLabel(proj.activeStage)}
-                </span>
-              </div>
-              <div className="mt-1 flex items-center justify-between gap-2 text-[11.5px] text-[#8e8d87]">
-                <span className="min-w-0 truncate"><RawText>{proj.productGraph.brief}</RawText></span>
-                {dsLabel && (
-                  <span
-                    className="max-w-[45%] shrink-0 truncate font-mono text-[10.5px] text-[#a2a19b]"
-                    title={dsLabel}
-                  >
-                    <RawText>{dsLabel}</RawText>
-                  </span>
-                )}
-              </div>
-            </>
-          )}
-        </div>
-      </div>
+        proj={proj}
+        detailed={detailed}
+        dsLabel={dsLabel}
+        tokensCss={dsSlug ? tokensBySlug[dsSlug] : undefined}
+        tokensPending={tokensPending}
+        isRenaming={canWriteProject && renamingId === proj.id}
+        isDeleting={canDeleteProject && confirmDeleteId === proj.id}
+        canWriteProject={canWriteProject}
+        canDeleteProject={canDeleteProject}
+        onOpenProject={onOpenProject}
+        onStartRename={handleStartRename}
+        onCancelRename={handleCancelRename}
+        onCommitRename={handleCommitRename}
+        onDuplicateProject={onDuplicateProject}
+        onRequestDelete={handleRequestDelete}
+        onCancelDelete={handleCancelDelete}
+        onConfirmDelete={handleConfirmDelete}
+      />
     );
   };
 
@@ -680,7 +949,10 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
       </aside>
 
       {/* Main Content Surface */}
-      <main className="od-safe-pb-3 thin-scroll min-w-0 flex-1 overflow-y-auto bg-[#fcfbf9]">
+      <main
+        data-hidesign-scroll-root="true"
+        className="od-safe-pb-3 thin-scroll min-w-0 flex-1 overflow-y-auto bg-[#fcfbf9]"
+      >
         {/* Compact Section Switcher (visible below md, or whenever left rail is collapsed such as 768px-899px iPad Portrait) */}
         <div
           data-home-section-switcher="true"
@@ -1057,34 +1329,13 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
             <section className="mt-12 w-full border-t border-black/[0.07] pt-6">
               <div className="mb-4 flex items-center justify-between gap-3">
                 <h2 className="text-[13px] font-medium text-[#141413]">最近项目</h2>
-                <div className="flex items-center gap-3">
-                  {canWriteProject && onCreateShowcase && projects.length > 0 && isLiveModel && (
-                    <button
-                      type="button"
-                      data-hidesign-showcase-cta="recent-header"
-                      disabled={creatingShowcase}
-                      onClick={() => void onCreateShowcase()}
-                      className="text-[12px] text-[#8e8d87] underline-offset-2 transition hover:text-[#141413] hover:underline disabled:opacity-45"
-                    >
-                      <RawText>
-                        {isEn
-                          ? creatingShowcase
-                            ? 'Loading Showcase...'
-                            : 'Try 3-Stage Showcase'
-                          : creatingShowcase
-                            ? '正在载入示范...'
-                            : '载入三阶段示范'}
-                      </RawText>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => onChangeSection('projects')}
-                    className="text-[12px] text-[#8e8d87] transition hover:text-[#141413]"
-                  >
-                    全部 {projects.length} 个
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => onChangeSection('projects')}
+                  className="text-[12px] text-[#8e8d87] transition-colors hover:text-[#141413]"
+                >
+                  全部 {projects.length} 个
+                </button>
               </div>
 
               {projects.length === 0 ? (
@@ -1443,150 +1694,19 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
               </div>
             ) : (
             <div className="mt-6 grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-              {filteredDesignSystems.map((ds) => {
-                const isPicked = selectedDs === ds.slug;
-                const srcType = getDesignSystemSourceType(ds);
-                const srcBadge = ds.isCustom ? getDesignSystemSourceBadgeLabel(ds, locale) : '';
-                const dsDisplayName = formatDesignSystemFullName(ds.slug, [ds], locale);
-                const srcHost =
-                  srcType === 'url-extract'
-                    ? extractSourceDisplayHost(ds.source?.url)
-                    : srcType === 'subscription'
-                      ? ds.source?.subscriptionName || extractSourceDisplayHost(ds.source?.url)
-                      : '';
-                return (
-                  <div
-                    key={ds.slug}
-                    className={`flex flex-col justify-between rounded-[10px] border p-3.5 text-left transition ${
-                      isPicked
-                        ? 'border-[#141413] bg-[#fafaf9]'
-                        : 'border-black/[0.08] bg-white hover:border-black/[0.2]'
-                    }`}
-                  >
-                    <div>
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1">
-                          <span
-                            className="h-3.5 w-3.5 rounded-full border border-black/10"
-                            style={{ background: ds.swatch.accent }}
-                          />
-                          <span
-                            className="h-3.5 w-3.5 rounded-full border border-black/10"
-                            style={{ background: ds.swatch.bg }}
-                          />
-                          <span
-                            className="h-3.5 w-3.5 rounded-full border border-black/10"
-                            style={{ background: ds.swatch.ink }}
-                          />
-                        </div>
-                        <div className="flex items-center gap-1">
-                          {ds.isCustom && (
-                            <span
-                              className={`rounded px-1.5 py-0.5 text-[10px] ${
-                                srcType === 'url-extract'
-                                  ? 'bg-sky-50 text-sky-800'
-                                  : srcType === 'subscription'
-                                    ? 'bg-emerald-50 text-emerald-800'
-                                    : srcType === 'import'
-                                      ? 'bg-amber-50 text-amber-800'
-                                      : 'bg-black/[0.06] text-[#3d3d3a]'
-                              }`}
-                            >
-                              {srcBadge}
-                            </span>
-                          )}
-                          {isPicked && <Check className="h-3.5 w-3.5 text-[#141413]" />}
-                        </div>
-                      </div>
-                      <div className="mt-3">
-                        <div
-                          className="truncate text-[13px] font-medium text-[#141413]"
-                          title={dsDisplayName}
-                        >
-                          <RawText>{dsDisplayName}</RawText>
-                        </div>
-                        <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-[#8e8d87]">
-                          <span className="truncate"><RawText>{t(ds.category)}</RawText></span>
-                          {srcHost && (
-                            <>
-                              <span>·</span>
-                              <span className="truncate font-mono text-[10.5px]">
-                                <RawText>{srcHost}</RawText>
-                              </span>
-                            </>
-                          )}
-                        </div>
-                        {ds.tags && ds.tags.length > 0 ? (
-                          <div className="mt-2 flex flex-wrap gap-1">
-                            {ds.tags.slice(0, 3).map((tag) => (
-                              <span
-                                key={tag}
-                                className="rounded bg-[#f4f3ef] px-1.5 py-0.5 text-[10px] text-[#666560]"
-                              >
-                                <RawText>{formatDesignSystemTag(tag, locale)}</RawText>
-                              </span>
-                            ))}
-                          </div>
-                        ) : (
-                          ds.isCustom && ds.description && (
-                            <p className="mt-1.5 line-clamp-2 text-[11.5px] leading-relaxed text-[#666560]">
-                              <RawText>{localizeDesignSystemDescription(ds.description, locale)}</RawText>
-                            </p>
-                          )
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="mt-3.5 flex items-center gap-1.5 border-t border-black/[0.05] pt-2.5">
-                      <button
-                        type="button"
-                        onClick={() => onPreviewDesignSystem(ds)}
-                        className="inline-flex flex-1 items-center justify-center gap-1 rounded-[6px] border border-black/[0.09] bg-white py-1 text-[11.5px] text-[#3d3d3a] transition hover:border-black/[0.25] hover:text-[#141413]"
-                      >
-                        <Eye className="h-3 w-3" /> 预览
-                      </button>
-                      {ds.isCustom ? (
-                        canWriteDesignSystem && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onEditDesignSystem ? onEditDesignSystem(ds) : onPreviewDesignSystem(ds)
-                            }
-                            className="inline-flex flex-1 items-center justify-center gap-1 rounded-[6px] border border-black/[0.12] bg-[#faf9f6] py-1 text-[11.5px] font-medium text-[#181715] transition hover:border-black/[0.28] hover:bg-white"
-                          >
-                            <Pencil className="h-3 w-3" /> 编辑
-                          </button>
-                        )
-                      ) : (
-                        canWriteDesignSystem &&
-                        onDuplicateDesignSystem && (
-                          <button
-                            type="button"
-                            onClick={() => onDuplicateDesignSystem(ds)}
-                            title="复制为可编辑的自建规范"
-                            aria-label={`复制「${dsDisplayName}」为自建规范`}
-                            className="inline-flex items-center justify-center rounded-[6px] border border-black/[0.09] bg-white px-2 py-1 text-[11.5px] text-[#575652] transition hover:border-black/[0.25] hover:text-[#141413]"
-                          >
-                            <Copy className="h-3 w-3" />
-                          </button>
-                        )
-                      )}
-                      {canWriteProject && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSelectedDs(ds.slug);
-                            onChangeSection('home');
-                          }}
-                          className="rounded-[6px] bg-[#141413] px-2.5 py-1 text-[11.5px] font-medium text-white hover:bg-[#2b2b28]"
-                        >
-                          选用
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
+              {filteredDesignSystems.map((ds) => (
+                <DesignSystemGridCard
+                  key={ds.slug}
+                  ds={ds}
+                  isPicked={selectedDs === ds.slug}
+                  canWriteDesignSystem={canWriteDesignSystem}
+                  canWriteProject={canWriteProject}
+                  onPreviewDesignSystem={onPreviewDesignSystem}
+                  onEditDesignSystem={onEditDesignSystem}
+                  onDuplicateDesignSystem={onDuplicateDesignSystem}
+                  onUseDesignSystem={handleUseDesignSystem}
+                />
+              ))}
             </div>
             )}
           </div>

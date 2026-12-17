@@ -852,13 +852,21 @@ const PrototypeCompareStage: React.FC<{
     measureStage();
     measureSlot();
     if (typeof ResizeObserver === 'undefined') return;
+    let resizeRafId = 0;
     const ro = new ResizeObserver(() => {
-      measureStage();
-      measureSlot();
+      if (resizeRafId) return;
+      resizeRafId = window.requestAnimationFrame(() => {
+        resizeRafId = 0;
+        measureStage();
+        measureSlot();
+      });
     });
     if (stageEl) ro.observe(stageEl);
     if (slotEl) ro.observe(slotEl);
-    return () => ro.disconnect();
+    return () => {
+      if (resizeRafId) window.cancelAnimationFrame(resizeRafId);
+      ro.disconnect();
+    };
   }, [isSlider]);
 
   // Spacebar quick-toggle in Flash mode (only when in slider mode)
@@ -3245,6 +3253,7 @@ const SketchSpatialOverlayBoard: React.FC<{
   const [showRemoved, setShowRemoved] = useState(true);
   const [showModified, setShowModified] = useState(true);
   const [hoverInfo, setHoverInfo] = useState<string | null>(null);
+  const hoverInfoRef = useRef<string | null>(null);
   const [zoom, setZoom] = useState(1);
   const boardScrollRef = useRef<HTMLDivElement | null>(null);
   const panRef = useRef<{ x: number; y: number; sl: number; st: number } | null>(null);
@@ -3263,6 +3272,9 @@ const SketchSpatialOverlayBoard: React.FC<{
   }, []);
 
   const handleHoverInfo = useCallback((info: string | null) => {
+    if (panRef.current && info !== null) return;
+    if (hoverInfoRef.current === info) return;
+    hoverInfoRef.current = info;
     setHoverInfo(info);
   }, []);
 
@@ -5184,7 +5196,10 @@ const CodeDiffView: React.FC<{
             }`}
           >
             {annotatedHunks.map(({ hunk, unified, split }, hIdx) => (
-              <div key={hIdx}>
+              <div
+                key={hIdx}
+                className="[content-visibility:auto] [contain-intrinsic-size:auto_220px]"
+              >
                 <div className="bg-[#252420] px-3 py-1 text-[10.5px] text-[#9b9890]">
                   @@ -{hunk.oldStart},{hunk.oldCount} +{hunk.newStart},{hunk.newCount} @@
                   {hunk.skippedBefore > 0 && (
