@@ -46,7 +46,7 @@ HiDesign 将产品经理、设计师与前端工程师汇聚在同一个工作�
 git clone https://github.com/YujxZJCN/HiDesign.git && cd HiDesign && npm install && npm run dev
 ```
 
-或使用官方预构建多架构 **Docker** 镜像（同时支持 `linux/amd64` 与 Apple Silicon `linux/arm64`）一行命令直接启动，无需本机配置 Node.js（`:latest` 对应最新稳定版 Release，也可指定 `:0.2.0` 等版本号锁定特定版本）：
+或使用官方预构建多架构 **Docker** 镜像（同时支持 `linux/amd64` 与 Apple Silicon `linux/arm64`）一行命令直接启动，无需本机配置 Node.js（`:latest` 对应最新稳定版 Release，也可指定 `:0.2.1` 等版本号锁定特定版本）：
 
 ```bash
 docker run --rm -p 3000:3000 -v hidesign_data:/app/.hidesign-data ghcr.io/yujxzjcn/hidesign:latest
