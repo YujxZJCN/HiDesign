@@ -6,6 +6,7 @@ import {
   resolveRequestUser,
 } from '@hidesign/db';
 import {
+  resolveRequestUiLocale,
   stripHistoricalVersionContent,
   stripProjectForListSummary,
   type StageMode,
@@ -64,7 +65,11 @@ export async function POST(request: Request) {
     const designSystemLocked = body.designSystemLocked === true;
     const stage = parseStage(body.stage);
 
-    const brief = rawBrief || rawName || '全新产品设计构想';
+    const reqLocale = resolveRequestUiLocale(request.headers, body.locale);
+    const brief =
+      rawBrief ||
+      rawName ||
+      (reqLocale === 'en' ? 'New product design concept' : '全新产品设计构想');
     const name = rawName || brief.slice(0, 18);
     const project = await createNewProject(name, brief, {
       workspaceId: user.workspaceId,

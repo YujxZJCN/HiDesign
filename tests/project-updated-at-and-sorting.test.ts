@@ -25,6 +25,7 @@ import {
 import {
   closePgDb,
   createNewProject,
+  duplicateProject,
   flushPendingProjectStoreWrites,
   getPgDb,
   getProjectById,
@@ -33,10 +34,15 @@ import {
   listProjects,
   listProjectsForCards,
   saveProject,
+  updateProjectShareSettings,
 } from '../packages/db/src/index.ts';
-import { GET as projectsGet } from '../apps/web/app/api/projects/route.ts';
+import {
+  GET as projectsGet,
+  POST as projectsPost,
+} from '../apps/web/app/api/projects/route.ts';
 import {
   GET as projectByIdGet,
+  POST as projectByIdPost,
   PUT as projectByIdPut,
 } from '../apps/web/app/api/projects/[id]/route.ts';
 import { POST as commentsPost } from '../apps/web/app/api/projects/[id]/comments/route.ts';
@@ -2241,6 +2247,162 @@ test(
           visibilityTransition.timeLabels
         )}`
       );
+
+      // 4) Switch UI to EN mode and click Duplicate ("Duplicate project") on the top English card:
+      //    verify cloned project title uses "(Copy)" (zero leaked "(副本)" CJK!) and toast has zero CJK!
+      const enDupResult = await cdp.evalJson<{
+        cardTitles: string[];
+        toastText: string;
+      }>(`
+        (async () => {
+          const langBtn = document.querySelector('button[data-hidesign-lang-switcher="true"]');
+          if (!langBtn) throw new Error('Missing data-hidesign-lang-switcher button');
+          if (langBtn.getAttribute('data-active-locale') !== 'en') {
+            langBtn.click();
+          }
+          const enDeadline = Date.now() + 3000;
+          while (Date.now() < enDeadline) {
+            if (document.documentElement.getAttribute('data-locale') === 'en') break;
+            await new Promise((r) => setTimeout(r, 30));
+          }
+          await new Promise((r) => setTimeout(r, 80));
+
+          const beforeCount = document.querySelectorAll('main time[data-project-updated-at]').length;
+          const copyBtn = document.querySelector('button[title="Duplicate project"]');
+          if (!copyBtn) throw new Error('Expected localized "Duplicate project" button in EN mode');
+          copyBtn.click();
+
+          const dupDeadline = Date.now() + 4000;
+          while (Date.now() < dupDeadline) {
+            if (document.querySelectorAll('main time[data-project-updated-at]').length > beforeCount) break;
+            await new Promise((r) => setTimeout(r, 40));
+          }
+          await new Promise((r) => setTimeout(r, 100));
+
+          const cardTitles = Array.from(
+            document.querySelectorAll('main div[data-i18n-raw="true"][title]')
+          ).map((el) => el.getAttribute('title') || '');
+          const statusToast = document.querySelector('[role="status"]');
+          return {
+            cardTitles,
+            toastText: statusToast ? (statusToast.textContent || '').trim() : '',
+          };
+        })()
+      `);
+      assert.ok(
+        enDupResult.cardTitles.includes('Beta Edited From Tab B (Copy)'),
+        `Duplicating in EN mode must append "(Copy)" instead of "(副本)", got: ${JSON.stringify(
+          enDupResult.cardTitles
+        )}`
+      );
+      assert.equal(
+        enDupResult.cardTitles.some((t) => t.includes('Beta Edited From Tab B (副本)')),
+        false,
+        `Duplicating in EN mode must never produce "(副本)": ${JSON.stringify(enDupResult.cardTitles)}`
+      );
+      assert.equal(
+        enDupResult.toastText,
+        'Duplicated project "Beta Edited From Tab B (Copy)"',
+        `Duplicate toast in EN mode must be idiomatic English with zero CJK: ${enDupResult.toastText}`
+      );
+      assert.equal(
+        CJK_RE.test(enDupResult.toastText),
+        false,
+        `Duplicate toast in EN mode must contain zero CJK: ${enDupResult.toastText}`
+      );
+
+      // 5) Seed 42 prototype-stage cards (> MAX_WARM_THUMBNAIL_IFRAMES = 36), navigate to All Projects,
+      //    sweep scroll from top -> bottom -> settle -> top, and verify warm-pool LRU cap & clean re-entry!
+      const bulkProjects: ProjectRecord[] = [];
+      for (let idx = 0; idx < 42; idx += 1) {
+        const padded = String(idx + 1).padStart(2, '0');
+        bulkProjects.push(
+          makeSeed(`proj-bulk-${padded}`, `Studio Surface ${padded}`, baseMs + (50 - idx) * 1000)
+        );
+      }
+      await fs.writeFile(
+        path.join(tmpDataDir, 'projects.json'),
+        JSON.stringify({ projects: bulkProjects }, null, 2)
+      );
+      // Force server store cache reload by touching mtime +1s
+      const futureTime = new Date(Date.now() + 2000);
+      await fs.utimes(path.join(tmpDataDir, 'projects.json'), futureTime, futureTime);
+
+      await cdp.send('Page.navigate', { url: `http://127.0.0.1:${nextPort}/` });
+      const bulkScrollStats = await cdp.evalJson<{
+        totalCards: number;
+        mountedAtBottomIdle: number;
+        mountedBackAtTopIdle: number;
+        topCardHasIframe: boolean;
+      }>(`
+        (async () => {
+          const bootDeadline = Date.now() + 12000;
+          while (Date.now() < bootDeadline) {
+            if (document.querySelectorAll('time[data-project-updated-at]').length >= 6) break;
+            await new Promise((r) => setTimeout(r, 80));
+          }
+          // Switch to All Projects
+          const allBtn = Array.from(document.querySelectorAll('aside nav button')).find((b) =>
+            /项目|Projects/.test(b.textContent || '')
+          );
+          if (!allBtn) throw new Error('Missing All Projects nav button');
+          allBtn.click();
+
+          const allDeadline = Date.now() + 6000;
+          while (Date.now() < allDeadline) {
+            if (document.querySelectorAll('main time[data-project-updated-at]').length >= 42) break;
+            await new Promise((r) => setTimeout(r, 60));
+          }
+          await new Promise((r) => setTimeout(r, 250));
+
+          const scroller = document.querySelector('[data-hidesign-scroll-root="true"]');
+          if (!scroller) throw new Error('Missing scroll root');
+
+          // Continuous momentum sweep to the bottom of 42 prototype cards
+          const maxScroll = Math.max(1200, scroller.scrollHeight - scroller.clientHeight);
+          const steps = 12;
+          for (let s = 1; s <= steps; s += 1) {
+            scroller.scrollTop = Math.round((maxScroll * s) / steps);
+            scroller.dispatchEvent(new Event('scroll'));
+            await new Promise((r) => setTimeout(r, 24));
+          }
+          // Allow scrollIdleMs (180ms) + rAF drain + LRU eviction to settle
+          await new Promise((r) => setTimeout(r, 420));
+          const mountedAtBottomIdle = document.querySelectorAll('main iframe').length;
+
+          // Sweep back to top (scrollTop = 0) and settle
+          for (let s = steps - 1; s >= 0; s -= 1) {
+            scroller.scrollTop = Math.round((maxScroll * s) / steps);
+            scroller.dispatchEvent(new Event('scroll'));
+            await new Promise((r) => setTimeout(r, 24));
+          }
+          await new Promise((r) => setTimeout(r, 450));
+          const mountedBackAtTopIdle = document.querySelectorAll('main iframe').length;
+          const firstCover = document.querySelector('main [data-hidesign-thumb-kind="prototype"]');
+          const topCardHasIframe = Boolean(firstCover && firstCover.querySelector('iframe'));
+
+          return {
+            totalCards: document.querySelectorAll('main time[data-project-updated-at]').length,
+            mountedAtBottomIdle,
+            mountedBackAtTopIdle,
+            topCardHasIframe,
+          };
+        })()
+      `);
+      assert.equal(bulkScrollStats.totalCards, 42);
+      assert.ok(
+        bulkScrollStats.mountedAtBottomIdle > 0 && bulkScrollStats.mountedAtBottomIdle <= 36,
+        `Warm-pool LRU must cap mounted iframes at <= 36 across 42 prototype cards at bottom idle, got ${bulkScrollStats.mountedAtBottomIdle}`
+      );
+      assert.ok(
+        bulkScrollStats.mountedBackAtTopIdle > 0 && bulkScrollStats.mountedBackAtTopIdle <= 36,
+        `Warm-pool LRU must cap mounted iframes at <= 36 after returning to top, got ${bulkScrollStats.mountedBackAtTopIdle}`
+      );
+      assert.equal(
+        bulkScrollStats.topCardHasIframe,
+        true,
+        'Evicted top card must cleanly re-mount its prototype iframe after scrolling back to top'
+      );
     } finally {
       cdp?.close();
       if (chromeProc) {
@@ -2262,3 +2424,218 @@ test(
     }
   }
 );
+
+test('Audit fixes: bilingual EN duplicate "(Copy)", blank project brief parity, no-op share preservation, raw user-title tooltips, and collab/notification updatedAt sync', async () => {
+  await withIsolatedDataDir(async () => {
+    // 1. POST /api/projects blank fallback brief respects request locale (EN vs ZH)
+    const blankEnRes = await projectsPost(
+      new Request('http://127.0.0.1:3000/api/projects', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-hidesign-locale': 'en',
+        },
+        body: JSON.stringify({}),
+      })
+    );
+    assert.equal(blankEnRes.status, 201);
+    const blankEnJson = (await blankEnRes.json()) as { project: ProjectRecord };
+    assert.equal(blankEnJson.project.productGraph.brief, 'New product design concept');
+    assert.equal(CJK_RE.test(blankEnJson.project.name), false);
+    assert.equal(CJK_RE.test(blankEnJson.project.productGraph.brief), false);
+
+    const blankZhRes = await projectsPost(
+      new Request('http://127.0.0.1:3000/api/projects', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-hidesign-locale': 'zh',
+        },
+        body: JSON.stringify({}),
+      })
+    );
+    assert.equal(blankZhRes.status, 201);
+    const blankZhJson = (await blankZhRes.json()) as { project: ProjectRecord };
+    assert.equal(blankZhJson.project.productGraph.brief, '全新产品设计构想');
+
+    // 2. duplicateProject & POST /api/projects/[id] (action: 'duplicate') append "(Copy)" in EN and "(副本)" in ZH
+    const baseProj = await createNewProject('Fintech Console', 'Institutional risk analytics');
+    const dupEnDirect = await duplicateProject(baseProj.id, baseProj.workspaceId, { locale: 'en' });
+    assert.ok(dupEnDirect);
+    assert.equal(dupEnDirect.name, 'Fintech Console (Copy)');
+    assert.equal(CJK_RE.test(dupEnDirect.name), false);
+
+    const dupRouteEnRes = await projectByIdPost(
+      new Request(`http://127.0.0.1:3000/api/projects/${baseProj.id}?lite=1`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: 'hidesign_locale=en',
+        },
+        body: JSON.stringify({ action: 'duplicate' }),
+      }),
+      { params: Promise.resolve({ id: baseProj.id }) }
+    );
+    assert.equal(dupRouteEnRes.status, 201);
+    const dupRouteEnJson = (await dupRouteEnRes.json()) as { project: ProjectRecord };
+    assert.equal(dupRouteEnJson.project.name, 'Fintech Console (Copy)');
+    const dupToastEn = translateUiText(`已复制项目「${dupRouteEnJson.project.name}」`, 'en');
+    assert.equal(dupToastEn, 'Duplicated project "Fintech Console (Copy)"');
+    assert.equal(CJK_RE.test(dupToastEn), false);
+
+    const dupRouteZhRes = await projectByIdPost(
+      new Request(`http://127.0.0.1:3000/api/projects/${baseProj.id}?lite=1`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ action: 'duplicate' }),
+      }),
+      { params: Promise.resolve({ id: baseProj.id }) }
+    );
+    assert.equal(dupRouteZhRes.status, 201);
+    const dupRouteZhJson = (await dupRouteZhRes.json()) as { project: ProjectRecord };
+    assert.equal(dupRouteZhJson.project.name, 'Fintech Console (副本)');
+
+    // 3. updateProjectShareSettings preserves updatedAt on no-op and advances updatedAt on real toggle
+    const pinnedShareTime = '2026-12-10T08:00:00.000Z';
+    const seededShare = await saveProject(
+      {
+        ...baseProj,
+        shareEnabled: false,
+        updatedAt: pinnedShareTime,
+      },
+      { preserveUpdatedAt: true }
+    );
+    assert.equal(seededShare.updatedAt, pinnedShareTime);
+    const noopShare = await updateProjectShareSettings(seededShare.id, seededShare.workspaceId, {
+      shareEnabled: false,
+      rotateSlug: false,
+    });
+    assert.ok(noopShare);
+    assert.equal(
+      noopShare.updatedAt,
+      pinnedShareTime,
+      'No-op updateProjectShareSettings must preserve existing updatedAt'
+    );
+    const toggledShare = await updateProjectShareSettings(seededShare.id, seededShare.workspaceId, {
+      shareEnabled: true,
+    });
+    assert.ok(toggledShare);
+    assert.equal(toggledShare.shareEnabled, true);
+    assert.ok(
+      parseProjectUpdatedAtMs(toggledShare.updatedAt) > parseProjectUpdatedAtMs(pinnedShareTime),
+      'Genuine share enable must advance updatedAt'
+    );
+
+    // 4. EntryHomeView in EN mode preserves user-authored project names & custom DS names inside native `title` tooltips
+    //    even when user names coincide with Chinese UI dictionary terms ("项目", "设计规范")
+    const catalogWithCustomDs: AssetCatalog = {
+      ...makeTestCatalog(),
+      designSystems: [
+        ...makeTestCatalog().designSystems,
+        {
+          id: 'custom-dict-collision',
+          slug: 'custom-dict-collision',
+          name: '设计规范',
+          isCustom: true,
+          category: '现代极简',
+          description: 'Custom dictionary-collision design system.',
+          swatch: { accent: '#111111', bg: '#ffffff', ink: '#111111' },
+          files: ['DESIGN.md', 'tokens.css'],
+        },
+      ],
+    };
+    const collisionProj: ProjectRecord = {
+      ...baseProj,
+      id: 'proj-dict-collision',
+      name: '项目',
+      productGraph: {
+        ...baseProj.productGraph,
+        designSystemSlug: 'custom-dict-collision',
+      },
+      updatedAt: '2026-12-17T09:30:00.000Z',
+    };
+    const baseViewProps = {
+      railOpen: true,
+      projects: [collisionProj],
+      catalog: catalogWithCustomDs,
+      tokensBySlug: { 'custom-dict-collision': '' },
+      isLiveModel: true,
+      modelLabel: 'Claude Sonnet',
+      creating: false,
+      onChangeSection: () => {},
+      onOpenProject: () => {},
+      onRenameProject: async () => {},
+      onDuplicateProject: async () => {},
+      onDeleteProject: async () => {},
+      onCreateFromHero: async () => {},
+      onPreviewDesignSystem: () => {},
+      onOpenCreateDesignSystem: () => {},
+      onOpenModelSettings: () => {},
+    };
+    const homeCollisionEn = renderToStaticMarkup(
+      React.createElement(
+        I18nProvider,
+        { initialLocale: 'en' },
+        React.createElement(EntryHomeView, { ...baseViewProps, section: 'home' })
+      )
+    );
+    const allCollisionEn = renderToStaticMarkup(
+      React.createElement(
+        I18nProvider,
+        { initialLocale: 'en' },
+        React.createElement(EntryHomeView, { ...baseViewProps, section: 'projects' })
+      )
+    );
+    const dsCollisionEn = renderToStaticMarkup(
+      React.createElement(
+        I18nProvider,
+        { initialLocale: 'en' },
+        React.createElement(EntryHomeView, { ...baseViewProps, section: 'design-systems' })
+      )
+    );
+    assert.ok(
+      homeCollisionEn.includes('title="项目"'),
+      'Home card tooltip must preserve user-authored project title "项目" verbatim in EN mode'
+    );
+    assert.ok(
+      homeCollisionEn.includes('title="项目 · Last modified:'),
+      'Sidebar recent project tooltip must preserve user-authored "项目" while localizing "Last modified:" in EN mode'
+    );
+    assert.equal(
+      homeCollisionEn.includes('title="Projects · Last modified:'),
+      false,
+      'Sidebar recent project tooltip must never machine-translate user project title "项目" into "Projects"'
+    );
+    assert.ok(
+      allCollisionEn.includes('title="项目"') && allCollisionEn.includes('title="设计规范"'),
+      'All Projects card tooltips must preserve user-authored project name and custom DS name verbatim in EN mode'
+    );
+    assert.ok(
+      dsCollisionEn.includes('title="设计规范"'),
+      'Design Systems grid card tooltip must preserve custom DS name verbatim in EN mode'
+    );
+
+    // 5. Verify OpenDesignApp.tsx propagates monotonic updatedAt on both sketch-only collab sync and @mention notification click
+    const appSrc = await fs.readFile(
+      path.join(process.cwd(), 'apps/web/src/components/od/OpenDesignApp.tsx'),
+      'utf8'
+    );
+    const sketchSyncIdx = appSrc.indexOf('nextSketchJson === p.sketchSceneJson &&');
+    assert.ok(sketchSyncIdx > 0);
+    const sketchSyncSlice = appSrc.slice(sketchSyncIdx, sketchSyncIdx + 850);
+    assert.ok(
+      sketchSyncSlice.includes('return { ...p, updatedAt: effectiveIncomingUpdatedAt }'),
+      'isSketchOnlySync early-exit branch must still advance updatedAt when peer sketch PUT settles after live sketch_ops'
+    );
+    const missingCommentIdx = appSrc.indexOf('} else if (missingComment) {');
+    assert.ok(missingCommentIdx > 0);
+    const missingCommentSlice = appSrc.slice(missingCommentIdx, missingCommentIdx + 1900);
+    assert.ok(
+      missingCommentSlice.includes('updatedAt?: string') &&
+        missingCommentSlice.includes('updatedAt: freshUpdatedAt'),
+      '@mention notification click (missingComment branch) must monotonically propagate updatedAt from GET /api/projects/[id]/comments'
+    );
+  });
+});

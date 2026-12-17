@@ -6207,6 +6207,17 @@ export const OpenDesignApp: React.FC<{
             nextSketchJson === p.sketchSceneJson &&
             JSON.stringify(mergedRemote.stageSync ?? null) === JSON.stringify(p.stageSync ?? null)
           ) {
+            const incomingMs = parseProjectUpdatedAtMs(effectiveIncomingUpdatedAt);
+            const prevMs = parseProjectUpdatedAtMs(p.updatedAt);
+            if (
+              effectiveIncomingUpdatedAt &&
+              effectiveIncomingUpdatedAt !== p.updatedAt &&
+              Number.isFinite(incomingMs) &&
+              (!Number.isFinite(prevMs) || incomingMs > prevMs)
+            ) {
+              changed = true;
+              return { ...p, updatedAt: effectiveIncomingUpdatedAt };
+            }
             return p;
           }
           changed = true;
@@ -6449,14 +6460,43 @@ export const OpenDesignApp: React.FC<{
               if (res.ok) {
                 const json = (await res.json().catch(() => ({}))) as {
                   comments?: ProjectCommentRecord[];
+                  updatedAt?: string;
                 };
                 if (Array.isArray(json.comments)) {
                   const freshComments = json.comments;
-                  targetProj = { ...targetProj, comments: freshComments };
+                  const freshUpdatedAt =
+                    typeof json.updatedAt === 'string' && json.updatedAt
+                      ? json.updatedAt
+                      : undefined;
+                  const freshUpdatedMs = parseProjectUpdatedAtMs(freshUpdatedAt);
+                  const curUpdatedMs = parseProjectUpdatedAtMs(targetProj.updatedAt);
+                  const shouldAdvanceUpdatedAt =
+                    Boolean(freshUpdatedAt) &&
+                    freshUpdatedAt !== targetProj.updatedAt &&
+                    Number.isFinite(freshUpdatedMs) &&
+                    (!Number.isFinite(curUpdatedMs) || freshUpdatedMs > curUpdatedMs);
+                  targetProj = {
+                    ...targetProj,
+                    comments: freshComments,
+                    ...(shouldAdvanceUpdatedAt && freshUpdatedAt
+                      ? { updatedAt: freshUpdatedAt }
+                      : {}),
+                  };
                   updateProjectsState((prev) =>
-                    prev.map((p) =>
-                      p.id === targetProj!.id ? { ...p, comments: freshComments } : p
-                    )
+                    prev.map((p) => {
+                      if (p.id !== targetProj!.id) return p;
+                      const prevMs = parseProjectUpdatedAtMs(p.updatedAt);
+                      const advancePrev =
+                        Boolean(freshUpdatedAt) &&
+                        freshUpdatedAt !== p.updatedAt &&
+                        Number.isFinite(freshUpdatedMs) &&
+                        (!Number.isFinite(prevMs) || freshUpdatedMs > prevMs);
+                      return {
+                        ...p,
+                        comments: freshComments,
+                        ...(advancePrev && freshUpdatedAt ? { updatedAt: freshUpdatedAt } : {}),
+                      };
+                    })
                   );
                 }
               }

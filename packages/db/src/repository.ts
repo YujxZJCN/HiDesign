@@ -14,6 +14,7 @@ import {
   type ProjectCommentRecord,
   type ProjectListSummary,
   type ProjectRecord,
+  type UiLocale,
 } from '@hidesign/shared';
 import { getPgDb } from './pgClient';
 import * as schema from './schema';
@@ -1404,14 +1405,16 @@ export async function deleteProjectsByWorkspace(workspaceId: string): Promise<nu
 
 export async function duplicateProject(
   projectId: string,
-  workspaceId?: string
+  workspaceId?: string,
+  options?: { locale?: UiLocale }
 ): Promise<ProjectRecord | null> {
   const source = await getProjectById(projectId, workspaceId);
   if (!source) return null;
   const suffix = Date.now().toString(36).slice(-5);
+  const copyLabel = options?.locale === 'en' ? 'Copy' : '副本';
   const clone: ProjectRecord = JSON.parse(JSON.stringify(source));
   clone.id = `proj-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
-  clone.name = `${source.name} (副本)`;
+  clone.name = `${source.name} (${copyLabel})`;
   clone.slug = `${source.slug}-copy-${suffix}`;
   clone.shareSlug = generateHighEntropyShareSlug();
   clone.shareEnabled = false;
@@ -1445,6 +1448,9 @@ export async function updateProjectShareSettings(
       input.rotateSlug || shouldUpgradeLegacySlug
         ? generateHighEntropyShareSlug()
         : existing.shareSlug || generateHighEntropyShareSlug();
+    if (nextEnabled === Boolean(existing.shareEnabled) && nextSlug === existing.shareSlug) {
+      return existing;
+    }
     return {
       ...existing,
       shareEnabled: nextEnabled,
