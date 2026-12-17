@@ -2815,6 +2815,17 @@ export function mergeAgentResultIntoLatestProject(
   latestBeforeSave = latestNormalized;
   agentResult = normalizedRunResult;
 
+  const latestUpdatedMs = parseProjectUpdatedAtMs(latestBeforeSave.updatedAt);
+  const agentUpdatedMs = parseProjectUpdatedAtMs(agentResult.updatedAt);
+  const mergedUpdatedAt =
+    Number.isFinite(latestUpdatedMs) && Number.isFinite(agentUpdatedMs)
+      ? agentUpdatedMs >= latestUpdatedMs
+        ? agentResult.updatedAt
+        : latestBeforeSave.updatedAt
+      : Number.isFinite(agentUpdatedMs)
+        ? agentResult.updatedAt
+        : latestBeforeSave.updatedAt || agentResult.updatedAt;
+
   const mergedMessages = mergeMessagesDedup(latestBeforeSave.messages || [], agentResult.messages || []);
   const mergedVersions = baseBeforeRun
     ? (() => {
@@ -2953,6 +2964,7 @@ export function mergeAgentResultIntoLatestProject(
       productGraph: nextIdeaGraph,
       messages: mergedMessages,
       versions: mergedVersions,
+      updatedAt: mergedUpdatedAt,
     };
     if (mergedActiveVersionByKey) {
       nextIdeaProject.activeVersionByKey = mergedActiveVersionByKey;
@@ -3027,6 +3039,7 @@ export function mergeAgentResultIntoLatestProject(
       },
       messages: mergedMessages,
       versions: sketchMergedVersions,
+      updatedAt: mergedUpdatedAt,
     };
     if (mergedActiveVersionByKey) {
       nextSketchProject.activeVersionByKey = mergedActiveVersionByKey;
@@ -3386,6 +3399,7 @@ export function mergeAgentResultIntoLatestProject(
     comments: finalComments,
     messages: mergedMessages,
     versions: finalVersions,
+    updatedAt: mergedUpdatedAt,
   };
   if (finalActiveVersionByKey) {
     nextProtoProject.activeVersionByKey = finalActiveVersionByKey;
@@ -4051,8 +4065,10 @@ export function isViewNavigationOnlyProjectPatch(
 ): boolean {
   if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return true;
   const raw = patch as Record<string, unknown>;
-  if (Array.isArray(raw.clearedProjectKeys) && raw.clearedProjectKeys.length > 0) {
-    return false;
+  if (raw.clearedProjectKeys !== undefined) {
+    if (!Array.isArray(raw.clearedProjectKeys) || raw.clearedProjectKeys.length > 0) {
+      return false;
+    }
   }
   for (const [key, val] of Object.entries(raw)) {
     if (val === undefined) continue;

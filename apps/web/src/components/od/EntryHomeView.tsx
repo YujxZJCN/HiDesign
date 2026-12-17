@@ -76,6 +76,10 @@ interface EntryHomeViewProps {
   selectedDesignSystemSlug?: string;
   selectedDesignSystemLocked?: boolean;
   onSelectDesignSystemSlug?: (slug: string) => void;
+  projectSort?: ProjectSortOrder;
+  onChangeProjectSort?: (sort: ProjectSortOrder) => void;
+  projectSearch?: string;
+  onChangeProjectSearch?: (query: string) => void;
   onChangeSection: (section: HomeSection) => void;
   onOpenProject: (projectId: string) => void;
   onRenameProject: (projectId: string, nextName: string) => Promise<void>;
@@ -187,6 +191,7 @@ const SidebarRecentProjectItem: React.FC<{
   return localizeNode(
     <button
       type="button"
+      suppressHydrationWarning
       onClick={() => onOpenProject(projectId)}
       title={modifiedMeta.valid ? `${name} · ${modifiedMeta.tooltip}` : name}
       className="group flex w-full items-center justify-between gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-[12.5px] text-[#575652] transition-colors [content-visibility:auto] [contain-intrinsic-size:auto_32px] hover:bg-black/[0.04] hover:text-[#141413]"
@@ -412,12 +417,13 @@ const ProjectGridCard: React.FC<ProjectGridCardProps> = React.memo(({
               <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-black/[0.05] pt-2 text-[11px] text-[#8e8d87]">
                 <time
                   suppressHydrationWarning
+                  data-i18n-raw="true"
                   dateTime={proj.updatedAt}
                   data-project-updated-at={proj.updatedAt}
                   title={modifiedMeta.tooltip}
                   className="truncate tabular-nums"
                 >
-                  <RawText>{modifiedMeta.cardLabel}</RawText>
+                  {modifiedMeta.cardLabel}
                 </time>
               </div>
             )}
@@ -453,12 +459,13 @@ const ProjectGridCard: React.FC<ProjectGridCardProps> = React.memo(({
                 {modifiedMeta.valid && (
                   <time
                     suppressHydrationWarning
+                    data-i18n-raw="true"
                     dateTime={proj.updatedAt}
                     data-project-updated-at={proj.updatedAt}
                     title={modifiedMeta.tooltip}
                     className="shrink-0 whitespace-nowrap tabular-nums text-[11px] text-[#8e8d87]"
                   >
-                    <RawText>{modifiedMeta.cardLabel}</RawText>
+                    {modifiedMeta.cardLabel}
                   </time>
                 )}
               </div>
@@ -647,6 +654,10 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
   selectedDesignSystemSlug,
   selectedDesignSystemLocked,
   onSelectDesignSystemSlug,
+  projectSort: controlledProjectSort,
+  onChangeProjectSort,
+  projectSearch: controlledProjectSearch,
+  onChangeProjectSearch,
   onChangeSection,
   onOpenProject,
   onRenameProject,
@@ -695,8 +706,24 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
   const [heroImageError, setHeroImageError] = useState<string | null>(null);
   const placeholderIdxRef = useRef(0);
   const heroTextareaRef = useRef<HTMLTextAreaElement>(null);
-  const [projectSearch, setProjectSearch] = useState('');
-  const [projectSort, setProjectSort] = useState<ProjectSortOrder>('updated-desc');
+  const [localProjectSearch, setLocalProjectSearch] = useState('');
+  const [localProjectSort, setLocalProjectSort] = useState<ProjectSortOrder>('updated-desc');
+  const projectSearch = controlledProjectSearch ?? localProjectSearch;
+  const projectSort = controlledProjectSort ?? localProjectSort;
+  const setProjectSearch = useCallback(
+    (nextQuery: string) => {
+      setLocalProjectSearch(nextQuery);
+      onChangeProjectSearch?.(nextQuery);
+    },
+    [onChangeProjectSearch]
+  );
+  const setProjectSort = useCallback(
+    (nextSort: ProjectSortOrder) => {
+      setLocalProjectSort(nextSort);
+      onChangeProjectSort?.(nextSort);
+    },
+    [onChangeProjectSort]
+  );
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);

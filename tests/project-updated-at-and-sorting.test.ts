@@ -13,6 +13,7 @@ import {
   computeProjectPatch,
   formatProjectUpdatedAt,
   isViewNavigationOnlyProjectPatch,
+  mergeAgentResultIntoLatestProject,
   parseProjectUpdatedAtMs,
   sortProjects,
   translateUiText,
@@ -565,13 +566,203 @@ test('EntryHomeView renders latest modified time, sorting controls, default upda
     );
   }
 
-  // Static scroll warm-pool contract: changing projectSort or projectSearch resets thumbnail scroll velocity state
+  // Controlled projectSort ('updated-asc' & 'name-asc') renders exact reversed / alphabetical card order
+  for (const section of ['home', 'projects'] as const) {
+    const ascHtml = renderToStaticMarkup(
+      React.createElement(EntryHomeView, {
+        ...baseProps,
+        section,
+        projectSort: 'updated-asc',
+      })
+    );
+    const mainAsc = ascHtml.slice(ascHtml.indexOf('<main'));
+    const ascOld = mainAsc.indexOf('Alpha Coffee Dispatch');
+    const ascMid = mainAsc.indexOf('Beacon Sprint Board');
+    const ascNew = mainAsc.indexOf('Cinder Editorial Reader');
+    assert.ok(
+      ascOld > 0 && ascMid > ascOld && ascNew > ascMid,
+      `[${section}] controlled projectSort="updated-asc" must render oldest modified first`
+    );
+
+    const nameHtml = renderToStaticMarkup(
+      React.createElement(EntryHomeView, {
+        ...baseProps,
+        section,
+        projectSort: 'name-asc',
+      })
+    );
+    const mainName = nameHtml.slice(nameHtml.indexOf('<main'));
+    const nameAlpha = mainName.indexOf('Alpha Coffee Dispatch');
+    const nameBeacon = mainName.indexOf('Beacon Sprint Board');
+    const nameCinder = mainName.indexOf('Cinder Editorial Reader');
+    assert.ok(
+      nameAlpha > 0 && nameBeacon > nameAlpha && nameCinder > nameBeacon,
+      `[${section}] controlled projectSort="name-asc" must render A–Z order`
+    );
+  }
+
+  // Static scroll warm-pool & cross-timezone hydration contracts
   const homeSrc = await fs.readFile(
     path.resolve(process.cwd(), 'apps/web/src/components/od/EntryHomeView.tsx'),
     'utf8'
   );
   assert.match(homeSrc, /prevProjectQuerySortRef/);
   assert.match(homeSrc, /resetBrowserThumbnailScrollState\(currentTop\)/);
+  assert.match(homeSrc, /projectSort\?: ProjectSortOrder/);
+  assert.match(homeSrc, /onChangeProjectSort\?: \(sort: ProjectSortOrder\) => void/);
+
+  const appSrc = await fs.readFile(
+    path.resolve(process.cwd(), 'apps/web/src/components/od/OpenDesignApp.tsx'),
+    'utf8'
+  );
+  assert.match(appSrc, /homeProjectSort/);
+  assert.match(appSrc, /projectSort=\{homeProjectSort\}/);
+  assert.match(appSrc, /if \(!useKeepalive \|\| !pageUnloadingRef\.current\)/);
+  assert.match(appSrc, /refreshHomeProjectSummariesSilently/);
+});
+
+test('Review regressions: mergeAgentResultIntoLatestProject advances updatedAt across all 3 stages and coalesced sketchElementPatches + stage switch bump updatedAt', async () => {
+  await withIsolatedDataDir(async (tmpDir) => {
+    // Malformed non-array clearedProjectKeys must never masquerade as view-only
+    assert.equal(
+      isViewNavigationOnlyProjectPatch({
+        activeStage: 'sketch',
+        clearedProjectKeys: 'stageSync' as unknown as Array<'stageSync'>,
+      }),
+      false
+    );
+
+    const oldIso = '2026-12-01T08:00:00.000Z';
+    const midIso = '2026-12-10T12:00:00.000Z';
+    const agentDoneIso = '2026-12-17T18:00:00.000Z';
+
+    const baseOld = await createNewProject('Legacy Archive', 'Initial archive brief', {
+      workspaceId: 'ws-demo',
+      stage: 'idea',
+      designSystemSlug: 'claude',
+    });
+    const peerNewer = await createNewProject('Recent Dashboard', 'Recent dashboard brief', {
+      workspaceId: 'ws-demo',
+      stage: 'prototype',
+      designSystemSlug: 'vercel',
+    });
+
+    const oldProj = await saveProject({ ...baseOld, updatedAt: oldIso }, { preserveUpdatedAt: true });
+    const midProj = await saveProject(
+      { ...peerNewer, updatedAt: midIso },
+      { preserveUpdatedAt: true }
+    );
+
+    // 1. All 3 stage branches of mergeAgentResultIntoLatestProject propagate newer server agentResult.updatedAt
+    for (const runStage of ['idea', 'sketch', 'prototype'] as const) {
+      const serverDoneProj: ProjectRecord = {
+        ...oldProj,
+        ...(runStage === 'idea'
+          ? {
+              productGraph: {
+                ...oldProj.productGraph,
+                brief: 'AI refined brief',
+              },
+            }
+          : runStage === 'sketch'
+            ? {
+                sketchSceneJson: JSON.stringify({
+                  type: 'excalidraw',
+                  version: 2,
+                  elements: [{ id: 'rect-1', type: 'rectangle', x: 10, y: 20, width: 200, height: 120, version: 2, versionNonce: 101 }],
+                  appState: {},
+                  files: {},
+                }),
+              }
+            : {
+                files: {
+                  'index.html': '<!doctype html><html><body><main><h1>AI Built</h1></main></body></html>',
+                },
+              }),
+        updatedAt: agentDoneIso,
+      };
+      const mergedOnClient = mergeAgentResultIntoLatestProject(
+        oldProj,
+        serverDoneProj,
+        runStage,
+        oldProj
+      );
+      assert.equal(
+        mergedOnClient.updatedAt,
+        agentDoneIso,
+        `[${runStage}] mergeAgentResultIntoLatestProject must advance client updatedAt to server commit timestamp`
+      );
+      const sortedAfterAgent = sortProjects([midProj, mergedOnClient], 'updated-desc', 'zh');
+      assert.equal(
+        sortedAfterAgent[0]?.id,
+        oldProj.id,
+        `[${runStage}] Agent completion must promote edited old project to #1 on Home/All Projects`
+      );
+
+      // Monotonic guard: if local state already has an even newer updatedAt than a stale mid-stream frame, never regress backwards
+      const newerLocalIso = '2026-12-17T18:05:00.000Z';
+      const monotonicMerged = mergeAgentResultIntoLatestProject(
+        { ...mergedOnClient, updatedAt: newerLocalIso },
+        serverDoneProj,
+        runStage,
+        oldProj
+      );
+      assert.equal(monotonicMerged.updatedAt, newerLocalIso);
+    }
+
+    // 2. Coalesced beforeunload keepalive replay combining Stage 2 sketchElementPatches + stage tab switch
+    const coalescedSketchAndNav = coalesceProjectPatchPayloads([
+      {
+        sketchElementPatches: [
+          {
+            id: 'box-keepalive-1',
+            type: 'rectangle',
+            x: 40,
+            y: 60,
+            width: 320,
+            height: 180,
+            version: 3,
+            versionNonce: 999,
+            isDeleted: false,
+          },
+        ],
+        clientPatchSeq: 10,
+      },
+      {
+        activeStage: 'prototype',
+        clientPatchSeq: 11,
+      },
+    ]);
+    assert.equal(
+      isViewNavigationOnlyProjectPatch(coalescedSketchAndNav),
+      false,
+      'coalesced sketchElementPatches + activeStage switch must NEVER be treated as view-only'
+    );
+
+    const putRes = await projectByIdPut(
+      new Request(`http://localhost/api/projects/${oldProj.id}?compact=1`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(coalescedSketchAndNav),
+      }),
+      { params: Promise.resolve({ id: oldProj.id }) }
+    );
+    assert.equal(putRes.status, 200);
+    const putJson = (await putRes.json()) as { updatedAt: string };
+    assert.ok(
+      Date.parse(putJson.updatedAt) > Date.parse(midIso),
+      'coalesced sketchElementPatches + stage switch PUT must bump updatedAt'
+    );
+    await flushPendingProjectStoreWrites(tmpDir);
+
+    const reloadedOld = await getProjectById(oldProj.id, 'ws-demo');
+    assert.equal(reloadedOld?.activeStage, 'prototype');
+    assert.match(reloadedOld?.sketchSceneJson || '', /box-keepalive-1/);
+    assert.deepEqual(
+      (await listProjects('ws-demo')).map((p) => p.id),
+      [oldProj.id, midProj.id]
+    );
+  });
 });
 
 function findPostgresBinaries(): { initdb: string; pgCtl: string } | null {

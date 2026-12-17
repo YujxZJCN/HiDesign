@@ -37,6 +37,7 @@ import {
 import { readLocalAuthStore } from '../packages/db/src/authStore.ts';
 import {
   createNewProject,
+  flushPendingProjectStoreWrites,
   getProjectById,
   listProjects,
 } from '../packages/db/src/repository.ts';
@@ -168,13 +169,14 @@ async function withIsolatedEnv<T>(
   try {
     return await fn(tmpDir);
   } finally {
+    await flushPendingProjectStoreWrites(tmpDir).catch(() => undefined);
     resetRateLimitStoreForTests();
     clearRevokedSessionsForTests();
     for (const key of MANAGED_ENV_KEYS) {
       if (saved[key] === undefined) delete process.env[key];
       else process.env[key] = saved[key];
     }
-    await fs.rm(tmpDir, { recursive: true, force: true });
+    await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
   }
 }
 
