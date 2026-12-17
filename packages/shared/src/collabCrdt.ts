@@ -1,9 +1,11 @@
 import type {
   ArtifactVersionRecord,
+  GenUIDecisionOption,
   GenUIDecisionSurface,
   ProductGraph,
   ProjectCommentRecord,
   ProjectRecord,
+  ScreenSpec,
   StageMode,
   TensionCard,
   WorkspaceRole,
@@ -99,6 +101,7 @@ export type CollabServerMessage =
       transport: 'ws' | 'sse';
       peers: CollabPresencePeer[];
       serverTime: number;
+      latestProjectUpdatedAt?: string;
     }
   | {
       type: 'presence_state';
@@ -1799,10 +1802,18 @@ function mergeSurfacesThreeWay(
     const curS = curMap.get(id);
     const incS = incMap.get(id);
     if (!incS && curS) {
+      if (baseS && jsonEqual(curS, baseS)) {
+        // Explicitly deleted by incoming while untouched on server
+        continue;
+      }
       out.push(curS);
       continue;
     }
     if (incS && !curS) {
+      if (baseS && jsonEqual(incS, baseS)) {
+        // Explicitly deleted on server while untouched by incoming
+        continue;
+      }
       out.push(incS);
       continue;
     }
@@ -1821,7 +1832,7 @@ function mergeSurfacesThreeWay(
         out.push(incS);
         continue;
       }
-      // Merge options by option id so concurrent adds/edits to different scope options survive
+      // Merge options by option id so concurrent adds/edits/deletes to different scope options survive
       const baseOptMap = new Map(baseS.options.map((o) => [o.id, o]));
       const curOptMap = new Map(curS.options.map((o) => [o.id, o]));
       const incOptMap = new Map(incS.options.map((o) => [o.id, o]));
@@ -1834,21 +1845,45 @@ function mergeSurfacesThreeWay(
         }
       }
       for (const o of curS.options) {
-        if (!seenOpt.has(o.id) && !baseOptMap.has(o.id)) {
+        if (!seenOpt.has(o.id)) {
           seenOpt.add(o.id);
           optIds.push(o.id);
         }
       }
       const mergedOptions = optIds
-        .map((oid) => {
+        .map((oid): GenUIDecisionOption | undefined => {
           const bo = baseOptMap.get(oid);
           const co = curOptMap.get(oid);
           const io = incOptMap.get(oid);
-          if (!io) return co;
-          if (!co || !bo) return io;
-          return !jsonEqual(io, bo) ? io : co;
+          if (!io) {
+            if (!co) return undefined;
+            if (!bo) return co;
+            return !jsonEqual(co, bo) ? co : undefined;
+          }
+          if (!co) {
+            if (!bo) return io;
+            return !jsonEqual(io, bo) ? io : undefined;
+          }
+          if (!bo) return io;
+          const incOptChanged = !jsonEqual(io, bo);
+          const curOptChanged = !jsonEqual(co, bo);
+          if (!incOptChanged) return co;
+          if (!curOptChanged) return io;
+          const mergedOpt: GenUIDecisionOption = {
+            ...co,
+            ...io,
+            id: oid,
+            label: io.label !== bo.label ? io.label : co.label,
+          };
+          const nextDesc = io.description !== bo.description ? io.description : co.description;
+          const nextTag = io.tag !== bo.tag ? io.tag : co.tag;
+          if (nextDesc !== undefined) mergedOpt.description = nextDesc;
+          else delete mergedOpt.description;
+          if (nextTag !== undefined) mergedOpt.tag = nextTag;
+          else delete mergedOpt.tag;
+          return mergedOpt;
         })
-        .filter((o): o is NonNullable<typeof o> => Boolean(o));
+        .filter((o): o is GenUIDecisionOption => Boolean(o));
 
       const incResolvedChanged = !jsonEqual(incS.resolvedValue, baseS.resolvedValue);
       const curResolvedChanged = !jsonEqual(curS.resolvedValue, baseS.resolvedValue);
@@ -1877,6 +1912,9 @@ function mergeSurfacesThreeWay(
 
       const mergedDescription =
         incS.description !== baseS.description ? incS.description : curS.description;
+      const mergedDefaultSelected = !jsonEqual(incS.defaultSelected, baseS.defaultSelected)
+        ? incS.defaultSelected
+        : curS.defaultSelected;
       const mergedSurface: GenUIDecisionSurface = {
         ...curS,
         title: incS.title !== baseS.title ? incS.title : curS.title,
@@ -1886,6 +1924,11 @@ function mergeSurfacesThreeWay(
         mergedSurface.description = mergedDescription;
       } else {
         delete mergedSurface.description;
+      }
+      if (mergedDefaultSelected !== undefined) {
+        mergedSurface.defaultSelected = mergedDefaultSelected;
+      } else {
+        delete mergedSurface.defaultSelected;
       }
       if (mergedResolved !== undefined) {
         mergedSurface.resolvedValue = mergedResolved;
@@ -1950,12 +1993,26 @@ export function mergeProductGraphThreeWay(
             : curTweaks.densityScale;
         const nextFontMood =
           incTweaks.fontMood !== baseTweaks.fontMood ? incTweaks.fontMood : curTweaks.fontMood;
-        const nextDarkMode =
-          incTweaks.darkMode !== baseTweaks.darkMode ? incTweaks.darkMode : curTweaks.darkMode;
-        const nextPolarity =
-          incTweaks.themePolarity !== baseTweaks.themePolarity
-            ? incTweaks.themePolarity
-            : curTweaks.themePolarity;
+        const incPolChanged = incTweaks.themePolarity !== baseTweaks.themePolarity;
+        const incDarkChanged = incTweaks.darkMode !== baseTweaks.darkMode;
+        let nextPolarity: ProductGraph['tweaks']['themePolarity'];
+        let nextDarkMode: boolean;
+        if (incPolChanged) {
+          nextPolarity = incTweaks.themePolarity;
+          nextDarkMode =
+            nextPolarity !== undefined ? nextPolarity === 'dark' : Boolean(incTweaks.darkMode);
+        } else if (incDarkChanged) {
+          nextDarkMode = incTweaks.darkMode;
+          nextPolarity = nextDarkMode
+            ? 'dark'
+            : curTweaks.themePolarity === 'dark'
+              ? 'auto'
+              : curTweaks.themePolarity;
+        } else {
+          nextPolarity = curTweaks.themePolarity;
+          nextDarkMode =
+            nextPolarity !== undefined ? nextPolarity === 'dark' : Boolean(curTweaks.darkMode);
+        }
         const outTw: ProductGraph['tweaks'] = {
           ...curTweaks,
           ...incTweaks,
@@ -2037,6 +2094,76 @@ export function mergeProductGraphThreeWay(
       )
     : incomingGraph.genuiSurfaces;
 
+  const mergedScreens = ((): ScreenSpec[] => {
+    const baseScreens = baseGraph.screens;
+    const curScreens = currentGraph.screens || [];
+    const incScreens = incomingGraph.screens || [];
+    if (!Array.isArray(baseScreens)) return incScreens;
+    const incChanged = !jsonEqual(incScreens, baseScreens);
+    const curChanged = !jsonEqual(curScreens, baseScreens);
+    if (!incChanged) return curScreens;
+    if (!curChanged) return incScreens;
+
+    const baseByFp = new Map(baseScreens.map((s) => [s.filePath, s]));
+    const curByFp = new Map(curScreens.map((s) => [s.filePath, s]));
+    const incByFp = new Map(incScreens.map((s) => [s.filePath, s]));
+    const incOrder = incScreens.map((s) => s.filePath);
+    const baseOrder = baseScreens.map((s) => s.filePath);
+    const incOrderChanged = !jsonEqual(
+      incOrder.filter((fp) => baseByFp.has(fp)),
+      baseOrder.filter((fp) => incByFp.has(fp))
+    );
+    const primaryOrder = incOrderChanged ? incScreens : curScreens;
+    const secondaryOrder = incOrderChanged ? curScreens : incScreens;
+    const orderedPaths: string[] = [];
+    const seenFp = new Set<string>();
+    for (const s of primaryOrder) {
+      if (!seenFp.has(s.filePath)) {
+        seenFp.add(s.filePath);
+        orderedPaths.push(s.filePath);
+      }
+    }
+    for (const s of secondaryOrder) {
+      if (!seenFp.has(s.filePath)) {
+        seenFp.add(s.filePath);
+        orderedPaths.push(s.filePath);
+      }
+    }
+
+    const outScreens: ScreenSpec[] = [];
+    for (const fp of orderedPaths) {
+      const bs = baseByFp.get(fp);
+      const cs = curByFp.get(fp);
+      const is = incByFp.get(fp);
+      if (!is) {
+        if (!cs) continue;
+        if (!bs || !jsonEqual(cs, bs)) outScreens.push(cs);
+        continue;
+      }
+      if (!cs) {
+        if (!bs || !jsonEqual(is, bs)) outScreens.push(is);
+        continue;
+      }
+      if (!bs) {
+        outScreens.push(is);
+        continue;
+      }
+      outScreens.push({
+        ...cs,
+        ...is,
+        id: cs.id || is.id,
+        filePath: fp,
+        title: is.title !== bs.title ? is.title : cs.title,
+        route: is.route !== bs.route ? is.route : cs.route,
+        purpose: is.purpose !== bs.purpose ? is.purpose : cs.purpose,
+      });
+    }
+    return outScreens.map((s, idx) => ({
+      ...s,
+      code: String(idx + 1).padStart(2, '0'),
+    }));
+  })();
+
   const mergedDesignSystemLocked = pickScalar('designSystemLocked');
 
   const outGraph: ProductGraph = {
@@ -2050,6 +2177,7 @@ export function mergeProductGraphThreeWay(
     tweaks: mergedTweaks,
     tensionCards: mergedTensionCards,
     genuiSurfaces: mergedSurfaces,
+    screens: mergedScreens,
   };
   if (mergedDesignSystemLocked !== undefined) {
     outGraph.designSystemLocked = mergedDesignSystemLocked;

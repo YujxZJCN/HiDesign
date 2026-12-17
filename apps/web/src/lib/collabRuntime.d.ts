@@ -29,6 +29,7 @@ export interface CollabRuntimeSingleton {
     expectedUserId?: string
   ): { ok: boolean; reason?: string };
   hasOtherPeers(workspaceId: string, projectId: string, excludeClientId?: string): boolean;
+  recordProjectUpdatedAt(workspaceId: string, projectId: string, updatedAt?: string): void;
   publishProjectUpdate(opts: Record<string, unknown>): number;
   publishCommentUpdate(opts: Record<string, unknown>): number;
   publishProjectDeleted(opts: Record<string, unknown>): number;

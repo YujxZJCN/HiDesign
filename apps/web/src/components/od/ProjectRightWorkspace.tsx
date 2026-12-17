@@ -262,7 +262,7 @@ interface ProjectRightWorkspaceProps {
   viewState?: PrototypeViewState;
   onViewStateChange?: (mode: PrototypeViewState) => void;
   onViewportChange?: (viewport: 'desktop' | 'tablet' | 'mobile') => void;
-  onUpdateTweaks: (patch: Partial<DesignTweaks>) => void;
+  onUpdateTweaks: (patch: Partial<DesignTweaks>, projectId?: string) => void;
   onCommitManualEdit: (
     filePath: string,
     nextHtml: string,
@@ -382,7 +382,7 @@ interface TweaksInspectorDrawerProps {
   themePolarity: ThemePolarity;
   dsIsNativeDark: boolean;
   onPreviewTweaks: (preview: DesignTweaks) => void;
-  onCommitTweaks: (patch: Partial<DesignTweaks>) => void;
+  onCommitTweaks: (patch: Partial<DesignTweaks>, targetProjectId?: string) => void;
   onChangeThemePolarity: (polarity: ThemePolarity) => void;
   onResetTweaks: () => void;
   onClose: () => void;
@@ -453,8 +453,8 @@ const TweaksInspectorDrawer: React.FC<TweaksInspectorDrawerProps> = React.memo(
       if (!pending) return;
       draftRef.current = null;
       setDraft(null);
-      onCommitRef.current(pending);
-    }, []);
+      onCommitRef.current(pending, projectId);
+    }, [projectId]);
 
     const beginSliderGesture = useCallback(() => {
       sliderPointerActiveRef.current = true;
@@ -502,6 +502,7 @@ const TweaksInspectorDrawer: React.FC<TweaksInspectorDrawerProps> = React.memo(
 
     useEffect(() => {
       const commitForProject = onCommitTweaks;
+      const targetProjectId = projectId;
       return () => {
         sliderWindowCleanupRef.current?.();
         sliderWindowCleanupRef.current = null;
@@ -512,7 +513,7 @@ const TweaksInspectorDrawer: React.FC<TweaksInspectorDrawerProps> = React.memo(
         if (draftRef.current) {
           const pending = draftRef.current;
           draftRef.current = null;
-          commitForProject(pending);
+          commitForProject(pending, targetProjectId);
         }
       };
       // Keyed strictly by projectId so slider ticks never prematurely flush or commit to the wrong project
@@ -533,6 +534,7 @@ const TweaksInspectorDrawer: React.FC<TweaksInspectorDrawerProps> = React.memo(
         timerRef.current = null;
       }
       if (sliderPointerActiveRef.current) return;
+      const targetProjectId = projectId;
       timerRef.current = setTimeout(() => {
         timerRef.current = null;
         if (sliderPointerActiveRef.current) return;
@@ -540,9 +542,9 @@ const TweaksInspectorDrawer: React.FC<TweaksInspectorDrawerProps> = React.memo(
         if (!pending) return;
         draftRef.current = null;
         setDraft(null);
-        onCommitRef.current(pending);
+        onCommitRef.current(pending, targetProjectId);
       }, 240);
-    }, []);
+    }, [projectId]);
 
     const commitWithPendingDraft = useCallback((patch: Partial<DesignTweaks>) => {
       sliderWindowCleanupRef.current?.();
@@ -559,8 +561,8 @@ const TweaksInspectorDrawer: React.FC<TweaksInspectorDrawerProps> = React.memo(
         setDraft(null);
       }
       onPreviewRef.current(applyDesignTweaksPatch(tweaksRef.current, mergedPatch));
-      onCommitRef.current(mergedPatch);
-    }, []);
+      onCommitRef.current(mergedPatch, projectId);
+    }, [projectId]);
 
     return localizeNode(
       <aside
@@ -2627,12 +2629,15 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
   const handleChangeThemePolarity = useCallback(
     (nextPolarity: ThemePolarity) => {
       if (!canWriteProject) return;
-      onUpdateTweaksRef.current({
-        themePolarity: nextPolarity,
-        darkMode: nextPolarity === 'dark',
-      });
+      onUpdateTweaksRef.current(
+        {
+          themePolarity: nextPolarity,
+          darkMode: nextPolarity === 'dark',
+        },
+        project.id
+      );
     },
-    [canWriteProject]
+    [canWriteProject, project.id]
   );
 
   const handleResetTweaks = useCallback(() => {
@@ -2643,15 +2648,18 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     }
     pendingTweaksPreviewRef.current = null;
     postTweaksPreviewImmediate({ ...DEFAULT_DESIGN_TWEAKS });
-    onUpdateTweaksRef.current({
-      accentColor: undefined,
-      radiusPx: undefined,
-      densityScale: 1,
-      fontMood: 'design-system',
-      darkMode: false,
-      themePolarity: 'auto',
-    });
-  }, [canWriteProject, postTweaksPreviewImmediate]);
+    onUpdateTweaksRef.current(
+      {
+        accentColor: undefined,
+        radiusPx: undefined,
+        densityScale: 1,
+        fontMood: 'design-system',
+        darkMode: false,
+        themePolarity: 'auto',
+      },
+      project.id
+    );
+  }, [canWriteProject, postTweaksPreviewImmediate, project.id]);
 
   const handleCloseTweaks = useCallback(() => setShowTweaks(false), []);
 

@@ -55,6 +55,7 @@ export interface UseProjectCollaborationOptions {
   }) => void;
   onAccessRevoked?: (message: string) => void;
   onReconnected?: (projectId: string) => void;
+  onHello?: (payload: { projectId: string; latestProjectUpdatedAt?: string }) => void;
 }
 
 export interface ProjectCollaborationController {
@@ -220,6 +221,12 @@ export function useProjectCollaboration(
       switch (msg.type) {
         case 'hello': {
           applyPeersList(Array.isArray(msg.peers) ? msg.peers : EMPTY_PEERS);
+          if (projectIdRef.current) {
+            callbacksRef.current.onHello?.({
+              projectId: projectIdRef.current,
+              latestProjectUpdatedAt: msg.latestProjectUpdatedAt,
+            });
+          }
           break;
         }
         case 'presence_state': {

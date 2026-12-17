@@ -46,6 +46,19 @@ function createRuntime() {
   const userPeers = new Map();
   /** @type {Map<string, Set<any>>} */
   const userStreams = new Map();
+  /** Bounded roomKey -> latest committed project updatedAt ISO timestamp (closes reload vs keepalive PUT window) */
+  /** @type {Map<string, string>} */
+  const latestProjectUpdatedAtByRoom = new Map();
+  const recordRoomUpdatedAt = (roomKey, updatedAt) => {
+    if (!roomKey || typeof updatedAt !== 'string' || !updatedAt) return;
+    const prev = latestProjectUpdatedAtByRoom.get(roomKey);
+    if (prev && Date.parse(prev) >= Date.parse(updatedAt)) return;
+    if (!latestProjectUpdatedAtByRoom.has(roomKey) && latestProjectUpdatedAtByRoom.size >= 2048) {
+      const oldestKey = latestProjectUpdatedAtByRoom.keys().next().value;
+      if (oldestKey !== undefined) latestProjectUpdatedAtByRoom.delete(oldestKey);
+    }
+    latestProjectUpdatedAtByRoom.set(roomKey, updatedAt);
+  };
   /** Monotonic sequence counter for sub-millisecond-safe ticket revocation */
   let seqClock = 0;
   /** @type {Map<string, { seq: number; at: number }>} */
@@ -281,6 +294,7 @@ function createRuntime() {
       indexPeer(peerRecord);
 
       // Send hello snapshot directly to the joining client
+      const latestProjectUpdatedAt = latestProjectUpdatedAtByRoom.get(roomKey);
       try {
         peerRecord.send({
           type: 'hello',
@@ -289,6 +303,7 @@ function createRuntime() {
           transport: peerRecord.transport || 'ws',
           peers: runtime.getPublicPeers(roomKey, peerRecord.clientId),
           serverTime: Date.now(),
+          ...(latestProjectUpdatedAt ? { latestProjectUpdatedAt } : {}),
         });
       } catch {
         room.delete(entry.clientId);
@@ -492,8 +507,17 @@ function createRuntime() {
       return true;
     },
 
+    recordProjectUpdatedAt(workspaceId, projectId, updatedAt) {
+      if (!workspaceId || !projectId || !updatedAt) return;
+      const roomKey = runtime.makeRoomKey(workspaceId, projectId);
+      recordRoomUpdatedAt(roomKey, updatedAt);
+    },
+
     publishProjectUpdate(opts) {
       const roomKey = runtime.makeRoomKey(opts.workspaceId, opts.projectId);
+      if (opts.updatedAt) {
+        recordRoomUpdatedAt(roomKey, opts.updatedAt);
+      }
       const room = rooms.get(roomKey);
       if (!room || room.size === 0) return 0;
       if (opts.senderClientId && room.size === 1 && room.has(opts.senderClientId)) return 0;
@@ -535,6 +559,7 @@ function createRuntime() {
 
     publishProjectDeleted(opts) {
       const roomKey = runtime.makeRoomKey(opts.workspaceId, opts.projectId);
+      latestProjectUpdatedAtByRoom.delete(roomKey);
       const delivered = runtime.broadcastToRoom(roomKey, {
         type: 'project_deleted',
         projectId: opts.projectId,
@@ -922,6 +947,7 @@ function createRuntime() {
       }
       rooms.clear();
       userPeers.clear();
+      latestProjectUpdatedAtByRoom.clear();
       for (const [, streams] of Array.from(userStreams.entries())) {
         for (const listener of Array.from(streams)) {
           try {

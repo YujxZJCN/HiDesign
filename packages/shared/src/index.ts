@@ -912,7 +912,8 @@ export interface UpdateDesignSystemSubscriptionRequest {
   id: string;
   name?: string;
   url?: string;
-  categoryOverride?: string;
+  description?: string | null;
+  categoryOverride?: string | null;
   autoSync?: boolean;
   resync?: boolean;
 }

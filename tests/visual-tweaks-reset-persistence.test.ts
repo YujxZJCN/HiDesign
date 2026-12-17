@@ -5,26 +5,31 @@ import fsPromises from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import {
   applyDesignTweaksPatch,
   applyProjectPatch,
   applyScopeOptionUpdate,
   buildExplicitTweaksCss,
+  coalesceProjectPatchPayloads,
   computeProjectPatch,
   DEFAULT_DESIGN_TWEAKS,
   mergeAgentResultIntoLatestProject,
   mergeProductGraphThreeWay,
   type ApplyProjectPatchMergeSummary,
+  type ProjectPatchPayload,
   type ProjectRecord,
 } from '../packages/shared/src/index.ts';
 import {
+  closePgDb,
   createNewProject,
   flushPendingProjectStoreWrites,
+  getPgDb,
   getProjectById,
   registerUser,
   saveProject,
   saveWorkspaceByokSecret,
+  SESSION_COOKIE_NAME,
   getWorkspaceByokStatus,
   updateUserProfile,
   upsertCustomDsRecord,
@@ -33,6 +38,7 @@ import {
   getDsSubscription,
 } from '../packages/db/src/index.ts';
 import { updateCustomDesignSystem } from '../packages/agent-core/src/assetsLoader.ts';
+import { PUT as subscriptionsPut } from '../apps/web/app/api/assets/subscriptions/route.ts';
 import { GET as projectGet, PUT as projectPut } from '../apps/web/app/api/projects/[id]/route.ts';
 
 async function withIsolatedEnv<T>(
@@ -55,6 +61,7 @@ async function withIsolatedEnv<T>(
     return await fn(tmpDir);
   } finally {
     await flushPendingProjectStoreWrites(tmpDir).catch(() => undefined);
+    await closePgDb().catch(() => undefined);
     for (const k of allKeys) {
       if (saved[k] === undefined) delete process.env[k];
       else process.env[k] = saved[k];
@@ -762,9 +769,691 @@ test('Horizontal audit: clearing optional fields across ProductGraph, ProjectRec
       });
       const reloadedSub = await getDsSubscription('sub-clear-1', wsId);
       assert.equal(reloadedSub?.categoryOverride, undefined);
+      assert.equal('categoryOverride' in (reloadedSub || {}), false);
     }
   );
 });
+
+test('Unload patch coalescing & out-of-order superseded PUT deduplication never resurrect cleared tweaks when Patch #1 was already dispatched', async () => {
+  await withIsolatedEnv({ HIDESIGN_AUTH_MODE: 'none' }, async () => {
+    const base = await createNewProject('刷新并发合并防复活测试', '验证Patch #1已dispatched后刷新不复活微调', {
+      workspaceId: 'ws-demo',
+    });
+    const g0Proj = await saveProject({
+      ...base,
+      activeStage: 'prototype',
+      files: {
+        'index.html': '<!doctype html><html><body>V0</body></html>',
+      },
+      versions: [
+        {
+          id: 'ver-keep',
+          projectId: base.id,
+          parentVersionId: null,
+          branchName: 'main',
+          stage: 'prototype',
+          kind: 'prototype_html',
+          filePath: 'index.html',
+          label: '初始快照',
+          content: '<!doctype html><html><body>V0</body></html>',
+          note: '待清空备注',
+          pinned: true,
+          createdAt: new Date().toISOString(),
+        },
+        {
+          id: 'ver-del',
+          projectId: base.id,
+          parentVersionId: 'ver-keep',
+          branchName: 'main',
+          stage: 'prototype',
+          kind: 'prototype_html',
+          filePath: 'index.html',
+          label: '待删快照',
+          content: '<!doctype html><html><body>Del</body></html>',
+          createdAt: new Date().toISOString(),
+        },
+      ],
+      activeVersionByKey: { 'index.html': 'ver-del' },
+      productGraph: {
+        ...base.productGraph,
+        tweaks: {
+          accentColor: '#1d4ed8',
+          radiusPx: 18,
+          densityScale: 1.0,
+          fontMood: 'editorial',
+          darkMode: true,
+          themePolarity: 'dark',
+        },
+      },
+    });
+
+    // Patch #1 (clientPatchSeq=1): user clicks "恢复设计规范默认样式" AND deletes ver-del + clears ver-keep.note
+    const g1Local: ProjectRecord = {
+      ...g0Proj,
+      versions: g0Proj.versions
+        .filter((v) => v.id !== 'ver-del')
+        .map((v) => {
+          const next = { ...v, pinned: false };
+          delete next.note;
+          return next;
+        }),
+      activeVersionByKey: { 'index.html': 'ver-keep' },
+      productGraph: {
+        ...g0Proj.productGraph,
+        tweaks: applyDesignTweaksPatch(g0Proj.productGraph.tweaks, {
+          accentColor: undefined,
+          radiusPx: undefined,
+          densityScale: 1,
+          fontMood: 'design-system',
+          darkMode: false,
+          themePolarity: 'auto',
+        }),
+      },
+    };
+    const patch1: ProjectPatchPayload = {
+      ...computeProjectPatch(g0Proj, g1Local),
+      collabClientId: 'cli-unload-race-1',
+      clientPatchSeq: 1,
+    };
+
+    // Patch #2 (clientPatchSeq=2): before Patch #1 finishes over the network, user drags densityScale -> 1.15 and hits Cmd+R
+    const g2Local: ProjectRecord = {
+      ...g1Local,
+      productGraph: {
+        ...g1Local.productGraph,
+        tweaks: applyDesignTweaksPatch(g1Local.productGraph.tweaks, {
+          densityScale: 1.15,
+        }),
+      },
+    };
+    const patch2: ProjectPatchPayload = {
+      ...computeProjectPatch(g1Local, g2Local),
+      collabClientId: 'cli-unload-race-1',
+      clientPatchSeq: 2,
+    };
+
+    // Coalesce [patch1, patch2] regardless of whether patch1 was already dispatched
+    const coalesced = coalesceProjectPatchPayloads([patch1, patch2]);
+    assert.equal(
+      coalesced.baseProductGraph?.tweaks.accentColor,
+      '#1d4ed8',
+      'coalesceProjectPatchPayloads must preserve earliest baseProductGraph (G0) even when Patch #1 was dispatched'
+    );
+    assert.equal(coalesced.clientPatchSeq, 2);
+    assert.deepEqual(coalesced.supersededClientPatchSeqs, [1]);
+    assert.deepEqual(coalesced.deletedVersionIds, ['ver-del']);
+    assert.equal(Object.keys(coalesced.versionMetadataPatches || {}).length, 1);
+    assert.deepEqual(coalesced.changedActiveVersionKeys, ['index.html']);
+
+    // Case A: Patch #1 was aborted on reload before hitting server; coalesced keepalive replay arrives at server (which is still at G0!)
+    const replayRes = await projectPut(
+      new Request(`http://localhost/api/projects/${g0Proj.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(coalesced),
+      }),
+      { params: Promise.resolve({ id: g0Proj.id }) }
+    );
+    assert.equal(replayRes.status, 200);
+    const afterReplay = await getProjectById(g0Proj.id, 'ws-demo');
+    assert.ok(afterReplay);
+    assert.equal(
+      afterReplay.productGraph.tweaks.accentColor,
+      undefined,
+      'Cleared accentColor must NOT be resurrected from G0 when Patch #1 was aborted and coalesced replay hits server'
+    );
+    assert.equal(afterReplay.productGraph.tweaks.radiusPx, undefined);
+    assert.equal(afterReplay.productGraph.tweaks.densityScale, 1.15);
+    assert.equal(afterReplay.productGraph.tweaks.fontMood, 'design-system');
+    assert.equal(afterReplay.productGraph.tweaks.themePolarity, 'auto');
+    assert.deepEqual(
+      afterReplay.versions.map((v) => v.id),
+      ['ver-keep']
+    );
+    assert.equal(afterReplay.versions[0]?.note, undefined);
+    assert.equal(afterReplay.activeVersionByKey?.['index.html'], 'ver-keep');
+
+    // Case B: Out-of-order stale HTTP socket for Patch #1 (seq=1) arrives AFTER coalesced replay (seq=2, superseded=[1])
+    const delayedPatch1Res = await projectPut(
+      new Request(`http://localhost/api/projects/${g0Proj.id}?compact=1`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch1),
+      }),
+      { params: Promise.resolve({ id: g0Proj.id }) }
+    );
+    assert.equal(delayedPatch1Res.status, 200);
+    const delayedJson = (await delayedPatch1Res.json()) as { superseded?: boolean };
+    assert.equal(delayedJson.superseded, true, 'Out-of-order superseded Patch #1 must be skipped cleanly');
+
+    const afterDelayedPatch1 = await getProjectById(g0Proj.id, 'ws-demo');
+    assert.equal(
+      afterDelayedPatch1?.productGraph.tweaks.densityScale,
+      1.15,
+      'Delayed Patch #1 must NOT roll densityScale back from 1.15 to 1.0'
+    );
+  });
+});
+
+test('3-way ProductGraph & Agent merge regressions: concurrent screen renames, coupled themePolarity/darkMode, deleted scope options, subscription null clears, and Idea DS switch tweak resets', async () => {
+  await withIsolatedEnv({ HIDESIGN_AUTH_MODE: 'none' }, async (tmpDir) => {
+    // 1. applyDesignTweaksPatch keeps themePolarity consistent when legacy partial { darkMode: false } is passed
+    const darkTweaks = applyDesignTweaksPatch(DEFAULT_DESIGN_TWEAKS, {
+      darkMode: true,
+      themePolarity: 'dark',
+    });
+    const legacyLight = applyDesignTweaksPatch(darkTweaks, { darkMode: false });
+    assert.equal(legacyLight.darkMode, false);
+    assert.equal(
+      legacyLight.themePolarity,
+      'auto',
+      'Partial { darkMode: false } without themePolarity must not leave stale themePolarity="dark"'
+    );
+
+    // 2. 3-way tweaks merge couples themePolarity + darkMode AND preserves concurrent teammate screen rename/addition
+    const baseProj = await createNewProject('三路并发屏幕与极性合并测试', '测试屏幕与极性一致性', {
+      workspaceId: 'ws-demo',
+    });
+    const baseWithScreens = await saveProject({
+      ...baseProj,
+      files: {
+        'index.html': '<!doctype html><html><body>Home</body></html>',
+        'orders.html': '<!doctype html><html><body>Orders</body></html>',
+      },
+      productGraph: {
+        ...baseProj.productGraph,
+        screens: [
+          {
+            id: 'scr-1',
+            code: '01',
+            title: '首页',
+            route: '/index',
+            filePath: 'index.html',
+            purpose: '主入口',
+          },
+        ],
+        tweaks: {
+          accentColor: '#be123c',
+          radiusPx: 14,
+          densityScale: 1,
+          fontMood: 'design-system',
+          darkMode: false,
+          themePolarity: 'light',
+        },
+        genuiSurfaces: [
+          {
+            id: 'scope-v1',
+            stage: 'idea',
+            kind: 'multi-choice',
+            title: '核心范围',
+            options: [
+              { id: 'opt-keep', label: '保留项', description: '原描述', tag: '核心' },
+              { id: 'opt-del', label: '已被同伴删除项', tag: '旧' },
+            ],
+            defaultSelected: ['opt-keep', 'opt-del'],
+            resolvedValue: ['opt-keep'],
+          },
+        ],
+      },
+    });
+
+    // Teammate B concurrently switches themePolarity to 'dark' (darkMode: true), renames scr-1 + adds scr-2, and deletes opt-del
+    const currentAfterUserB: ProjectRecord = {
+      ...baseWithScreens,
+      productGraph: {
+        ...baseWithScreens.productGraph,
+        screens: [
+          {
+            id: 'scr-1',
+            code: '01',
+            title: '今日出炉首页（同伴改名）',
+            route: '/index',
+            filePath: 'index.html',
+            purpose: '主入口',
+          },
+          {
+            id: 'scr-2',
+            code: '02',
+            title: '订单页',
+            route: '/orders',
+            filePath: 'orders.html',
+            purpose: '订单列表',
+          },
+        ],
+        tweaks: {
+          ...baseWithScreens.productGraph.tweaks,
+          darkMode: true,
+          themePolarity: 'dark',
+        },
+        genuiSurfaces: [
+          {
+            ...baseWithScreens.productGraph.genuiSurfaces[0]!,
+            options: [{ id: 'opt-keep', label: '保留项', description: '原描述', tag: '核心' }],
+            defaultSelected: ['opt-keep'],
+          },
+        ],
+      },
+    };
+
+    // User A concurrently clicks "恢复设计规范默认样式" (full reset from baseWithScreens where themePolarity was 'light', darkMode: false)
+    const userAFullResetLocal: ProjectRecord = {
+      ...baseWithScreens,
+      productGraph: {
+        ...baseWithScreens.productGraph,
+        tweaks: applyDesignTweaksPatch(baseWithScreens.productGraph.tweaks, {
+          accentColor: undefined,
+          radiusPx: undefined,
+          densityScale: 1,
+          fontMood: 'design-system',
+          darkMode: false,
+          themePolarity: 'auto',
+        }),
+      },
+    };
+    let resetMergeSummary: ApplyProjectPatchMergeSummary | null = null;
+    const mergedAfterReset = applyProjectPatch(
+      currentAfterUserB,
+      JSON.parse(JSON.stringify(computeProjectPatch(baseWithScreens, userAFullResetLocal))),
+      {
+        onMergeSummary: (s) => {
+          resetMergeSummary = s;
+        },
+      }
+    );
+    assert.equal(mergedAfterReset.productGraph.tweaks.accentColor, undefined);
+    assert.equal(mergedAfterReset.productGraph.tweaks.radiusPx, undefined);
+    assert.equal(mergedAfterReset.productGraph.tweaks.themePolarity, 'auto');
+    assert.equal(
+      mergedAfterReset.productGraph.tweaks.darkMode,
+      false,
+      'themePolarity="auto" reset must NOT inherit cur.darkMode=true when base had darkMode=false'
+    );
+    assert.equal(
+      mergedAfterReset.productGraph.screens.length,
+      2,
+      'User A resetting tweaks must NOT wipe User B concurrent screen addition'
+    );
+    assert.equal(
+      mergedAfterReset.productGraph.screens[0]?.title,
+      '今日出炉首页（同伴改名）',
+      'User A resetting tweaks must NOT revert User B concurrent screen rename'
+    );
+    assert.deepEqual(
+      mergedAfterReset.productGraph.genuiSurfaces[0]?.options.map((o) => o.id),
+      ['opt-keep'],
+      'User A untouched genuiSurfaces must NOT resurrect scope option deleted by User B'
+    );
+    assert.equal(
+      resetMergeSummary?.productGraphMerged,
+      true,
+      'Full tweaks reset against concurrent server ProductGraph edits must set productGraphMerged=true so ?compact=1 returns authoritative project'
+    );
+
+    // 3. PUT /api/assets/subscriptions with JSON { categoryOverride: null, description: null } clears cleanly (no 500 TypeError)
+    await upsertDsSubscription({
+      id: 'sub-null-json',
+      workspaceId: 'ws-demo',
+      name: 'Null Clear Feed',
+      url: 'https://example.com/feed.json',
+      description: '旧订阅说明',
+      categoryOverride: '创意杂志',
+      autoSync: false,
+      status: 'synced',
+      itemCount: 1,
+      syncedSlugs: [],
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+    const subPutRes = await subscriptionsPut(
+      new Request('http://localhost/api/assets/subscriptions', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'sub-null-json',
+          categoryOverride: null,
+          description: null,
+        }),
+      })
+    );
+    assert.equal(subPutRes.status, 200);
+    const subAfterNull = await getDsSubscription('sub-null-json', 'ws-demo');
+    assert.equal(subAfterNull?.categoryOverride, undefined);
+    assert.equal('categoryOverride' in (subAfterNull || {}), false);
+    assert.equal(subAfterNull?.description, undefined);
+    const rawSubsDisk = JSON.parse(
+      await fsPromises.readFile(path.join(tmpDir, 'design-system-subscriptions.json'), 'utf8')
+    ) as { subscriptions: Array<Record<string, unknown>> };
+    assert.equal('categoryOverride' in (rawSubsDisk.subscriptions[0] || {}), false);
+
+    // 4. mergeAgentResultIntoLatestProject (Stage 1 Idea): Agent switching DS resets mid-run user tweaks
+    const baseBeforeAgent: ProjectRecord = {
+      ...baseProj,
+      productGraph: {
+        ...baseProj.productGraph,
+        designSystemSlug: 'claude',
+        tweaks: { ...DEFAULT_DESIGN_TWEAKS },
+      },
+    };
+    const latestMidRunWithUserTweaks: ProjectRecord = {
+      ...baseBeforeAgent,
+      productGraph: {
+        ...baseBeforeAgent.productGraph,
+        tweaks: {
+          accentColor: '#be123c',
+          radiusPx: 16,
+          densityScale: 1.12,
+          fontMood: 'editorial',
+          darkMode: true,
+          themePolarity: 'dark',
+        },
+      },
+    };
+    const ideaAgentSwitchedDs: ProjectRecord = {
+      ...baseBeforeAgent,
+      productGraph: {
+        ...baseBeforeAgent.productGraph,
+        designSystemSlug: 'vercel',
+        tweaks: { ...DEFAULT_DESIGN_TWEAKS },
+      },
+    };
+    const mergedIdeaDsSwitch = mergeAgentResultIntoLatestProject(
+      latestMidRunWithUserTweaks,
+      ideaAgentSwitchedDs,
+      'idea',
+      baseBeforeAgent
+    );
+    assert.equal(mergedIdeaDsSwitch.productGraph.designSystemSlug, 'vercel');
+    assert.equal(mergedIdeaDsSwitch.productGraph.tweaks.accentColor, undefined);
+    assert.equal(mergedIdeaDsSwitch.productGraph.tweaks.radiusPx, undefined);
+    assert.equal(mergedIdeaDsSwitch.productGraph.tweaks.themePolarity, 'auto');
+  });
+});
+
+function findPostgresBinaries(): { initdb: string; pgCtl: string } | null {
+  if (typeof process.getuid === 'function' && process.getuid() === 0) {
+    // PostgreSQL initdb refuses to run as root
+    return null;
+  }
+  const candidateDirs = [
+    process.env.PG_BIN_DIR,
+    '/opt/homebrew/bin',
+    '/usr/local/bin',
+    '/opt/homebrew/opt/postgresql@17/bin',
+    '/opt/homebrew/opt/postgresql@16/bin',
+    '/opt/homebrew/opt/postgresql@15/bin',
+  ].filter(Boolean) as string[];
+  try {
+    if (fs.existsSync('/usr/lib/postgresql')) {
+      const vers = fs.readdirSync('/usr/lib/postgresql').sort().reverse();
+      for (const v of vers) {
+        candidateDirs.push(path.join('/usr/lib/postgresql', v, 'bin'));
+      }
+    }
+  } catch {
+    // ignore
+  }
+  for (const dir of candidateDirs) {
+    const initdb = path.join(dir, 'initdb');
+    const pgCtl = path.join(dir, 'pg_ctl');
+    if (fs.existsSync(initdb) && fs.existsSync(pgCtl)) {
+      return { initdb, pgCtl };
+    }
+  }
+  return null;
+}
+
+const PG_BINS = findPostgresBinaries();
+
+test(
+  'Live ephemeral PostgreSQL (pgStore.ts) end-to-end persistence: Visual Tweaks reset, JSONB cold reload, and optional field clearing',
+  {
+    skip: !PG_BINS || process.env.SKIP_PG_E2E === '1',
+  },
+  async () => {
+    assert.ok(PG_BINS, 'Expected PostgreSQL initdb & pg_ctl binaries');
+    const pgRoot = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'hd-ephemeral-pg-'));
+    const pgDataDir = path.join(pgRoot, 'data');
+    const pgSockDir = path.join(pgRoot, 'sock');
+    const pgLogFile = path.join(pgRoot, 'postgres.log');
+    await fsPromises.mkdir(pgSockDir, { recursive: true });
+    const pgPort = await getFreePort();
+    let pgStarted = false;
+
+    try {
+      execFileSync(
+        PG_BINS.initdb,
+        ['-D', pgDataDir, '-U', 'postgres', '--auth=trust', '--no-locale', '--encoding=UTF8'],
+        { stdio: 'pipe' }
+      );
+      execFileSync(
+        PG_BINS.pgCtl,
+        [
+          '-D',
+          pgDataDir,
+          '-l',
+          pgLogFile,
+          '-o',
+          `-F -p ${pgPort} -k ${pgSockDir} -h 127.0.0.1`,
+          '-w',
+          'start',
+        ],
+        { stdio: 'pipe' }
+      );
+      pgStarted = true;
+
+      const dbUrl = `postgres://postgres@127.0.0.1:${pgPort}/postgres`;
+      execFileSync(process.execPath, [path.join(process.cwd(), 'scripts/db-migrate.mjs')], {
+        env: { ...process.env, DATABASE_URL: dbUrl },
+        stdio: 'pipe',
+      });
+
+      await withIsolatedEnv(
+        {
+          DATABASE_URL: dbUrl,
+          HIDESIGN_AUTH_MODE: 'accounts',
+          HIDESIGN_ALLOW_SIGNUP: 'true',
+          HIDESIGN_ENCRYPTION_KEY: '0123456789abcdef0123456789abcdef',
+        },
+        async (tmpDir) => {
+          assert.ok(getPgDb(), 'Expected active PostgreSQL Drizzle connection');
+
+          const reg = await registerUser({
+            email: 'pg-reset@example.com',
+            password: 'Password123!',
+            name: 'Postgres Auditor',
+          });
+          const wsId = reg.user.workspaceId;
+          const cookieHeader = `${SESSION_COOKIE_NAME}=${reg.token}`;
+
+          const created = await createNewProject('PG微调持久化验证', '验证PostgreSQL JSONB微调重置落盘', {
+            workspaceId: wsId,
+          });
+          // Confirm local JSON file was NOT created because PostgreSQL adapter is active!
+          assert.equal(fs.existsSync(path.join(tmpDir, 'projects.json')), false);
+
+          // 1. Customize tweaks over PUT /api/projects/[id]?compact=1
+          const customized: ProjectRecord = {
+            ...created,
+            activeStage: 'prototype',
+            files: {
+              'index.html': '<!doctype html><html><body>Home</body></html>',
+              'detail.html': '<!doctype html><html><body>Detail</body></html>',
+            },
+            productGraph: {
+              ...created.productGraph,
+              designSystemLocked: true,
+              prototypeConfig: { architecture: 'multi-page', entryFilePath: 'detail.html' },
+              tweaks: applyDesignTweaksPatch(created.productGraph.tweaks, {
+                accentColor: '#be123c',
+                radiusPx: 16,
+                densityScale: 1.2,
+                fontMood: 'editorial',
+                darkMode: true,
+                themePolarity: 'dark',
+              }),
+            },
+          };
+          const putCustom = await projectPut(
+            new Request(`http://localhost/api/projects/${created.id}?compact=1`, {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json', Cookie: cookieHeader },
+              body: JSON.stringify(computeProjectPatch(created, customized)),
+            }),
+            { params: Promise.resolve({ id: created.id }) }
+          );
+          assert.equal(putCustom.status, 200);
+
+          const afterCustomPg = await getProjectById(created.id, wsId);
+          assert.equal(afterCustomPg?.productGraph.tweaks.accentColor, '#be123c');
+          assert.equal(afterCustomPg?.productGraph.tweaks.radiusPx, 16);
+          assert.equal(afterCustomPg?.productGraph.prototypeConfig?.entryFilePath, 'detail.html');
+
+          // 2. Click "恢复设计规范默认样式" + clear entryFilePath & designSystemLocked over PUT ?compact=1
+          const resetLocal: ProjectRecord = {
+            ...afterCustomPg!,
+            productGraph: {
+              ...afterCustomPg!.productGraph,
+              prototypeConfig: { architecture: 'multi-page' },
+              tweaks: applyDesignTweaksPatch(afterCustomPg!.productGraph.tweaks, {
+                accentColor: undefined,
+                radiusPx: undefined,
+                densityScale: 1,
+                fontMood: 'design-system',
+                darkMode: false,
+                themePolarity: 'auto',
+              }),
+            },
+          };
+          delete resetLocal.productGraph.designSystemLocked;
+
+          const putReset = await projectPut(
+            new Request(`http://localhost/api/projects/${created.id}?compact=1`, {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json', Cookie: cookieHeader },
+              body: JSON.stringify(computeProjectPatch(afterCustomPg!, resetLocal)),
+            }),
+            { params: Promise.resolve({ id: created.id }) }
+          );
+          assert.equal(putReset.status, 200);
+
+          // Close PG pool & force cold reconnect from PostgreSQL disk!
+          await closePgDb();
+          assert.ok(getPgDb(), 'Reconnected to PostgreSQL pool');
+
+          const getAfterColdReconnect = await projectGet(
+            new Request(`http://localhost/api/projects/${created.id}`, {
+              headers: { Cookie: cookieHeader },
+            }),
+            { params: Promise.resolve({ id: created.id }) }
+          );
+          assert.equal(getAfterColdReconnect.status, 200);
+          const coldJson = (await getAfterColdReconnect.json()) as { project: ProjectRecord };
+          assert.deepEqual(coldJson.project.productGraph.tweaks, {
+            ...DEFAULT_DESIGN_TWEAKS,
+          });
+          assert.equal('accentColor' in coldJson.project.productGraph.tweaks, false);
+          assert.equal('radiusPx' in coldJson.project.productGraph.tweaks, false);
+          assert.equal(coldJson.project.productGraph.designSystemLocked, undefined);
+          assert.equal(coldJson.project.productGraph.prototypeConfig?.entryFilePath, undefined);
+
+          // 3. Also verify Profile avatar clear, BYOK vision reset, Custom DS clear, and Subscription null clear in live PostgreSQL
+          const withAvatar = await updateUserProfile(reg.user, {
+            avatarUrl: 'https://example.com/pg-avatar.png',
+          });
+          assert.equal(withAvatar.avatarUrl, 'https://example.com/pg-avatar.png');
+          const clearedAvatar = await updateUserProfile(withAvatar, { avatarUrl: null });
+          assert.equal(clearedAvatar.avatarUrl, undefined);
+
+          await saveWorkspaceByokSecret(wsId, {
+            provider: 'openai',
+            model: 'gpt-4o',
+            apiKey: 'sk-pg-test-1234567890',
+            visionSupported: false,
+          });
+          assert.equal((await getWorkspaceByokStatus(wsId)).visionOverride, false);
+          await saveWorkspaceByokSecret(wsId, {
+            provider: 'openai',
+            model: 'gpt-4o',
+            apiKey: '',
+            visionSupported: undefined,
+          });
+          assert.equal((await getWorkspaceByokStatus(wsId)).visionOverride, undefined);
+
+          await upsertCustomDsRecord({
+            slug: 'pg-custom-ds',
+            workspaceId: wsId,
+            manifest: {
+              id: 'pg-custom-ds',
+              slug: 'pg-custom-ds',
+              name: 'PG Custom DS',
+              category: '企业中台',
+              description: 'PG desc',
+              tags: ['pg'],
+              source: { type: 'url', url: 'https://example.com' },
+              swatch: { accent: '#1847b8', bg: '#ffffff', ink: '#111111' },
+              files: ['manifest.json', 'DESIGN.md', 'tokens.css', 'components.html'],
+              isCustom: true,
+              hasComponentsHtml: true,
+            },
+            designMd: '# PG DS',
+            tokensCss: ':root { --accent: #1847b8; }',
+            componentsHtml: '<div>PG</div>',
+          });
+          await updateCustomDesignSystem(
+            { slug: 'pg-custom-ds', category: '', description: '', tags: null, source: null },
+            wsId
+          );
+          const pgDs = await getCustomDsRecord('pg-custom-ds', wsId);
+          assert.equal(pgDs?.manifest.category, '自定义品牌');
+          assert.equal(pgDs?.manifest.tags, undefined);
+          assert.equal(pgDs?.manifest.source, undefined);
+
+          await upsertDsSubscription({
+            id: 'pg-sub-1',
+            workspaceId: wsId,
+            name: 'PG Feed',
+            url: 'https://example.com/pg-feed.json',
+            description: 'PG sub desc',
+            categoryOverride: '效率工具',
+            autoSync: true,
+            status: 'synced',
+            itemCount: 1,
+            syncedSlugs: [],
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          });
+          const pgSubPut = await subscriptionsPut(
+            new Request('http://localhost/api/assets/subscriptions', {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json', Cookie: cookieHeader },
+              body: JSON.stringify({
+                id: 'pg-sub-1',
+                categoryOverride: null,
+                description: null,
+              }),
+            })
+          );
+          assert.equal(pgSubPut.status, 200);
+          const pgSubAfter = await getDsSubscription('pg-sub-1', wsId);
+          assert.equal(pgSubAfter?.categoryOverride, undefined);
+          assert.equal(pgSubAfter?.description, undefined);
+        }
+      );
+    } finally {
+      await closePgDb().catch(() => undefined);
+      if (pgStarted) {
+        try {
+          execFileSync(PG_BINS.pgCtl, ['-D', pgDataDir, '-m', 'immediate', '-w', 'stop'], {
+            stdio: 'pipe',
+          });
+        } catch {
+          // ignore shutdown error
+        }
+      }
+      await fsPromises.rm(pgRoot, { recursive: true, force: true }).catch(() => undefined);
+    }
+  }
+);
 
 const PROD_BUILD_ID_PATH = path.join(process.cwd(), 'apps/web/.next/BUILD_ID');
 const HAS_PROD_BUILD = fs.existsSync(PROD_BUILD_ID_PATH);
@@ -779,6 +1468,9 @@ function isProdBuildFreshForTweaksE2E(): boolean {
       'packages/shared/src/stageWorkflow.ts',
       'packages/shared/src/collabCrdt.ts',
       'apps/web/app/api/projects/[id]/route.ts',
+      'apps/web/src/lib/collabHub.ts',
+      'apps/web/src/lib/collabRuntime.mjs',
+      'apps/web/src/lib/useProjectCollaboration.ts',
       'apps/web/src/components/od/OpenDesignApp.tsx',
       'apps/web/src/components/od/ProjectRightWorkspace.tsx',
     ];
@@ -821,9 +1513,11 @@ test(
     let nextProc: ReturnType<typeof spawn> | null = null;
     let chromeProc: ReturnType<typeof spawn> | null = null;
     let cdp: SimpleCdpClient | null = null;
+    let cdp2: SimpleCdpClient | null = null;
 
     try {
       const projId = 'proj-tweaks-reset-e2e';
+      const otherProjId = 'proj-tweaks-other-e2e';
       const nowIso = new Date().toISOString();
       const seedProject: ProjectRecord = {
         id: projId,
@@ -891,9 +1585,17 @@ test(
         updatedAt: nowIso,
       };
 
+      const otherSeedProject: ProjectRecord = {
+        ...seedProject,
+        id: otherProjId,
+        name: '第二个独立项目防串写验证',
+        slug: 'other-project-e2e',
+        shareSlug: 'share-other-project-e2e-token-654321',
+      };
+
       fs.writeFileSync(
         path.join(tmpDataDir, 'projects.json'),
-        JSON.stringify({ projects: [seedProject] }, null, 2)
+        JSON.stringify({ projects: [seedProject, otherSeedProject] }, null, 2)
       );
 
       nextProc = spawn(
@@ -966,9 +1668,9 @@ test(
         mobile: false,
       });
 
-      const openTweaksDrawer = async () => {
-        for (let i = 0; i < 50; i += 1) {
-          const opened = await cdp!.evalJson<boolean>(`(() => {
+      const openTweaksDrawerOn = async (client: SimpleCdpClient) => {
+        for (let i = 0; i < 60; i += 1) {
+          const opened = await client.evalJson<boolean>(`(() => {
             if (document.querySelector('[data-tweaks-drawer="true"]')) return true;
             const btn = document.querySelector('button[title*="外观微调"], button[title*="Visual Tweaks"]');
             if (btn) {
@@ -982,9 +1684,10 @@ test(
         }
         throw new Error('Timed out opening [data-tweaks-drawer="true"]');
       };
+      const openTweaksDrawer = () => openTweaksDrawerOn(cdp!);
 
-      const readTweaksUiSnapshot = async () =>
-        cdp!.evalJson<{
+      const readTweaksUiSnapshotOn = async (client: SimpleCdpClient) =>
+        client.evalJson<{
           activeFontLabel: string;
           hasAccentReset: boolean;
           hasRadiusReset: boolean;
@@ -1005,6 +1708,23 @@ test(
             drawerText: (drawer.textContent || '').replace(/\\s+/g, ' ').trim(),
           };
         })()`);
+      const readTweaksUiSnapshot = () => readTweaksUiSnapshotOn(cdp!);
+
+      const waitForTweaksUi = async (
+        client: SimpleCdpClient,
+        predicate: (snap: Awaited<ReturnType<typeof readTweaksUiSnapshotOn>>) => boolean,
+        label: string,
+        timeoutMs = 4500
+      ) => {
+        const deadline = Date.now() + timeoutMs;
+        let lastSnap: Awaited<ReturnType<typeof readTweaksUiSnapshotOn>> | null = null;
+        while (Date.now() < deadline) {
+          lastSnap = await readTweaksUiSnapshotOn(client);
+          if (predicate(lastSnap)) return lastSnap;
+          await new Promise((r) => setTimeout(r, 90));
+        }
+        throw new Error(`Timed out waiting for Tweaks UI (${label}): ${JSON.stringify(lastSnap)}`);
+      };
 
       const reloadAndOpenTweaks = async () => {
         await cdp!.evalJson(`window.location.reload()`);
@@ -1012,8 +1732,8 @@ test(
         await openTweaksDrawer();
       };
 
-      const fetchServerTweaks = async () => {
-        const res = await fetch(`http://127.0.0.1:${nextPort}/api/projects/${projId}?lite=1`, {
+      const fetchServerTweaks = async (targetProjId = projId) => {
+        const res = await fetch(`http://127.0.0.1:${nextPort}/api/projects/${targetProjId}?lite=1`, {
           cache: 'no-store',
         });
         assert.equal(res.status, 200);
@@ -1158,6 +1878,11 @@ test(
       })()`);
       await new Promise((r) => setTimeout(r, 450));
       await openTweaksDrawer();
+      await waitForTweaksUi(
+        cdp,
+        (s) => s.hasRadiusReset && s.drawerText.includes('13px'),
+        '0ms reload after uncommitted slider draft must display 13px in reloaded browser UI'
+      );
       const afterKeepaliveSliderReload = await fetchServerTweaks();
       assert.equal(
         afterKeepaliveSliderReload.radiusPx,
@@ -1165,7 +1890,7 @@ test(
         'Uncommitted slider draft must flush via keepalive during immediate page reload'
       );
 
-      // Final burst stress: click swatch (#1d4ed8) + click "恢复设计规范默认样式" + immediate 0ms synchronous reload -> coalesced keepalive must converge to clean default!
+      // Final burst stress: click swatch (#1d4ed8) + click "恢复设计规范默认样式" + immediate 0ms synchronous reload -> coalesced keepalive must converge to clean default in BOTH server & browser DOM!
       await cdp.evalJson(`(() => {
         const drawer = document.querySelector('[data-tweaks-drawer="true"]');
         const swatchBtns = Array.from(drawer.querySelectorAll('button')).filter((b) =>
@@ -1178,6 +1903,11 @@ test(
       })()`);
       await new Promise((r) => setTimeout(r, 450));
       await openTweaksDrawer();
+      await waitForTweaksUi(
+        cdp,
+        (s) => !s.hasAccentReset && !s.hasRadiusReset && !s.hasDensityReset,
+        '0ms reload after swatch + reset burst must display clean defaults in reloaded browser UI'
+      );
       const finalServerTweaks = await fetchServerTweaks();
       assert.deepEqual(finalServerTweaks, {
         densityScale: 1,
@@ -1185,7 +1915,241 @@ test(
         darkMode: false,
         themePolarity: 'auto',
       });
+
+      // 5. Dispatched in-flight Patch #1 (reset) -> 25ms gap -> Patch #2 (density=1.14) -> immediate reload under 90ms emulated network latency (Bug 1 & Bug 2 E2E)
+      await cdp.evalJson(`(() => {
+        const drawer = document.querySelector('[data-tweaks-drawer="true"]');
+        const swatchBtns = Array.from(drawer.querySelectorAll('button')).filter((b) =>
+          (b.getAttribute('style') || '').includes('background')
+        );
+        swatchBtns[1]?.click();
+        const ranges = Array.from(drawer.querySelectorAll('input[type="range"]'));
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+        setter?.call(ranges[0], '15');
+        ranges[0].dispatchEvent(new Event('input', { bubbles: true }));
+        ranges[0].dispatchEvent(new Event('change', { bubbles: true }));
+        ranges[0].dispatchEvent(new FocusEvent('blur', { bubbles: true }));
+      })()`);
+      await new Promise((r) => setTimeout(r, 250));
+      assert.equal((await fetchServerTweaks()).accentColor, '#1d4ed8');
+      assert.equal((await fetchServerTweaks()).radiusPx, 15);
+
+      await cdp.send('Network.enable');
+      await cdp.send('Network.emulateNetworkConditions', {
+        offline: false,
+        latency: 90,
+        downloadThroughput: -1,
+        uploadThroughput: -1,
+      });
+      await cdp.evalJson(`(async () => {
+        const drawer = document.querySelector('[data-tweaks-drawer="true"]');
+        const resetAllBtn = document.querySelector('[data-reset-all-tweaks="true"]');
+        resetAllBtn.click();
+        // Let microtask queue run so Patch #1 is genuinely dispatched (dispatched=true) and in-flight over the 90ms link!
+        await new Promise((r) => setTimeout(r, 25));
+        const ranges = Array.from(drawer.querySelectorAll('input[type="range"]'));
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+        setter?.call(ranges[1], '1.14');
+        ranges[1].dispatchEvent(new Event('input', { bubbles: true }));
+        ranges[1].dispatchEvent(new Event('change', { bubbles: true }));
+        window.location.reload();
+      })()`);
+      await new Promise((r) => setTimeout(r, 700));
+      await cdp.send('Network.emulateNetworkConditions', {
+        offline: false,
+        latency: 0,
+        downloadThroughput: -1,
+        uploadThroughput: -1,
+      });
+      await openTweaksDrawer();
+      await waitForTweaksUi(
+        cdp,
+        (s) => !s.hasAccentReset && !s.hasRadiusReset && s.hasDensityReset && s.drawerText.includes('114%'),
+        'Dispatched reset + density edit + immediate reload under 90ms latency must keep accent/radius cleared and density at 114%'
+      );
+      const afterLatencyRaceServer = await fetchServerTweaks();
+      assert.equal(afterLatencyRaceServer.accentColor, undefined);
+      assert.equal(afterLatencyRaceServer.radiusPx, undefined);
+      assert.equal(afterLatencyRaceServer.densityScale, 1.14);
+
+      // 6. Two-tab live collaboration reset + reload (Tab A clicks "恢复设计规范默认样式" while Tab B concurrently edits radiusPx)
+      const createdTarget = (await cdp.send('Target.createTarget', {
+        url: `http://127.0.0.1:${nextPort}/p/${projId}`,
+      })) as { targetId: string };
+      let tab2Ws = '';
+      for (let i = 0; i < 40; i += 1) {
+        const list = (await fetch(`http://127.0.0.1:${cdpPort}/json/list`).then((r) =>
+          r.json()
+        )) as Array<{ id?: string; webSocketDebuggerUrl?: string }>;
+        const hit = list.find((t) => t.id === createdTarget.targetId && t.webSocketDebuggerUrl);
+        if (hit?.webSocketDebuggerUrl) {
+          tab2Ws = hit.webSocketDebuggerUrl;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      assert.ok(tab2Ws, 'Failed to attach CDP to second collaboration tab');
+      cdp2 = await SimpleCdpClient.connect(tab2Ws);
+      await cdp2.send('Page.enable');
+      await cdp2.send('Runtime.enable');
+      await cdp2.send('Emulation.setDeviceMetricsOverride', {
+        width: 1440,
+        height: 960,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      await openTweaksDrawerOn(cdp2);
+
+      // Tab A sets accentColor=#be123c & radiusPx=16 -> confirm Tab B receives live sync before concurrent test
+      await cdp.evalJson(`(() => {
+        const drawer = document.querySelector('[data-tweaks-drawer="true"]');
+        const swatchBtns = Array.from(drawer.querySelectorAll('button')).filter((b) =>
+          (b.getAttribute('style') || '').includes('background')
+        );
+        swatchBtns[4]?.click();
+        const ranges = Array.from(drawer.querySelectorAll('input[type="range"]'));
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+        setter?.call(ranges[0], '16');
+        ranges[0].dispatchEvent(new Event('input', { bubbles: true }));
+        ranges[0].dispatchEvent(new Event('change', { bubbles: true }));
+        ranges[0].dispatchEvent(new FocusEvent('blur', { bubbles: true }));
+      })()`);
+      await waitForTweaksUi(
+        cdp2,
+        (s) => s.hasAccentReset && s.hasRadiusReset && s.drawerText.includes('16px'),
+        'Tab B must receive Tab A initial accent & radius tweaks live over WS/SSE'
+      );
+
+      // Concurrently: Tab B drags radiusPx -> 12 while Tab A clicks "恢复设计规范默认样式"!
+      await Promise.all([
+        cdp2.evalJson(`(() => {
+          const drawer = document.querySelector('[data-tweaks-drawer="true"]');
+          const ranges = Array.from(drawer.querySelectorAll('input[type="range"]'));
+          const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+          setter?.call(ranges[0], '12');
+          ranges[0].dispatchEvent(new Event('input', { bubbles: true }));
+          ranges[0].dispatchEvent(new Event('change', { bubbles: true }));
+          ranges[0].dispatchEvent(new FocusEvent('blur', { bubbles: true }));
+        })()`),
+        cdp.evalJson(`(() => {
+          const resetAllBtn = document.querySelector('[data-reset-all-tweaks="true"]');
+          resetAllBtn.click();
+        })()`),
+      ]);
+
+      // Wait for both PUTs + live collab convergence, then verify BOTH Tab A and Tab B agree with authoritative server state!
+      await new Promise((r) => setTimeout(r, 450));
+      const collabServerTweaks = await fetchServerTweaks();
+      assert.equal(
+        collabServerTweaks.accentColor,
+        undefined,
+        'Concurrent Tab A reset + Tab B radius edit must keep accentColor cleared on server'
+      );
+      assert.equal(
+        collabServerTweaks.densityScale,
+        1,
+        'Concurrent Tab A reset must reset densityScale to 1 on server'
+      );
+      const expectRadiusResetBtn = collabServerTweaks.radiusPx !== undefined;
+      await waitForTweaksUi(
+        cdp,
+        (s) =>
+          !s.hasAccentReset &&
+          !s.hasDensityReset &&
+          s.hasRadiusReset === expectRadiusResetBtn &&
+          (!expectRadiusResetBtn || s.drawerText.includes(`${collabServerTweaks.radiusPx}px`)),
+        'Tab A must converge live to authoritative 3-way merged state (never stuck on stale optimistic or superseded state)'
+      );
+      await waitForTweaksUi(
+        cdp2,
+        (s) =>
+          !s.hasAccentReset &&
+          !s.hasDensityReset &&
+          s.hasRadiusReset === expectRadiusResetBtn &&
+          (!expectRadiusResetBtn || s.drawerText.includes(`${collabServerTweaks.radiusPx}px`)),
+        'Tab B must converge live to authoritative 3-way merged state'
+      );
+
+      // Hard reload BOTH tabs and verify both tabs stay converged
+      await Promise.all([
+        cdp.evalJson(`window.location.reload()`),
+        cdp2.evalJson(`window.location.reload()`),
+      ]);
+      await new Promise((r) => setTimeout(r, 450));
+      await Promise.all([openTweaksDrawerOn(cdp), openTweaksDrawerOn(cdp2)]);
+      const [tab1AfterReload, tab2AfterReload] = await Promise.all([
+        readTweaksUiSnapshotOn(cdp),
+        readTweaksUiSnapshotOn(cdp2),
+      ]);
+      assert.equal(tab1AfterReload.hasAccentReset, false);
+      assert.equal(tab2AfterReload.hasAccentReset, false);
+      assert.equal(tab1AfterReload.hasRadiusReset, expectRadiusResetBtn);
+      assert.equal(tab2AfterReload.hasRadiusReset, expectRadiusResetBtn);
+
+      cdp2.close();
+      cdp2 = null;
+
+      // 7. Open second project in top tab bar, switch back to Project A, trigger uncommitted 240ms debounced slider draft (11px), and immediately click Project B tab within 0ms -> must flush to Project A, NEVER Project B (Bug 5 E2E)
+      await cdp.evalJson(`(() => {
+        const homeBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+          (b.textContent || '').includes('首页') || (b.textContent || '').includes('Home')
+        );
+        if (!homeBtn) throw new Error('Missing Home button');
+        homeBtn.click();
+      })()`);
+      for (let i = 0; i < 40; i += 1) {
+        const clickedOther = await cdp.evalJson<boolean>(`(() => {
+          const hit = Array.from(document.querySelectorAll('div, button, h3, span')).find(
+            (el) => (el.textContent || '').trim() === '第二个独立项目防串写验证'
+          );
+          if (hit && hit instanceof HTMLElement) {
+            hit.click();
+            return true;
+          }
+          return false;
+        })()`);
+        if (clickedOther) break;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      await new Promise((r) => setTimeout(r, 250));
+      // Switch back to Project A tab in WorkspaceChrome
+      await cdp.evalJson(`(() => {
+        const tabSpan = Array.from(document.querySelectorAll('span')).find(
+          (el) => (el.textContent || '').trim() === '巷口烘焙微调回归测试'
+        );
+        if (!tabSpan) throw new Error('Missing Project A tab');
+        (tabSpan.closest('div[class*="cursor-pointer"]') || tabSpan).click();
+      })()`);
+      await openTweaksDrawer();
+
+      // Set uncommitted 240ms debounced slider draft (input + change WITHOUT blur/pointerup!) and switch to Project B tab in the SAME tick!
+      await cdp.evalJson(`(() => {
+        const drawer = document.querySelector('[data-tweaks-drawer="true"]');
+        if (!drawer) throw new Error('Missing tweaks drawer on Project A');
+        const ranges = Array.from(drawer.querySelectorAll('input[type="range"]'));
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+        setter?.call(ranges[0], '11');
+        ranges[0].dispatchEvent(new Event('input', { bubbles: true }));
+        ranges[0].dispatchEvent(new Event('change', { bubbles: true }));
+        const otherTabSpan = Array.from(document.querySelectorAll('span')).find(
+          (el) => (el.textContent || '').trim() === '第二个独立项目防串写验证'
+        );
+        if (!otherTabSpan) throw new Error('Missing Project B tab');
+        (otherTabSpan.closest('div[class*="cursor-pointer"]') || otherTabSpan).click();
+      })()`);
+      await new Promise((r) => setTimeout(r, 400));
+      assert.equal(
+        (await fetchServerTweaks(projId)).radiusPx,
+        11,
+        'Uncommitted 240ms debounced slider draft must flush to Project A when switching tabs'
+      );
+      assert.equal(
+        (await fetchServerTweaks(otherProjId)).radiusPx,
+        undefined,
+        'Project B must NEVER receive Project A debounced tweak flush on tab switch'
+      );
     } finally {
+      cdp2?.close();
       cdp?.close();
       if (chromeProc) {
         try {

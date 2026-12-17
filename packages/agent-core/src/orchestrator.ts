@@ -2982,6 +2982,7 @@ export async function executeCreateDesignSystemTool(
       densityScale: project.productGraph.tweaks.densityScale,
       fontMood: 'design-system',
       darkMode: false,
+      themePolarity: 'auto',
     };
     callbacks.actionsTaken.push(`新建并应用视觉设计规范「${created.name}」`);
   } else {
@@ -3111,6 +3112,7 @@ export async function executeUpdateDesignSystemTool(
       densityScale: project.productGraph.tweaks.densityScale,
       fontMood: 'design-system',
       darkMode: false,
+      themePolarity: 'auto',
     };
     appliedNow = true;
     projectMutated = true;
@@ -3234,6 +3236,7 @@ export async function executeExtractDesignSystemFromUrlTool(
       densityScale: project.productGraph.tweaks.densityScale,
       fontMood: 'design-system',
       darkMode: false,
+      themePolarity: 'auto',
     };
     callbacks.actionsTaken.push(
       `从网址 ${extracted.evidence.hostname} 提炼并应用设计规范「${created.name}」`
@@ -4037,6 +4040,7 @@ export async function streamCloudDesignAgent(
                       densityScale: next.productGraph.tweaks.densityScale,
                       fontMood: 'design-system',
                       darkMode: false,
+                      themePolarity: 'auto',
                     };
                     changedParts.push(`设计规范「${matchedDs.name}」`);
                   }

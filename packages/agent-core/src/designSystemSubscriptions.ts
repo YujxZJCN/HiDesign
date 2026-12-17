@@ -545,15 +545,24 @@ export async function updateWorkspaceSubscription(
       typeof input.name === 'string' && input.name.trim()
         ? input.name.trim().slice(0, 48)
         : existing.name;
+    const nextDescription =
+      input.description === null
+        ? undefined
+        : typeof input.description === 'string'
+          ? input.description.trim().slice(0, 240) || undefined
+          : existing.description;
     const nextCategoryOverride =
-      input.categoryOverride !== undefined
-        ? input.categoryOverride.trim().slice(0, 24) || undefined
-        : existing.categoryOverride;
+      input.categoryOverride === null
+        ? undefined
+        : typeof input.categoryOverride === 'string'
+          ? input.categoryOverride.trim().slice(0, 24) || undefined
+          : existing.categoryOverride;
 
     let saved = await upsertDsSubscription({
       ...existing,
       name: nextName,
       url: nextUrl,
+      description: nextDescription,
       categoryOverride: nextCategoryOverride,
       autoSync: input.autoSync !== undefined ? Boolean(input.autoSync) : existing.autoSync,
       updatedAt: new Date().toISOString(),
