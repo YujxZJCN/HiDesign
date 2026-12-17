@@ -2911,8 +2911,14 @@ export function mergeAgentResultIntoLatestProject(
     mergedPrototypeConfig = agentResult.productGraph.prototypeConfig;
   }
 
+  const agentChangedActiveScreen = Boolean(
+    baseBeforeRun &&
+      agentResult.activeScreenFilePath &&
+      agentResult.activeScreenFilePath !== baseBeforeRun.activeScreenFilePath &&
+      latestBeforeSave.activeScreenFilePath === baseBeforeRun.activeScreenFilePath
+  );
   const nextActiveScreen =
-    anyFileMutated &&
+    (anyFileMutated || agentChangedActiveScreen) &&
     agentResult.activeScreenFilePath &&
     agentResult.activeScreenFilePath in mergedFiles
       ? agentResult.activeScreenFilePath

@@ -1577,11 +1577,17 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       cb = (el: HTMLIFrameElement | null) => {
         if (el) {
           iframeMapRef.current.set(fp, el);
+          if (syncStateRef.current.activeFilePath === fp) {
+            iframeRef.current = el;
+          }
         } else {
-          iframeMapRef.current.delete(fp);
-        }
-        if (syncStateRef.current.activeFilePath === fp) {
-          iframeRef.current = el;
+          const cur = iframeMapRef.current.get(fp);
+          if (!cur || !cur.isConnected) {
+            iframeMapRef.current.delete(fp);
+            if (syncStateRef.current.activeFilePath === fp && iframeRef.current === cur) {
+              iframeRef.current = null;
+            }
+          }
         }
       };
       iframeRefCallbacksRef.current.set(fp, cb);
@@ -2039,14 +2045,16 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     );
     win.postMessage({ type: 'HIDESIGN_UPDATE_TOKENS', cssVars: vars }, '*');
     win.postMessage({ type: 'HIDESIGN_STORE_SYNC', store: sharedStoreRef.current }, '*');
-    win.postMessage(
-      {
-        type: 'HIDESIGN_NAV_PARAMS',
-        query: navParamsRef.current.query,
-        hash: navParamsRef.current.hash,
-      },
-      '*'
-    );
+    if (targetFp === s.activeFilePath) {
+      win.postMessage(
+        {
+          type: 'HIDESIGN_NAV_PARAMS',
+          query: navParamsRef.current.query,
+          hash: navParamsRef.current.hash,
+        },
+        '*'
+      );
+    }
     win.postMessage({ type: 'HIDESIGN_SET_STATE', mode: s.viewState }, '*');
     win.postMessage({ type: 'od-edit-mode', enabled: s.editMode }, '*');
     if (s.editMode && s.selectedEditTargetId) {
@@ -2271,9 +2279,13 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
   ]);
 
   // Keep up to 5 recently visited screens warm in-place (never reparented across DOM containers).
-  // Defer mounting new background warm screens while Fullscreen Presentation Deck is open so
-  // deck navigation never double-executes boot scripts or timers in a hidden background iframe.
+  // Converge warmFilePaths to ONLY the active screen whenever Stage 3 preview is inactive/overlaid
+  // (non-prototype stage, code editor, meta file inspector, fullscreen deck, AI streaming run, or browser popstate)
+  // so hidden background iframes never cold-start at 0x0 viewport or execute scripts concurrently during AI streaming/Deck.
+  const prevPopstateEpochRef = useRef(popstateEpoch);
   useEffect(() => {
+    const popstateChanged = prevPopstateEpochRef.current !== popstateEpoch;
+    prevPopstateEpochRef.current = popstateEpoch;
     if (!project.files[activeFilePath]) {
       setWarmFilePaths((prev) => {
         const valid = prev.filter((fp) => Boolean(project.files[fp]));
@@ -2281,7 +2293,32 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       });
       return;
     }
-    if (deckMode) return;
+    if (deckMode) {
+      // Prune hidden background screens immediately on entering Deck, and never mount new Stage 3
+      // screens while Deck is open (preserving stale storeRev so Stage 3 refreshes cleanly on Deck exit).
+      setWarmFilePaths((prev) => {
+        const keep =
+          prev.includes(activeFilePath) &&
+          (warmSrcDocCacheRef.current.has(activeFilePath) ||
+            inPlaceSyncedByFileRef.current.has(activeFilePath))
+            ? [activeFilePath]
+            : [];
+        return prev.length === keep.length && prev[0] === keep[0] ? prev : keep;
+      });
+      return;
+    }
+    if (
+      stage !== 'prototype' ||
+      showCode ||
+      Boolean(inspectMetaFile) ||
+      agentBusy ||
+      popstateChanged
+    ) {
+      setWarmFilePaths((prev) =>
+        prev.length === 1 && prev[0] === activeFilePath ? prev : [activeFilePath]
+      );
+      return;
+    }
     setWarmFilePaths((prev) => {
       const valid = prev.filter((fp) => Boolean(project.files[fp]));
       if (valid.includes(activeFilePath)) {
@@ -2290,11 +2327,20 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       return [...valid.slice(-4), activeFilePath];
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeFilePath, fileKeysSignature, deckMode]);
+  }, [
+    activeFilePath,
+    fileKeysSignature,
+    stage,
+    showCode,
+    inspectMetaFile,
+    deckMode,
+    agentBusy,
+    popstateEpoch,
+  ]);
 
   // Precompute deterministic stamped srcDoc for every warm screen in-place (incrementally cached per file).
   // Initializes from syncStateRef.current on cache miss for zero initial flash without adding tokensCss/viewState to deps,
-  // and refreshes an active screen cleanly whenever another screen mutated shared cross-page store or query/hash params.
+  // and exposes reloadRev so any invalidated OOPIF mounts a fresh <iframe key> (preventing Chromium 0x0 display:none->block layout deadlock).
   const sharedStoreRevRef = useRef(0);
   const warmSrcDocCacheRef = useRef<
     Map<
@@ -2303,6 +2349,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
         rawHtml: string;
         srcDoc: string;
         hash: string;
+        reloadRev: number;
         storeRev: number;
         query: string;
         hashFrag: string;
@@ -2316,6 +2363,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
         html: string;
         srcDoc: string;
         hash: string;
+        reloadRev: number;
         storeRev: number;
         query: string;
         hashFrag: string;
@@ -2324,19 +2372,14 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
   >(new Map());
   const iframeReloadRevByFileRef = useRef<Map<string, number>>(new Map());
   const warmSrcDocProjectIdRef = useRef<string>(project.id);
+  const warmSrcDocPopstateRef = useRef<number>(popstateEpoch);
   useEffect(() => {
     if (stage !== 'prototype' || showCode || Boolean(inspectMetaFile)) {
       inPlaceSyncedByFileRef.current.clear();
     }
   }, [stage, showCode, inspectMetaFile]);
   const warmSrcDocs = useMemo(() => {
-    const out: Record<string, { srcDoc: string; hash: string }> = {};
-    if (stage !== 'prototype') return out;
-    const activeFiles = warmFilePaths.includes(activeFilePath)
-      ? warmFilePaths
-      : project.files[activeFilePath]
-        ? [...warmFilePaths, activeFilePath]
-        : warmFilePaths;
+    const out: Record<string, { srcDoc: string; hash: string; reloadRev: number }> = {};
     const cache = warmSrcDocCacheRef.current;
     const inPlaceMap = inPlaceSyncedByFileRef.current;
     if (warmSrcDocProjectIdRef.current !== project.id) {
@@ -2345,10 +2388,37 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       iframeReloadRevByFileRef.current.clear();
       warmSrcDocProjectIdRef.current = project.id;
     }
+    const popstateAdvanced = warmSrcDocPopstateRef.current !== popstateEpoch;
+    if (popstateAdvanced) {
+      warmSrcDocPopstateRef.current = popstateEpoch;
+      cache.clear();
+      inPlaceMap.clear();
+    }
+    if (stage !== 'prototype' || showCode || Boolean(inspectMetaFile)) {
+      cache.clear();
+      inPlaceMap.clear();
+      return out;
+    }
+    const activeFiles = deckMode
+      ? warmFilePaths.filter((fp) => fp === activeFilePath && (cache.has(fp) || inPlaceMap.has(fp)))
+      : agentBusy || popstateAdvanced
+        ? project.files[activeFilePath]
+          ? [activeFilePath]
+          : []
+        : warmFilePaths.includes(activeFilePath)
+          ? warmFilePaths
+          : project.files[activeFilePath]
+            ? [...warmFilePaths, activeFilePath]
+            : warmFilePaths;
     const activeSet = new Set(activeFiles);
     for (const key of cache.keys()) {
       if (!activeSet.has(key)) {
         cache.delete(key);
+        inPlaceMap.delete(key);
+      }
+    }
+    for (const key of inPlaceMap.keys()) {
+      if (!activeSet.has(key)) {
         inPlaceMap.delete(key);
       }
     }
@@ -2371,7 +2441,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       const inPlace = !showCode && !inspectMetaFile ? inPlaceMap.get(fp) : undefined;
       if (inPlace) {
         if (inPlace.html === html && iframeMapRef.current.has(fp) && isEnvFresh(inPlace)) {
-          out[fp] = { srcDoc: inPlace.srcDoc, hash: inPlace.hash };
+          out[fp] = { srcDoc: inPlace.srcDoc, hash: inPlace.hash, reloadRev: inPlace.reloadRev };
           continue;
         }
         inPlaceMap.delete(fp);
@@ -2382,9 +2452,9 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
         );
       }
       const hit = cache.get(fp);
-      if (hit && hit.rawHtml === html) {
-        if (isEnvFresh(hit)) {
-          out[fp] = { srcDoc: hit.srcDoc, hash: hit.hash };
+      if (hit) {
+        if (hit.rawHtml === html && isEnvFresh(hit)) {
+          out[fp] = { srcDoc: hit.srcDoc, hash: hit.hash, reloadRev: hit.reloadRev };
           continue;
         }
         cache.delete(fp);
@@ -2392,6 +2462,10 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
           fp,
           (iframeReloadRevByFileRef.current.get(fp) || 0) + 1
         );
+      }
+      if (deckMode) {
+        // Never mark a new Stage 3 cache entry as fresh while Deck is open
+        continue;
       }
       const stamped = fp === activeFilePath && html === rawHtml ? stampedHtml : stampSourceIds(html);
       const reloadRev = iframeReloadRevByFileRef.current.get(fp) || 0;
@@ -2413,7 +2487,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
         locale: s.locale,
       });
       const doc = reloadRev > 0 ? `${baseDoc}\n<!-- od-sync-rev:${reloadRev} -->` : baseDoc;
-      const entry = { srcDoc: doc, hash: quickContentHash(doc) };
+      const entry = { srcDoc: doc, hash: quickContentHash(doc), reloadRev };
       cache.set(fp, {
         rawHtml: html,
         ...entry,
@@ -2435,6 +2509,8 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     showCode,
     inspectMetaFile,
     deckMode,
+    agentBusy,
+    popstateEpoch,
     navEnvRev,
   ]);
 
@@ -3027,6 +3103,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
             html: currentSource,
             srcDoc: currentRendered.srcDoc,
             hash: currentRendered.hash,
+            reloadRev: currentRendered.reloadRev,
             storeRev: currentRendered.storeRev,
             query: currentRendered.query,
             hashFrag: currentRendered.hashFrag,
@@ -3208,11 +3285,21 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
   const hasUnsavedCodeEdits = canWriteProject && showCode && codeDraft !== rawHtml;
 
   const requestSwitchScreenFile = useCallback(
-    (targetFilePath: string, query = '', hash = '') => {
+    (targetFilePath: string, query = '', hash = '', opts?: { reload?: boolean }) => {
       if (targetFilePath === activeFilePath && !inspectMetaFile) {
         const prevQuery = navParamsRef.current.query;
         const prevHash = navParamsRef.current.hash;
         navParamsRef.current = { query, hash };
+        if (opts?.reload) {
+          inPlaceSyncedByFileRef.current.delete(activeFilePath);
+          warmSrcDocCacheRef.current.delete(activeFilePath);
+          iframeReloadRevByFileRef.current.set(
+            activeFilePath,
+            (iframeReloadRevByFileRef.current.get(activeFilePath) || 0) + 1
+          );
+          setNavEnvRev((r) => r + 1);
+          return;
+        }
         const navPayload = { type: 'HIDESIGN_NAV_PARAMS', query, hash };
         iframeRef.current?.contentWindow?.postMessage(navPayload, '*');
         deckIframeRef.current?.contentWindow?.postMessage(navPayload, '*');
@@ -3409,7 +3496,13 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
 
       const msg = event.data as
         | ManualEditBridgeMessage
-        | { type: 'HIDESIGN_NAVIGATE'; targetScreen?: string; query?: string; hash?: string }
+        | {
+            type: 'HIDESIGN_NAVIGATE';
+            targetScreen?: string;
+            query?: string;
+            hash?: string;
+            reload?: boolean;
+          }
         | { type: 'HIDESIGN_HISTORY_NAV'; direction?: 'back' | 'forward' }
         | { type: 'HIDESIGN_STORE_SET'; key?: string; value?: unknown }
         | { type: 'HIDESIGN_STORE_CLEAR' }
@@ -3611,7 +3704,9 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       if (msg.type === 'HIDESIGN_NAVIGATE' && msg.targetScreen) {
         const normTarget = normalizeScreenFilePath(msg.targetScreen) || msg.targetScreen;
         if (state.projectFiles[normTarget]) {
-          state.requestSwitchScreenFile(normTarget, msg.query || '', msg.hash || '');
+          state.requestSwitchScreenFile(normTarget, msg.query || '', msg.hash || '', {
+            reload: Boolean(msg.reload),
+          });
         } else {
           const isEnNow = syncStateRef.current.locale === 'en';
           setEditNotice(
@@ -8750,7 +8845,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                       const isActive = fp === activeFilePath;
                       return (
                         <iframe
-                          key={`${project.id}::${fp}::${popstateEpoch}`}
+                          key={`${project.id}::${fp}::${popstateEpoch}::${entry.reloadRev}`}
                           ref={getIframeRefCallback(fp)}
                           title={`${project.name}-${fp}`}
                           sandbox="allow-scripts allow-forms"

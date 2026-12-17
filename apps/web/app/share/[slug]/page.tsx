@@ -326,7 +326,7 @@ export default function PublicSharePage() {
   activeFileRef.current = activeFile;
 
   const navigateToScreen = useCallback(
-    (targetFile: string, query = '', hash = '', pushHistory = true) => {
+    (targetFile: string, query = '', hash = '', pushHistory = true, forceReload = false) => {
       if (!project) return;
       const norm = normalizeScreenFilePath(targetFile) || targetFile;
       if (!(norm in project.files)) {
@@ -337,12 +337,13 @@ export default function PublicSharePage() {
       const prevQuery = navParamsRef.current.query;
       navParamsRef.current = { query, hash };
       if (norm === activeFileRef.current) {
-        iframeRef.current?.contentWindow?.postMessage(
-          { type: 'HIDESIGN_NAV_PARAMS', query, hash },
-          '*'
-        );
-        if (query !== prevQuery) {
+        if (forceReload || query !== prevQuery) {
           setShareEnvRev((r) => r + 1);
+        } else {
+          iframeRef.current?.contentWindow?.postMessage(
+            { type: 'HIDESIGN_NAV_PARAMS', query, hash },
+            '*'
+          );
         }
       } else {
         setActiveFile(norm);
@@ -482,7 +483,13 @@ export default function PublicSharePage() {
             viewport?: { width: number; height: number };
             snapshots?: PreviewCommentSnapshot[];
           }
-        | { type: 'HIDESIGN_NAVIGATE'; targetScreen?: string; query?: string; hash?: string }
+        | {
+            type: 'HIDESIGN_NAVIGATE';
+            targetScreen?: string;
+            query?: string;
+            hash?: string;
+            reload?: boolean;
+          }
         | { type: 'HIDESIGN_HISTORY_NAV'; direction?: 'back' | 'forward' }
         | { type: 'HIDESIGN_STORE_SET'; key?: string; value?: unknown }
         | { type: 'HIDESIGN_STORE_CLEAR' }
@@ -503,7 +510,13 @@ export default function PublicSharePage() {
         return;
       }
       if (msg.type === 'HIDESIGN_NAVIGATE' && msg.targetScreen) {
-        navigateToScreen(msg.targetScreen, msg.query || '', msg.hash || '', true);
+        navigateToScreen(
+          msg.targetScreen,
+          msg.query || '',
+          msg.hash || '',
+          !msg.reload,
+          Boolean(msg.reload)
+        );
         return;
       }
       if (msg.type === 'HIDESIGN_HISTORY_NAV' && msg.direction) {

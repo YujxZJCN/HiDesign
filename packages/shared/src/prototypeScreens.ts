@@ -425,7 +425,7 @@ export interface ScreenLinkReference {
   fromFilePath: string;
   targetFilePath: string;
   rawTarget: string;
-  source: 'data-nav-target' | 'anchor-href';
+  source: 'data-nav-target' | 'anchor-href' | 'form-action' | 'hidesign-nav-go';
   broken: boolean;
 }
 
@@ -437,7 +437,8 @@ export interface PrototypeLinkScanResult {
 }
 
 /**
- * Statically scans all HTML screens for `data-nav-target="..."` and `<a href="*.html...">` links,
+ * Statically scans all HTML screens for `data-nav-target="..."`, `<a href="*.html...">`,
+ * `<form action="*.html...">` / `formaction="*.html..."`, and `HiDesignNav.go('...')` links,
  * returning outgoing/incoming references and deduplicated broken links.
  */
 export function scanPrototypeScreenLinks(files: Record<string, string>): PrototypeLinkScanResult {
@@ -456,12 +457,15 @@ export function scanPrototypeScreenLinks(files: Record<string, string>): Prototy
   const recordLink = (
     fromFilePath: string,
     rawTarget: string,
-    source: 'data-nav-target' | 'anchor-href'
+    source: ScreenLinkReference['source']
   ) => {
     const parsed = parseNavTarget(rawTarget);
     if (!parsed.filePath) return;
-    // For `<a href="...">`, ignore non-html paths unless explicit `.html`
-    if (source === 'anchor-href' && !/\.html?(?:[?#]|$)/i.test(rawTarget.trim())) {
+    // For `<a href="...">` and `<form action="...">`, ignore non-html paths unless explicit `.html` / `.htm`
+    if (
+      (source === 'anchor-href' || source === 'form-action') &&
+      !/\.html?(?:[?#]|$)/i.test(rawTarget.trim())
+    ) {
       return;
     }
     const targetFilePath = parsed.filePath;
@@ -493,7 +497,6 @@ export function scanPrototypeScreenLinks(files: Record<string, string>): Prototy
     const html = typeof rawHtml === 'string' ? rawHtml : '';
     if (!html) continue;
 
-    // Strip script/style blocks only for anchor scanning? Keep data-nav-target anywhere in HTML body
     const htmlNoStyle = html.replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '');
 
     const navAttrRe = /\bdata-nav-target\s*=\s*(?:"([^"]*)"|'([^']*)')/gi;
@@ -508,6 +511,26 @@ export function scanPrototypeScreenLinks(files: Record<string, string>): Prototy
       const rawHref = (m[1] ?? m[2] ?? '').trim();
       if (rawHref) recordLink(fromFilePath, rawHref, 'anchor-href');
     }
+
+    const formActionRe = /<form\b[^>]*?\baction\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>/gi;
+    while ((m = formActionRe.exec(htmlNoStyle)) !== null) {
+      const rawAction = (m[1] ?? m[2] ?? '').trim();
+      if (rawAction) recordLink(fromFilePath, rawAction, 'form-action');
+    }
+
+    const submitterFormActionRe =
+      /<(?:button|input)\b[^>]*?\bformaction\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>/gi;
+    while ((m = submitterFormActionRe.exec(htmlNoStyle)) !== null) {
+      const rawFormAction = (m[1] ?? m[2] ?? '').trim();
+      if (rawFormAction) recordLink(fromFilePath, rawFormAction, 'form-action');
+    }
+
+    const navGoRe =
+      /\bHiDesignNav(?:\?\.|\.)go(?:\?\.)?\s*\(\s*(?:"([^"]*)"|'([^']*)'|`([^`$]*)(?:`|\$\{))/g;
+    while ((m = navGoRe.exec(htmlNoStyle)) !== null) {
+      const rawGoTarget = (m[1] ?? m[2] ?? m[3] ?? '').trim();
+      if (rawGoTarget) recordLink(fromFilePath, rawGoTarget, 'hidesign-nav-go');
+    }
   }
 
   const incomingByFile: Record<string, string[]> = {};
@@ -521,8 +544,9 @@ export function scanPrototypeScreenLinks(files: Record<string, string>): Prototy
 }
 
 /**
- * Rewrites `data-nav-target`, `<a href="...">`, and `HiDesignNav.go(...)` references pointing to
- * `oldFilePath` inside an HTML document to point to `newFilePath`, preserving `?query` & `#hash`.
+ * Rewrites `data-nav-target`, `<a href="...">`, `<form action="...">` / `formaction="..."`,
+ * and `HiDesignNav.go(...)` references pointing to `oldFilePath` inside an HTML document
+ * to point to `newFilePath`, preserving `?query` & `#hash`.
  */
 export function rewriteHtmlScreenLinks(
   html: string,
@@ -558,10 +582,36 @@ export function rewriteHtmlScreenLinks(
   );
 
   next = next.replace(
-    /(\bHiDesignNav\.go\s*\(\s*)(["'])([^"']*)\2/g,
+    /(<form\b[^>]*?\baction\s*=\s*)(["'])([^"']*)\2/gi,
+    (full, pre: string, quote: string, val: string) => {
+      if (!/\.html?(?:[?#]|$)/i.test(val.trim())) return full;
+      const replaced = replaceTargetValue(val);
+      return replaced ? `${pre}${quote}${replaced}${quote}` : full;
+    }
+  );
+
+  next = next.replace(
+    /(<(?:button|input)\b[^>]*?\bformaction\s*=\s*)(["'])([^"']*)\2/gi,
+    (full, pre: string, quote: string, val: string) => {
+      if (!/\.html?(?:[?#]|$)/i.test(val.trim())) return full;
+      const replaced = replaceTargetValue(val);
+      return replaced ? `${pre}${quote}${replaced}${quote}` : full;
+    }
+  );
+
+  next = next.replace(
+    /(\bHiDesignNav(?:\?\.|\.)go(?:\?\.)?\s*\(\s*)(["'])([^"']*)\2/g,
     (full, pre: string, quote: string, val: string) => {
       const replaced = replaceTargetValue(val);
       return replaced ? `${pre}${quote}${replaced}${quote}` : full;
+    }
+  );
+
+  next = next.replace(
+    /(\bHiDesignNav(?:\?\.|\.)go(?:\?\.)?\s*\(\s*`)([^`$]+)(`|\$\{)/g,
+    (full, pre: string, val: string, tail: string) => {
+      const replaced = replaceTargetValue(val);
+      return replaced ? `${pre}${replaced}${tail}` : full;
     }
   );
 
@@ -1292,5 +1342,50 @@ export function detectHtmlDeclarativeViewStates(
       error: found.has('error') || hasJsHook,
     },
     hasJsHook,
+  };
+}
+
+/**
+ * Resolves the target prototype snapshot when navigating across screens inside Version Studio:
+ * 1. Coordinated batch sibling (`selectedVer.groupId` match in `groupSiblings`),
+ * 2. Latest snapshot of `targetFilePath` on the SAME branch (`selectedVer.branchName`),
+ * 3. Latest non-backup snapshot of `targetFilePath`,
+ * 4. Latest snapshot of `targetFilePath` on any branch.
+ */
+export function resolveVersionPreviewTargetSnapshot<
+  T extends Pick<ArtifactVersionRecord, 'kind' | 'filePath' | 'branchName' | 'groupId'>,
+>(
+  versions: readonly T[],
+  selectedVer: T,
+  groupSiblings: readonly T[],
+  rawTargetFilePath: string
+): { targetFilePath: string; groupMatch?: T; resolved?: T } {
+  const targetFilePath = normalizeScreenFilePath(rawTargetFilePath) || rawTargetFilePath;
+  const groupMatch = selectedVer.groupId
+    ? groupSiblings.find((v) => v.filePath === targetFilePath)
+    : undefined;
+  if (groupMatch) {
+    return { targetFilePath, groupMatch, resolved: groupMatch };
+  }
+  const currentBranch = (selectedVer.branchName || 'main').trim() || 'main';
+  let latestSameBranch: T | undefined;
+  let latestNonBackup: T | undefined;
+  let latestAny: T | undefined;
+  for (let i = versions.length - 1; i >= 0; i -= 1) {
+    const v = versions[i];
+    if (v.kind === 'excalidraw_scene' || v.filePath !== targetFilePath) continue;
+    if (!latestAny) latestAny = v;
+    const vBranch = (v.branchName || 'main').trim() || 'main';
+    if (vBranch !== 'backup' && !latestNonBackup) {
+      latestNonBackup = v;
+    }
+    if (vBranch === currentBranch) {
+      latestSameBranch = v;
+      break;
+    }
+  }
+  return {
+    targetFilePath,
+    resolved: latestSameBranch || latestNonBackup || latestAny,
   };
 }

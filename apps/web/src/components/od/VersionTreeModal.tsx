@@ -54,6 +54,7 @@ import {
   resolveActiveCanvasVersionId,
   resolveEffectiveThemePolarity,
   resolveParentVersionId,
+  resolveVersionPreviewTargetSnapshot,
   summarizeVersionDeltaConcise,
   type ArtifactVersionRecord,
   type AuthMode,
@@ -1842,8 +1843,15 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
   }
 
   const handlePreviewNavigateTarget = useCallback(
-    (targetFilePath: string, nav?: { query?: string; hash?: string }) => {
+    (rawTargetFilePath: string, nav?: { query?: string; hash?: string }) => {
       if (!selectedVer || selectedVer.kind === 'excalidraw_scene') return;
+      const { targetFilePath, groupMatch, resolved: latestMatch } =
+        resolveVersionPreviewTargetSnapshot(
+          versions,
+          selectedVer,
+          selectedGroupSiblings,
+          rawTargetFilePath
+        );
       if (targetFilePath === selectedVer.filePath) {
         setPreviewNavParams(
           nav?.query || nav?.hash
@@ -1855,19 +1863,6 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
             : null
         );
         return;
-      }
-      const groupMatch = selectedVer.groupId
-        ? selectedGroupSiblings.find((v) => v.filePath === targetFilePath)
-        : undefined;
-      let latestMatch: ArtifactVersionRecord | undefined = groupMatch;
-      if (!latestMatch) {
-        for (let i = versions.length - 1; i >= 0; i -= 1) {
-          const v = versions[i];
-          if (v.kind !== 'excalidraw_scene' && v.filePath === targetFilePath) {
-            latestMatch = v;
-            break;
-          }
-        }
       }
       const urlSuffix = `${nav?.query || ''}${nav?.hash || ''}`;
       if (previewNavTimerRef.current !== null) clearTimeout(previewNavTimerRef.current);
