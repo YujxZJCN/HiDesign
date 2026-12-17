@@ -446,6 +446,10 @@ export const OpenDesignApp: React.FC<{
   const projectsRef = useRef<ProjectRecord[]>(projects);
   projectsRef.current = projects;
   const locallyMutatedProjectIdsRef = useRef<Set<string>>(new Set());
+  const homeSummaryRefreshSeqRef = useRef(0);
+  const projectListStructureSeqRef = useRef(0);
+  const locallyAddedAtSeqByProjectRef = useRef<Map<string, number>>(new Map());
+  const locallyDeletedAtSeqByProjectRef = useRef<Map<string, number>>(new Map());
   const hydratedVersionProjectIdsRef = useRef<Set<string>>(
     new Set(
       bootstrappedProject && !hasOmittedVersionContent(bootstrappedProject)
@@ -1070,7 +1074,10 @@ export const OpenDesignApp: React.FC<{
   const clearWorkspaceSessionState = useCallback(
     (opts?: { openAuthModal?: boolean; notifyMessage?: string }) => {
       workspaceLoadEpochRef.current += 1;
+      homeSummaryRefreshSeqRef.current += 1;
       locallyMutatedProjectIdsRef.current.clear();
+      locallyAddedAtSeqByProjectRef.current.clear();
+      locallyDeletedAtSeqByProjectRef.current.clear();
       hydratedVersionProjectIdsRef.current.clear();
       hydratingVersionProjectIdsRef.current.clear();
       lastPersistedSketchByProjectRef.current.clear();
@@ -1194,7 +1201,10 @@ export const OpenDesignApp: React.FC<{
         ? workspaceLoadEpochRef.current
         : (workspaceLoadEpochRef.current += 1);
       if (!backgroundOnly) {
+        homeSummaryRefreshSeqRef.current += 1;
         locallyMutatedProjectIdsRef.current.clear();
+        locallyAddedAtSeqByProjectRef.current.clear();
+        locallyDeletedAtSeqByProjectRef.current.clear();
       }
       let resolvedCanWrite = true;
       let resolvedAuthMode: AuthMode = 'none';
@@ -1364,13 +1374,18 @@ export const OpenDesignApp: React.FC<{
             const mergeProjectRecord = (serverProj: ProjectRecord): ProjectRecord => {
               const existing = projectsRef.current.find((p) => p.id === serverProj.id);
               if (serverProj.listSummaryOnly && existing && !existing.listSummaryOnly) {
+                const serverTs = parseProjectUpdatedAtMs(serverProj.updatedAt);
+                const existingTs = parseProjectUpdatedAtMs(existing.updatedAt);
+                const localProtected =
+                  locallyMutatedProjectIdsRef.current.has(existing.id) ||
+                  (inFlightPatchCountByProjectRef.current.get(existing.id) || 0) > 0 ||
+                  (Number.isFinite(existingTs) &&
+                    (!Number.isFinite(serverTs) || existingTs > serverTs));
                 const serverIsNewer = Boolean(
-                  !locallyMutatedProjectIdsRef.current.has(existing.id) &&
-                    (inFlightPatchCountByProjectRef.current.get(existing.id) || 0) === 0 &&
-                    serverProj.updatedAt &&
-                    existing.updatedAt &&
+                  !localProtected &&
                     serverProj.updatedAt !== existing.updatedAt &&
-                    Date.parse(serverProj.updatedAt) > Date.parse(existing.updatedAt)
+                    Number.isFinite(serverTs) &&
+                    (!Number.isFinite(existingTs) || serverTs > existingTs)
                 );
                 let nextProductGraph = existing.productGraph;
                 if (serverIsNewer) {
@@ -1404,20 +1419,22 @@ export const OpenDesignApp: React.FC<{
                   }
                   nextProductGraph = mergedGraph;
                 }
-                const keepHydrated: ProjectRecord = {
-                  ...existing,
-                  name: serverProj.name,
-                  shareEnabled: serverProj.shareEnabled,
-                  shareSlug: serverProj.shareSlug,
-                  ...(serverIsNewer
-                    ? {
-                        updatedAt: serverProj.updatedAt,
-                        productGraph: nextProductGraph,
-                      }
-                    : {}),
-                  screenCount:
-                    serverProj.screenCount ?? Object.keys(existing.files || {}).length,
-                };
+                const keepHydrated: ProjectRecord = localProtected
+                  ? existing
+                  : {
+                      ...existing,
+                      name: serverProj.name,
+                      shareEnabled: serverProj.shareEnabled,
+                      shareSlug: serverProj.shareSlug,
+                      ...(serverIsNewer
+                        ? {
+                            updatedAt: serverProj.updatedAt,
+                            productGraph: nextProductGraph,
+                          }
+                        : {}),
+                      screenCount:
+                        serverProj.screenCount ?? Object.keys(existing.files || {}).length,
+                    };
                 const notices = terminalNoticeRuns.filter((r) => r.projectId === keepHydrated.id);
                 if (notices.length === 0) return keepHydrated;
                 serverProj = keepHydrated;
@@ -2325,8 +2342,11 @@ export const OpenDesignApp: React.FC<{
     (payload: WorkspaceStateSyncPayload) => {
       if (payload.workspaceSwitched) {
         workspaceLoadEpochRef.current += 1;
+        homeSummaryRefreshSeqRef.current += 1;
         hydratingSummaryPromisesRef.current.clear();
         locallyMutatedProjectIdsRef.current.clear();
+        locallyAddedAtSeqByProjectRef.current.clear();
+        locallyDeletedAtSeqByProjectRef.current.clear();
         projectMutationSeqRef.current.clear();
         abortControllerRef.current?.abort();
         shuffleAttachAbortRef.current?.abort();
@@ -3002,6 +3022,7 @@ export const OpenDesignApp: React.FC<{
       if (normalized === null) return;
       let didRename = false;
       const { ok } = await mutateAndPersistProject(projectId, (latest) => {
+        didRename = false;
         if (normalizeProjectRename(latest.name, normalized) === null) {
           return latest;
         }
@@ -3036,6 +3057,9 @@ export const OpenDesignApp: React.FC<{
         error?: string;
       };
       if (res.ok && json.project) {
+        const structSeq = ++projectListStructureSeqRef.current;
+        locallyAddedAtSeqByProjectRef.current.set(json.project.id, structSeq);
+        locallyDeletedAtSeqByProjectRef.current.delete(json.project.id);
         lastPersistedSketchByProjectRef.current.set(
           json.project.id,
           json.project.sketchSceneJson || ''
@@ -3121,6 +3145,9 @@ export const OpenDesignApp: React.FC<{
         return;
       }
       if (res.ok) {
+        const structSeq = ++projectListStructureSeqRef.current;
+        locallyDeletedAtSeqByProjectRef.current.set(projectId, structSeq);
+        locallyAddedAtSeqByProjectRef.current.delete(projectId);
         lastPersistedSketchByProjectRef.current.delete(projectId);
         hydratedVersionProjectIdsRef.current.delete(projectId);
         updateProjectsState((prev) => prev.filter((p) => p.id !== projectId));
@@ -4156,6 +4183,9 @@ export const OpenDesignApp: React.FC<{
           error?: string;
         };
         if (res.ok && json.project) {
+          const structSeq = ++projectListStructureSeqRef.current;
+          locallyAddedAtSeqByProjectRef.current.set(json.project.id, structSeq);
+          locallyDeletedAtSeqByProjectRef.current.delete(json.project.id);
           lastPersistedSketchByProjectRef.current.set(
             json.project.id,
             json.project.sketchSceneJson || ''
@@ -4196,6 +4226,9 @@ export const OpenDesignApp: React.FC<{
           error?: string;
         };
         if (res.ok && json.project) {
+          const structSeq = ++projectListStructureSeqRef.current;
+          locallyAddedAtSeqByProjectRef.current.set(json.project.id, structSeq);
+          locallyDeletedAtSeqByProjectRef.current.delete(json.project.id);
           lastPersistedSketchByProjectRef.current.set(
             json.project.id,
             json.project.sketchSceneJson || ''
@@ -5845,26 +5878,43 @@ export const OpenDesignApp: React.FC<{
   }, []);
 
   const lastHomeFocusSyncAtRef = useRef(0);
+  const prevActiveViewForHomeSyncRef = useRef(activeView);
   const refreshHomeProjectSummariesSilently = useCallback(async () => {
     if (abortControllerRef.current || pageUnloadingRef.current) return;
     if (authRequired && !userRef.current) return;
     const epochAtStart = workspaceLoadEpochRef.current;
+    const refreshSeq = ++homeSummaryRefreshSeqRef.current;
+    const structSeqAtStart = projectListStructureSeqRef.current;
     try {
       const res = await fetch('/api/projects?lite=1&summary=1', { cache: 'no-store' });
-      if (epochAtStart !== workspaceLoadEpochRef.current) return;
+      if (
+        epochAtStart !== workspaceLoadEpochRef.current ||
+        refreshSeq !== homeSummaryRefreshSeqRef.current
+      ) {
+        return;
+      }
       if (res.status === 401) {
         handleUnauthorized();
         return;
       }
       if (!res.ok) return;
       const json = (await res.json().catch(() => null)) as { projects?: ProjectRecord[] } | null;
-      if (!Array.isArray(json?.projects) || epochAtStart !== workspaceLoadEpochRef.current) return;
+      if (
+        !Array.isArray(json?.projects) ||
+        epochAtStart !== workspaceLoadEpochRef.current ||
+        refreshSeq !== homeSummaryRefreshSeqRef.current
+      ) {
+        return;
+      }
       const serverList = json.projects;
       let staleOpenIdsToRefresh: string[] = [];
       updateProjectsState((prev) => {
         const res = mergeRefreshedProjectSummaries(prev, serverList, {
           inFlightPatchCountByProject: inFlightPatchCountByProjectRef.current,
           openProjectIds: openProjectIdsRef.current,
+          requestStartMutationSeq: structSeqAtStart,
+          locallyAddedAtSeqByProject: locallyAddedAtSeqByProjectRef.current,
+          locallyDeletedAtSeqByProject: locallyDeletedAtSeqByProjectRef.current,
         });
         staleOpenIdsToRefresh = res.staleOpenIdsToRefresh;
         return res.projects;
@@ -5877,8 +5927,11 @@ export const OpenDesignApp: React.FC<{
     }
   }, [authRequired, handleUnauthorized, updateProjectsState]);
 
-  // Quietly refresh passive Home/All Projects list on window focus / tab visibility so edits in another tab promote immediately
+  // Quietly refresh passive Home/All Projects list on window focus / tab visibility (and upon returning from a project workspace) so edits in another tab promote immediately
   useEffect(() => {
+    const cameFromProject =
+      prevActiveViewForHomeSyncRef.current !== 'home' && activeView === 'home';
+    prevActiveViewForHomeSyncRef.current = activeView;
     if (activeView !== 'home') return;
     const runThrottledSync = () => {
       const now = Date.now();
@@ -5886,6 +5939,9 @@ export const OpenDesignApp: React.FC<{
       lastHomeFocusSyncAtRef.current = now;
       void refreshHomeProjectSummariesSilently();
     };
+    if (cameFromProject) {
+      runThrottledSync();
+    }
     const onFocus = () => {
       runThrottledSync();
     };

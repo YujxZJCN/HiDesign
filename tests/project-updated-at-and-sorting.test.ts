@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import net from 'node:net';
@@ -926,10 +926,133 @@ test('mergeRefreshedProjectSummaries enforces updatedAt monotonicity against sta
     openHydrated,
     'Open hydrated tab viewing a different stage at identical updatedAt must not clone/re-render on passive focus sync'
   );
+
+  // 6. Concurrent POST (duplicate/create) settling locally (inFlight === 0) while an earlier passive GET (started at seq=0)
+  //    is still in flight: p-dup (added at seq=1) MUST stay preserved at index 0 with zero spurious array churn;
+  //    and a later GET #2 (started at seq=1) where Tab B deleted p-dup MUST drop p-dup cleanly!
+  const dupSettled = makeSummaryProj(
+    'p-dup',
+    'Alpha Copy',
+    '2026-12-17T18:20:00.000Z',
+    'prototype',
+    false
+  );
+  const baseA = makeSummaryProj('p-a', 'Alpha', '2026-12-17T18:10:00.000Z', 'prototype', true);
+  const baseB = makeSummaryProj('p-b', 'Beta', '2026-12-17T18:05:00.000Z', 'idea', true);
+  const prevAfterLocalDup = [dupSettled, baseA, baseB];
+  const addedSeqMap = new Map<string, number>([['p-dup', 1]]);
+
+  const inFlightGetBeforePost = mergeRefreshedProjectSummaries(
+    prevAfterLocalDup,
+    [baseA, baseB],
+    {
+      inFlightPatchCountByProject: new Map(),
+      requestStartMutationSeq: 0,
+      locallyAddedAtSeqByProject: addedSeqMap,
+    }
+  );
+  assert.equal(
+    inFlightGetBeforePost.projects,
+    prevAfterLocalDup,
+    'Earlier passive GET lacking locally duplicated project must preserve p-dup at index 0 and return referentially identical prev'
+  );
+
+  // Earlier passive GET that ALSO carries a genuine Tab B edit on p-b preserves p-dup AND updates p-b
+  const baseBEditedInTabB = makeSummaryProj(
+    'p-b',
+    'Beta Updated In Tab B',
+    '2026-12-17T18:19:00.000Z',
+    'sketch',
+    true
+  );
+  const mixedDupAndRemoteEdit = mergeRefreshedProjectSummaries(
+    prevAfterLocalDup,
+    [baseBEditedInTabB, baseA],
+    {
+      inFlightPatchCountByProject: new Map(),
+      requestStartMutationSeq: 0,
+      locallyAddedAtSeqByProject: addedSeqMap,
+    }
+  );
+  assert.deepEqual(
+    mixedDupAndRemoteEdit.projects.map((p) => p.id),
+    ['p-dup', 'p-b', 'p-a']
+  );
+  assert.equal(mixedDupAndRemoteEdit.projects[1]?.name, 'Beta Updated In Tab B');
+
+  // Subsequent GET #2 started AFTER duplicate committed (requestStartMutationSeq: 1) reflects Tab B remote deletion of p-dup
+  const subsequentGetAfterRemoteDelete = mergeRefreshedProjectSummaries(
+    prevAfterLocalDup,
+    [baseA, baseB],
+    {
+      inFlightPatchCountByProject: new Map(),
+      requestStartMutationSeq: 1,
+      locallyAddedAtSeqByProject: addedSeqMap,
+    }
+  );
+  assert.deepEqual(
+    subsequentGetAfterRemoteDelete.projects.map((p) => p.id),
+    ['p-a', 'p-b'],
+    'Subsequent passive GET started after POST committed must reflect genuine remote deletion of p-dup'
+  );
+
+  // 7. Concurrent local DELETE settling (deletedSeq=2) while an earlier passive GET (started at seq=0) still includes p-b:
+  //    MUST NOT resurrect locally deleted p-b!
+  const deletedSeqMap = new Map<string, number>([['p-b', 2]]);
+  const prevAfterLocalDelete = [baseA];
+  const staleGetWithDeleted = mergeRefreshedProjectSummaries(
+    prevAfterLocalDelete,
+    [baseA, baseB],
+    {
+      requestStartMutationSeq: 0,
+      locallyDeletedAtSeqByProject: deletedSeqMap,
+    }
+  );
+  assert.equal(
+    staleGetWithDeleted.projects,
+    prevAfterLocalDelete,
+    'Earlier passive GET must never resurrect a project deleted locally while the GET was in flight'
+  );
+
+  // 8. Closed hydrated project with multi-page files & messages receiving a same-updatedAt stage change (!serverIsNewer)
+  //    updates scalar summary metadata without degrading listSummaryOnly=false or wiping hydrated files/messages
+  const closedHydratedMultiPage: ProjectRecord = {
+    ...makeSummaryProj('p-closed-hyd', 'Closed Multi-Page', '2026-12-17T18:00:00.000Z', 'idea', false),
+    files: {
+      'index.html': '<!doctype html><html><body>Home</body></html>',
+      'pricing.html': '<!doctype html><html><body>Pricing</body></html>',
+    },
+    messages: [
+      {
+        id: 'm-1',
+        role: 'assistant',
+        stage: 'prototype',
+        content: 'Keep hydrated messages intact',
+        createdAt: '2026-12-17T17:59:00.000Z',
+      },
+    ],
+  };
+  const closedSameTsNewStage = makeSummaryProj(
+    'p-closed-hyd',
+    'Closed Multi-Page',
+    '2026-12-17T18:00:00.000Z',
+    'sketch',
+    true
+  );
+  const closedHydratedPreserved = mergeRefreshedProjectSummaries(
+    [closedHydratedMultiPage],
+    [closedSameTsNewStage],
+    { openProjectIds: [] }
+  );
+  assert.equal(closedHydratedPreserved.projects[0]?.activeStage, 'sketch');
+  assert.equal(closedHydratedPreserved.projects[0]?.listSummaryOnly, false);
+  assert.ok(closedHydratedPreserved.projects[0]?.files['pricing.html']);
+  assert.equal(closedHydratedPreserved.projects[0]?.messages.length, 1);
 });
 
 test('Live-mounted EntryHomeView refreshes nowMs on projects mutations, window focus, and visible visibilitychange (preventing stale >60s calendar-date fallback) and skips no-op inline renames', async () => {
   const { createRoot } = await import('react-dom/client');
+  const { flushSync } = await import('react-dom');
   const act: typeof React.act = (React as any).act || (await import('react-dom/test-utils')).act;
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -1231,35 +1354,40 @@ test('Live-mounted EntryHomeView refreshes nowMs on projects mutations, window f
       updatedAt: new Date(updatedAtMs).toISOString(),
     });
 
+    const buildHomeTree = (projectsList: ProjectRecord[], locale: 'zh' | 'en' = 'zh') =>
+      React.createElement(
+        React.StrictMode,
+        null,
+        React.createElement(
+          I18nProvider,
+          { key: locale, initialLocale: locale },
+          React.createElement(EntryHomeView, {
+            railOpen: true,
+            section: 'projects',
+            projects: projectsList,
+            catalog,
+            tokensBySlug: { claude: ':root{}', vercel: ':root{}' },
+            isLiveModel: true,
+            modelLabel: 'claude-sonnet-4',
+            creating: false,
+            onChangeSection: () => {},
+            onOpenProject: () => {},
+            onRenameProject: async (id, nextName) => {
+              renameCalls.push({ id, nextName });
+            },
+            onDuplicateProject: async () => {},
+            onDeleteProject: async () => {},
+            onCreateFromHero: async () => {},
+            onPreviewDesignSystem: () => {},
+            onOpenCreateDesignSystem: () => {},
+            onOpenModelSettings: () => {},
+          })
+        )
+      );
+
     const renderHome = async (projectsList: ProjectRecord[], locale: 'zh' | 'en' = 'zh') => {
       await act(async () => {
-        root.render(
-          React.createElement(
-            I18nProvider,
-            { key: locale, initialLocale: locale },
-            React.createElement(EntryHomeView, {
-              railOpen: true,
-              section: 'projects',
-              projects: projectsList,
-              catalog,
-              tokensBySlug: { claude: ':root{}', vercel: ':root{}' },
-              isLiveModel: true,
-              modelLabel: 'claude-sonnet-4',
-              creating: false,
-              onChangeSection: () => {},
-              onOpenProject: () => {},
-              onRenameProject: async (id, nextName) => {
-                renameCalls.push({ id, nextName });
-              },
-              onDuplicateProject: async () => {},
-              onDeleteProject: async () => {},
-              onCreateFromHero: async () => {},
-              onPreviewDesignSystem: () => {},
-              onOpenCreateDesignSystem: () => {},
-              onOpenModelSettings: () => {},
-            })
-          )
-        );
+        root.render(buildHomeTree(projectsList, locale));
       });
     };
 
@@ -1284,13 +1412,25 @@ test('Live-mounted EntryHomeView refreshes nowMs on projects mutations, window f
 
     // 1. Simulate 3 minutes in a backgrounded/throttled tab (setInterval has NOT fired!) followed by
     //    projects updating with a freshly modified project (ts = fakeNow = T0 + 180_000 > T0 + 60_000).
-    //    Without refreshing nowMs on [projects], diffMs = -180_000 < -60_000 would render "修改于 12月17日 14:03"!
+    //    Use synchronous flushSync (pre-useEffect browser paint commit!) to verify there is ZERO 1-frame
+    //    calendar-date flash ("修改于 12月17日 14:05") even before passive useEffects run!
     fakeNow += 180_000;
     const afterBackgroundMutation = [
       makeProj('p-alpha', 'Alpha Studio', fakeNow),
       initialProjects[1]!,
     ];
-    await renderHome(afterBackgroundMutation);
+    let committedLabelsBeforePassiveEffects: string[] = [];
+    await act(async () => {
+      flushSync(() => {
+        root.render(buildHomeTree(afterBackgroundMutation));
+      });
+      committedLabelsBeforePassiveEffects = getTimeLabels();
+    });
+    assert.deepEqual(
+      committedLabelsBeforePassiveEffects,
+      ['刚刚修改', '修改于 3 分钟前'],
+      'Synchronous first DOM commit (before passive useEffects) must already use fresh nowMs without any 1-frame calendar-date flash'
+    );
     assert.deepEqual(
       getTimeLabels(),
       ['刚刚修改', '修改于 3 分钟前'],
@@ -1329,6 +1469,17 @@ test('Live-mounted EntryHomeView refreshes nowMs on projects mutations, window f
       getTimeLabels()[0],
       '修改于 2 小时前',
       'window focus after laptop wake must immediately refresh nowMs'
+    );
+
+    // 3b. Simulate BFCache restore via window pageshow (+1 hour, zero projects prop change)
+    fakeNow += 3600_000;
+    await act(async () => {
+      win.dispatchWindow('pageshow');
+    });
+    assert.equal(
+      getTimeLabels()[0],
+      '修改于 3 小时前',
+      'window pageshow (BFCache restore) must immediately refresh nowMs'
     );
 
     // 4. Inline rename no-op guard: unchanged name, surrounding-whitespace unchanged name, and blank string skip onRenameProject!
@@ -1391,12 +1542,16 @@ test('Live-mounted EntryHomeView refreshes nowMs on projects mutations, window f
     assert.equal(getTimeLabels()[0], 'Updated just now');
     assert.equal(CJK_RE.test(getTimeLabels()[0] || ''), false);
 
-    // Source wiring contracts on OpenDesignApp.tsx for monotonicity helper & no-op rename toast guard
+    // Source wiring contracts on OpenDesignApp.tsx for monotonicity helper, structural POST/DELETE race guards, & no-op rename toast guard
     const appSrc = await fs.readFile(
       path.resolve(process.cwd(), 'apps/web/src/components/od/OpenDesignApp.tsx'),
       'utf8'
     );
     assert.match(appSrc, /mergeRefreshedProjectSummaries\(prev,\s*serverList/);
+    assert.match(appSrc, /requestStartMutationSeq:\s*structSeqAtStart/);
+    assert.match(appSrc, /locallyAddedAtSeqByProject:\s*locallyAddedAtSeqByProjectRef\.current/);
+    assert.match(appSrc, /locallyDeletedAtSeqByProject:\s*locallyDeletedAtSeqByProjectRef\.current/);
+    assert.match(appSrc, /refreshSeq !== homeSummaryRefreshSeqRef\.current/);
     assert.match(appSrc, /normalizeProjectRename\(existing\?\.name,\s*nextName\)/);
     assert.match(appSrc, /if \(ok && didRename\) notify\(/);
 
@@ -1407,6 +1562,11 @@ test('Live-mounted EntryHomeView refreshes nowMs on projects mutations, window f
       winListeners.get('focus')?.length || 0,
       0,
       'Unmounting EntryHomeView must detach window focus listener cleanly'
+    );
+    assert.equal(
+      winListeners.get('pageshow')?.length || 0,
+      0,
+      'Unmounting EntryHomeView must detach window pageshow listener cleanly'
     );
     assert.equal(
       docListeners.get('visibilitychange')?.length || 0,
@@ -1583,6 +1743,522 @@ test(
       }
       await fs.rm(pgRoot, { recursive: true, force: true }).catch(() => undefined);
       await fs.rm(tmpDataDir, { recursive: true, force: true }).catch(() => undefined);
+    }
+  }
+);
+
+function findChromeBinaryForHomeSync(): string | null {
+  const candidates = [
+    process.env.CHROME_BIN,
+    process.env.CHROME_PATH,
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/usr/bin/google-chrome',
+    '/usr/bin/google-chrome-stable',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+  ].filter((p): p is string => Boolean(p));
+  for (const p of candidates) {
+    try {
+      fsSync.accessSync(p, fsSync.constants.X_OK);
+      return p;
+    } catch {
+      // continue
+    }
+  }
+  return null;
+}
+
+class HomeSyncCdpSession {
+  private ws: WebSocket;
+  private seq = 0;
+  private pending = new Map<
+    number,
+    { resolve: (v: Record<string, unknown>) => void; reject: (e: Error) => void }
+  >();
+
+  constructor(ws: WebSocket) {
+    this.ws = ws;
+    ws.onmessage = (ev) => {
+      const msg = JSON.parse(String(ev.data)) as {
+        id?: number;
+        result?: Record<string, unknown>;
+        error?: { message?: string };
+      };
+      if (typeof msg.id === 'number') {
+        const entry = this.pending.get(msg.id);
+        if (!entry) return;
+        this.pending.delete(msg.id);
+        if (msg.error) entry.reject(new Error(msg.error.message || 'CDP error'));
+        else entry.resolve(msg.result || {});
+      }
+    };
+    const rejectAll = (reason: string) => {
+      for (const [, entry] of this.pending) entry.reject(new Error(reason));
+      this.pending.clear();
+    };
+    ws.onclose = () => rejectAll('CDP WebSocket closed');
+    ws.onerror = () => rejectAll('CDP WebSocket error');
+  }
+
+  static async connect(wsUrl: string): Promise<HomeSyncCdpSession> {
+    const ws = new WebSocket(wsUrl);
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('CDP WebSocket connect timeout')), 5000);
+      timer.unref?.();
+      ws.onopen = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      ws.onerror = () => {
+        clearTimeout(timer);
+        reject(new Error('CDP WebSocket open failed'));
+      };
+    });
+    return new HomeSyncCdpSession(ws);
+  }
+
+  send(method: string, params: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+    const id = ++this.seq;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (this.pending.delete(id)) reject(new Error(`CDP timeout on ${method}`));
+      }, 10_000);
+      timer.unref?.();
+      this.pending.set(id, {
+        resolve: (v) => {
+          clearTimeout(timer);
+          resolve(v);
+        },
+        reject: (e) => {
+          clearTimeout(timer);
+          reject(e);
+        },
+      });
+      this.ws.send(JSON.stringify({ id, method, params }));
+    });
+  }
+
+  async evalJson<T = unknown>(expression: string): Promise<T> {
+    const res = (await this.send('Runtime.evaluate', {
+      expression,
+      awaitPromise: true,
+      returnByValue: true,
+    })) as {
+      result?: { value?: T };
+      exceptionDetails?: unknown;
+    };
+    if (res.exceptionDetails) {
+      throw new Error(`CDP evaluation failed: ${JSON.stringify(res.exceptionDetails)}`);
+    }
+    return res.result?.value as T;
+  }
+
+  close(): void {
+    try {
+      this.ws.close();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+test(
+  'Real Headless Chrome E2E (RUN_CHROME_E2E=1): OpenDesignApp no-op vs real inline rename toast, concurrent duplicate POST vs in-flight focus summary GET race, and multi-tab visibility/throttled-clock transition',
+  { skip: process.env.RUN_CHROME_E2E !== '1' },
+  async () => {
+    const chromeBin = findChromeBinaryForHomeSync();
+    assert.ok(chromeBin, 'Expected Google Chrome / Chromium binary when RUN_CHROME_E2E=1');
+    assert.ok(
+      fsSync.existsSync(path.join(process.cwd(), 'apps/web/.next/BUILD_ID')),
+      'Expected apps/web/.next/BUILD_ID (run `npm run build` before RUN_CHROME_E2E=1)'
+    );
+
+    const tmpDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hd-chrome-homesync-'));
+    const profileDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hd-chrome-profile-'));
+    const nextPort = await getFreePort();
+    const cdpPort = await getFreePort();
+    let nextProc: ChildProcess | null = null;
+    let chromeProc: ChildProcess | null = null;
+    let cdp: HomeSyncCdpSession | null = null;
+
+    try {
+      const baseMs = Date.now() - 25_000;
+      const makeSeed = (id: string, name: string, updatedMs: number): ProjectRecord => ({
+        id,
+        workspaceId: 'ws-default',
+        name,
+        slug: id,
+        activeStage: 'prototype',
+        activeScreenFilePath: 'index.html',
+        shareSlug: `share-${id}-token`,
+        shareEnabled: false,
+        sketchSceneJson: '',
+        productGraph: {
+          brief: `Brief for ${name}`,
+          activeTensionId: '',
+          tensionCards: [],
+          genuiSurfaces: [],
+          designSystemSlug: 'claude',
+          wireframeTemplateSlug: 'wireframe-sketch',
+          prototypeTemplateSlug: 'web-prototype',
+          tweaks: { densityScale: 1, fontMood: 'design-system', darkMode: false },
+          screens: [
+            {
+              id: 'scr-1',
+              code: '01',
+              title: '首页',
+              route: '/index',
+              filePath: 'index.html',
+              purpose: '主界面',
+            },
+          ],
+        },
+        files: {
+          'index.html': `<!doctype html><html><body><h1>${name}</h1></body></html>`,
+        },
+        versions: [],
+        comments: [],
+        critiques: [],
+        messages: [],
+        updatedAt: new Date(updatedMs).toISOString(),
+      });
+
+      const seedAlpha = makeSeed('proj-alpha', 'Alpha Studio', baseMs + 10_000);
+      const seedBeta = makeSeed('proj-beta', 'Beta Console', baseMs);
+      await fs.writeFile(
+        path.join(tmpDataDir, 'projects.json'),
+        JSON.stringify({ projects: [seedAlpha, seedBeta] }, null, 2)
+      );
+
+      const cleanEnv: Record<string, string | undefined> = {
+        ...process.env,
+        NODE_ENV: 'production',
+        HIDESIGN_DATA_DIR: tmpDataDir,
+        HIDESIGN_AUTH_MODE: 'none',
+      };
+      delete cleanEnv.DATABASE_URL;
+
+      nextProc = spawn(
+        process.execPath,
+        ['server.mjs', '--prod', '--port', String(nextPort)],
+        {
+          cwd: path.join(process.cwd(), 'apps/web'),
+          env: cleanEnv as NodeJS.ProcessEnv,
+          stdio: 'ignore',
+        }
+      );
+
+      let serverReady = false;
+      for (let i = 0; i < 60; i += 1) {
+        try {
+          const r = await fetch(`http://127.0.0.1:${nextPort}/api/health`);
+          if (r.ok) {
+            serverReady = true;
+            break;
+          }
+        } catch {
+          // retry
+        }
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      assert.ok(serverReady, 'Isolated Next.js production server failed to start');
+
+      chromeProc = spawn(chromeBin, [
+        '--headless=new',
+        '--no-sandbox',
+        '--disable-dev-shm-usage',
+        '--disable-gpu',
+        '--no-first-run',
+        '--no-default-browser-check',
+        '--no-proxy-server',
+        `--remote-debugging-port=${cdpPort}`,
+        `--user-data-dir=${profileDir}`,
+        'about:blank',
+      ]);
+
+      let pageWs = '';
+      for (let i = 0; i < 60; i += 1) {
+        try {
+          const list = (await fetch(`http://127.0.0.1:${cdpPort}/json/list`).then((r) =>
+            r.json()
+          )) as Array<{ type?: string; webSocketDebuggerUrl?: string }>;
+          const hit = list.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+          if (hit?.webSocketDebuggerUrl) {
+            pageWs = hit.webSocketDebuggerUrl;
+            break;
+          }
+        } catch {
+          // retry
+        }
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      assert.ok(pageWs, 'Failed to attach to Headless Chrome CDP');
+
+      cdp = await HomeSyncCdpSession.connect(pageWs);
+      await cdp.send('Page.enable');
+      await cdp.send('Runtime.enable');
+      await cdp.send('Page.navigate', { url: `http://127.0.0.1:${nextPort}/` });
+
+      // Wait until both project cards render on Home
+      const bootOk = await cdp.evalJson<boolean>(`
+        (async () => {
+          const deadline = Date.now() + 12000;
+          while (Date.now() < deadline) {
+            const times = document.querySelectorAll('time[data-project-updated-at]');
+            if (times.length >= 2) return true;
+            await new Promise((r) => setTimeout(r, 80));
+          }
+          return false;
+        })()
+      `);
+      assert.equal(bootOk, true, 'Expected seeded project cards with <time> timestamps to mount');
+
+      // 1) Real OpenDesignApp inline rename: no-op rename sends 0 PUTs and shows 0 "已重命名为" toasts;
+      //    genuine rename sends PUT and shows "已重命名为「Alpha Studio v2」" toast!
+      const renameResult = await cdp.evalJson<{
+        putCountAfterNoop: number;
+        sawToastAfterNoop: boolean;
+        putCountAfterReal: number;
+        sawToastAfterReal: boolean;
+        firstCardTitle: string;
+      }>(`
+        (async () => {
+          let putCount = 0;
+          const origFetch = window.fetch.bind(window);
+          window.__origFetchForHomeTest = origFetch;
+          window.fetch = async (input, init) => {
+            const url = typeof input === 'string' ? input : (input instanceof URL ? input.toString() : input.url);
+            if (init && init.method === 'PUT' && url.includes('/api/projects/')) {
+              putCount += 1;
+            }
+            return origFetch(input, init);
+          };
+
+          const setNativeInputValue = (el, val) => {
+            const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+            setter.call(el, val);
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+          };
+
+          // Open inline rename on first card ("Alpha Studio") and submit whitespace-padded unchanged name
+          const renameBtn1 = document.querySelector('button[title="重命名"]');
+          renameBtn1.click();
+          await new Promise((r) => setTimeout(r, 50));
+          const input1 = document.querySelector('main form input:not([type="file"])');
+          setNativeInputValue(input1, '   Alpha Studio   ');
+          input1.closest('form').querySelector('button[type="submit"]').click();
+          await new Promise((r) => setTimeout(r, 180));
+          const putCountAfterNoop = putCount;
+          const sawToastAfterNoop = document.body.innerText.includes('已重命名为');
+
+          // Now submit a real rename
+          const renameBtn2 = document.querySelector('button[title="重命名"]');
+          renameBtn2.click();
+          await new Promise((r) => setTimeout(r, 50));
+          const input2 = document.querySelector('main form input:not([type="file"])');
+          setNativeInputValue(input2, '  Alpha Studio v2  ');
+          input2.closest('form').querySelector('button[type="submit"]').click();
+
+          let sawToastAfterReal = false;
+          const deadline = Date.now() + 4000;
+          while (Date.now() < deadline) {
+            if (document.body.innerText.includes('已重命名为「Alpha Studio v2」')) {
+              sawToastAfterReal = true;
+              break;
+            }
+            await new Promise((r) => setTimeout(r, 50));
+          }
+          const cardTitleEl = document.querySelector('main [title="Alpha Studio v2"]');
+          return {
+            putCountAfterNoop,
+            sawToastAfterNoop,
+            putCountAfterReal: putCount,
+            sawToastAfterReal,
+            firstCardTitle: cardTitleEl ? cardTitleEl.textContent : '',
+          };
+        })()
+      `);
+      assert.equal(renameResult.putCountAfterNoop, 0, 'No-op inline rename must send zero PUT requests');
+      assert.equal(renameResult.sawToastAfterNoop, false, 'No-op inline rename must NOT show rename toast');
+      assert.equal(renameResult.putCountAfterReal, 1, 'Genuine inline rename must send 1 PUT request');
+      assert.equal(renameResult.sawToastAfterReal, true, 'Genuine inline rename must display toast in OpenDesignApp');
+      assert.equal(renameResult.firstCardTitle, 'Alpha Studio v2');
+
+      // 2) Attack concurrent POST /api/projects/[id]?lite=1 (action: 'duplicate') racing against an
+      //    already-in-flight focus GET /api/projects?lite=1&summary=1 that captured the server snapshot BEFORE duplicate!
+      const dupRaceResult = await cdp.evalJson<{
+        cardCountAfterStaleGetSettled: number;
+        hasDuplicatedCopyCard: boolean;
+      }>(`
+        (async () => {
+          const origFetch = window.__origFetchForHomeTest;
+          let releaseDelayedSummaryGet;
+          const delayedGate = new Promise((r) => { releaseDelayedSummaryGet = r; });
+          let interceptedFocusGet = false;
+          let staleGetFinished = false;
+
+          window.fetch = async (input, init) => {
+            const url = typeof input === 'string' ? input : (input instanceof URL ? input.toString() : input.url);
+            if (!interceptedFocusGet && (!init || !init.method || init.method === 'GET') && url.includes('/api/projects?lite=1&summary=1')) {
+              interceptedFocusGet = true;
+              // Read server snapshot IMMEDIATELY (before POST duplicate hits server!)
+              const earlyRes = await origFetch(input, init);
+              const earlyBody = await earlyRes.text();
+              await delayedGate;
+              staleGetFinished = true;
+              return new Response(earlyBody, {
+                status: earlyRes.status,
+                headers: { 'Content-Type': 'application/json' },
+              });
+            }
+            return origFetch(input, init);
+          };
+
+          // Wait >800ms throttle window, then fire focus (starts GET #1) + click Duplicate (POST settles before GET #1 returns!)
+          await new Promise((r) => setTimeout(r, 900));
+          window.dispatchEvent(new Event('focus'));
+          await new Promise((r) => setTimeout(r, 60));
+
+          const copyBtn = document.querySelector('button[title="复制项目"]');
+          copyBtn.click();
+
+          // Wait until duplicated card mounts in DOM (POST settled, inFlight === 0!)
+          const postDeadline = Date.now() + 4000;
+          while (Date.now() < postDeadline) {
+            if (document.querySelectorAll('time[data-project-updated-at]').length >= 3) break;
+            await new Promise((r) => setTimeout(r, 40));
+          }
+
+          // Now release the stale focus GET response (which only had 2 projects!)
+          releaseDelayedSummaryGet();
+          const getDeadline = Date.now() + 3000;
+          while (!staleGetFinished && Date.now() < getDeadline) {
+            await new Promise((r) => setTimeout(r, 30));
+          }
+          await new Promise((r) => setTimeout(r, 150));
+          window.fetch = origFetch;
+
+          const times = document.querySelectorAll('time[data-project-updated-at]');
+          return {
+            cardCountAfterStaleGetSettled: times.length,
+            hasDuplicatedCopyCard: document.body.innerText.includes('副本'),
+          };
+        })()
+      `);
+      assert.equal(
+        dupRaceResult.cardCountAfterStaleGetSettled,
+        3,
+        'Stale in-flight passive GET resolving after duplicate POST settled must NOT wipe out the newly duplicated card'
+      );
+      assert.equal(dupRaceResult.hasDuplicatedCopyCard, true);
+
+      // 3) Simulate multi-tab Tab B edit + >60s throttled background pause (+180s) -> real visibilitychange in Chromium!
+      //    proj-beta is edited in Tab B at T+180s while Tab A's nowMs was still at T0 (setInterval throttled in background).
+      //    Without refreshing nowMs, diffMs = T0 - (T0+180s) = -180_000 < -60_000 would render a calendar date instead of "刚刚修改"!
+      const tabBPut = await fetch(
+        `http://127.0.0.1:${nextPort}/api/projects/${encodeURIComponent('proj-beta')}?compact=1&lite=1`,
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: 'Beta Edited From Tab B' }),
+        }
+      );
+      assert.equal(tabBPut.status, 200);
+
+      const visibilityTransition = await cdp.evalJson<{
+        topCardTitle: string;
+        timeLabels: string[];
+      }>(`
+        (async () => {
+          const origFetch = window.__origFetchForHomeTest;
+          const origDateNow = Date.now.bind(Date);
+          const jumpedNow = origDateNow() + 180000;
+          const jumpedIso = new Date(jumpedNow).toISOString();
+
+          // Stamp Tab B's summary response updatedAt to T+180s (matching the +180s clock jump when Tab A wakes up!)
+          window.fetch = async (input, init) => {
+            const url = typeof input === 'string' ? input : (input instanceof URL ? input.toString() : input.url);
+            const res = await origFetch(input, init);
+            if ((!init || !init.method || init.method === 'GET') && url.includes('/api/projects?lite=1&summary=1')) {
+              const json = await res.json();
+              if (Array.isArray(json.projects)) {
+                for (const p of json.projects) {
+                  if (p.id === 'proj-beta') p.updatedAt = jumpedIso;
+                }
+              }
+              return new Response(JSON.stringify(json), {
+                status: res.status,
+                headers: { 'Content-Type': 'application/json' },
+              });
+            }
+            return res;
+          };
+
+          await new Promise((r) => setTimeout(r, 850));
+          // Tab A wakes after 3 minutes in background: clock is now T+180s and document becomes visible
+          Date.now = () => jumpedNow;
+          Object.defineProperty(document, 'visibilityState', {
+            configurable: true,
+            get: () => 'visible',
+          });
+          document.dispatchEvent(new Event('visibilitychange'));
+
+          const deadline = origDateNow() + 4000;
+          while (origDateNow() < deadline) {
+            if (document.body.innerText.includes('Beta Edited From Tab B')) break;
+            await new Promise((r) => setTimeout(r, 50));
+          }
+          await new Promise((r) => setTimeout(r, 120));
+          const cardTitles = Array.from(
+            document.querySelectorAll('main [title="Beta Edited From Tab B"], main [title^="Alpha Studio"]')
+          ).map((el) => el.getAttribute('title') || '');
+          const labels = Array.from(document.querySelectorAll('main time[data-project-updated-at]')).map(
+            (el) => el.textContent || ''
+          );
+          window.fetch = origFetch;
+          Date.now = origDateNow;
+          return {
+            topCardTitle: cardTitles[0] || '',
+            timeLabels: labels,
+          };
+        })()
+      `);
+      assert.equal(
+        visibilityTransition.topCardTitle,
+        'Beta Edited From Tab B',
+        'Chromium visibilitychange -> visible must promote Tab B edited card to #1'
+      );
+      assert.equal(
+        visibilityTransition.timeLabels[0],
+        '刚刚修改',
+        `Fresh Tab B edit after +180s background pause must render "刚刚修改" (never calendar date fallback), got: ${JSON.stringify(
+          visibilityTransition.timeLabels
+        )}`
+      );
+      assert.ok(
+        visibilityTransition.timeLabels.slice(1).every((lbl) => /修改于\s*3\s*分钟前/.test(lbl)),
+        `Older sibling cards must advance to "修改于 3 分钟前" on visibilitychange, got: ${JSON.stringify(
+          visibilityTransition.timeLabels
+        )}`
+      );
+    } finally {
+      cdp?.close();
+      if (chromeProc) {
+        try {
+          chromeProc.kill('SIGKILL');
+        } catch {
+          // ignore
+        }
+      }
+      if (nextProc) {
+        try {
+          nextProc.kill('SIGTERM');
+        } catch {
+          // ignore
+        }
+      }
+      await fs.rm(tmpDataDir, { recursive: true, force: true }).catch(() => undefined);
+      await fs.rm(profileDir, { recursive: true, force: true }).catch(() => undefined);
     }
   }
 );

@@ -4309,6 +4309,16 @@ export function normalizeProjectRename(
 export interface MergeRefreshedProjectSummariesOptions {
   inFlightPatchCountByProject?: ReadonlyMap<string, number>;
   openProjectIds?: readonly string[];
+  /**
+   * Monotonic structural project-list mutation sequence number captured immediately before the
+   * passive `GET /api/projects?lite=1&summary=1` request started. Paired with
+   * `locallyAddedAtSeqByProject` and `locallyDeletedAtSeqByProject` so an already-in-flight GET
+   * never drops a newly created/duplicated project or resurrects a project deleted locally while
+   * the GET was in flight.
+   */
+  requestStartMutationSeq?: number;
+  locallyAddedAtSeqByProject?: ReadonlyMap<string, number>;
+  locallyDeletedAtSeqByProject?: ReadonlyMap<string, number>;
 }
 
 export interface MergeRefreshedProjectSummariesResult {
@@ -4318,7 +4328,8 @@ export interface MergeRefreshedProjectSummariesResult {
 
 /**
  * Reconciles a passive `GET /api/projects?lite=1&summary=1` list with local state while enforcing
- * monotonic `updatedAt` protection so late-arriving responses never roll back newer settled mutations.
+ * monotonic `updatedAt` protection so late-arriving responses never roll back newer settled mutations,
+ * drop projects created/duplicated while the GET was in flight, or resurrect projects deleted locally.
  */
 export function mergeRefreshedProjectSummaries(
   prev: ProjectRecord[],
@@ -4327,23 +4338,39 @@ export function mergeRefreshedProjectSummaries(
 ): MergeRefreshedProjectSummariesResult {
   const inFlightMap = options?.inFlightPatchCountByProject;
   const openIds = options?.openProjectIds || [];
-  const serverIds = new Set(serverList.map((p) => p.id));
+  const reqSeq = options?.requestStartMutationSeq ?? 0;
+  const addedSeqMap = options?.locallyAddedAtSeqByProject;
+  const deletedSeqMap = options?.locallyDeletedAtSeqByProject;
+  const isDeletedLocallySinceStart = (id: string): boolean =>
+    (deletedSeqMap?.get(id) ?? 0) > reqSeq;
+  const isAddedLocallySinceStart = (id: string): boolean =>
+    !isDeletedLocallySinceStart(id) && (addedSeqMap?.get(id) ?? 0) > reqSeq;
+
+  const effectiveServerList = deletedSeqMap
+    ? serverList.filter((sp) => !isDeletedLocallySinceStart(sp.id))
+    : serverList;
+  const serverIds = new Set(effectiveServerList.map((p) => p.id));
   const staleOpenIdsSet = new Set<string>();
   const prevById = new Map(prev.map((p) => [p.id, p]));
-  let changed = serverList.length !== prev.length;
   const merged: ProjectRecord[] = [];
 
-  for (let i = 0; i < serverList.length; i += 1) {
-    const sp = serverList[i];
+  // Preserve projects created/duplicated locally after this passive GET started in their prepended
+  // front position so an older server snapshot lacking their IDs never wipes or demotes them.
+  for (const p of prev) {
+    if (!serverIds.has(p.id) && isAddedLocallySinceStart(p.id)) {
+      merged.push(p);
+    }
+  }
+
+  for (let i = 0; i < effectiveServerList.length; i += 1) {
+    const sp = effectiveServerList[i];
     const existing = prevById.get(sp.id);
     if (!existing) {
-      changed = true;
       merged.push(sp);
       continue;
     }
     const inFlight = (inFlightMap?.get(existing.id) || 0) > 0;
     if (inFlight) {
-      if (prev[i] !== existing) changed = true;
       merged.push(existing);
       continue;
     }
@@ -4353,7 +4380,6 @@ export function mergeRefreshedProjectSummaries(
       Number.isFinite(existingTs) &&
       (!Number.isFinite(serverTs) || existingTs > serverTs)
     ) {
-      if (prev[i] !== existing) changed = true;
       merged.push(existing);
       continue;
     }
@@ -4371,11 +4397,9 @@ export function mergeRefreshedProjectSummaries(
       sp.shareEnabled === existing.shareEnabled &&
       sp.shareSlug === existing.shareSlug
     ) {
-      if (prev[i] !== existing) changed = true;
       merged.push(existing);
       continue;
     }
-    changed = true;
     if (!existing.listSummaryOnly) {
       if (openIds.includes(existing.id)) {
         if (serverIsNewer) staleOpenIdsSet.add(existing.id);
@@ -4398,6 +4422,15 @@ export function mergeRefreshedProjectSummaries(
             : {}),
           screenCount: sp.screenCount ?? Object.keys(existing.files || {}).length,
         });
+      } else if (!serverIsNewer) {
+        merged.push({
+          ...existing,
+          name: sp.name,
+          activeStage: sp.activeStage,
+          shareEnabled: sp.shareEnabled,
+          shareSlug: sp.shareSlug,
+          screenCount: sp.screenCount ?? Object.keys(existing.files || {}).length,
+        });
       } else {
         merged.push(sp);
       }
@@ -4407,14 +4440,21 @@ export function mergeRefreshedProjectSummaries(
   }
 
   for (const p of prev) {
-    if (!serverIds.has(p.id) && (inFlightMap?.get(p.id) || 0) > 0) {
-      changed = true;
+    if (
+      !serverIds.has(p.id) &&
+      !isAddedLocallySinceStart(p.id) &&
+      !isDeletedLocallySinceStart(p.id) &&
+      (inFlightMap?.get(p.id) || 0) > 0
+    ) {
       merged.push(p);
     }
   }
 
+  const isIdentical =
+    merged.length === prev.length && merged.every((item, idx) => item === prev[idx]);
+
   return {
-    projects: changed ? merged : prev,
+    projects: isIdentical ? prev : merged,
     staleOpenIdsToRefresh: Array.from(staleOpenIdsSet),
   };
 }
