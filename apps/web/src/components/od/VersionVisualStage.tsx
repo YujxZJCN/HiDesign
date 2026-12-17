@@ -5338,8 +5338,9 @@ export interface VersionVisualStageProps {
   onPreviewThemePolarityChange?: (polarity: ThemePolarity) => void;
   onPreviewNavigateTarget?: (
     targetFilePath: string,
-    nav?: { query?: string; hash?: string }
+    nav?: { query?: string; hash?: string; reload?: boolean }
   ) => void;
+  onPreviewHistoryNavigate?: (direction: 'back' | 'forward') => void;
   /** Session counter that stays stable across multi-page jumps but increments on manual version switches */
   previewSessionKey?: number;
   /** Suppresses the permanently-expanded inline environment bar when consolidated into a toolbar popover */
@@ -5381,6 +5382,7 @@ export const VersionVisualStage: React.FC<VersionVisualStageProps> = React.memo(
   previewThemePolarity,
   onPreviewThemePolarityChange,
   onPreviewNavigateTarget,
+  onPreviewHistoryNavigate,
   previewSessionKey = 0,
   hideInlineEnvBar = false,
   compareOptions,
@@ -5398,6 +5400,7 @@ export const VersionVisualStage: React.FC<VersionVisualStageProps> = React.memo(
   const sketchScrollRafRef = useRef<number | null>(null);
   const previewIframeRef = useRef<HTMLIFrameElement | null>(null);
   const previewSharedStoreRef = useRef<Record<string, unknown>>({});
+  const [previewReloadRev, setPreviewReloadRev] = useState(0);
   const lastPreviewSessionKeyRef = useRef<number>(previewSessionKey);
   if (lastPreviewSessionKeyRef.current !== previewSessionKey) {
     lastPreviewSessionKeyRef.current = previewSessionKey;
@@ -5444,6 +5447,7 @@ export const VersionVisualStage: React.FC<VersionVisualStageProps> = React.memo(
     locale,
     onPreviewViewStateChange,
     onPreviewNavigateTarget,
+    onPreviewHistoryNavigate,
   });
   latestPreviewEnvRef.current = {
     viewState: resolvedViewState,
@@ -5454,6 +5458,7 @@ export const VersionVisualStage: React.FC<VersionVisualStageProps> = React.memo(
     locale,
     onPreviewViewStateChange,
     onPreviewNavigateTarget,
+    onPreviewHistoryNavigate,
   };
 
   const effectiveViewMode: VersionStageViewMode =
@@ -5534,6 +5539,8 @@ export const VersionVisualStage: React.FC<VersionVisualStageProps> = React.memo(
         targetScreen?: string;
         query?: string;
         hash?: string;
+        reload?: boolean;
+        direction?: 'back' | 'forward';
         key?: string;
         value?: unknown;
       } | null;
@@ -5576,10 +5583,19 @@ export const VersionVisualStage: React.FC<VersionVisualStageProps> = React.memo(
           normalizePrototypeViewState(d.targetState)
         );
       } else if (d.type === 'HIDESIGN_VDIFF_NAVIGATE' && d.targetScreen) {
+        if (d.reload) {
+          setPreviewReloadRev((r) => r + 1);
+        }
         latestPreviewEnvRef.current.onPreviewNavigateTarget?.(d.targetScreen, {
           query: typeof d.query === 'string' ? d.query : '',
           hash: typeof d.hash === 'string' ? d.hash : '',
+          reload: Boolean(d.reload),
         });
+      } else if (
+        d.type === 'HIDESIGN_VDIFF_HISTORY_NAV' &&
+        (d.direction === 'back' || d.direction === 'forward')
+      ) {
+        latestPreviewEnvRef.current.onPreviewHistoryNavigate?.(d.direction);
       }
     };
     window.addEventListener('message', onMsg);
@@ -5641,31 +5657,30 @@ export const VersionVisualStage: React.FC<VersionVisualStageProps> = React.memo(
     [isProtoCompareMode, afterContent, safeTokensCss, safeTweaks, afterFilePath]
   );
 
-  const previewSrcDoc = useMemo(
-    () =>
-      kind === 'prototype' && effectiveViewMode === 'preview'
-        ? buildVersionPreviewSrcDoc(inspectedContent, safeTokensCss, safeTweaks, 'preview', {
-            viewState: latestPreviewEnvRef.current.viewState,
-            themePolarity: latestPreviewEnvRef.current.themePolarity,
-            filePath: inspectedFilePath,
-            query: inspectedQuery,
-            hash: inspectedHash,
-            initialStore: previewSharedStoreRef.current,
-            locale: latestPreviewEnvRef.current.locale,
-          })
-        : '',
-    [
-      kind,
-      effectiveViewMode,
-      inspectedContent,
-      safeTokensCss,
-      safeTweaks,
-      inspectedFilePath,
-      inspectedQuery,
-      inspectedHash,
-      previewSessionKey,
-    ]
-  );
+  const previewSrcDoc = useMemo(() => {
+    if (kind !== 'prototype' || effectiveViewMode !== 'preview') return '';
+    const base = buildVersionPreviewSrcDoc(inspectedContent, safeTokensCss, safeTweaks, 'preview', {
+      viewState: latestPreviewEnvRef.current.viewState,
+      themePolarity: latestPreviewEnvRef.current.themePolarity,
+      filePath: inspectedFilePath,
+      query: inspectedQuery,
+      hash: inspectedHash,
+      initialStore: previewSharedStoreRef.current,
+      locale: latestPreviewEnvRef.current.locale,
+    });
+    return base && previewReloadRev > 0 ? `${base}\n<!-- vdiff-reload:${previewReloadRev} -->` : base;
+  }, [
+    kind,
+    effectiveViewMode,
+    inspectedContent,
+    safeTokensCss,
+    safeTweaks,
+    inspectedFilePath,
+    inspectedQuery,
+    inspectedHash,
+    previewSessionKey,
+    previewReloadRev,
+  ]);
 
   // Synchronous declarative state coverage inspection for A / B / Preview
   const beforeStateInfo = useMemo(
@@ -5945,6 +5960,7 @@ export const VersionVisualStage: React.FC<VersionVisualStageProps> = React.memo(
         )}
         <div className="min-h-0 flex-1">
           <ScaledIframeFrame
+            key={`vdiff-preview-${previewSessionKey}-${previewReloadRev}`}
             srcDoc={previewSrcDoc}
             title={`preview-${inspectedLabel}`}
             viewport={viewport}

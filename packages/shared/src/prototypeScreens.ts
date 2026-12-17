@@ -526,9 +526,14 @@ export function scanPrototypeScreenLinks(files: Record<string, string>): Prototy
     }
 
     const navGoRe =
-      /\bHiDesignNav(?:\?\.|\.)go(?:\?\.)?\s*\(\s*(?:"([^"]*)"|'([^']*)'|`([^`$]*)(?:`|\$\{))/g;
+      /\bHiDesignNav(?:\?\.|\.)go(?:\?\.)?\s*\(\s*(?:"([^"]*)"|'([^']*)'|`([^`$]*)(`|\$\{))/g;
     while ((m = navGoRe.exec(htmlNoStyle)) !== null) {
-      const rawGoTarget = (m[1] ?? m[2] ?? m[3] ?? '').trim();
+      const tplPrefix = m[3];
+      const tplTail = m[4];
+      if (tplPrefix !== undefined && tplTail === '${' && !/[?#]/.test(tplPrefix)) {
+        continue;
+      }
+      const rawGoTarget = (m[1] ?? m[2] ?? tplPrefix ?? '').trim();
       if (rawGoTarget) recordLink(fromFilePath, rawGoTarget, 'hidesign-nav-go');
     }
   }
@@ -610,6 +615,7 @@ export function rewriteHtmlScreenLinks(
   next = next.replace(
     /(\bHiDesignNav(?:\?\.|\.)go(?:\?\.)?\s*\(\s*`)([^`$]+)(`|\$\{)/g,
     (full, pre: string, val: string, tail: string) => {
+      if (tail === '${' && !/[?#]/.test(val)) return full;
       const replaced = replaceTargetValue(val);
       return replaced ? `${pre}${replaced}${tail}` : full;
     }
@@ -1273,9 +1279,32 @@ export function extractHtmlNavTargets(html: string | undefined | null): string[]
     if (parsed.filePath) targets.add(parsed.filePath);
   }
 
-  const jsNavRe = /\bHiDesignNav\??\.go\s*\(\s*(?:"([^"]*)"|'([^']*)'|`([^`$]*)`)/g;
+  const formActionRe = /<form\b[^>]*?\baction\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>/gi;
+  while ((m = formActionRe.exec(noStyleOrComments)) !== null) {
+    const raw = (m[1] ?? m[2] ?? '').trim();
+    if (!/\.html?(?:[?#]|$)/i.test(raw)) continue;
+    const parsed = parseNavTarget(raw);
+    if (parsed.filePath) targets.add(parsed.filePath);
+  }
+
+  const submitterFormActionRe =
+    /<(?:button|input)\b[^>]*?\bformaction\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>/gi;
+  while ((m = submitterFormActionRe.exec(noStyleOrComments)) !== null) {
+    const raw = (m[1] ?? m[2] ?? '').trim();
+    if (!/\.html?(?:[?#]|$)/i.test(raw)) continue;
+    const parsed = parseNavTarget(raw);
+    if (parsed.filePath) targets.add(parsed.filePath);
+  }
+
+  const jsNavRe =
+    /\bHiDesignNav(?:\?\.|\.)go(?:\?\.)?\s*\(\s*(?:"([^"]*)"|'([^']*)'|`([^`$]*)(`|\$\{))/g;
   while ((m = jsNavRe.exec(noStyleOrComments)) !== null) {
-    const parsed = parseNavTarget(m[1] ?? m[2] ?? m[3] ?? '');
+    const tplPrefix = m[3];
+    const tplTail = m[4];
+    if (tplPrefix !== undefined && tplTail === '${' && !/[?#]/.test(tplPrefix)) {
+      continue;
+    }
+    const parsed = parseNavTarget(m[1] ?? m[2] ?? tplPrefix ?? '');
     if (parsed.filePath) targets.add(parsed.filePath);
   }
 

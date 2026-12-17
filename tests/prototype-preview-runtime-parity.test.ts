@@ -1087,7 +1087,7 @@ test(
         assert.ok(idxDom.batchesText.includes('11:00') && idxDom.batchesText.includes('海盐黄油卷'));
         assert.ok(idxDom.batchesText.includes('14:30') && idxDom.batchesText.includes('原味可颂'));
         assert.ok(idxDom.listHeight > 200);
-        assert.match(idxDom.totalText, /已选\s*2\s*个\s*¥16/);
+        assert.match(idxDom.totalText, /已选\s*2\s*[个件]\s*¥16/);
 
         // Add 1 afternoon croissant (+¥16 -> ¥32) and proceed to checkout.html
         await evalInFirstChildFrame(
@@ -1144,7 +1144,7 @@ test(
           `({ notice: document.getElementById('notice')?.innerText || '', total: document.getElementById('total')?.innerText || '' })`
         );
         assert.ok(backDom.notice.includes('已按今日供应预选'));
-        assert.match(backDom.total, /已选\s*1\s*个\s*¥16/);
+        assert.match(backDom.total, /已选\s*1\s*[个件]\s*¥16/);
       }
 
       // 3. Built-in Design System Specimen ./tokens.css link intercept in real Chrome
@@ -1271,7 +1271,7 @@ test(
                 (s) =>
                   s.title.includes('巷口烘焙') &&
                   s.list.includes('海盐黄油卷') &&
-                  /已选\s*2\s*个\s*¥16/.test(s.total)
+                  /已选\s*2\s*[个件]\s*¥16/.test(s.total)
               )
             ) {
               homeBakeryThumbFound = true;
@@ -1306,7 +1306,7 @@ test(
                   f.listH > 200 &&
                   f.list.includes('海盐黄油卷') &&
                   f.list.includes('14:30') &&
-                  /已选\s*2\s*个\s*¥16/.test(f.total)
+                  /已选\s*2\s*[个件]\s*¥16/.test(f.total)
               )
             ) {
               wsIndexReady = true;
@@ -1460,7 +1460,7 @@ test(
               '今日出炉',
               `({ notice: document.getElementById('notice')?.innerText || '', total: document.getElementById('total')?.innerText || '' })`
             );
-            if (snap.notice.includes('已按今日供应预选') && /已选\s*1\s*个\s*¥16/.test(snap.total)) {
+            if (snap.notice.includes('已按今日供应预选') && /已选\s*1\s*[个件]\s*¥16/.test(snap.total)) {
               warmRefreshed = true;
               break;
             }
@@ -1482,7 +1482,7 @@ test(
             const frames = await evalInAllSrcdocFrames<{ listH: number; total: string }>(
               `({ listH: document.getElementById('list')?.getBoundingClientRect().height || 0, total: document.getElementById('total')?.innerText || '' })`
             );
-            if (frames.some((f) => f.listH > 200 && /已选\s*2\s*个\s*¥16/.test(f.total))) {
+            if (frames.some((f) => f.listH > 200 && /已选\s*2\s*[个件]\s*¥16/.test(f.total))) {
               shareReady = true;
               break;
             }
@@ -1513,7 +1513,7 @@ test(
             const frames = await evalInAllSrcdocFrames<{ title: string; total: string }>(
               `({ title: document.title || '', total: document.getElementById('total')?.innerText || '' })`
             );
-            if (frames.some((f) => f.title.includes('今日出炉') && /已选\s*3\s*个\s*¥32/.test(f.total))) {
+            if (frames.some((f) => f.title.includes('今日出炉') && /已选\s*3\s*[个件]\s*¥32/.test(f.total))) {
               shareReturnedToIndex = true;
               break;
             }

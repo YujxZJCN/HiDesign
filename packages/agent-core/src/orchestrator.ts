@@ -1185,8 +1185,15 @@ const AUDIT_CONTROL_PAREN_KEYWORDS = new Set(['if', 'for', 'while', 'switch', 'w
 
 function canAuditStartRegex(prevToken: string): boolean {
   if (!prevToken) return true;
+  if (prevToken === '}') return true;
   if (AUDIT_REGEX_PRECEDING_KEYWORDS.has(prevToken)) return true;
-  if (prevToken === ')' || prevToken === ']' || prevToken === '++' || prevToken === '--') {
+  if (
+    prevToken === ')' ||
+    prevToken === '})' ||
+    prevToken === ']' ||
+    prevToken === '++' ||
+    prevToken === '--'
+  ) {
     return false;
   }
   return /[({[;:?,=!&|^~+\-*%<>]/.test(prevToken[prevToken.length - 1]);
@@ -1196,6 +1203,7 @@ function canAuditEndExpression(tok: string): boolean {
   if (!tok) return false;
   if (
     tok === ')' ||
+    tok === '})' ||
     tok === ']' ||
     tok === '}' ||
     tok === '"' ||
@@ -1220,11 +1228,32 @@ function canAuditEndExpression(tok: string): boolean {
   return false;
 }
 
+function skipAuditTemplateLiteral(code: string, startAfterBacktick: number): number {
+  const n = code.length;
+  let j = startAfterBacktick;
+  while (j < n) {
+    const ch = code[j];
+    if (ch === '\\') {
+      j += 2;
+      continue;
+    }
+    if (ch === '`') return j + 1;
+    if (ch === '$' && code[j + 1] === '{') {
+      const closeBrace = findAuditMatchingDelimiter(code, j + 1, '{', '}');
+      if (closeBrace < 0) return n;
+      j = closeBrace + 1;
+      continue;
+    }
+    j += 1;
+  }
+  return n;
+}
+
 function findAuditMatchingDelimiter(
   code: string,
   openIdx: number,
-  openCh: '(' | '[',
-  closeCh: ')' | ']'
+  openCh: '(' | '[' | '{',
+  closeCh: ')' | ']' | '}'
 ): number {
   const n = code.length;
   let depth = 1;
@@ -1269,7 +1298,7 @@ function findAuditMatchingDelimiter(
       prevTok = '/re/';
       continue;
     }
-    if (c === "'" || c === '"' || c === '`') {
+    if (c === "'" || c === '"') {
       const q = c;
       j += 1;
       while (j < n) {
@@ -1284,6 +1313,11 @@ function findAuditMatchingDelimiter(
         j += 1;
       }
       prevTok = '"';
+      continue;
+    }
+    if (c === '`') {
+      j = skipAuditTemplateLiteral(code, j + 1);
+      prevTok = '`';
       continue;
     }
     if (/[A-Za-z_$]/.test(c)) {
@@ -1322,10 +1356,33 @@ function hasForbiddenTopLevelLocationNavigation(code: string): boolean {
   const tplBraceStack: number[] = [];
   const braceKindStack: Array<'block' | 'object' | 'class' | 'tpl'> = [];
   const funcBraceDepthStack: number[] = [0];
-  const paramParenDepths = new Set<number>();
-  const destructuringBracketDepths = new Set<number>();
+  const paramStack: Array<{
+    braceDepth: number;
+    parenDepth: number;
+    bracketDepth: number;
+    inDefaultInit: boolean;
+  }> = [];
+  const patternStack: Array<{
+    kind: 'object' | 'array';
+    braceDepth: number;
+    parenDepth: number;
+    bracketDepth: number;
+    inDefaultInit: boolean;
+    afterColon: boolean;
+  }> = [];
+  const classStack: Array<{
+    braceDepth: number;
+    parenDepth: number;
+    bracketDepth: number;
+    inFieldInit: boolean;
+  }> = [];
   const shadowedLocationBraceDepths: number[] = [];
-  const conciseArrowShadowFloors: Array<{ braceDepth: number; parenDepth: number; bracketDepth: number }> = [];
+  const conciseArrowShadowFloors: Array<{
+    braceDepth: number;
+    parenDepth: number;
+    bracketDepth: number;
+    sawBodyToken: boolean;
+  }> = [];
   const declStack: Array<{
     kind: 'var' | 'let' | 'const';
     braceDepth: number;
@@ -1339,6 +1396,9 @@ function hasForbiddenTopLevelLocationNavigation(code: string): boolean {
     prevPrevToken = prevToken;
     prevToken = tok;
     sawNewline = false;
+    if (tok !== '=>' && conciseArrowShadowFloors.length > 0) {
+      conciseArrowShadowFloors[conciseArrowShadowFloors.length - 1].sawBodyToken = true;
+    }
   };
 
   const popExpiredConciseArrows = (onTerm?: string): void => {
@@ -1356,6 +1416,135 @@ function hasForbiddenTopLevelLocationNavigation(code: string): boolean {
       if (below || atTerm) conciseArrowShadowFloors.pop();
       else break;
     }
+  };
+
+  const applyAsiIfEnded = (nextIdent?: string): void => {
+    if (!sawNewline) return;
+    if (nextIdent === 'in' || nextIdent === 'of' || nextIdent === 'instanceof') return;
+    if (canAuditEndExpression(prevToken)) {
+      while (conciseArrowShadowFloors.length > 0) {
+        const topArrow = conciseArrowShadowFloors[conciseArrowShadowFloors.length - 1];
+        if (
+          topArrow.sawBodyToken &&
+          braceDepth === topArrow.braceDepth &&
+          parenDepth === topArrow.parenDepth &&
+          bracketDepth === topArrow.bracketDepth
+        ) {
+          conciseArrowShadowFloors.pop();
+        } else {
+          break;
+        }
+      }
+      const topClass = classStack[classStack.length - 1];
+      if (
+        topClass &&
+        topClass.inFieldInit &&
+        braceDepth === topClass.braceDepth &&
+        parenDepth === topClass.parenDepth &&
+        bracketDepth === topClass.bracketDepth
+      ) {
+        topClass.inFieldInit = false;
+      }
+    }
+    const topDeclBefore = declStack[declStack.length - 1];
+    if (
+      topDeclBefore &&
+      braceDepth === topDeclBefore.braceDepth &&
+      parenDepth === topDeclBefore.parenDepth &&
+      bracketDepth === topDeclBefore.bracketDepth &&
+      ((topDeclBefore.inInit && canAuditEndExpression(prevToken)) ||
+        (!topDeclBefore.inInit &&
+          topDeclBefore.sawBindingIdent &&
+          prevToken !== ',' &&
+          prevToken !== '{' &&
+          prevToken !== '[' &&
+          prevToken !== ':'))
+    ) {
+      declStack.pop();
+    }
+  };
+
+  const isAtDirectBindingOrTargetSlot = (): boolean => {
+    const topPattern = patternStack[patternStack.length - 1];
+    if (
+      topPattern &&
+      braceDepth === topPattern.braceDepth &&
+      parenDepth === topPattern.parenDepth &&
+      bracketDepth === topPattern.bracketDepth
+    ) {
+      if (topPattern.inDefaultInit) return false;
+      return topPattern.kind === 'array' || topPattern.afterColon;
+    }
+    const topParam = paramStack[paramStack.length - 1];
+    if (
+      topParam &&
+      braceDepth === topParam.braceDepth &&
+      parenDepth === topParam.parenDepth &&
+      bracketDepth === topParam.bracketDepth
+    ) {
+      return !topParam.inDefaultInit;
+    }
+    const topDecl = declStack[declStack.length - 1];
+    if (
+      topDecl &&
+      !topDecl.inInit &&
+      braceDepth === topDecl.braceDepth &&
+      parenDepth === topDecl.parenDepth &&
+      bracketDepth === topDecl.bracketDepth
+    ) {
+      return true;
+    }
+    return false;
+  };
+
+  const isInsideActiveBindingScope = (): {
+    inDeclaratorTarget: boolean;
+    inParamTarget: boolean;
+    inDestructuringTarget: boolean;
+  } => {
+    const topPattern = patternStack[patternStack.length - 1];
+    const atPatternTarget = Boolean(
+      topPattern &&
+        !topPattern.inDefaultInit &&
+        braceDepth === topPattern.braceDepth &&
+        parenDepth === topPattern.parenDepth &&
+        bracketDepth === topPattern.bracketDepth
+    );
+    const topParam = paramStack[paramStack.length - 1];
+    const atTopParamTarget = Boolean(
+      topParam &&
+        !topParam.inDefaultInit &&
+        braceDepth === topParam.braceDepth &&
+        parenDepth === topParam.parenDepth &&
+        bracketDepth === topParam.bracketDepth
+    );
+    const withinOpenParam = Boolean(
+      topParam &&
+        !topParam.inDefaultInit &&
+        parenDepth === topParam.parenDepth &&
+        braceDepth >= topParam.braceDepth &&
+        bracketDepth >= topParam.bracketDepth
+    );
+    const topDecl = declStack[declStack.length - 1];
+    const atTopDeclTarget = Boolean(
+      topDecl &&
+        !topDecl.inInit &&
+        braceDepth === topDecl.braceDepth &&
+        parenDepth === topDecl.parenDepth &&
+        bracketDepth === topDecl.bracketDepth
+    );
+    const withinOpenDecl = Boolean(
+      topDecl &&
+        !topDecl.inInit &&
+        parenDepth === topDecl.parenDepth &&
+        braceDepth >= topDecl.braceDepth &&
+        bracketDepth >= topDecl.bracketDepth
+    );
+    return {
+      inDeclaratorTarget: atTopDeclTarget || (withinOpenDecl && atPatternTarget),
+      inParamTarget: atTopParamTarget || (withinOpenParam && atPatternTarget),
+      inDestructuringTarget: atPatternTarget,
+    };
   };
 
   const consumeTplSegment = (): void => {
@@ -1441,14 +1630,24 @@ function hasForbiddenTopLevelLocationNavigation(code: string): boolean {
           (parentKind === 'object' || parentKind === 'class') &&
           /^\s*\{/.test(afterClose));
       if (isFuncOrCatch || /^\s*=>/.test(afterClose)) {
-        paramParenDepths.add(parenDepth);
+        paramStack.push({
+          braceDepth,
+          parenDepth,
+          bracketDepth,
+          inDefaultInit: false,
+        });
       }
       i += 1;
       setPrev('(');
       continue;
     }
     if (ch === ')') {
-      paramParenDepths.delete(parenDepth);
+      while (paramStack.length > 0 && paramStack[paramStack.length - 1].parenDepth >= parenDepth) {
+        paramStack.pop();
+      }
+      while (patternStack.length > 0 && patternStack[patternStack.length - 1].parenDepth >= parenDepth) {
+        patternStack.pop();
+      }
       while (declStack.length > 0 && declStack[declStack.length - 1].parenDepth >= parenDepth) {
         declStack.pop();
       }
@@ -1459,17 +1658,54 @@ function hasForbiddenTopLevelLocationNavigation(code: string): boolean {
       continue;
     }
     if (ch === '[') {
+      const topClass = classStack[classStack.length - 1];
+      if (
+        sawNewline &&
+        topClass &&
+        topClass.inFieldInit &&
+        braceDepth === topClass.braceDepth &&
+        parenDepth === topClass.parenDepth &&
+        bracketDepth === topClass.bracketDepth &&
+        canAuditEndExpression(prevToken)
+      ) {
+        topClass.inFieldInit = false;
+      }
+      let isArrayPattern = isAtDirectBindingOrTargetSlot();
+      if (!isArrayPattern && !canAuditEndExpression(prevToken)) {
+        const closeIdx = findAuditMatchingDelimiter(code, i, '[', ']');
+        if (closeIdx >= 0) {
+          const afterBracket = code.slice(closeIdx + 1);
+          if (
+            /^\s*=(?![=>])/.test(afterBracket) ||
+            (parenDepth > 0 && /^\s*(?:in|of)\b/.test(afterBracket))
+          ) {
+            isArrayPattern = true;
+          }
+        }
+      }
       bracketDepth += 1;
-      const closeIdx = findAuditMatchingDelimiter(code, i, '[', ']');
-      if (closeIdx >= 0 && /^\s*=(?![=>])/.test(code.slice(closeIdx + 1))) {
-        destructuringBracketDepths.add(bracketDepth);
+      if (isArrayPattern) {
+        patternStack.push({
+          kind: 'array',
+          braceDepth,
+          parenDepth,
+          bracketDepth,
+          inDefaultInit: false,
+          afterColon: false,
+        });
       }
       i += 1;
       setPrev('[');
       continue;
     }
     if (ch === ']') {
-      destructuringBracketDepths.delete(bracketDepth);
+      while (
+        patternStack.length > 0 &&
+        patternStack[patternStack.length - 1].kind === 'array' &&
+        patternStack[patternStack.length - 1].bracketDepth >= bracketDepth
+      ) {
+        patternStack.pop();
+      }
       if (bracketDepth > 0) bracketDepth -= 1;
       popExpiredConciseArrows();
       i += 1;
@@ -1477,6 +1713,7 @@ function hasForbiddenTopLevelLocationNavigation(code: string): boolean {
       continue;
     }
     if (ch === '{') {
+      applyAsiIfEnded();
       const parentKind = braceKindStack[braceKindStack.length - 1];
       let nextKind: 'block' | 'object' | 'class' = 'object';
       if (pendingClassBrace) {
@@ -1495,8 +1732,41 @@ function hasForbiddenTopLevelLocationNavigation(code: string): boolean {
       ) {
         nextKind = 'block';
       }
+      let isObjectPattern = false;
+      if (nextKind === 'object') {
+        isObjectPattern = isAtDirectBindingOrTargetSlot();
+        if (!isObjectPattern) {
+          const closeIdx = findAuditMatchingDelimiter(code, i, '{', '}');
+          if (closeIdx >= 0) {
+            const afterBrace = code.slice(closeIdx + 1);
+            if (
+              /^\s*=(?![=>])/.test(afterBrace) ||
+              (parenDepth > 0 && /^\s*(?:in|of)\b/.test(afterBrace))
+            ) {
+              isObjectPattern = true;
+            }
+          }
+        }
+      }
       braceDepth += 1;
       braceKindStack.push(nextKind);
+      if (nextKind === 'class') {
+        classStack.push({
+          braceDepth,
+          parenDepth,
+          bracketDepth,
+          inFieldInit: false,
+        });
+      } else if (isObjectPattern) {
+        patternStack.push({
+          kind: 'object',
+          braceDepth,
+          parenDepth,
+          bracketDepth,
+          inDefaultInit: false,
+          afterColon: false,
+        });
+      }
       if (nextKind === 'block' && (prevToken === ')' || prevToken === '=>')) {
         funcBraceDepthStack.push(braceDepth);
       }
@@ -1512,6 +1782,12 @@ function hasForbiddenTopLevelLocationNavigation(code: string): boolean {
       if (tplBraceStack.length > 0 && tplBraceStack[tplBraceStack.length - 1] === braceDepth) {
         tplBraceStack.pop();
         braceKindStack.pop();
+        while (patternStack.length > 0 && patternStack[patternStack.length - 1].braceDepth >= braceDepth) {
+          patternStack.pop();
+        }
+        while (classStack.length > 0 && classStack[classStack.length - 1].braceDepth >= braceDepth) {
+          classStack.pop();
+        }
         while (declStack.length > 0 && declStack[declStack.length - 1].braceDepth >= braceDepth) {
           declStack.pop();
         }
@@ -1528,6 +1804,12 @@ function hasForbiddenTopLevelLocationNavigation(code: string): boolean {
         continue;
       }
       const closedKind = braceKindStack.pop();
+      while (patternStack.length > 0 && patternStack[patternStack.length - 1].braceDepth >= braceDepth) {
+        patternStack.pop();
+      }
+      while (classStack.length > 0 && classStack[classStack.length - 1].braceDepth >= braceDepth) {
+        classStack.pop();
+      }
       while (declStack.length > 0 && declStack[declStack.length - 1].braceDepth >= braceDepth) {
         declStack.pop();
       }
@@ -1584,26 +1866,7 @@ function hasForbiddenTopLevelLocationNavigation(code: string): boolean {
       const ident = code.slice(start, i);
       const rest = code.slice(i);
 
-      const topDeclBefore = declStack[declStack.length - 1];
-      if (
-        topDeclBefore &&
-        sawNewline &&
-        braceDepth === topDeclBefore.braceDepth &&
-        parenDepth === topDeclBefore.parenDepth &&
-        bracketDepth === topDeclBefore.bracketDepth &&
-        ident !== 'in' &&
-        ident !== 'of' &&
-        ident !== 'instanceof' &&
-        ((topDeclBefore.inInit && canAuditEndExpression(prevToken)) ||
-          (!topDeclBefore.inInit &&
-            topDeclBefore.sawBindingIdent &&
-            prevToken !== ',' &&
-            prevToken !== '{' &&
-            prevToken !== '[' &&
-            prevToken !== ':'))
-      ) {
-        declStack.pop();
-      }
+      applyAsiIfEnded(ident);
 
       if (prevToken !== '.' && prevToken !== '?.') {
         if (ident === 'class') {
@@ -1632,24 +1895,30 @@ function hasForbiddenTopLevelLocationNavigation(code: string): boolean {
       }
 
       const activeDecl = declStack[declStack.length - 1];
-      const inDeclaratorBinding = Boolean(
-        activeDecl &&
-          !activeDecl.inInit &&
-          braceDepth >= activeDecl.braceDepth &&
-          parenDepth === activeDecl.parenDepth
-      );
       if (
-        inDeclaratorBinding &&
         activeDecl &&
+        !activeDecl.inInit &&
         braceDepth === activeDecl.braceDepth &&
+        parenDepth === activeDecl.parenDepth &&
         bracketDepth === activeDecl.bracketDepth
       ) {
         activeDecl.sawBindingIdent = true;
       }
 
-      const inParamList = paramParenDepths.has(parenDepth);
+      const bindingState = isInsideActiveBindingScope();
+      const topPatternNow = patternStack[patternStack.length - 1];
       const isObjectPropertyKey =
-        braceKindStack[braceKindStack.length - 1] === 'object' && /^\s*:/.test(rest);
+        braceKindStack[braceKindStack.length - 1] === 'object' &&
+        (!topPatternNow || (!topPatternNow.inDefaultInit && !topPatternNow.afterColon)) &&
+        /^\s*:/.test(rest);
+      const topClassNow = classStack[classStack.length - 1];
+      const isClassFieldMemberName = Boolean(
+        topClassNow &&
+          !topClassNow.inFieldInit &&
+          braceDepth === topClassNow.braceDepth &&
+          parenDepth === topClassNow.parenDepth &&
+          bracketDepth === topClassNow.bracketDepth
+      );
       const isSingleArrowParam = prevToken !== '.' && prevToken !== '?.' && /^\s*=>/.test(rest);
 
       if (ident === 'location' && prevToken !== '.' && prevToken !== '?.') {
@@ -1658,7 +1927,7 @@ function hasForbiddenTopLevelLocationNavigation(code: string): boolean {
           setPrev(ident);
           continue;
         }
-        if (inDeclaratorBinding && !isObjectPropertyKey) {
+        if (bindingState.inDeclaratorTarget && !isObjectPropertyKey) {
           const targetScope =
             activeDecl?.kind === 'var'
               ? funcBraceDepthStack[funcBraceDepthStack.length - 1] ?? 0
@@ -1667,7 +1936,7 @@ function hasForbiddenTopLevelLocationNavigation(code: string): boolean {
           setPrev(ident);
           continue;
         }
-        if ((inParamList && !isObjectPropertyKey) || isSingleArrowParam) {
+        if ((bindingState.inParamTarget && !isObjectPropertyKey) || isSingleArrowParam) {
           pendingBodyShadowLocation = true;
           setPrev(ident);
           continue;
@@ -1683,10 +1952,15 @@ function hasForbiddenTopLevelLocationNavigation(code: string): boolean {
           ident === 'parent') &&
         prevToken !== '.' &&
         prevToken !== '?.' &&
-        !inDeclaratorBinding &&
-        !inParamList
+        !bindingState.inDeclaratorTarget &&
+        !bindingState.inParamTarget &&
+        !bindingState.inDestructuringTarget &&
+        !isObjectPropertyKey &&
+        !isClassFieldMemberName
       ) {
-        const wm = rest.match(/^(\s*(?:\.|\?\.)\s*location)\b(?![A-Za-z0-9_$])/);
+        const wm = rest.match(
+          /^((?:\s*(?:\.|\?\.)\s*(?:window|self|globalThis|document|top|parent))*\s*(?:\.|\?\.)\s*location)\b(?![A-Za-z0-9_$])/
+        );
         if (wm) {
           const afterLoc = rest.slice(wm[1].length);
           if (FORBIDDEN_LOCATION_TAIL_RE.test(afterLoc)) {
@@ -1698,13 +1972,12 @@ function hasForbiddenTopLevelLocationNavigation(code: string): boolean {
         }
       }
 
-      const curBraceKind = braceKindStack[braceKindStack.length - 1];
       const inNonAssignmentPattern =
-        inDeclaratorBinding ||
-        inParamList ||
-        curBraceKind === 'object' ||
-        curBraceKind === 'class' ||
-        destructuringBracketDepths.has(bracketDepth);
+        bindingState.inDeclaratorTarget ||
+        bindingState.inParamTarget ||
+        bindingState.inDestructuringTarget ||
+        isObjectPropertyKey ||
+        isClassFieldMemberName;
       const isShadowed =
         shadowedLocationBraceDepths.length > 0 || conciseArrowShadowFloors.length > 0;
 
@@ -1729,7 +2002,12 @@ function hasForbiddenTopLevelLocationNavigation(code: string): boolean {
     }
     if (ch === '=' && code[i + 1] === '>') {
       if (pendingBodyShadowLocation && !/^\s*\{/.test(code.slice(i + 2))) {
-        conciseArrowShadowFloors.push({ braceDepth, parenDepth, bracketDepth });
+        conciseArrowShadowFloors.push({
+          braceDepth,
+          parenDepth,
+          bracketDepth,
+          sawBodyToken: false,
+        });
         pendingBodyShadowLocation = false;
       }
       i += 2;
@@ -1749,9 +2027,45 @@ function hasForbiddenTopLevelLocationNavigation(code: string): boolean {
       setPrev(tok);
       continue;
     }
-    if (ch === '=') {
-      const topDecl = declStack[declStack.length - 1];
+    if (ch === ':') {
+      const topPattern = patternStack[patternStack.length - 1];
       if (
+        topPattern &&
+        topPattern.kind === 'object' &&
+        !topPattern.inDefaultInit &&
+        !topPattern.afterColon &&
+        braceDepth === topPattern.braceDepth &&
+        parenDepth === topPattern.parenDepth &&
+        bracketDepth === topPattern.bracketDepth
+      ) {
+        topPattern.afterColon = true;
+      }
+      i += 1;
+      setPrev(':');
+      continue;
+    }
+    if (ch === '=') {
+      const topPattern = patternStack[patternStack.length - 1];
+      const topParam = paramStack[paramStack.length - 1];
+      const topDecl = declStack[declStack.length - 1];
+      const topClass = classStack[classStack.length - 1];
+      if (
+        topPattern &&
+        !topPattern.inDefaultInit &&
+        braceDepth === topPattern.braceDepth &&
+        parenDepth === topPattern.parenDepth &&
+        bracketDepth === topPattern.bracketDepth
+      ) {
+        topPattern.inDefaultInit = true;
+      } else if (
+        topParam &&
+        !topParam.inDefaultInit &&
+        braceDepth === topParam.braceDepth &&
+        parenDepth === topParam.parenDepth &&
+        bracketDepth === topParam.bracketDepth
+      ) {
+        topParam.inDefaultInit = true;
+      } else if (
         topDecl &&
         !topDecl.inInit &&
         braceDepth === topDecl.braceDepth &&
@@ -1759,6 +2073,14 @@ function hasForbiddenTopLevelLocationNavigation(code: string): boolean {
         bracketDepth === topDecl.bracketDepth
       ) {
         topDecl.inInit = true;
+      } else if (
+        topClass &&
+        !topClass.inFieldInit &&
+        braceDepth === topClass.braceDepth &&
+        parenDepth === topClass.parenDepth &&
+        bracketDepth === topClass.bracketDepth
+      ) {
+        topClass.inFieldInit = true;
       }
       i += 1;
       setPrev('=');
@@ -1766,8 +2088,25 @@ function hasForbiddenTopLevelLocationNavigation(code: string): boolean {
     }
     if (ch === ',') {
       popExpiredConciseArrows(',');
+      const topPattern = patternStack[patternStack.length - 1];
+      const topParam = paramStack[paramStack.length - 1];
       const topDecl = declStack[declStack.length - 1];
       if (
+        topPattern &&
+        braceDepth === topPattern.braceDepth &&
+        parenDepth === topPattern.parenDepth &&
+        bracketDepth === topPattern.bracketDepth
+      ) {
+        topPattern.inDefaultInit = false;
+        topPattern.afterColon = false;
+      } else if (
+        topParam &&
+        braceDepth === topParam.braceDepth &&
+        parenDepth === topParam.parenDepth &&
+        bracketDepth === topParam.bracketDepth
+      ) {
+        topParam.inDefaultInit = false;
+      } else if (
         topDecl &&
         braceDepth === topDecl.braceDepth &&
         parenDepth === topDecl.parenDepth &&
@@ -1782,6 +2121,15 @@ function hasForbiddenTopLevelLocationNavigation(code: string): boolean {
     }
     if (ch === ';') {
       popExpiredConciseArrows(';');
+      const topClass = classStack[classStack.length - 1];
+      if (
+        topClass &&
+        braceDepth === topClass.braceDepth &&
+        parenDepth === topClass.parenDepth &&
+        bracketDepth === topClass.bracketDepth
+      ) {
+        topClass.inFieldInit = false;
+      }
       while (
         declStack.length > 0 &&
         declStack[declStack.length - 1].braceDepth === braceDepth &&
@@ -1804,12 +2152,23 @@ function hasForbiddenTopLevelLocationNavigation(code: string): boolean {
 function decodeAuditAttrEntities(raw: string): string {
   if (!raw.includes('&')) return raw;
   return raw
-    .replace(/&quot;|&#34;|&#x22;/gi, '"')
-    .replace(/&apos;|&#39;|&#x27;/gi, "'")
-    .replace(/&lt;|&#60;|&#x3c;/gi, '<')
-    .replace(/&gt;|&#62;|&#x3e;/gi, '>')
-    .replace(/&amp;|&#38;|&#x26;/gi, '&');
+    .replace(/&quot;/gi, '"')
+    .replace(/&apos;/gi, "'")
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&#x([0-9a-f]{1,6});?/gi, (_m, hex: string) => {
+      const cp = parseInt(hex, 16);
+      return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : _m;
+    })
+    .replace(/&#([0-9]{1,7});?/g, (_m, dec: string) => {
+      const cp = parseInt(dec, 10);
+      return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : _m;
+    })
+    .replace(/&amp;/gi, '&');
 }
+
+const AUDIT_ATTR_SCAN_RE =
+  /(\s*)([^\s=/>"']+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+)))?/g;
 
 /**
  * Validates AI-authored prototype HTML before saving:
@@ -1870,22 +2229,37 @@ export function auditPrototypeHtml(
   }
 
   // 1b. Check HTML inline on* event handler attributes outside raw <script>/<style>/<textarea>/<title>/comments
-  if (/\bon[a-z]+\s*=/i.test(html) && /\blocation\b/.test(html)) {
+  if (/on[a-z]+\s*=/i.test(html) && (/\blocation\b/.test(html) || /&#/i.test(html))) {
     const markupOnly = html.replace(
       /<!--[\s\S]*?(?:-->|$)|<script\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?(?:<\/script\s*>|$)|<style\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?(?:<\/style\s*>|$)|<textarea\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?(?:<\/textarea\s*>|$)|<title\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?(?:<\/title\s*>|$)/gi,
       ''
     );
-    const tagRe = /<([A-Za-z][A-Za-z0-9:-]*)\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/g;
+    const tagRe = /<([A-Za-z][A-Za-z0-9:-]*)((?:"[^"]*"|'[^']*'|[^>"'])*)>/g;
     let tm: RegExpExecArray | null;
     while ((tm = tagRe.exec(markupOnly)) !== null) {
       const tagName = tm[1];
       const tagAttrs = tm[2] || '';
-      if (!/\bon[a-z]+\s*=/i.test(tagAttrs) || !/\blocation\b/.test(tagAttrs)) continue;
-      const onAttrRe = /\b(on[a-z]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi;
+      if (!/on[a-z]+\s*=/i.test(tagAttrs) || (!/\blocation\b/.test(tagAttrs) && !/&#/i.test(tagAttrs))) {
+        continue;
+      }
+      AUDIT_ATTR_SCAN_RE.lastIndex = 0;
       let am: RegExpExecArray | null;
-      while ((am = onAttrRe.exec(tagAttrs)) !== null) {
-        const attrName = am[1];
-        const rawCode = decodeAuditAttrEntities(am[2] ?? am[3] ?? '');
+      while ((am = AUDIT_ATTR_SCAN_RE.exec(tagAttrs)) !== null) {
+        if (am[0].length === 0) {
+          AUDIT_ATTR_SCAN_RE.lastIndex += 1;
+          continue;
+        }
+        const attrName = am[2] || '';
+        if (!/^on[a-z]+$/i.test(attrName)) continue;
+        let rawVal = am[3] ?? am[4] ?? am[5] ?? '';
+        if (
+          am[5] !== undefined &&
+          rawVal.endsWith('/') &&
+          am.index + am[0].length === tagAttrs.length
+        ) {
+          rawVal = rawVal.slice(0, -1);
+        }
+        const rawCode = decodeAuditAttrEntities(rawVal);
         if (hasForbiddenTopLevelLocationNavigation(rawCode)) {
           return {
             syntaxError: `Inline event handler (<${tagName} ${attrName}="...">) contains forbidden location navigation (window.location/location.href/location.search assignment or assign/replace/reload). Remove it and rely strictly on data-nav-target="<file>.html" (or window.HiDesignNav.go) or in-page JS view state.`,
@@ -1957,10 +2331,15 @@ export function auditPrototypeHtml(
     }
   }
   const navGoRe =
-    /\bHiDesignNav(?:\?\.|\.)go(?:\?\.)?\s*\(\s*(?:"([^"]*)"|'([^']*)'|`([^`$]*)(?:`|\$\{))/g;
+    /\bHiDesignNav(?:\?\.|\.)go(?:\?\.)?\s*\(\s*(?:"([^"]*)"|'([^']*)'|`([^`$]*)(`|\$\{))/g;
   let goMatch: RegExpExecArray | null;
   while ((goMatch = navGoRe.exec(htmlWithoutStyle)) !== null) {
-    const rawGo = (goMatch[1] ?? goMatch[2] ?? goMatch[3] ?? '').trim();
+    const tplPrefix = goMatch[3];
+    const tplTail = goMatch[4];
+    if (tplPrefix !== undefined && tplTail === '${' && !/[?#]/.test(tplPrefix)) {
+      continue;
+    }
+    const rawGo = (goMatch[1] ?? goMatch[2] ?? tplPrefix ?? '').trim();
     if (rawGo) checkTarget(rawGo);
   }
   if (missingTargets.size > 0) {

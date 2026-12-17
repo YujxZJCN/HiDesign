@@ -636,7 +636,17 @@ html[data-hidesign-state="error"][data-hidesign-state-native="false"] #hidesign-
         assign: function(u){ vdLocProxy.href = u; },
         replace: function(u){ vdLocProxy.href = u; },
         reload: function(){
-          window.HiDesignNav.go(navState.screen + (navState.query || '') + (navState.hash || ''));
+          try {
+            window.parent.postMessage({
+              type: 'HIDESIGN_VDIFF_NAVIGATE',
+              slot: SLOT,
+              targetScreen: navState.screen,
+              query: navState.query || '',
+              hash: navState.hash || '',
+              rawTarget: navState.screen + (navState.query || '') + (navState.hash || ''),
+              reload: true
+            }, '*');
+          } catch(e){}
         },
         toString: function(){ return vdLocProxy.href; }
       };
@@ -974,7 +984,9 @@ html[data-hidesign-state="error"][data-hidesign-state-native="false"] #hidesign-
         if (!navQuery || !navHash) {
           var hostAnchor = (typeof navEl.getAttribute === 'function' && navEl.getAttribute('href'))
             ? navEl
-            : (navEl.closest ? navEl.closest('a[href]') : null);
+            : (ev.target && ev.target.closest ? ev.target.closest('a[href]') : null) ||
+              (navEl.closest ? navEl.closest('a[href]') : null) ||
+              (navEl.querySelector ? navEl.querySelector('a[href]') : null);
           if (hostAnchor && typeof hostAnchor.getAttribute === 'function') {
             var rawHostHref = (hostAnchor.getAttribute('href') || '').trim();
             var parsedHostHref = rawHostHref ? parseLocalHtmlTarget(rawHostHref) : null;

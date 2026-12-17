@@ -21,6 +21,7 @@ import {
 } from '../apps/web/src/lib/exporters.ts';
 import { auditPrototypeHtml } from '../packages/agent-core/src/orchestrator.ts';
 import {
+  extractHtmlNavTargets,
   mergeAgentResultIntoLatestProject,
   resolveVersionPreviewTargetSnapshot,
   rewriteHtmlScreenLinks,
@@ -821,6 +822,16 @@ test('P1/P2 sandbox history.back/forward/go shim, hidesign:navchange + navparams
   const bundleHtml = buildInteractiveMultiPageBundleHtml(dummyProj, '');
   assert.ok(bundleHtml.includes('if (frame.contentWindow && ev.source !== frame.contentWindow) return;'));
   assert.ok(bundleHtml.includes('function normalizeBundleTarget(raw)'));
+  const bundleJsScripts = Array.from(
+    bundleHtml.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)
+  )
+    .filter((m) => !/\btype\s*=\s*["']application\/json["']/i.test(m[1]))
+    .map((m) => m[2]);
+  assert.ok(bundleJsScripts.length >= 1);
+  for (const sc of bundleJsScripts) {
+    // eslint-disable-next-line @typescript-eslint/no-implied-eval
+    assert.doesNotThrow(() => new Function(sc), 'Bundle shell inline JS script must parse cleanly');
+  }
 
   // VersionTreeModal branch-aware fallback without groupId
   const mockVersions: Array<Pick<ArtifactVersionRecord, 'id' | 'kind' | 'filePath' | 'branchName' | 'groupId'>> = [
@@ -860,6 +871,274 @@ test('P1/P2 sandbox history.back/forward/go shim, hidesign:navchange + navparams
     mergedLanded.activeScreenFilePath,
     'index.html',
     'End-of-run focusShifted to entry screen must propagate through mergeAgentResultIntoLatestProject'
+  );
+});
+
+test('Review Round Hardening: ASI concise arrows, object/class arrow location=, nested & for-of destructuring, chained global location, tight/unquoted/entity on* handlers, dynamic template link guard, descendant <a href>, and Version Studio reload/history', () => {
+  // 1. ASI concise arrow parameter `location` must NOT permanently shadow subsequent statements
+  const asiConciseArrow = `const idLoc = location => location\nlocation = "detail.html"`;
+  assert.equal(
+    rewriteInlineScriptForSandboxLocation(asiConciseArrow),
+    `const idLoc = location => location\nwindow.__hdLocationProxy = "detail.html"`
+  );
+  assert.ok(
+    auditPrototypeHtml(`<!doctype html><html><body><script>${asiConciseArrow}</script></body></html>`, ['index.html', 'detail.html']).syntaxError,
+    'auditPrototypeHtml must flag bare location = after ASI concise arrow'
+  );
+
+  // 2. Object literal concise arrow / value & class field arrow must be rewritten and audited, while preserving class field member `location = ...`
+  const objAndClassJs = [
+    `const actions = { go: () => location = "pickup.html", direct: ok && (location = "checkout.html") };`,
+    `class CheckoutView { location = "A1自提柜"; handlePay = () => (location = "pickup.html"); }`,
+  ].join('\n');
+  const rewrittenObjClass = rewriteInlineScriptForSandboxLocation(objAndClassJs);
+  assert.ok(rewrittenObjClass.includes('go: () => window.__hdLocationProxy = "pickup.html"'));
+  assert.ok(rewrittenObjClass.includes('direct: ok && (window.__hdLocationProxy = "checkout.html")'));
+  assert.ok(rewrittenObjClass.includes('class CheckoutView { location = "A1自提柜";'));
+  assert.ok(rewrittenObjClass.includes('handlePay = () => (window.__hdLocationProxy = "pickup.html")'));
+  assert.ok(
+    auditPrototypeHtml(`<script>const actions = { go: () => location = "pickup.html" };</script>`, ['index.html']).syntaxError
+  );
+  assert.ok(
+    auditPrototypeHtml(`<script>class CheckoutView { location = "A1"; pay = () => (location = "pickup.html"); }</script>`, ['index.html']).syntaxError
+  );
+  assert.equal(
+    auditPrototypeHtml(`<script>class CheckoutView { a = 1\n location = "A1"\n b = 2 }</script>`, ['index.html']).syntaxError,
+    undefined
+  );
+
+  // 3. Nested object & array destructuring + for-of destructuring must NOT corrupt targets, while default initializer expressions ARE rewritten
+  const nestedDestructure = [
+    `({ a: { location = "fallback" } } = obj);`,
+    `let first; [first, [location = "home"]] = [[1, []]];`,
+    `for ([location = "row-default"] of rows) {}`,
+    `({ item = (location = "pickup.html") } = obj);`,
+  ].join('\n');
+  const rewrittenDestructure = rewriteInlineScriptForSandboxLocation(nestedDestructure);
+  assert.ok(rewrittenDestructure.includes(`({ a: { location = "fallback" } } = obj);`));
+  assert.ok(rewrittenDestructure.includes(`[first, [location = "home"]] = [[1, []]];`));
+  assert.ok(rewrittenDestructure.includes(`for ([location = "row-default"] of rows) {}`));
+  assert.ok(rewrittenDestructure.includes(`({ item = (window.__hdLocationProxy = "pickup.html") } = obj);`));
+  assert.equal(
+    auditPrototypeHtml(`<script>for ([location = "row-default"] of rows) {}</script>`, ['index.html']).syntaxError,
+    undefined
+  );
+
+  // 4. Chained global qualifiers (window.document.location, globalThis.window?.document?.location, parent.location, top.location), ASI object + comma, and block close + regex with quote
+  const trickyGlobals = [
+    `window.document.location.href = "pickup.html";`,
+    `globalThis.window?.document?.location?.assign("history.html");`,
+    `parent.location = "checkout.html";`,
+    `top.location.href = "index.html";`,
+    `const cfg = { a: 1 }\nnoop(), location = "pickup.html"`,
+    `if (ready) { boot(); }\n/a'b/.test(str); location = "history.html";`,
+  ].join('\n');
+  const rewrittenTricky = rewriteInlineScriptForSandboxLocation(trickyGlobals);
+  assert.ok(!rewrittenTricky.includes('window.document.location'));
+  assert.ok(rewrittenTricky.includes('noop(), window.__hdLocationProxy = "pickup.html"'));
+  assert.ok(rewrittenTricky.includes(`/a'b/.test(str); window.__hdLocationProxy = "history.html";`));
+  for (const line of [
+    `window.document.location.href = "pickup.html";`,
+    `const cfg = { a: 1 }\nnoop(), location = "pickup.html"`,
+    `if (ready) { boot(); }\n/a'b/.test(str); location = "history.html";`,
+  ]) {
+    assert.ok(
+      auditPrototypeHtml(`<script>${line}</script>`, ['index.html']).syntaxError,
+      `Expected auditPrototypeHtml to block: ${line}`
+    );
+  }
+
+  // 5. HTML inline on* attributes: tight zero-space attributes, unquoted HTML5 attributes, single-quoted nested double-quote entities, numeric entities, and non-event attribute isolation
+  const trickyMarkup = `<!doctype html><html><body>
+    <div id="doc" data-example='onclick="location.href=&quot;evil.html&quot;"'>Safe</div>
+    <button class="cta"onclick='location.href="detail.html?x=1&amp;y=2"'>TightSingle</button>
+    <button id="unq" onclick=location.reload()>Unquoted</button>
+    <button id="num" onclick="location&#x3d;'pickup.html'">NumericEq</button>
+  </body></html>`;
+  const rewrittenMarkup = rewriteHtmlScriptsForSandboxLocation(trickyMarkup);
+  assert.ok(
+    rewrittenMarkup.includes(`data-example='onclick="location.href=&quot;evil.html&quot;"'`),
+    'Non-event data-example attribute containing onclick=... text must never be mutated'
+  );
+  assert.ok(
+    rewrittenMarkup.includes(`class="cta"onclick='(typeof __hdLocationProxy!=="undefined"&amp;&amp;location===window.location?window.__hdLocationProxy:location).href="detail.html?x=1&amp;y=2"'`),
+    'Zero-whitespace single-quoted onclick with nested double quotes & &amp; must rewrite cleanly'
+  );
+  assert.ok(
+    rewrittenMarkup.includes(`id="unq" onclick="(typeof __hdLocationProxy!==&quot;undefined&quot;&amp;&amp;location===window.location?window.__hdLocationProxy:location).reload()"`),
+    'Unquoted HTML5 onclick=location.reload() must be rewritten and safely quoted'
+  );
+  assert.ok(
+    rewrittenMarkup.includes(`id="num" onclick="window.__hdLocationProxy='pickup.html'"`),
+    'Numeric HTML entity &#x3d; (=) inside onclick must decode and rewrite cleanly'
+  );
+  assert.equal(
+    auditPrototypeHtml(`<!doctype html><html><body><div data-example='onclick="location.href=1"'></div></body></html>`, ['index.html']).syntaxError,
+    undefined,
+    'Non-event data-example attribute must not trigger false-positive audit error'
+  );
+  assert.ok(
+    auditPrototypeHtml(`<!doctype html><html><body><button onclick=location.reload()>R</button></body></html>`, ['index.html']).syntaxError,
+    'Unquoted onclick=location.reload() must be blocked by auditPrototypeHtml'
+  );
+  assert.ok(
+    auditPrototypeHtml(`<!doctype html><html><body><button class="cta"onclick="location&#x3d;'pickup.html'">P</button></body></html>`, ['index.html']).syntaxError,
+    'Zero-whitespace + numeric-entity onclick must be blocked by auditPrototypeHtml'
+  );
+
+  // 6. Dynamic filename template literal guard across scanPrototypeScreenLinks, rewriteHtmlScreenLinks, extractHtmlNavTargets, and auditPrototypeHtml
+  const dynamicTplFiles = {
+    'index.html': `<!doctype html><html><body>
+      <form action="search.html?q=1"><button formaction="checkout.html">Buy</button></form>
+      <script>
+        HiDesignNav.go(\`step-\${n}.html\`);
+        HiDesignNav.go(\`step\${n}.html\`);
+        HiDesignNav?.go?.(\`step.html?idx=\${n}\`);
+      </script>
+    </body></html>`,
+    'step.html': '<h1>Step</h1>',
+    'search.html': '<h1>Search</h1>',
+    'checkout.html': '<h1>Checkout</h1>',
+  };
+  const dynScan = scanPrototypeScreenLinks(dynamicTplFiles);
+  assert.deepEqual(dynScan.brokenLinks, [], 'Dynamic filename template literals must not hallucinate broken links');
+  assert.deepEqual(
+    extractHtmlNavTargets(dynamicTplFiles['index.html']),
+    ['checkout.html', 'search.html', 'step.html']
+  );
+  const dynAudit = auditPrototypeHtml(dynamicTplFiles['index.html'], Object.keys(dynamicTplFiles));
+  assert.deepEqual(dynAudit.warnings, []);
+  const dynRenamed = rewriteHtmlScreenLinks(dynamicTplFiles['index.html'], 'step.html', 'wizard.html');
+  assert.equal(dynRenamed.count, 1, 'Only static filename template step.html?idx=${n} should rewrite, never step${n}.html');
+  assert.ok(dynRenamed.html.includes('HiDesignNav.go(`step-${n}.html`)'));
+  assert.ok(dynRenamed.html.includes('HiDesignNav.go(`step${n}.html`)'));
+  assert.ok(dynRenamed.html.includes('HiDesignNav?.go?.(`wizard.html?idx=${n}`)'));
+
+  // 7. Descendant <a href="rules.html?tier=2#vip"> inside outer <li data-nav-target="rules.html"> + Version Studio reload: true & history + Workspace hashFrag sync
+  const descChildAnchor: Record<string, any> = {
+    tagName: 'A',
+    getAttribute(k: string) {
+      return k === 'href' ? 'rules.html?tier=2#vip' : null;
+    },
+    closest(sel: string) {
+      if (sel === '[data-nav-target]') return outerLi;
+      if (sel === 'a[href]') return descChildAnchor;
+      return null;
+    },
+  };
+  const outerLi: Record<string, any> = {
+    tagName: 'LI',
+    getAttribute(k: string) {
+      return k === 'data-nav-target' ? 'rules.html' : null;
+    },
+    closest(sel: string) {
+      return sel === '[data-nav-target]' ? outerLi : null;
+    },
+    querySelector(sel: string) {
+      return sel === 'a[href]' ? descChildAnchor : null;
+    },
+  };
+  const vdReloadDoc = buildVersionPreviewSrcDoc(
+    '<!doctype html><html><body></body></html>',
+    '',
+    { densityScale: 1, fontMood: 'design-system', darkMode: false },
+    'preview',
+    { filePath: 'pickup.html', query: '?code=628419' }
+  );
+  const vdMsgs: Array<Record<string, any>> = [];
+  const vdCaptures: Array<(e: any) => void> = [];
+  const vdWin: Record<string, any> = {
+    history: { pushState() {}, replaceState() {} },
+    parent: { postMessage(m: Record<string, any>) { vdMsgs.push(m); } },
+    getComputedStyle() { return {}; },
+    addEventListener() {},
+  };
+  const vdDocMock: Record<string, any> = {
+    readyState: 'complete',
+    documentElement: {
+      clientWidth: 430,
+      clientHeight: 860,
+      style: { setProperty() {}, removeProperty() {} },
+      classList: { add() {}, remove() {}, contains() { return false; } },
+      getAttribute() { return 'populated'; },
+      setAttribute() {},
+      removeAttribute() {},
+      toggleAttribute() {},
+      addEventListener() {},
+    },
+    body: { firstElementChild: null, children: [], appendChild() {} },
+    getElementById() { return null; },
+    createElement() { return { style: {}, setAttribute() {} }; },
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+    addEventListener(t: string, fn: (e: any) => void, opts?: any) {
+      if (t === 'click' && (opts === true || opts?.capture)) vdCaptures.push(fn);
+    },
+  };
+  const vdVm = vm.createContext({
+    window: vdWin,
+    document: vdDocMock,
+    history: vdWin.history,
+    Math, Date, String, Number, Boolean, Array, Object, RegExp, JSON, Error,
+    encodeURIComponent, decodeURIComponent, setTimeout, clearTimeout,
+  });
+  for (const sc of extractInlineScripts(vdReloadDoc)) vm.runInContext(sc, vdVm);
+  for (const fn of vdCaptures) {
+    fn({
+      target: outerLi,
+      preventDefault() {},
+      stopPropagation() {},
+      stopImmediatePropagation() {},
+    });
+  }
+  const liNav = vdMsgs.find((m) => m.type === 'HIDESIGN_VDIFF_NAVIGATE' && m.targetScreen === 'rules.html');
+  assert.equal(liNav?.query, '?tier=2');
+  assert.equal(liNav?.hash, '#vip');
+
+  vm.runInContext('window.history.go(0); window.history.back();', vdVm);
+  const vdReloadMsg = vdMsgs.find((m) => m.type === 'HIDESIGN_VDIFF_NAVIGATE' && m.reload === true);
+  assert.ok(vdReloadMsg, 'Version Studio history.go(0) / location.reload() must post reload: true');
+  assert.equal(vdReloadMsg?.targetScreen, 'pickup.html');
+  assert.equal(vdReloadMsg?.query, '?code=628419');
+  assert.ok(
+    vdMsgs.some((m) => m.type === 'HIDESIGN_VDIFF_HISTORY_NAV' && m.direction === 'back'),
+    'Version Studio history.back() must post HIDESIGN_VDIFF_HISTORY_NAV'
+  );
+
+  const vStageSrc = fs.readFileSync(
+    path.join(process.cwd(), 'apps/web/src/components/od/VersionVisualStage.tsx'),
+    'utf8'
+  );
+  const vModalSrc = fs.readFileSync(
+    path.join(process.cwd(), 'apps/web/src/components/od/VersionTreeModal.tsx'),
+    'utf8'
+  );
+  const wsSrc = fs.readFileSync(
+    path.join(process.cwd(), 'apps/web/src/components/od/ProjectRightWorkspace.tsx'),
+    'utf8'
+  );
+  const expSrc = fs.readFileSync(
+    path.join(process.cwd(), 'apps/web/src/lib/exporters.ts'),
+    'utf8'
+  );
+  assert.ok(
+    vStageSrc.includes("d.type === 'HIDESIGN_VDIFF_HISTORY_NAV'") &&
+      vStageSrc.includes('setPreviewReloadRev((r) => r + 1)'),
+    'VersionVisualStage must handle HIDESIGN_VDIFF_HISTORY_NAV and increment previewReloadRev on reload'
+  );
+  assert.ok(
+    vModalSrc.includes('handlePreviewHistoryNavigate') &&
+      vModalSrc.includes('onPreviewHistoryNavigate={handlePreviewHistoryNavigate}'),
+    'VersionTreeModal must wire in-session back/forward preview history navigation'
+  );
+  assert.ok(
+    wsSrc.includes('if (cached) cached.hashFrag = hash;') &&
+      wsSrc.includes('if (inPl) inPl.hashFrag = hash;'),
+    'ProjectRightWorkspace must sync hashFrag in cache/inPlace entries on 0ms same-screen hash navigation'
+  );
+  assert.ok(
+    expSrc.includes('<!-- hd-bundle-seq:'),
+    'buildInteractiveMultiPageBundleHtml must stamp incrementing sequence comments for deterministic same-screen reload'
   );
 });
 
@@ -1529,6 +1808,65 @@ test(
       await assertVisibleScreenNotBlank(
         `document.title.includes('今日出炉')`,
         'Bakery Stage 3 index.html after Deck exit'
+      );
+
+      // MANUAL EDIT MODE (inPlaceSyncedByFileRef) + CROSS-PAGE STORE MUTATION + RETURN REMOUNT TEST:
+      // Enable Direct Edit (`直改`) on index.html, edit <h1> in-place to "今日出炉 · 店庆版" (populates inPlaceSyncedByFileRef & persists to project.files),
+      // disable Direct Edit, jump to history.html and reorder (mutating HiDesignStore -> returns to index.html),
+      // and verify BOTH the persisted manual edit ("店庆版") AND new HiDesignStore notice ("已按今日供应预选") render non-blank!
+      await cdp.evalJson(`(() => {
+        const editBtn = Array.from(document.querySelectorAll('button')).find(
+          (b) => (b.textContent || '').trim() === '直改' || (b.textContent || '').trim() === 'Direct Edit'
+        );
+        if (!editBtn) throw new Error('Missing Stage 3 Direct Edit toggle button');
+        editBtn.click();
+      })()`);
+      await new Promise((r) => setTimeout(r, 220));
+      await evalInVisibleFrame(
+        `document.title.includes('今日出炉') && document.documentElement.hasAttribute('data-od-edit-mode')`,
+        `(() => {
+          // Clicking a [data-nav-target] button while Direct Edit is active (toggleAttribute sets data-od-edit-mode="")
+          // must select it for editing and NEVER hijack navigation away from index.html!
+          const navBtn = document.querySelector('[data-nav-target="history.html"]');
+          if (navBtn) navBtn.click();
+          const h1 = document.querySelector('h1');
+          if (!h1) throw new Error('Missing <h1> on bakery index.html');
+          h1.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
+          const editing = document.querySelector('[data-od-editing="true"]') || h1;
+          editing.textContent = '今日出炉 · 店庆版';
+          editing.dispatchEvent(new InputEvent('input', { bubbles: true }));
+          editing.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        })()`,
+        'Bakery in-place manual edit on index.html h1 (+ [data-nav-target] edit-mode guard)'
+      );
+      await new Promise((r) => setTimeout(r, 600));
+      await cdp.evalJson(`(() => {
+        const editBtn = Array.from(document.querySelectorAll('button')).find(
+          (b) => (b.textContent || '').trim() === '直改' || (b.textContent || '').trim() === 'Direct Edit'
+        );
+        if (editBtn && editBtn.getAttribute('aria-pressed') !== 'false') editBtn.click();
+      })()`);
+      await new Promise((r) => setTimeout(r, 220));
+
+      await evalInVisibleFrame(
+        `document.title.includes('今日出炉')`,
+        `document.querySelector('[data-nav-target="history.html"]').click()`,
+        'Bakery post-manual-edit index -> history.html'
+      );
+      await assertVisibleScreenNotBlank(
+        `document.title.includes('买单记录')`,
+        'Bakery history.html before store mutation back to in-place-edited index.html',
+        'history.html'
+      );
+      await evalInVisibleFrame(
+        `document.title.includes('买单记录')`,
+        `document.querySelector('button.outline').click(); document.getElementById('go').click();`,
+        'Bakery history reorder -> invalidate inPlaceSyncedByFileRef on index.html'
+      );
+      await assertVisibleScreenNotBlank(
+        `document.title.includes('今日出炉') && (document.querySelector('h1')?.innerText || '').includes('店庆版') && (document.getElementById('notice')?.innerText || '').includes('已按今日供应预选')`,
+        'Bakery index.html preserves manual edit AND refreshes storeRev cleanly without OOPIF blank screen',
+        'index.html'
       );
 
       // =========================================================================
