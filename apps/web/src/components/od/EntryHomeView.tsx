@@ -28,6 +28,7 @@ import {
   getDesignSystemSourceBadgeLabel,
   getDesignSystemSourceType,
   localizeDesignSystemDescription,
+  normalizeProjectRename,
   pluralEn,
   sortProjects,
   type AssetCatalog,
@@ -733,6 +734,8 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
   const [dsPolarityFilter, setDsPolarityFilter] = useState<DesignSystemPolarityFilter>('all');
   const heroFileRef = useRef<HTMLInputElement>(null);
   const mainScrollRef = useRef<HTMLElement>(null);
+  const projectsRef = useRef<ProjectRecord[]>(projects);
+  projectsRef.current = projects;
   const prevSectionRef = useRef<HomeSection>(section);
   const prevProjectQuerySortRef = useRef({ search: projectSearch, sort: projectSort });
 
@@ -755,14 +758,39 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
     }
   }, [projectSearch, projectSort]);
 
+  const hasProjects = projects.length > 0;
+
   useEffect(() => {
-    if (projects.length === 0) return;
+    if (!hasProjects) return;
     setNowMs(Date.now());
-    const timer = setInterval(() => {
+  }, [hasProjects, projects]);
+
+  useEffect(() => {
+    if (!hasProjects) return;
+    const refreshNow = () => {
       setNowMs(Date.now());
-    }, 60_000);
-    return () => clearInterval(timer);
-  }, [projects.length > 0]);
+    };
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      refreshNow();
+    };
+    const timer = setInterval(refreshNow, 60_000);
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('focus', refreshNow);
+    }
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
+    return () => {
+      clearInterval(timer);
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('focus', refreshNow);
+      }
+      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
+    };
+  }, [hasProjects]);
 
   useEffect(() => {
     if (!canWriteProject) {
@@ -946,8 +974,10 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
   }, []);
   const handleCommitRename = useCallback(
     (projectId: string, nextName: string) => {
-      if (nextName) {
-        void onRenameProject(projectId, nextName);
+      const existing = projectsRef.current.find((p) => p.id === projectId);
+      const normalized = normalizeProjectRename(existing?.name, nextName);
+      if (normalized !== null) {
+        void onRenameProject(projectId, normalized);
       }
       setRenamingId(null);
     },

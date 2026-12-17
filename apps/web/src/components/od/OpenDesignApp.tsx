@@ -43,8 +43,10 @@ import {
   localizeSystemVersionLabel,
   mergeAgentResultIntoLatestProject,
   mergeCrdtSketchElementOrSlimPatch,
+  mergeRefreshedProjectSummaries,
   mergeSketchElementsCrdt,
   mergeSketchSceneJsonCrdt,
+  normalizeProjectRename,
   parseProjectUpdatedAtMs,
   prepareStageSyncBeforeDesignSystemMutation,
   prepareStageSyncBeforeIdeaMutation,
@@ -2995,11 +2997,21 @@ export const OpenDesignApp: React.FC<{
   // Project CRUD: Rename, Duplicate, Delete
   const handleRenameProject = useCallback(
     async (projectId: string, nextName: string) => {
-      const { ok } = await mutateAndPersistProject(projectId, (latest) => ({
-        ...latest,
-        name: nextName,
-      }));
-      if (ok) notify(`已重命名为「${nextName}」`);
+      const existing = projectsRef.current.find((p) => p.id === projectId);
+      const normalized = normalizeProjectRename(existing?.name, nextName);
+      if (normalized === null) return;
+      let didRename = false;
+      const { ok } = await mutateAndPersistProject(projectId, (latest) => {
+        if (normalizeProjectRename(latest.name, normalized) === null) {
+          return latest;
+        }
+        didRename = true;
+        return {
+          ...latest,
+          name: normalized,
+        };
+      });
+      if (ok && didRename) notify(`已重命名为「${normalized}」`);
     },
     [mutateAndPersistProject, notify]
   );
@@ -5848,78 +5860,14 @@ export const OpenDesignApp: React.FC<{
       const json = (await res.json().catch(() => null)) as { projects?: ProjectRecord[] } | null;
       if (!Array.isArray(json?.projects) || epochAtStart !== workspaceLoadEpochRef.current) return;
       const serverList = json.projects;
-      const serverIds = new Set(serverList.map((p) => p.id));
-      const staleOpenIdsToRefresh: string[] = [];
+      let staleOpenIdsToRefresh: string[] = [];
       updateProjectsState((prev) => {
-        const prevById = new Map(prev.map((p) => [p.id, p]));
-        let changed = serverList.length !== prev.length;
-        const merged: ProjectRecord[] = [];
-        for (let i = 0; i < serverList.length; i += 1) {
-          const sp = serverList[i];
-          const existing = prevById.get(sp.id);
-          if (!existing) {
-            changed = true;
-            merged.push(sp);
-            continue;
-          }
-          const inFlight = (inFlightPatchCountByProjectRef.current.get(existing.id) || 0) > 0;
-          if (inFlight) {
-            if (prev[i] !== existing) changed = true;
-            merged.push(existing);
-            continue;
-          }
-          const serverTs = parseProjectUpdatedAtMs(sp.updatedAt);
-          const existingTs = parseProjectUpdatedAtMs(existing.updatedAt);
-          const serverIsNewer =
-            sp.updatedAt !== existing.updatedAt &&
-            Number.isFinite(serverTs) &&
-            (!Number.isFinite(existingTs) || serverTs > existingTs);
-          if (
-            !serverIsNewer &&
-            sp.name === existing.name &&
-            sp.activeStage === existing.activeStage
-          ) {
-            if (prev[i] !== existing) changed = true;
-            merged.push(existing);
-            continue;
-          }
-          changed = true;
-          if (!existing.listSummaryOnly) {
-            if (openProjectIdsRef.current.includes(existing.id)) {
-              if (serverIsNewer) staleOpenIdsToRefresh.push(existing.id);
-              merged.push({
-                ...existing,
-                name: sp.name,
-                shareEnabled: sp.shareEnabled,
-                shareSlug: sp.shareSlug,
-                ...(serverIsNewer
-                  ? {
-                      updatedAt: sp.updatedAt,
-                      productGraph: {
-                        ...existing.productGraph,
-                        brief: sp.productGraph.brief,
-                        designSystemSlug: sp.productGraph.designSystemSlug,
-                        screens: sp.productGraph.screens,
-                        tweaks: sp.productGraph.tweaks,
-                      },
-                    }
-                  : {}),
-                screenCount: sp.screenCount ?? Object.keys(existing.files || {}).length,
-              });
-            } else {
-              merged.push(sp);
-            }
-          } else {
-            merged.push(sp);
-          }
-        }
-        for (const p of prev) {
-          if (!serverIds.has(p.id) && (inFlightPatchCountByProjectRef.current.get(p.id) || 0) > 0) {
-            changed = true;
-            merged.push(p);
-          }
-        }
-        return changed ? merged : prev;
+        const res = mergeRefreshedProjectSummaries(prev, serverList, {
+          inFlightPatchCountByProject: inFlightPatchCountByProjectRef.current,
+          openProjectIds: openProjectIdsRef.current,
+        });
+        staleOpenIdsToRefresh = res.staleOpenIdsToRefresh;
+        return res.projects;
       });
       for (const pid of staleOpenIdsToRefresh) {
         void refreshActiveProjectRef.current?.(pid, { lite: !versionsOpenRef.current });

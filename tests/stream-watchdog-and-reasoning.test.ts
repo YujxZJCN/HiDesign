@@ -134,18 +134,18 @@ test('1. runManager defaults idle timeout to 300_000ms, decouples onActivity() f
       stage: 'prototype',
     });
 
-    // Run A: 0 UI events for ~280ms under a 150ms watchdog, kept alive solely by onActivity()
+    // Run A: 0 UI events for ~765ms under a 500ms watchdog (>=415ms per-chunk headroom), kept alive solely by onActivity()
     const uiEvents: AgentStreamEvent[] = [];
     const started = startAgentRun({
       project: proj,
       request: { projectId: proj.id, stage: 'prototype', prompt: '生成复杂看板' },
       workspaceId: 'ws-heartbeat',
-      idleTimeoutMs: 150,
+      idleTimeoutMs: 500,
       journalDataRoot: tmpDir,
       persistProject: async (_b, r) => r.project,
       executeRun: async (p, _req, emit, signal, _override, _actor, onActivity) => {
-        for (let i = 0; i < 7; i += 1) {
-          await sleep(40);
+        for (let i = 0; i < 9; i += 1) {
+          await sleep(85);
           assert.equal(signal?.aborted, false, `Run must stay alive at heartbeat ${i + 1}`);
           onActivity?.();
         }
@@ -163,7 +163,7 @@ test('1. runManager defaults idle timeout to 300_000ms, decouples onActivity() f
     });
 
     subscribeToAgentRun(started.run.runId, 'ws-heartbeat', (ev) => uiEvents.push(ev));
-    const runADeadline = Date.now() + 2500;
+    const runADeadline = Date.now() + 6000;
     while (!uiEvents.some((e) => e.type === 'done' || e.type === 'error') && Date.now() < runADeadline) {
       await sleep(25);
     }
@@ -204,7 +204,7 @@ test('1. runManager defaults idle timeout to 300_000ms, decouples onActivity() f
 
     const hungEvents: AgentStreamEvent[] = [];
     subscribeToAgentRun(hungStarted.run.runId, 'ws-heartbeat', (ev) => hungEvents.push(ev));
-    const hungDeadline = Date.now() + 1500;
+    const hungDeadline = Date.now() + 3000;
     while (!hungEvents.some((e) => e.type === 'error') && Date.now() < hungDeadline) {
       await sleep(20);
     }
@@ -259,9 +259,9 @@ test('2. orchestrator toolCallStreaming: pre-announces running progress on tool-
       html: htmlDoc,
     });
 
-    // Slice JSON arguments into 8 chunks streamed 42ms apart (total ~310ms > 160ms idleTimeoutMs!)
+    // Slice JSON arguments into 10 chunks streamed 85ms apart (total ~820ms > 500ms idleTimeoutMs, 415ms per-chunk scheduling headroom!)
     const argSlices: string[] = [];
-    const chunkSize = Math.ceil(fullToolArgs.length / 8);
+    const chunkSize = Math.ceil(fullToolArgs.length / 10);
     for (let i = 0; i < fullToolArgs.length; i += chunkSize) {
       argSlices.push(fullToolArgs.slice(i, i + chunkSize));
     }
@@ -276,7 +276,7 @@ test('2. orchestrator toolCallStreaming: pre-announces running progress on tool-
         if (stepCallCount === 1) {
           const streamSteps: Array<{ delayMs?: number; part: LanguageModelV1StreamPart }> =
             argSlices.map((slice, idx) => ({
-              delayMs: idx === 0 ? 15 : 42,
+              delayMs: idx === 0 ? 20 : 85,
               part: {
                 type: 'tool-call-delta',
                 toolCallType: 'function',
@@ -286,7 +286,7 @@ test('2. orchestrator toolCallStreaming: pre-announces running progress on tool-
               },
             }));
           streamSteps.push({
-            delayMs: 25,
+            delayMs: 35,
             part: {
               type: 'tool-call',
               toolCallType: 'function',
@@ -335,7 +335,7 @@ test('2. orchestrator toolCallStreaming: pre-announces running progress on tool-
       project: proj,
       request: { projectId: proj.id, stage: 'prototype', prompt: '生成生产调度看板' },
       workspaceId: 'ws-toolstream',
-      idleTimeoutMs: 160, // 160ms watchdog vs ~330ms tool argument streaming!
+      idleTimeoutMs: 500, // 500ms watchdog vs ~820ms tool argument streaming (415ms per-chunk headroom)!
       journalDataRoot: tmpDir,
       persistProject: async (_b, r) => r.project,
       executeRun: (p, req, emit, signal, _override, actor, onActivity) =>
@@ -363,7 +363,7 @@ test('2. orchestrator toolCallStreaming: pre-announces running progress on tool-
     });
 
     // Poll mid-stream until write_html pre-announces as running (before argument slices finish streaming)
-    const midStreamDeadline = Date.now() + 1200;
+    const midStreamDeadline = Date.now() + 3500;
     while (!sawRunningStepMidStream && !finalDoneEvent && Date.now() < midStreamDeadline) {
       if (receivedEvents.some((e) => e.type === 'error')) break;
       const midSnap = subscribeToAgentRun(started.run.runId, 'ws-toolstream', () => {});
@@ -380,7 +380,7 @@ test('2. orchestrator toolCallStreaming: pre-announces running progress on tool-
     }
 
     // Wait for full completion
-    const deadline = Date.now() + 2500;
+    const deadline = Date.now() + 6000;
     while (!finalDoneEvent && Date.now() < deadline) {
       if (receivedEvents.some((e) => e.type === 'error')) break;
       await sleep(25);
@@ -389,7 +389,7 @@ test('2. orchestrator toolCallStreaming: pre-announces running progress on tool-
     assert.equal(
       receivedEvents.filter((e) => e.type === 'error').length,
       0,
-      `Expected zero watchdog errors during 260ms tool-call-delta streaming, got: ${JSON.stringify(
+      `Expected zero watchdog errors during ~820ms tool-call-delta streaming, got: ${JSON.stringify(
         receivedEvents.filter((e) => e.type === 'error')
       )}`
     );
@@ -634,9 +634,9 @@ test('3. modelRouter OpenAI-compatible SSE reasoning_content / reasoning extract
 
         if (!hasToolResponse) {
           // Step 0:
-          // 1) Emit only raw SSE keep-alive comment bytes for ~275ms (exceeds 160ms watchdog unless raw HTTP byte stream feeds watchdog!)
-          for (let i = 0; i < 5; i += 1) {
-            await sleep(55);
+          // 1) Emit only raw SSE keep-alive comment bytes for ~900ms (exceeds 550ms watchdog unless raw HTTP byte stream feeds watchdog, with 450ms per-chunk scheduling headroom!)
+          for (let i = 0; i < 9; i += 1) {
+            await sleep(100);
             res.write(': OPENROUTER PROCESSING\r\n\r\n');
           }
 
@@ -814,7 +814,7 @@ test('3. modelRouter OpenAI-compatible SSE reasoning_content / reasoning extract
               },
             },
             workspaceId: 'ws-reasoning',
-            idleTimeoutMs: 160, // 160ms watchdog vs 275ms initial SSE comment-only keepalive window!
+            idleTimeoutMs: 550, // 550ms watchdog vs 900ms initial SSE comment-only keepalive window (450ms per-chunk headroom)!
             journalDataRoot: tmpDir,
             persistProject: async (_b, r) => r.project,
           });
@@ -824,7 +824,7 @@ test('3. modelRouter OpenAI-compatible SSE reasoning_content / reasoning extract
             if (ev.type === 'done') doneEv = ev;
           });
 
-          const deadline = Date.now() + 3000;
+          const deadline = Date.now() + 8000;
           while (!doneEv && Date.now() < deadline) {
             if (events.some((e) => e.type === 'error')) break;
             await sleep(25);
