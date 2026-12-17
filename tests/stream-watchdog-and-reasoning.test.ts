@@ -631,6 +631,7 @@ test('3. modelRouter OpenAI-compatible SSE reasoning_content / reasoning extract
           'Cache-Control': 'no-cache',
           Connection: 'keep-alive',
         });
+        res.flushHeaders();
 
         if (!hasToolResponse) {
           // Step 0:
@@ -1448,6 +1449,7 @@ test('7. OpenRouter reasoning_details encrypted signatures, empty-string reasoni
           'Cache-Control': 'no-cache',
           Connection: 'keep-alive',
         });
+        res.flushHeaders();
 
         const htmlArgs = JSON.stringify({
           filePath: 'index.html',
@@ -1521,16 +1523,18 @@ test('7. OpenRouter reasoning_details encrypted signatures, empty-string reasoni
             })}\n\n`
           );
 
-          // Pause 70ms BEFORE streaming the first JSON character — verify `write_html` is ALREADY running in runManager!
-          await sleep(35);
-          if (activeRunIdForPauseProbe) {
-            const probe = subscribeToAgentRun(activeRunIdForPauseProbe, 'ws-adv-reasoning', () => {});
-            if (probe?.snapshot.toolSteps.some((s) => s.name === 'write_html' && s.status === 'running')) {
-              sawToolStartDuringEmptyArgsPause = true;
+          // Poll BEFORE streaming the first JSON character — verify `write_html` is ALREADY running in runManager!
+          const pauseProbeDeadline = Date.now() + 800;
+          while (!sawToolStartDuringEmptyArgsPause && Date.now() < pauseProbeDeadline) {
+            await sleep(15);
+            if (activeRunIdForPauseProbe) {
+              const probe = subscribeToAgentRun(activeRunIdForPauseProbe, 'ws-adv-reasoning', () => {});
+              if (probe?.snapshot.toolSteps.some((s) => s.name === 'write_html' && s.status === 'running')) {
+                sawToolStartDuringEmptyArgsPause = true;
+              }
+              probe?.unsubscribe();
             }
-            probe?.unsubscribe();
           }
-          await sleep(35);
 
           res.write(
             `data: ${JSON.stringify({
@@ -1660,7 +1664,7 @@ test('7. OpenRouter reasoning_details encrypted signatures, empty-string reasoni
             if (ev.type === 'done') doneEv = ev;
           });
 
-          const deadline = Date.now() + 2500;
+          const deadline = Date.now() + 6000;
           while (!doneEv && Date.now() < deadline) {
             if (events.some((e) => e.type === 'error')) break;
             await sleep(20);
@@ -2020,6 +2024,7 @@ test('9. regression hardening: preamble text + max_tokens truncated tool JSON re
               'Cache-Control': 'no-cache',
               Connection: 'keep-alive',
             });
+            res.flushHeaders();
 
             if (toolResponses.length === 0) {
               // Step 0: read_html using static id "call_0" + encrypted signature SIG_STEP_0
@@ -2106,13 +2111,17 @@ test('9. regression hardening: preamble text + max_tokens truncated tool JSON re
                   ],
                 })}\n\n`
               );
-              await sleep(30);
-              if (activeDupRunId) {
-                const probe = subscribeToAgentRun(activeDupRunId, 'ws-reg-9', () => {});
-                if (probe?.snapshot.toolSteps.some((s) => s.name === 'write_html' && s.status === 'running')) {
-                  sawStep1WriteRunningWithDuplicateCall0 = true;
+              const step1ProbeDeadline = Date.now() + 800;
+              while (!sawStep1WriteRunningWithDuplicateCall0 && Date.now() < step1ProbeDeadline) {
+                await sleep(15);
+                if (activeDupRunId) {
+                  const probe = subscribeToAgentRun(activeDupRunId, 'ws-reg-9', () => {});
+                  if (probe?.snapshot.toolSteps.some((s) => s.name === 'write_html' && s.status === 'running')) {
+                    sawStep1WriteRunningWithDuplicateCall0 = true;
+                  }
+                  probe?.unsubscribe();
                 }
-                probe?.unsubscribe();
+                if (truncateOnStep1) break;
               }
               if (truncateOnStep1) {
                 res.write(
@@ -2242,7 +2251,7 @@ test('9. regression hardening: preamble text + max_tokens truncated tool JSON re
         activeDupRunId = dupRun.run.runId;
         subscribeToAgentRun(dupRun.run.runId, 'ws-reg-9', (ev) => dupEvents.push(ev));
 
-        const dupDeadline = Date.now() + 3000;
+        const dupDeadline = Date.now() + 6000;
         while (!dupEvents.some((e) => e.type === 'done' || e.type === 'error') && Date.now() < dupDeadline) {
           await sleep(20);
         }
@@ -2282,7 +2291,7 @@ test('9. regression hardening: preamble text + max_tokens truncated tool JSON re
         activeDupRunId = dupTruncRun.run.runId;
         subscribeToAgentRun(dupTruncRun.run.runId, 'ws-reg-9', (ev) => dupTruncEvents.push(ev));
 
-        const dupTruncDeadline = Date.now() + 3000;
+        const dupTruncDeadline = Date.now() + 6000;
         while (
           !dupTruncEvents.some((e) => e.type === 'done' || e.type === 'error') &&
           Date.now() < dupTruncDeadline

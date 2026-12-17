@@ -726,6 +726,16 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
     [onChangeProjectSort]
   );
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [prevProjectsForClock, setPrevProjectsForClock] = useState<ProjectRecord[]>(projects);
+  if (prevProjectsForClock !== projects) {
+    setPrevProjectsForClock(projects);
+    if (projects.length > 0) {
+      const freshNow = Date.now();
+      if (freshNow !== nowMs) {
+        setNowMs(freshNow);
+      }
+    }
+  }
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [dsSearch, setDsSearch] = useState('');
@@ -762,11 +772,6 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
 
   useEffect(() => {
     if (!hasProjects) return;
-    setNowMs(Date.now());
-  }, [hasProjects, projects]);
-
-  useEffect(() => {
-    if (!hasProjects) return;
     const refreshNow = () => {
       setNowMs(Date.now());
     };
@@ -777,6 +782,7 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
     const timer = setInterval(refreshNow, 60_000);
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       window.addEventListener('focus', refreshNow);
+      window.addEventListener('pageshow', refreshNow);
     }
     if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
       document.addEventListener('visibilitychange', onVisibilityChange);
@@ -785,6 +791,7 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
       clearInterval(timer);
       if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
         window.removeEventListener('focus', refreshNow);
+        window.removeEventListener('pageshow', refreshNow);
       }
       if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
         document.removeEventListener('visibilitychange', onVisibilityChange);
