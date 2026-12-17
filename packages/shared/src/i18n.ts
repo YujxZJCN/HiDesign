@@ -117,6 +117,21 @@ const ZH_TO_EN_PATTERNS: readonly PatternRule[] = [
   [/^(\d+)\s*天前$/, (_m, n) => `${n}d ago`],
   [/^昨天\s+(.+)$/, (_m, hm) => `Yesterday ${hm}`],
   [
+    /^修改于\s+(.+)$/,
+    (_m, rest) => {
+      const tr = trSub(rest);
+      if (tr === 'Just now') return 'Updated just now';
+      if (tr.startsWith('Yesterday ')) return `Updated yesterday ${tr.slice('Yesterday '.length)}`;
+      const isoDateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(tr);
+      if (isoDateMatch) {
+        const mName = MONTH_ABBR[Math.max(0, Math.min(11, Number(isoDateMatch[2]) - 1))] || isoDateMatch[2];
+        return `Updated ${mName} ${Number(isoDateMatch[3])}, ${isoDateMatch[1]}`;
+      }
+      return `Updated ${tr}`;
+    },
+  ],
+  [/^最新修改：(.+)$/, (_m, exact) => `Last modified: ${exact}`],
+  [
     /^(\d{1,2})月(\d{1,2})日(?:\s+(.+))?$/,
     (_m, mo, day, hm) => {
       const mName = MONTH_ABBR[Math.max(0, Math.min(11, Number(mo) - 1))] || `${mo}/`;

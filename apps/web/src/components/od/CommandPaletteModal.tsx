@@ -29,6 +29,7 @@ import {
 } from 'lucide-react';
 import {
   getWorkspaceRoleLabel,
+  sortProjects,
   type AuthMode,
   type DesignSystemCatalogItem,
   type ProjectRecord,
@@ -493,7 +494,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       }
     }
 
-    for (const p of projects) {
+    const orderedProjects = sortProjects(projects, 'updated-desc', locale);
+    for (const p of orderedProjects) {
       const cleanedSlug = (p.productGraph.designSystemSlug || '').trim();
       const ds = cleanedSlug
         ? (dsBySlug.get(cleanedSlug) ?? dsBySlug.get(cleanedSlug.toLowerCase()))

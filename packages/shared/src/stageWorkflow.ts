@@ -4016,3 +4016,262 @@ export function stripProjectForListSummary(
     updatedAt: summary.updatedAt,
   };
 }
+
+export type ProjectSortOrder = 'updated-desc' | 'updated-asc' | 'name-asc';
+
+export interface FormattedProjectUpdatedAt {
+  valid: boolean;
+  /** Concise relative or short calendar timestamp without action prefix */
+  relative: string;
+  /** Card-ready caption with modified prefix, e.g. "刚刚修改" / "修改于 3 小时前" / "Updated 3h ago" */
+  cardLabel: string;
+  /** Exact local timestamp "YYYY-MM-DD HH:mm:ss" */
+  exact: string;
+  /** Full hover tooltip, e.g. "最新修改：2026-12-17 16:42:08" / "Last modified: 2026-12-17 16:42:08" */
+  tooltip: string;
+}
+
+const VIEW_NAVIGATION_ONLY_KEYS = new Set<string>(['activeStage', 'activeScreenFilePath']);
+const PATCH_ENVELOPE_IGNORED_KEYS = new Set<string>([
+  'collabClientId',
+  'clientPatchSeq',
+  'supersededClientPatchSeqs',
+]);
+
+/**
+ * Returns `true` strictly when a `ProjectPatchPayload` contains ONLY view-navigation fields
+ * (`activeStage` and/or `activeScreenFilePath`, plus optional transport sequence metadata) and zero
+ * content, graph, sketch, file, version, comment, critique, message, sync, or share mutations.
+ *
+ * Used by `PUT /api/projects/[id]` so remembering the last-viewed stage/screen tab across reloads
+ * never overwrites a project's real `updatedAt` modification timestamp.
+ */
+export function isViewNavigationOnlyProjectPatch(
+  patch: ProjectPatchPayload | Record<string, unknown> | null | undefined
+): boolean {
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return true;
+  const raw = patch as Record<string, unknown>;
+  if (Array.isArray(raw.clearedProjectKeys) && raw.clearedProjectKeys.length > 0) {
+    return false;
+  }
+  for (const [key, val] of Object.entries(raw)) {
+    if (val === undefined) continue;
+    if (key === 'clearedProjectKeys') continue;
+    if (PATCH_ENVELOPE_IGNORED_KEYS.has(key)) continue;
+    if (!VIEW_NAVIGATION_ONLY_KEYS.has(key)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Parses `ProjectRecord.updatedAt` into epoch milliseconds, returning `NaN` for empty or invalid strings.
+ */
+export function parseProjectUpdatedAtMs(iso: string | null | undefined): number {
+  if (!iso || typeof iso !== 'string') return Number.NaN;
+  const trimmed = iso.trim();
+  if (!trimmed) return Number.NaN;
+  return Date.parse(trimmed);
+}
+
+/**
+ * Non-mutating, deterministic project list sorter supporting:
+ * - `'updated-desc'` (default): newest modified first
+ * - `'updated-asc'`: oldest modified first
+ * - `'name-asc'`: alphabetical by project name (natural numeric collation), tie-breaking by newest modified
+ *
+ * Records with missing/unparseable `updatedAt` always sort after valid timestamps so corrupt dates
+ * never hijack the top of either `'updated-desc'` or `'updated-asc'`.
+ */
+export function sortProjects<T extends Pick<ProjectRecord, 'name' | 'updatedAt'>>(
+  projects: readonly T[],
+  order: ProjectSortOrder = 'updated-desc',
+  locale: UiLocale = 'zh'
+): T[] {
+  if (projects.length <= 1) return [...projects];
+  const collatorLocale = locale === 'en' ? 'en' : 'zh-Hans-CN';
+  const compareUpdatedDesc = (a: T, b: T): number => {
+    const tsA = parseProjectUpdatedAtMs(a.updatedAt);
+    const tsB = parseProjectUpdatedAtMs(b.updatedAt);
+    const validA = Number.isFinite(tsA);
+    const validB = Number.isFinite(tsB);
+    if (validA && validB) return tsB - tsA;
+    if (validA !== validB) return validA ? -1 : 1;
+    return 0;
+  };
+  return [...projects].sort((a, b) => {
+    if (order === 'updated-asc') {
+      const tsA = parseProjectUpdatedAtMs(a.updatedAt);
+      const tsB = parseProjectUpdatedAtMs(b.updatedAt);
+      const validA = Number.isFinite(tsA);
+      const validB = Number.isFinite(tsB);
+      if (validA && validB) return tsA - tsB;
+      if (validA !== validB) return validA ? -1 : 1;
+      return 0;
+    }
+    if (order === 'name-asc') {
+      const nameA = (a.name || '').trim();
+      const nameB = (b.name || '').trim();
+      const byName = nameA.localeCompare(nameB, collatorLocale, {
+        numeric: true,
+        sensitivity: 'base',
+      });
+      if (byName !== 0) return byName;
+      return compareUpdatedDesc(a, b);
+    }
+    return compareUpdatedDesc(a, b);
+  });
+}
+
+const PROJECT_TIME_MONTHS_EN = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+] as const;
+
+function padTime2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+/**
+ * Formats a project's `updatedAt` ISO timestamp into restrained, bilingual studio copy for Home & All Projects cards.
+ */
+export function formatProjectUpdatedAt(
+  isoString: string | null | undefined,
+  locale: UiLocale = 'zh',
+  nowMs: number = Date.now()
+): FormattedProjectUpdatedAt {
+  const ts = parseProjectUpdatedAtMs(isoString);
+  if (!Number.isFinite(ts)) {
+    return {
+      valid: false,
+      relative: '',
+      cardLabel: '',
+      exact: '',
+      tooltip: '',
+    };
+  }
+  const d = new Date(ts);
+  const exact = `${d.getFullYear()}-${padTime2(d.getMonth() + 1)}-${padTime2(d.getDate())} ${padTime2(d.getHours())}:${padTime2(d.getMinutes())}:${padTime2(d.getSeconds())}`;
+  const hm = `${padTime2(d.getHours())}:${padTime2(d.getMinutes())}`;
+  const tooltip = locale === 'en' ? `Last modified: ${exact}` : `最新修改：${exact}`;
+
+  const diffMs = nowMs - ts;
+  // Far-future timestamps (>60s ahead of local clock) render as explicit calendar dates rather than "Just now"
+  if (diffMs < -60_000) {
+    const nowYear = new Date(nowMs).getFullYear();
+    const sameYear = d.getFullYear() === nowYear;
+    const relative =
+      locale === 'en'
+        ? sameYear
+          ? `${PROJECT_TIME_MONTHS_EN[d.getMonth()]} ${d.getDate()}, ${hm}`
+          : `${PROJECT_TIME_MONTHS_EN[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}`
+        : sameYear
+          ? `${d.getMonth() + 1}月${d.getDate()}日 ${hm}`
+          : `${d.getFullYear()}-${padTime2(d.getMonth() + 1)}-${padTime2(d.getDate())}`;
+    return {
+      valid: true,
+      relative,
+      cardLabel: locale === 'en' ? `Updated ${relative}` : `修改于 ${relative}`,
+      exact,
+      tooltip,
+    };
+  }
+
+  const diffSec = Math.max(0, Math.floor(diffMs / 1000));
+  if (diffSec < 45) {
+    return {
+      valid: true,
+      relative: locale === 'en' ? 'Just now' : '刚刚',
+      cardLabel: locale === 'en' ? 'Updated just now' : '刚刚修改',
+      exact,
+      tooltip,
+    };
+  }
+  if (diffSec < 3600) {
+    const mins = Math.max(1, Math.floor(diffSec / 60));
+    const relative = locale === 'en' ? `${mins}m ago` : `${mins} 分钟前`;
+    return {
+      valid: true,
+      relative,
+      cardLabel: locale === 'en' ? `Updated ${relative}` : `修改于 ${relative}`,
+      exact,
+      tooltip,
+    };
+  }
+
+  const nowDate = new Date(nowMs);
+  const startOfToday = new Date(
+    nowDate.getFullYear(),
+    nowDate.getMonth(),
+    nowDate.getDate()
+  ).getTime();
+  const startOfTarget = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const calendarDayDiff = Math.round((startOfToday - startOfTarget) / (24 * 3600 * 1000));
+
+  if (calendarDayDiff <= 0) {
+    const hrs = Math.max(1, Math.floor(diffSec / 3600));
+    const relative = locale === 'en' ? `${hrs}h ago` : `${hrs} 小时前`;
+    return {
+      valid: true,
+      relative,
+      cardLabel: locale === 'en' ? `Updated ${relative}` : `修改于 ${relative}`,
+      exact,
+      tooltip,
+    };
+  }
+  if (calendarDayDiff === 1) {
+    const relative = locale === 'en' ? `Yesterday ${hm}` : `昨天 ${hm}`;
+    return {
+      valid: true,
+      relative,
+      cardLabel: locale === 'en' ? `Updated yesterday ${hm}` : `修改于 ${relative}`,
+      exact,
+      tooltip,
+    };
+  }
+  if (calendarDayDiff < 7) {
+    const relative = locale === 'en' ? `${calendarDayDiff}d ago` : `${calendarDayDiff} 天前`;
+    return {
+      valid: true,
+      relative,
+      cardLabel: locale === 'en' ? `Updated ${relative}` : `修改于 ${relative}`,
+      exact,
+      tooltip,
+    };
+  }
+
+  const sameYear = d.getFullYear() === nowDate.getFullYear();
+  if (locale === 'en') {
+    const relative = sameYear
+      ? `${PROJECT_TIME_MONTHS_EN[d.getMonth()]} ${d.getDate()}, ${hm}`
+      : `${PROJECT_TIME_MONTHS_EN[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}`;
+    return {
+      valid: true,
+      relative,
+      cardLabel: `Updated ${relative}`,
+      exact,
+      tooltip,
+    };
+  }
+  const relative = sameYear
+    ? `${d.getMonth() + 1}月${d.getDate()}日 ${hm}`
+    : `${d.getFullYear()}-${padTime2(d.getMonth() + 1)}-${padTime2(d.getDate())}`;
+  return {
+    valid: true,
+    relative,
+    cardLabel: `修改于 ${relative}`,
+    exact,
+    tooltip,
+  };
+}
