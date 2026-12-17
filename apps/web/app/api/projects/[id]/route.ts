@@ -35,6 +35,27 @@ import { resolveAuthorizedProjectForUser } from '../../../../src/lib/workspaceBo
 
 export const dynamic = 'force-dynamic';
 
+const MAX_CLIENT_PATCH_SEQ_BUCKETS = 256;
+const MAX_SUPERSEDED_SEQS_PER_BUCKET = 64;
+const supersededPatchSeqsByClientProject = new Map<string, Set<number>>();
+
+function getSupersededSeqSet(key: string, create: boolean): Set<number> | undefined {
+  const existing = supersededPatchSeqsByClientProject.get(key);
+  if (existing) {
+    supersededPatchSeqsByClientProject.delete(key);
+    supersededPatchSeqsByClientProject.set(key, existing);
+    return existing;
+  }
+  if (!create) return undefined;
+  if (supersededPatchSeqsByClientProject.size >= MAX_CLIENT_PATCH_SEQ_BUCKETS) {
+    const oldest = supersededPatchSeqsByClientProject.keys().next().value;
+    if (oldest !== undefined) supersededPatchSeqsByClientProject.delete(oldest);
+  }
+  const created = new Set<number>();
+  supersededPatchSeqsByClientProject.set(key, created);
+  return created;
+}
+
 export async function GET(
   request: Request,
   context: { params: Promise<{ id: string }> }
@@ -103,23 +124,67 @@ export async function PUT(
       sketchCrdtMerged: false,
     };
     const reqLocale = resolveRequestUiLocale(request.headers);
-    const saved = await updateProjectAtomic(id, user.workspaceId, (existing) =>
-      applyProjectPatch(existing, safePatch, {
+    const clientSeqKey = senderClientId
+      ? `${user.workspaceId}:${id}:${senderClientId}`
+      : undefined;
+    const incomingSeq =
+      typeof safePatch.clientPatchSeq === 'number' &&
+      Number.isFinite(safePatch.clientPatchSeq) &&
+      safePatch.clientPatchSeq > 0
+        ? Math.trunc(safePatch.clientPatchSeq)
+        : undefined;
+    const supersededSeqs = Array.isArray(safePatch.supersededClientPatchSeqs)
+      ? safePatch.supersededClientPatchSeqs
+          .filter((n): n is number => typeof n === 'number' && Number.isFinite(n) && n > 0)
+          .map((n) => Math.trunc(n))
+          .slice(-MAX_SUPERSEDED_SEQS_PER_BUCKET)
+      : [];
+    let wasSuperseded = false;
+    const saved = await updateProjectAtomic(id, user.workspaceId, (existing) => {
+      if (clientSeqKey && (incomingSeq !== undefined || supersededSeqs.length > 0)) {
+        const supSet = getSupersededSeqSet(clientSeqKey, true)!;
+        if (incomingSeq !== undefined && supSet.has(incomingSeq)) {
+          wasSuperseded = true;
+          return existing;
+        }
+        if (incomingSeq !== undefined) {
+          supSet.add(incomingSeq);
+        }
+        for (const s of supersededSeqs) {
+          supSet.add(s);
+        }
+        while (supSet.size > MAX_SUPERSEDED_SEQS_PER_BUCKET) {
+          const oldestSeq = supSet.values().next().value;
+          if (oldestSeq === undefined) break;
+          supSet.delete(oldestSeq);
+        }
+      }
+      return applyProjectPatch(existing, safePatch, {
         actor,
         stripNewVersionActor: !actor,
         locale: reqLocale,
         onMergeSummary: (summary) => {
           mergeSummary = summary;
         },
-      })
-    );
+      });
+    });
     if (!saved) {
       return NextResponse.json({ error: 'Project not found' }, { status: 404 });
+    }
+    if (wasSuperseded) {
+      return NextResponse.json({
+        ok: true,
+        id: saved.id,
+        updatedAt: saved.updatedAt,
+        superseded: true,
+      });
     }
     const changedKeySet = new Set(
       Object.keys(safePatch).filter(
         (k) =>
           k !== 'collabClientId' &&
+          k !== 'clientPatchSeq' &&
+          k !== 'supersededClientPatchSeqs' &&
           k !== 'baseFiles' &&
           k !== 'baseProductGraph' &&
           k !== 'knownVersionIds' &&

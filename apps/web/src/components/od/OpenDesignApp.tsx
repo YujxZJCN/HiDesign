@@ -15,6 +15,7 @@ import {
   applyTensionCardUpdate,
   areSketchScenesEquivalent,
   buildCompactSketchKeepaliveDelta,
+  coalesceProjectPatchPayloads,
   collapseProjectToSingleScreen,
   computeProjectPatch,
   computeSketchContentRev,
@@ -637,9 +638,15 @@ export const OpenDesignApp: React.FC<{
         bodyStr: string;
         byteLength: number;
         dispatched: boolean;
+        abortController?: AbortController;
       }
     >
   >(new Map());
+  const inFlightPatchCountByProjectRef = useRef<Map<string, number>>(new Map());
+  const deferredRemoteRefreshProjectIdsRef = useRef<Set<string>>(new Set());
+  const refreshActiveProjectRef = useRef<
+    ((projectId: string, opts?: { notifyResult?: boolean; lite?: boolean }) => Promise<void>) | null
+  >(null);
   const sketchFlushRef = useRef<(() => Promise<void>) | null>(null);
   const tweaksFlushRef = useRef<(() => void) | null>(null);
   const manualEditFlushRef = useRef<(() => void) | null>(null);
@@ -679,58 +686,19 @@ export const OpenDesignApp: React.FC<{
         }
         let usedBytes = 0;
         for (const [, bucket] of byProject.entries()) {
+          for (let i = 0; i < bucket.length; i += 1) {
+            bucket[i].abortController?.abort();
+          }
           let finalUrl = bucket[bucket.length - 1].putUrl;
           let finalBody = bucket[bucket.length - 1].bodyStr;
           let finalBytes = bucket[bucket.length - 1].byteLength;
           if (bucket.length > 1) {
-            const anyDispatched = bucket.some((b) => b.dispatched);
-            let combined: ProjectPatchPayload = {};
             for (let i = 0; i < bucket.length; i += 1) {
-              const cur = bucket[i].patch;
-              const prevBaseGraph = combined.baseProductGraph;
-              const prevFiles = combined.files;
-              const prevBaseFiles = combined.baseFiles;
-              const prevUpdatedFiles = combined.updatedFilePaths;
-              const prevDeletedFiles = combined.deletedFilePaths;
-              const prevClearedKeys = combined.clearedProjectKeys;
-              combined = { ...combined, ...cur };
-              if (!anyDispatched && prevBaseGraph && cur.baseProductGraph) {
-                combined.baseProductGraph = prevBaseGraph;
-              }
-              if (prevFiles || cur.files) {
-                const nextFiles: Record<string, string> = { ...(prevFiles || {}), ...(cur.files || {}) };
-                for (const delFp of cur.deletedFilePaths || []) {
-                  delete nextFiles[delFp];
-                }
-                combined.files = nextFiles;
-              }
-              if (prevBaseFiles || cur.baseFiles) {
-                combined.baseFiles = { ...(cur.baseFiles || {}), ...(prevBaseFiles || {}) };
-              }
-              if (prevUpdatedFiles || cur.updatedFilePaths || prevDeletedFiles || cur.deletedFilePaths) {
-                const upSet = new Set([...(prevUpdatedFiles || []), ...(cur.updatedFilePaths || [])]);
-                const delSet = new Set([...(prevDeletedFiles || []), ...(cur.deletedFilePaths || [])]);
-                for (const fp of cur.updatedFilePaths || []) delSet.delete(fp);
-                for (const fp of cur.deletedFilePaths || []) upSet.delete(fp);
-                if (upSet.size > 0) combined.updatedFilePaths = Array.from(upSet);
-                if (delSet.size > 0) combined.deletedFilePaths = Array.from(delSet);
-              }
-              if (prevClearedKeys || cur.clearedProjectKeys) {
-                const cleared = new Set([...(prevClearedKeys || []), ...(cur.clearedProjectKeys || [])]);
-                if ('stageSync' in cur && cur.stageSync !== undefined) cleared.delete('stageSync');
-                if ('activeVersionByKey' in cur && cur.activeVersionByKey !== undefined) {
-                  cleared.delete('activeVersionByKey');
-                }
-                if (cleared.size > 0) {
-                  combined.clearedProjectKeys = Array.from(cleared);
-                } else {
-                  delete combined.clearedProjectKeys;
-                }
-              }
               if (!bucket[i].putUrl.includes('compact=1')) {
                 finalUrl = bucket[i].putUrl;
               }
             }
+            const combined = coalesceProjectPatchPayloads(bucket.map((b) => b.patch));
             const candidateBody = JSON.stringify(combined);
             const candidateBytes = utf8ByteLength(candidateBody);
             if (candidateBytes < 60_000) {
@@ -1381,14 +1349,61 @@ export const OpenDesignApp: React.FC<{
             const terminalNoticeRuns = serverRuns.filter(
               (r) => (r.status === 'error' || r.status === 'interrupted') && validIds.has(r.projectId)
             );
+            const staleHydratedIdsToRefresh: string[] = [];
             const mergeProjectRecord = (serverProj: ProjectRecord): ProjectRecord => {
               const existing = projectsRef.current.find((p) => p.id === serverProj.id);
               if (serverProj.listSummaryOnly && existing && !existing.listSummaryOnly) {
+                const serverIsNewer = Boolean(
+                  !locallyMutatedProjectIdsRef.current.has(existing.id) &&
+                    (inFlightPatchCountByProjectRef.current.get(existing.id) || 0) === 0 &&
+                    serverProj.updatedAt &&
+                    existing.updatedAt &&
+                    serverProj.updatedAt !== existing.updatedAt &&
+                    Date.parse(serverProj.updatedAt) > Date.parse(existing.updatedAt)
+                );
+                let nextProductGraph = existing.productGraph;
+                if (serverIsNewer) {
+                  if (!staleHydratedIdsToRefresh.includes(existing.id)) {
+                    staleHydratedIdsToRefresh.push(existing.id);
+                  }
+                  const sg = serverProj.productGraph;
+                  const mergedGraph = {
+                    ...existing.productGraph,
+                    activeTensionId: sg.activeTensionId,
+                    designSystemSlug: sg.designSystemSlug,
+                    wireframeTemplateSlug: sg.wireframeTemplateSlug,
+                    prototypeTemplateSlug: sg.prototypeTemplateSlug,
+                    screens: sg.screens,
+                    tweaks: sg.tweaks,
+                  };
+                  if (sg.designSystemLocked !== undefined) {
+                    mergedGraph.designSystemLocked = sg.designSystemLocked;
+                  } else {
+                    delete mergedGraph.designSystemLocked;
+                  }
+                  if (sg.wireframeConfig !== undefined) {
+                    mergedGraph.wireframeConfig = sg.wireframeConfig;
+                  } else {
+                    delete mergedGraph.wireframeConfig;
+                  }
+                  if (sg.prototypeConfig !== undefined) {
+                    mergedGraph.prototypeConfig = sg.prototypeConfig;
+                  } else {
+                    delete mergedGraph.prototypeConfig;
+                  }
+                  nextProductGraph = mergedGraph;
+                }
                 const keepHydrated: ProjectRecord = {
                   ...existing,
                   name: serverProj.name,
                   shareEnabled: serverProj.shareEnabled,
                   shareSlug: serverProj.shareSlug,
+                  ...(serverIsNewer
+                    ? {
+                        updatedAt: serverProj.updatedAt,
+                        productGraph: nextProductGraph,
+                      }
+                    : {}),
                   screenCount:
                     serverProj.screenCount ?? Object.keys(existing.files || {}).length,
                 };
@@ -1528,6 +1543,11 @@ export const OpenDesignApp: React.FC<{
               }
             }
             updateProjectsState(() => projectsWithNotices);
+            for (const staleId of staleHydratedIdsToRefresh) {
+              void refreshActiveProjectRef.current?.(staleId, {
+                lite: !versionsOpenRef.current,
+              });
+            }
 
             if (resolvedCanWrite) {
               for (const nr of terminalNoticeRuns) {
@@ -2512,6 +2532,12 @@ export const OpenDesignApp: React.FC<{
           }
         }
       }
+      const clientPatchSeq = ++patchDispatchSeqRef.current;
+      effectivePatch = {
+        ...effectivePatch,
+        clientPatchSeq,
+      };
+      bodyStr = JSON.stringify(effectivePatch);
       const useKeepalive = Boolean(wantKeepalive && utf8ByteLength(bodyStr) < 60_000);
       const isSilent = Boolean(opts?.silent);
       const shouldSyncServerProject = Boolean(
@@ -2606,8 +2632,7 @@ export const OpenDesignApp: React.FC<{
       }
 
       const bodyByteLength = utf8ByteLength(bodyStr);
-      const patchDispatchId =
-        bodyByteLength < 60_000 ? ++patchDispatchSeqRef.current : 0;
+      const patchDispatchId = bodyByteLength < 60_000 ? clientPatchSeq : 0;
       if (patchDispatchId > 0) {
         pendingUnloadReplayPatchesRef.current.set(patchDispatchId, {
           projectId,
@@ -2618,137 +2643,202 @@ export const OpenDesignApp: React.FC<{
           dispatched: false,
         });
       }
+      inFlightPatchCountByProjectRef.current.set(
+        projectId,
+        (inFlightPatchCountByProjectRef.current.get(projectId) || 0) + 1
+      );
 
       // Serialize PUT requests to guarantee strict ordering (e.g. click Direction -> immediate Advance)
       const task = persistChainRef.current.then(async (): Promise<{ ok: boolean; project?: ProjectRecord }> => {
-        if (
-          patchDispatchId > 0 &&
-          pageUnloadingRef.current &&
-          !pendingUnloadReplayPatchesRef.current.has(patchDispatchId)
-        ) {
-          // Already upgraded & dispatched synchronously via `keepalive: true` in beforeunload/pagehide
-          return { ok: true };
-        }
-        const pendingEntry =
-          patchDispatchId > 0
-            ? pendingUnloadReplayPatchesRef.current.get(patchDispatchId)
-            : undefined;
-        if (pendingEntry) {
-          pendingEntry.dispatched = true;
-        }
-        if (!isSilent) setSaving(true);
         try {
-          const res = await fetch(putUrl, {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: bodyStr,
-            ...(useKeepalive ? { keepalive: true } : {}),
-          });
-          if (patchDispatchId > 0) {
-            pendingUnloadReplayPatchesRef.current.delete(patchDispatchId);
-          }
-          if (res.status === 401) {
-            rollbackToPrevIfUnchanged();
-            handleUnauthorized();
-            return { ok: false };
-          }
-          if (!res.ok) {
-            const errJson = (await res.json().catch(() => ({}))) as { error?: string };
-            notify(
-              res.status === 403
-                ? errJson.error || '当前角色无权修改此项目'
-                : errJson.error || `保存失败 (${res.status})，请检查网络或重新登录`
-            );
-            if (!useKeepalive) {
-              // Immediately roll back optimistic UI, then re-sync role (on 403) and authoritative server state
-              rollbackToPrevIfUnchanged();
-              if (res.status === 403) {
-                void fetch('/api/auth/me', { cache: 'no-store' })
-                  .then((r) => (r.ok ? r.json() : null))
-                  .then(
-                    (
-                      meJson: {
-                        user?: AuthUser | null;
-                        workspaces?: WorkspaceSummary[];
-                      } | null
-                    ) => {
-                      if (!meJson || workspaceLoadEpochRef.current !== workspaceEpochAtSend) return;
-                      if (meJson.user !== undefined) setUser(meJson.user);
-                      if (Array.isArray(meJson.workspaces)) setWorkspaces(meJson.workspaces);
-                    }
-                  )
-                  .catch(() => undefined);
-              }
-              if (
-                opts?.expectedSeq === undefined ||
-                projectMutationSeqRef.current.get(projectId) === opts.expectedSeq
-              ) {
-                void fetch(`/api/projects/${encodeURIComponent(projectId)}`, { cache: 'no-store' })
-                  .then((r) => (r.ok ? r.json() : null))
-                  .then((pJson: { project?: ProjectRecord } | null) => {
-                    if (
-                      pJson?.project &&
-                      !abortControllerRef.current &&
-                      (opts?.expectedSeq === undefined ||
-                        projectMutationSeqRef.current.get(projectId) === opts.expectedSeq)
-                    ) {
-                      applyServerProjectPreservingLocalNav(pJson.project, {
-                        forceReplaceSketch: true,
-                      });
-                    }
-                  })
-                  .catch(() => undefined);
-              }
-            }
-            return { ok: false };
-          }
           if (
-            typeof patch.sketchSceneJson === 'string' &&
-            workspaceLoadEpochRef.current === workspaceEpochAtSend
+            patchDispatchId > 0 &&
+            pageUnloadingRef.current &&
+            !pendingUnloadReplayPatchesRef.current.has(patchDispatchId)
           ) {
-            lastPersistedSketchByProjectRef.current.set(projectId, patch.sketchSceneJson);
+            // Already upgraded & dispatched synchronously via `keepalive: true` in beforeunload/pagehide
+            return { ok: true };
           }
-          if (!useKeepalive) {
-            const okJson = (await res.json().catch(() => ({}))) as {
-              project?: ProjectRecord;
-              mergeSummary?: ApplyProjectPatchMergeSummary;
-            };
-            if (okJson.project && workspaceLoadEpochRef.current === workspaceEpochAtSend) {
-              lastPersistedSketchByProjectRef.current.set(
-                projectId,
-                okJson.project.sketchSceneJson || ''
+          const pendingEntry =
+            patchDispatchId > 0
+              ? pendingUnloadReplayPatchesRef.current.get(patchDispatchId)
+              : undefined;
+          const fetchAbortController = !useKeepalive ? new AbortController() : undefined;
+          if (pendingEntry) {
+            pendingEntry.dispatched = true;
+            if (fetchAbortController) {
+              pendingEntry.abortController = fetchAbortController;
+            }
+          }
+          if (!isSilent) setSaving(true);
+          try {
+            const res = await fetch(putUrl, {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: bodyStr,
+              ...(useKeepalive ? { keepalive: true } : {}),
+              ...(fetchAbortController ? { signal: fetchAbortController.signal } : {}),
+            });
+            if (patchDispatchId > 0) {
+              pendingUnloadReplayPatchesRef.current.delete(patchDispatchId);
+            }
+            if (res.status === 401) {
+              rollbackToPrevIfUnchanged();
+              handleUnauthorized();
+              return { ok: false };
+            }
+            if (!res.ok) {
+              const errJson = (await res.json().catch(() => ({}))) as { error?: string };
+              notify(
+                res.status === 403
+                  ? errJson.error || '当前角色无权修改此项目'
+                  : errJson.error || `保存失败 (${res.status})，请检查网络或重新登录`
               );
-            }
-            if (okJson.mergeSummary) {
-              if (okJson.mergeSummary.conflictFiles.length > 0) {
-                notify('检测到同区域并发修改，已自动合并并备份先前版本至历史记录');
-              } else if (okJson.mergeSummary.mergedFiles.length > 0) {
-                notify('已自动合并同伴的并发页面改动');
+              if (!useKeepalive) {
+                // Immediately roll back optimistic UI, then re-sync role (on 403) and authoritative server state
+                rollbackToPrevIfUnchanged();
+                if (res.status === 403) {
+                  void fetch('/api/auth/me', { cache: 'no-store' })
+                    .then((r) => (r.ok ? r.json() : null))
+                    .then(
+                      (
+                        meJson: {
+                          user?: AuthUser | null;
+                          workspaces?: WorkspaceSummary[];
+                        } | null
+                      ) => {
+                        if (!meJson || workspaceLoadEpochRef.current !== workspaceEpochAtSend) return;
+                        if (meJson.user !== undefined) setUser(meJson.user);
+                        if (Array.isArray(meJson.workspaces)) setWorkspaces(meJson.workspaces);
+                      }
+                    )
+                    .catch(() => undefined);
+                }
+                if (
+                  opts?.expectedSeq === undefined ||
+                  projectMutationSeqRef.current.get(projectId) === opts.expectedSeq
+                ) {
+                  void fetch(`/api/projects/${encodeURIComponent(projectId)}`, { cache: 'no-store' })
+                    .then((r) => (r.ok ? r.json() : null))
+                    .then((pJson: { project?: ProjectRecord } | null) => {
+                      if (
+                        pJson?.project &&
+                        !abortControllerRef.current &&
+                        (opts?.expectedSeq === undefined ||
+                          projectMutationSeqRef.current.get(projectId) === opts.expectedSeq)
+                      ) {
+                        applyServerProjectPreservingLocalNav(pJson.project, {
+                          forceReplaceSketch: true,
+                        });
+                      }
+                    })
+                    .catch(() => undefined);
+                }
               }
+              return { ok: false };
             }
-            if (okJson.project && (shouldSyncServerProject || Boolean(okJson.mergeSummary))) {
+            if (
+              typeof patch.sketchSceneJson === 'string' &&
+              workspaceLoadEpochRef.current === workspaceEpochAtSend
+            ) {
+              lastPersistedSketchByProjectRef.current.set(projectId, patch.sketchSceneJson);
+            }
+            if (!useKeepalive) {
+              const okJson = (await res.json().catch(() => ({}))) as {
+                ok?: boolean;
+                updatedAt?: string;
+                superseded?: boolean;
+                project?: ProjectRecord;
+                mergeSummary?: ApplyProjectPatchMergeSummary;
+              };
+              if (okJson.superseded) {
+                return { ok: true };
+              }
+              if (okJson.project && workspaceLoadEpochRef.current === workspaceEpochAtSend) {
+                lastPersistedSketchByProjectRef.current.set(
+                  projectId,
+                  okJson.project.sketchSceneJson || ''
+                );
+              }
+              if (okJson.mergeSummary) {
+                if (okJson.mergeSummary.conflictFiles.length > 0) {
+                  notify('检测到同区域并发修改，已自动合并并备份先前版本至历史记录');
+                } else if (okJson.mergeSummary.mergedFiles.length > 0) {
+                  notify('已自动合并同伴的并发页面改动');
+                }
+              }
+              if (okJson.project && (shouldSyncServerProject || Boolean(okJson.mergeSummary))) {
+                if (
+                  !abortControllerRef.current &&
+                  (opts?.expectedSeq === undefined ||
+                    projectMutationSeqRef.current.get(projectId) === opts.expectedSeq)
+                ) {
+                  applyServerProjectPreservingLocalNav(okJson.project);
+                  if ((inFlightPatchCountByProjectRef.current.get(projectId) || 0) <= 1) {
+                    deferredRemoteRefreshProjectIdsRef.current.delete(projectId);
+                  }
+                }
+                return { ok: true, project: okJson.project };
+              }
               if (
+                typeof okJson.updatedAt === 'string' &&
+                okJson.updatedAt &&
+                workspaceLoadEpochRef.current === workspaceEpochAtSend &&
                 !abortControllerRef.current &&
                 (opts?.expectedSeq === undefined ||
                   projectMutationSeqRef.current.get(projectId) === opts.expectedSeq)
               ) {
-                applyServerProjectPreservingLocalNav(okJson.project);
+                const nextUpdatedAt = okJson.updatedAt;
+                updateProjectsState((prev) =>
+                  prev.map((p) =>
+                    p.id === projectId && p.updatedAt !== nextUpdatedAt
+                      ? { ...p, updatedAt: nextUpdatedAt }
+                      : p
+                  )
+                );
               }
-              return { ok: true, project: okJson.project };
             }
+            return { ok: true };
+          } catch (err) {
+            if (patchDispatchId > 0 && !pageUnloadingRef.current) {
+              pendingUnloadReplayPatchesRef.current.delete(patchDispatchId);
+            }
+            if (!useKeepalive && !pageUnloadingRef.current && !fetchAbortController?.signal.aborted) {
+              rollbackToPrevIfUnchanged();
+              notify(`保存异常：${err instanceof Error ? err.message : '网络中断'}`);
+            }
+            return { ok: false };
+          } finally {
+            if (!isSilent) setSaving(false);
           }
-          return { ok: true };
-        } catch (err) {
-          if (patchDispatchId > 0 && !pageUnloadingRef.current) {
-            pendingUnloadReplayPatchesRef.current.delete(patchDispatchId);
-          }
-          if (!useKeepalive && !pageUnloadingRef.current) {
-            rollbackToPrevIfUnchanged();
-            notify(`保存异常：${err instanceof Error ? err.message : '网络中断'}`);
-          }
-          return { ok: false };
         } finally {
-          if (!isSilent) setSaving(false);
+          const remaining = Math.max(
+            0,
+            (inFlightPatchCountByProjectRef.current.get(projectId) || 1) - 1
+          );
+          if (remaining === 0) {
+            inFlightPatchCountByProjectRef.current.delete(projectId);
+            if (
+              deferredRemoteRefreshProjectIdsRef.current.has(projectId) &&
+              !pageUnloadingRef.current &&
+              !abortControllerRef.current
+            ) {
+              deferredRemoteRefreshProjectIdsRef.current.delete(projectId);
+              queueMicrotask(() => {
+                if (
+                  !pageUnloadingRef.current &&
+                  !abortControllerRef.current &&
+                  (inFlightPatchCountByProjectRef.current.get(projectId) || 0) === 0
+                ) {
+                  void refreshActiveProjectRef.current?.(projectId, {
+                    lite: !versionsOpenRef.current,
+                  });
+                }
+              });
+            }
+          } else {
+            inFlightPatchCountByProjectRef.current.set(projectId, remaining);
+          }
         }
       });
       persistChainRef.current = task.then(
@@ -5618,6 +5708,7 @@ export const OpenDesignApp: React.FC<{
     },
     [authMode, canWriteProject, ensureProjectVersionsHydrated, flushPendingLocalChanges, handleUnauthorized, notify, updateProjectsState]
   );
+  refreshActiveProjectRef.current = refreshActiveProject;
 
   const collabTransportRef = useRef<'ws' | 'sse' | 'connecting' | 'offline'>('offline');
   const lastFocusCommentRefreshAtRef = useRef(0);
@@ -5784,7 +5875,7 @@ export const OpenDesignApp: React.FC<{
         flushPendingOffstageSketchOps(targetId);
       }, 1200);
     },
-    onRemoteProjectSync: ({ projectId, project: incomingFullProject, projectPatch, changedKeys }) => {
+    onRemoteProjectSync: ({ projectId, project: incomingFullProject, projectPatch, updatedAt, changedKeys }) => {
       if (abortControllerRef.current) return;
       if (
         changedKeys &&
@@ -5793,7 +5884,20 @@ export const OpenDesignApp: React.FC<{
       ) {
         return;
       }
+      if ((inFlightPatchCountByProjectRef.current.get(projectId) || 0) > 0) {
+        deferredRemoteRefreshProjectIdsRef.current.add(projectId);
+        return;
+      }
       const existingBeforeSync = projectsRef.current.find((p) => p.id === projectId);
+      const effectiveIncomingUpdatedAt =
+        updatedAt || incomingFullProject?.updatedAt || projectPatch?.updatedAt;
+      if (
+        existingBeforeSync?.updatedAt &&
+        effectiveIncomingUpdatedAt &&
+        Date.parse(effectiveIncomingUpdatedAt) < Date.parse(existingBeforeSync.updatedAt)
+      ) {
+        return;
+      }
       const remoteProj: ProjectRecord | undefined =
         incomingFullProject ??
         (projectPatch && existingBeforeSync
@@ -5881,11 +5985,17 @@ export const OpenDesignApp: React.FC<{
             ? preserveHydratedVersionContents(p, remoteProj)
             : (() => {
                 const patched = { ...p, ...(projectPatch || {}) } as ProjectRecord;
-                if (
-                  projectPatch &&
-                  changedKeys?.includes('stageSync') &&
-                  !('stageSync' in projectPatch)
-                ) {
+                const stageSyncTouched = Boolean(
+                  changedKeys?.some(
+                    (k) =>
+                      k === 'stageSync' ||
+                      k === 'productGraph' ||
+                      k === 'sketchSceneJson' ||
+                      k === 'sketchElementPatches' ||
+                      k === 'sketchAppStateVisual'
+                  )
+                );
+                if (projectPatch && stageSyncTouched && !('stageSync' in projectPatch)) {
                   delete patched.stageSync;
                 }
                 return patched;
@@ -5963,6 +6073,17 @@ export const OpenDesignApp: React.FC<{
     },
     onReconnected: (projectId) => {
       void refreshActiveProject(projectId, { lite: !versionsOpenRef.current });
+    },
+    onHello: ({ projectId, latestProjectUpdatedAt }) => {
+      if (!latestProjectUpdatedAt) return;
+      if ((inFlightPatchCountByProjectRef.current.get(projectId) || 0) > 0) return;
+      const existing = projectsRef.current.find((p) => p.id === projectId);
+      if (
+        existing?.updatedAt &&
+        Date.parse(latestProjectUpdatedAt) > Date.parse(existing.updatedAt)
+      ) {
+        void refreshActiveProject(projectId, { lite: !versionsOpenRef.current });
+      }
     },
   });
   collabTransportRef.current = collab.transport;
@@ -6626,8 +6747,8 @@ export const OpenDesignApp: React.FC<{
     [mutateAndPersistProject]
   );
   const handleUpdateTweaks = useCallback(
-    (patch: Partial<DesignTweaks>) => {
-      const targetId = activeProjectRef.current?.id;
+    (patch: Partial<DesignTweaks>, explicitProjectId?: string) => {
+      const targetId = explicitProjectId || activeProjectRef.current?.id;
       if (!targetId) return;
       void mutateAndPersistProject(
         targetId,

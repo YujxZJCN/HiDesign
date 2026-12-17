@@ -149,6 +149,22 @@ export async function upsertDsSubscription(
     updatedAt: record.updatedAt || new Date().toISOString(),
     createdAt: record.createdAt || new Date().toISOString(),
   };
+  if (typeof normalized.description === 'string' && normalized.description.trim()) {
+    normalized.description = normalized.description.trim();
+  } else {
+    delete normalized.description;
+  }
+  if (typeof normalized.categoryOverride === 'string' && normalized.categoryOverride.trim()) {
+    normalized.categoryOverride = normalized.categoryOverride.trim();
+  } else {
+    delete normalized.categoryOverride;
+  }
+  if (!normalized.lastSyncedAt) {
+    delete normalized.lastSyncedAt;
+  }
+  if (!normalized.lastError) {
+    delete normalized.lastError;
+  }
 
   const pgDb = getPgDb();
   if (pgDb) {

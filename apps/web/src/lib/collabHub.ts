@@ -146,7 +146,9 @@ export function buildCompactProjectSyncPatch(
       patch.name = project.name;
     } else if (key === 'shareEnabled' || key === 'shareSlug') {
       patch.shareEnabled = Boolean(project.shareEnabled);
-      patch.shareSlug = project.shareSlug;
+      if (project.shareSlug !== undefined) {
+        patch.shareSlug = project.shareSlug;
+      }
     } else if (
       key === 'sketchSceneJson' ||
       key === 'sketchElementPatches' ||
@@ -189,6 +191,10 @@ export function publishCollabProjectUpdate(opts: {
     return 0;
   }
   const runtime = getCollabRuntime();
+  const committedUpdatedAt = opts.updatedAt || opts.project?.updatedAt;
+  if (committedUpdatedAt) {
+    runtime.recordProjectUpdatedAt(opts.workspaceId, opts.projectId, committedUpdatedAt);
+  }
   if (!runtime.hasOtherPeers(opts.workspaceId, opts.projectId, opts.senderClientId)) {
     return 0;
   }

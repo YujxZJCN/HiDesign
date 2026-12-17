@@ -1098,6 +1098,10 @@ export type ProjectPatchPayload = Partial<ProjectRecord> & {
   baseProductGraph?: Partial<ProductGraph>;
   /** Optional real-time collaboration client identifier used to echo/dedup live room broadcasts */
   collabClientId?: string;
+  /** Monotonic per-tab dispatch sequence ID so out-of-order HTTP sockets never overwrite a newer coalesced unload replay */
+  clientPatchSeq?: number;
+  /** Earlier per-tab dispatch sequence IDs absorbed into a coalesced keepalive unload replay */
+  supersededClientPatchSeqs?: number[];
 };
 
 export interface ApplyProjectPatchMergeSummary {
@@ -1595,6 +1599,248 @@ export function computeProjectPatch(
   return patch;
 }
 
+/**
+ * Coalesces an ordered sequence of unacknowledged client `ProjectPatchPayload`s for the same project
+ * into a single atomic `ProjectPatchPayload` (used during `beforeunload` / `pagehide` keepalive replay).
+ *
+ * Crucial invariant: ALWAYS retains the earliest `baseProductGraph` / `baseFiles` / `knownVersionIds`
+ * across all patches in the bucket — even if Patch #1 was already dispatched on a non-keepalive socket —
+ * because 3-way merging `(base = G0, incoming = G_n)` against server `current` converges identically to
+ * `G_n` (+ any orthogonal teammate edits) BOTH when `current === G0` (Patch #1 aborted before reaching
+ * server) AND when `current === G1` (Patch #1 committed before unload)!
+ */
+export function coalesceProjectPatchPayloads(
+  patches: readonly ProjectPatchPayload[]
+): ProjectPatchPayload {
+  if (patches.length === 0) return {};
+  if (patches.length === 1) return { ...patches[0] };
+
+  let combined: ProjectPatchPayload = {};
+  const supersededSeqs: number[] = [];
+
+  for (let i = 0; i < patches.length; i += 1) {
+    const cur = patches[i];
+    if (
+      i < patches.length - 1 &&
+      typeof cur.clientPatchSeq === 'number' &&
+      Number.isFinite(cur.clientPatchSeq) &&
+      cur.clientPatchSeq > 0
+    ) {
+      supersededSeqs.push(cur.clientPatchSeq);
+    }
+
+    const prevBaseGraph = combined.baseProductGraph;
+    const prevFiles = combined.files;
+    const prevBaseFiles = combined.baseFiles;
+    const prevUpdatedFiles = combined.updatedFilePaths;
+    const prevDeletedFiles = combined.deletedFilePaths;
+    const prevRestoredFiles = combined.restoredFilePaths;
+    const prevClearedKeys = combined.clearedProjectKeys;
+    const prevVersions = combined.versions;
+    const prevAddedVersionIds = combined.addedVersionIds;
+    const prevUpdatedVersionIds = combined.updatedVersionIds;
+    const prevDeletedVersionIds = combined.deletedVersionIds;
+    const prevVersionMetaPatches = combined.versionMetadataPatches;
+    const prevKnownVersionIds = combined.knownVersionIds;
+    const prevActiveVersionByKey = combined.activeVersionByKey;
+    const prevChangedActiveKeys = combined.changedActiveVersionKeys;
+    const prevBackupBeforeOverwrite = combined.backupServerBeforeOverwrite;
+    const prevReplaceSketch = combined.replaceSketchScene;
+    const prevSketchElementPatches = combined.sketchElementPatches;
+    const prevSketchAppStateVisual = combined.sketchAppStateVisual;
+
+    combined = { ...combined, ...cur };
+
+    // 1. ProductGraph base: ALWAYS keep earliest baseProductGraph so aborted in-flight patches never lose baseline
+    if (prevBaseGraph && cur.baseProductGraph) {
+      combined.baseProductGraph = prevBaseGraph;
+    } else if (prevBaseGraph && !cur.baseProductGraph) {
+      combined.baseProductGraph = prevBaseGraph;
+    }
+
+    // 2. Files delta & baseFiles
+    if (prevFiles || cur.files) {
+      const nextFiles: Record<string, string> = { ...(prevFiles || {}), ...(cur.files || {}) };
+      for (const delFp of cur.deletedFilePaths || []) {
+        delete nextFiles[delFp];
+      }
+      combined.files = nextFiles;
+    }
+    if (prevBaseFiles || cur.baseFiles) {
+      combined.baseFiles = { ...(cur.baseFiles || {}), ...(prevBaseFiles || {}) };
+    }
+    if (prevUpdatedFiles || cur.updatedFilePaths || prevDeletedFiles || cur.deletedFilePaths) {
+      const upSet = new Set([...(prevUpdatedFiles || []), ...(cur.updatedFilePaths || [])]);
+      const delSet = new Set([...(prevDeletedFiles || []), ...(cur.deletedFilePaths || [])]);
+      for (const fp of cur.updatedFilePaths || []) delSet.delete(fp);
+      for (const fp of cur.deletedFilePaths || []) upSet.delete(fp);
+      if (upSet.size > 0) combined.updatedFilePaths = Array.from(upSet);
+      else delete combined.updatedFilePaths;
+      if (delSet.size > 0) combined.deletedFilePaths = Array.from(delSet);
+      else delete combined.deletedFilePaths;
+    }
+    if (prevRestoredFiles || cur.restoredFilePaths) {
+      const restSet = new Set([...(prevRestoredFiles || []), ...(cur.restoredFilePaths || [])]);
+      for (const fp of cur.deletedFilePaths || []) restSet.delete(fp);
+      if (restSet.size > 0) combined.restoredFilePaths = Array.from(restSet);
+      else delete combined.restoredFilePaths;
+    }
+
+    // 3. Top-level clearedProjectKeys ('stageSync' | 'activeVersionByKey')
+    if (prevClearedKeys || cur.clearedProjectKeys) {
+      const cleared = new Set([...(prevClearedKeys || []), ...(cur.clearedProjectKeys || [])]);
+      if ('stageSync' in cur && cur.stageSync !== undefined) cleared.delete('stageSync');
+      if ('activeVersionByKey' in cur && cur.activeVersionByKey !== undefined) {
+        cleared.delete('activeVersionByKey');
+      }
+      if (cleared.size > 0) {
+        combined.clearedProjectKeys = Array.from(cleared);
+      } else {
+        delete combined.clearedProjectKeys;
+      }
+    }
+    if (combined.clearedProjectKeys?.includes('stageSync') && !('stageSync' in cur)) {
+      delete combined.stageSync;
+    }
+    if (
+      combined.clearedProjectKeys?.includes('activeVersionByKey') &&
+      !('activeVersionByKey' in cur)
+    ) {
+      delete combined.activeVersionByKey;
+    }
+
+    // 4. Versions & activeVersionByKey deltas
+    if (prevKnownVersionIds && cur.knownVersionIds) {
+      combined.knownVersionIds = prevKnownVersionIds;
+    } else if (prevKnownVersionIds) {
+      combined.knownVersionIds = prevKnownVersionIds;
+    }
+    if (
+      prevVersions !== undefined ||
+      cur.versions !== undefined ||
+      prevDeletedVersionIds ||
+      cur.deletedVersionIds ||
+      prevVersionMetaPatches ||
+      cur.versionMetadataPatches
+    ) {
+      const curDelSet = new Set(cur.deletedVersionIds || []);
+      const allDelSet = new Set([
+        ...(prevDeletedVersionIds || []),
+        ...(cur.deletedVersionIds || []),
+      ]);
+      const addedSet = new Set([
+        ...(prevAddedVersionIds || []).filter((id) => !curDelSet.has(id)),
+        ...(cur.addedVersionIds || []),
+      ]);
+      for (const addId of cur.addedVersionIds || []) {
+        allDelSet.delete(addId);
+      }
+      const updatedSet = new Set([
+        ...(prevUpdatedVersionIds || []).filter((id) => !curDelSet.has(id) && !addedSet.has(id)),
+        ...(cur.updatedVersionIds || []).filter((id) => !addedSet.has(id)),
+      ]);
+      const verById = new Map<string, ArtifactVersionRecord>();
+      for (const v of prevVersions || []) {
+        if (!curDelSet.has(v.id)) verById.set(v.id, v);
+      }
+      for (const v of cur.versions || []) {
+        if (!curDelSet.has(v.id)) verById.set(v.id, v);
+      }
+      if (prevVersions !== undefined || cur.versions !== undefined) {
+        combined.versions = Array.from(verById.values());
+      }
+      if (addedSet.size > 0 || prevAddedVersionIds || cur.addedVersionIds) {
+        combined.addedVersionIds = Array.from(addedSet);
+      }
+      if (updatedSet.size > 0 || prevUpdatedVersionIds || cur.updatedVersionIds) {
+        combined.updatedVersionIds = Array.from(updatedSet);
+      }
+      if (allDelSet.size > 0) {
+        combined.deletedVersionIds = Array.from(allDelSet);
+      } else {
+        delete combined.deletedVersionIds;
+      }
+      if (prevVersionMetaPatches || cur.versionMetadataPatches) {
+        const nextMeta: Record<string, VersionMetadataPatch> = {};
+        for (const [vid, mp] of Object.entries(prevVersionMetaPatches || {})) {
+          if (!curDelSet.has(vid)) nextMeta[vid] = { ...mp };
+        }
+        for (const [vid, mp] of Object.entries(cur.versionMetadataPatches || {})) {
+          if (!curDelSet.has(vid)) nextMeta[vid] = { ...(nextMeta[vid] || {}), ...mp };
+        }
+        if (Object.keys(nextMeta).length > 0) {
+          combined.versionMetadataPatches = nextMeta;
+        } else {
+          delete combined.versionMetadataPatches;
+        }
+      }
+    }
+    if (prevChangedActiveKeys || cur.changedActiveVersionKeys) {
+      combined.changedActiveVersionKeys = Array.from(
+        new Set([...(prevChangedActiveKeys || []), ...(cur.changedActiveVersionKeys || [])])
+      );
+    }
+    if (
+      prevActiveVersionByKey &&
+      cur.activeVersionByKey &&
+      !cur.clearedProjectKeys?.includes('activeVersionByKey')
+    ) {
+      const mergedActive = { ...prevActiveVersionByKey, ...cur.activeVersionByKey };
+      if (cur.changedActiveVersionKeys) {
+        for (const k of cur.changedActiveVersionKeys) {
+          if (!(k in cur.activeVersionByKey)) {
+            delete mergedActive[k];
+          }
+        }
+      }
+      combined.activeVersionByKey = mergedActive;
+    }
+
+    // 5. Sketch CRDT element patches & overwrite flags
+    if (prevBackupBeforeOverwrite || cur.backupServerBeforeOverwrite) {
+      combined.backupServerBeforeOverwrite = true;
+    }
+    if (typeof cur.sketchSceneJson === 'string') {
+      delete combined.sketchElementPatches;
+      delete combined.sketchAppStateVisual;
+      if (prevReplaceSketch && cur.replaceSketchScene === undefined) {
+        combined.replaceSketchScene = true;
+      }
+    } else if (prevSketchElementPatches || cur.sketchElementPatches) {
+      if (typeof combined.sketchSceneJson === 'string') {
+        if (cur.sketchElementPatches && cur.sketchElementPatches.length > 0) {
+          combined.sketchSceneJson = applySketchElementPatchesCrdt(
+            combined.sketchSceneJson,
+            cur.sketchElementPatches,
+            cur.sketchAppStateVisual
+          ).json;
+        }
+        delete combined.sketchElementPatches;
+        delete combined.sketchAppStateVisual;
+      } else {
+        combined.sketchElementPatches = [
+          ...(prevSketchElementPatches || []),
+          ...(cur.sketchElementPatches || []),
+        ];
+        if (prevSketchAppStateVisual || cur.sketchAppStateVisual) {
+          combined.sketchAppStateVisual = {
+            ...(prevSketchAppStateVisual || {}),
+            ...(cur.sketchAppStateVisual || {}),
+          };
+        }
+      }
+    }
+  }
+
+  if (supersededSeqs.length > 0) {
+    const existingSup = Array.isArray(combined.supersededClientPatchSeqs)
+      ? combined.supersededClientPatchSeqs
+      : [];
+    combined.supersededClientPatchSeqs = Array.from(new Set([...existingSup, ...supersededSeqs]));
+  }
+  return combined;
+}
+
 function resolveSurvivingAncestor(
   startParentId: string | null,
   lookupById: Map<string, ArtifactVersionRecord>,
@@ -1640,6 +1886,8 @@ export function applyProjectPatch(
     baseFiles,
     baseProductGraph,
     collabClientId: _ignoreCollabClientId,
+    clientPatchSeq: _ignoreClientPatchSeq,
+    supersededClientPatchSeqs: _ignoreSupersededClientPatchSeqs,
     ...recordPatch
   } = patch;
   const mergeSummary: ApplyProjectPatchMergeSummary = {
@@ -1889,6 +2137,7 @@ export function applyProjectPatch(
     }
 
     if (hasBaseGraph) {
+      const serverGraphChangedFromBase = !areJsonValuesDeepEqual(baseProductGraph, existingGraph);
       const mergedGraph = mergeProductGraphThreeWay(
         baseProductGraph,
         existingGraph,
@@ -1896,9 +2145,10 @@ export function applyProjectPatch(
       );
       effectiveRecordPatch.productGraph = mergedGraph;
       if (
-        mergedGraph !== sanitizedIncoming &&
-        !areJsonValuesDeepEqual(mergedGraph, sanitizedIncoming) &&
-        JSON.stringify(mergedGraph) !== JSON.stringify(sanitizedIncoming)
+        serverGraphChangedFromBase ||
+        (mergedGraph !== sanitizedIncoming &&
+          !areJsonValuesDeepEqual(mergedGraph, sanitizedIncoming) &&
+          JSON.stringify(mergedGraph) !== JSON.stringify(sanitizedIncoming))
       ) {
         mergeSummary.productGraphMerged = true;
       }
@@ -2676,9 +2926,10 @@ export function mergeAgentResultIntoLatestProject(
       designSystemSlug: designSystemChanged
         ? agentResult.productGraph.designSystemSlug
         : latestBeforeSave.productGraph.designSystemSlug,
-      tweaks: tweaksChanged
-        ? agentResult.productGraph.tweaks
-        : latestBeforeSave.productGraph.tweaks,
+      tweaks:
+        designSystemChanged || tweaksChanged
+          ? agentResult.productGraph.tweaks
+          : latestBeforeSave.productGraph.tweaks,
       brief: briefChanged ? agentResult.productGraph.brief : latestBeforeSave.productGraph.brief,
       tensionCards: tensionsChanged
         ? agentResult.productGraph.tensionCards

@@ -210,6 +210,13 @@ export function applyDesignTweaksPatch(
 
   if (typeof patchObj.darkMode === 'boolean') {
     out.darkMode = patchObj.darkMode;
+    if (!('themePolarity' in patchObj)) {
+      if (patchObj.darkMode && out.themePolarity !== 'dark') {
+        out.themePolarity = 'dark';
+      } else if (!patchObj.darkMode && out.themePolarity === 'dark') {
+        out.themePolarity = 'auto';
+      }
+    }
   } else if (
     'themePolarity' in patchObj &&
     (patchObj.themePolarity === 'auto' ||
