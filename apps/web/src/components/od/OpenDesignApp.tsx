@@ -3752,6 +3752,7 @@ export const OpenDesignApp: React.FC<{
 
         const json = (await res.json().catch(() => ({}))) as {
           card?: TensionCard;
+          project?: ProjectRecord;
           error?: string;
           background?: boolean;
         };
@@ -3765,15 +3766,18 @@ export const OpenDesignApp: React.FC<{
           return;
         }
         const nextCard = json.card;
+        const nextUpdatedAt = json.project?.updatedAt;
         const historyKey = `${job.projectId}:${job.tensionId}`;
         const prevList = shuffledHistoryByCardRef.current[historyKey] || [];
         shuffledHistoryByCardRef.current[historyKey] = Array.from(
           new Set([...prevList, nextCard.title].filter(Boolean))
         ).slice(-8);
         updateProjectsState((prev) =>
-          prev.map((p) =>
-            p.id === job.projectId ? applyTensionCardUpdate(p, job.tensionId, nextCard) : p
-          )
+          prev.map((p) => {
+            if (p.id !== job.projectId) return p;
+            const patched = applyTensionCardUpdate(p, job.tensionId, nextCard);
+            return nextUpdatedAt ? { ...patched, updatedAt: nextUpdatedAt } : patched;
+          })
         );
         notify(`已换为新方向「${nextCard.title}」`);
       } catch (err) {
@@ -4216,11 +4220,21 @@ export const OpenDesignApp: React.FC<{
       const json = (await res.json().catch(() => ({}))) as {
         comments?: ProjectCommentRecord[];
         project?: ProjectRecord;
+        updatedAt?: string;
       };
       const nextComments = json.comments ?? json.project?.comments;
+      const nextUpdatedAt = json.updatedAt ?? json.project?.updatedAt;
       if (res.ok && Array.isArray(nextComments)) {
         updateProjectsState((prev) =>
-          prev.map((p) => (p.id === targetId ? { ...p, comments: nextComments } : p))
+          prev.map((p) =>
+            p.id === targetId
+              ? {
+                  ...p,
+                  comments: nextComments,
+                  ...(nextUpdatedAt ? { updatedAt: nextUpdatedAt } : {}),
+                }
+              : p
+          )
         );
         notify('已添加评论图钉');
       }
@@ -4252,12 +4266,22 @@ export const OpenDesignApp: React.FC<{
       const json = (await res.json().catch(() => ({}))) as {
         comments?: ProjectCommentRecord[];
         project?: ProjectRecord;
+        updatedAt?: string;
         error?: string;
       };
       const nextComments = json.comments ?? json.project?.comments;
+      const nextUpdatedAt = json.updatedAt ?? json.project?.updatedAt;
       if (res.ok && Array.isArray(nextComments)) {
         updateProjectsState((prev) =>
-          prev.map((p) => (p.id === targetId ? { ...p, comments: nextComments } : p))
+          prev.map((p) =>
+            p.id === targetId
+              ? {
+                  ...p,
+                  comments: nextComments,
+                  ...(nextUpdatedAt ? { updatedAt: nextUpdatedAt } : {}),
+                }
+              : p
+          )
         );
       } else {
         notify(json.error || '更新批注状态失败');
@@ -4286,12 +4310,22 @@ export const OpenDesignApp: React.FC<{
       const json = (await res.json().catch(() => ({}))) as {
         comments?: ProjectCommentRecord[];
         project?: ProjectRecord;
+        updatedAt?: string;
         error?: string;
       };
       const nextComments = json.comments ?? json.project?.comments;
+      const nextUpdatedAt = json.updatedAt ?? json.project?.updatedAt;
       if (res.ok && Array.isArray(nextComments)) {
         updateProjectsState((prev) =>
-          prev.map((p) => (p.id === targetId ? { ...p, comments: nextComments } : p))
+          prev.map((p) =>
+            p.id === targetId
+              ? {
+                  ...p,
+                  comments: nextComments,
+                  ...(nextUpdatedAt ? { updatedAt: nextUpdatedAt } : {}),
+                }
+              : p
+          )
         );
         notify('已移除评论图钉');
       } else {
@@ -6036,9 +6070,17 @@ export const OpenDesignApp: React.FC<{
         }
       }
     },
-    onRemoteCommentSync: ({ projectId, comments }) => {
+    onRemoteCommentSync: ({ projectId, comments, updatedAt }) => {
       updateProjectsState((prev) =>
-        prev.map((p) => (p.id === projectId ? { ...p, comments } : p))
+        prev.map((p) =>
+          p.id === projectId
+            ? {
+                ...p,
+                comments,
+                ...(updatedAt ? { updatedAt } : {}),
+              }
+            : p
+        )
       );
     },
     onRemoteProjectDeleted: (deletedId) => {
@@ -6914,6 +6956,7 @@ export const OpenDesignApp: React.FC<{
         const json = (await res.json().catch(() => ({}))) as {
           card?: TensionCard;
           job?: TensionShuffleJobSnapshot;
+          project?: ProjectRecord;
           background?: boolean;
           error?: string;
           code?: string;
@@ -6936,13 +6979,16 @@ export const OpenDesignApp: React.FC<{
           return;
         }
         const nextCard = json.card;
+        const nextUpdatedAt = json.project?.updatedAt;
         shuffledHistoryByCardRef.current[historyKey] = Array.from(
           new Set([...previousTitles, nextCard.title].filter(Boolean))
         ).slice(-8);
         updateProjectsState((prev) =>
-          prev.map((p) =>
-            p.id === targetProjectId ? applyTensionCardUpdate(p, tensionId, nextCard) : p
-          )
+          prev.map((p) => {
+            if (p.id !== targetProjectId) return p;
+            const patched = applyTensionCardUpdate(p, tensionId, nextCard);
+            return nextUpdatedAt ? { ...patched, updatedAt: nextUpdatedAt } : patched;
+          })
         );
         notify(`已换为新方向「${nextCard.title}」`);
       } catch (err) {

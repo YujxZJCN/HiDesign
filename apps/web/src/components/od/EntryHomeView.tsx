@@ -24,14 +24,17 @@ import {
 } from 'lucide-react';
 import {
   formatDesignSystemTag,
+  formatProjectUpdatedAt,
   getDesignSystemSourceBadgeLabel,
   getDesignSystemSourceType,
   localizeDesignSystemDescription,
   pluralEn,
+  sortProjects,
   type AssetCatalog,
   type DesignSystemCatalogItem,
   type DesignSystemSubscriptionRecord,
   type ProjectRecord,
+  type ProjectSortOrder,
   type ReferenceImageAttachment,
   type StageMode,
 } from '@hidesign/shared';
@@ -41,6 +44,7 @@ import {
 } from './ProjectThumbnailCover';
 import { HiDesignMark } from './HiDesignMark';
 import { InfoTip } from './InfoTip';
+import { StudioSelect } from './StudioSelect';
 import { compressImageFileToDataUrl } from '../../lib/imageUtils';
 import { RawText, useI18n } from '../../lib/i18n';
 import {
@@ -171,13 +175,20 @@ const SidebarRecentProjectItem: React.FC<{
   projectId: string;
   name: string;
   activeStage: StageMode;
+  updatedAt?: string;
+  nowMs: number;
   onOpenProject: (projectId: string) => void;
-}> = React.memo(({ projectId, name, activeStage, onOpenProject }) => {
-  const { localizeNode } = useI18n();
+}> = React.memo(({ projectId, name, activeStage, updatedAt, nowMs, onOpenProject }) => {
+  const { locale, localizeNode } = useI18n();
+  const modifiedMeta = useMemo(
+    () => formatProjectUpdatedAt(updatedAt, locale, nowMs),
+    [updatedAt, locale, nowMs]
+  );
   return localizeNode(
     <button
       type="button"
       onClick={() => onOpenProject(projectId)}
+      title={modifiedMeta.valid ? `${name} · ${modifiedMeta.tooltip}` : name}
       className="group flex w-full items-center justify-between gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-[12.5px] text-[#575652] transition-colors [content-visibility:auto] [contain-intrinsic-size:auto_32px] hover:bg-black/[0.04] hover:text-[#141413]"
     >
       <span className="truncate">
@@ -195,6 +206,7 @@ interface ProjectGridCardProps {
   proj: ProjectRecord;
   detailed: boolean;
   dsLabel: string;
+  nowMs: number;
   tokensCss?: string;
   tokensPending: boolean;
   isRenaming: boolean;
@@ -215,6 +227,7 @@ const ProjectGridCard: React.FC<ProjectGridCardProps> = React.memo(({
   proj,
   detailed,
   dsLabel,
+  nowMs,
   tokensCss,
   tokensPending,
   isRenaming,
@@ -230,8 +243,12 @@ const ProjectGridCard: React.FC<ProjectGridCardProps> = React.memo(({
   onCancelDelete,
   onConfirmDelete,
 }) => {
-  const { isEn, localizeNode } = useI18n();
+  const { locale, isEn, localizeNode } = useI18n();
   const [renameDraft, setRenameDraft] = useState(proj.name);
+  const modifiedMeta = useMemo(
+    () => formatProjectUpdatedAt(proj.updatedAt, locale, nowMs),
+    [proj.updatedAt, locale, nowMs]
+  );
 
   useEffect(() => {
     if (isRenaming) {
@@ -391,28 +408,61 @@ const ProjectGridCard: React.FC<ProjectGridCardProps> = React.memo(({
             <p className="mt-1 line-clamp-2 min-h-[36px] text-[12px] text-[#666560]">
               <RawText>{proj.productGraph.brief}</RawText>
             </p>
+            {modifiedMeta.valid && (
+              <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-black/[0.05] pt-2 text-[11px] text-[#8e8d87]">
+                <time
+                  suppressHydrationWarning
+                  dateTime={proj.updatedAt}
+                  data-project-updated-at={proj.updatedAt}
+                  title={modifiedMeta.tooltip}
+                  className="truncate tabular-nums"
+                >
+                  <RawText>{modifiedMeta.cardLabel}</RawText>
+                </time>
+              </div>
+            )}
           </>
         ) : (
           <>
             <div className="flex items-center justify-between gap-2">
-              <div className="truncate text-[13px] font-medium text-[#141413]">
+              <div
+                className="truncate text-[13px] font-medium text-[#141413]"
+                title={proj.name}
+              >
                 <RawText>{proj.name}</RawText>
               </div>
               <span className="shrink-0 text-[11px] text-[#8e8d87]">
                 {getStageLabel(proj.activeStage)}
               </span>
             </div>
-            <div className="mt-1 flex items-center justify-between gap-2 text-[11.5px] text-[#8e8d87]">
-              <span className="min-w-0 truncate"><RawText>{proj.productGraph.brief}</RawText></span>
-              {dsLabel && (
-                <span
-                  className="max-w-[45%] shrink-0 truncate font-mono text-[10.5px] text-[#a2a19b]"
-                  title={dsLabel}
-                >
-                  <RawText>{dsLabel}</RawText>
-                </span>
-              )}
+            <div className="mt-1 truncate text-[11.5px] text-[#666560]">
+              <RawText>{proj.productGraph.brief}</RawText>
             </div>
+            {(dsLabel || modifiedMeta.valid) && (
+              <div className="mt-2 flex items-center justify-between gap-2 border-t border-black/[0.05] pt-1.5 text-[11px] text-[#8e8d87]">
+                {dsLabel ? (
+                  <span
+                    className="min-w-0 truncate font-mono text-[10.5px] text-[#8e8d87]"
+                    title={dsLabel}
+                  >
+                    <RawText>{dsLabel}</RawText>
+                  </span>
+                ) : (
+                  <span />
+                )}
+                {modifiedMeta.valid && (
+                  <time
+                    suppressHydrationWarning
+                    dateTime={proj.updatedAt}
+                    data-project-updated-at={proj.updatedAt}
+                    title={modifiedMeta.tooltip}
+                    className="shrink-0 whitespace-nowrap tabular-nums text-[11px] text-[#8e8d87]"
+                  >
+                    <RawText>{modifiedMeta.cardLabel}</RawText>
+                  </time>
+                )}
+              </div>
+            )}
           </>
         )}
       </div>
@@ -646,6 +696,8 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
   const placeholderIdxRef = useRef(0);
   const heroTextareaRef = useRef<HTMLTextAreaElement>(null);
   const [projectSearch, setProjectSearch] = useState('');
+  const [projectSort, setProjectSort] = useState<ProjectSortOrder>('updated-desc');
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [dsSearch, setDsSearch] = useState('');
@@ -655,6 +707,7 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
   const heroFileRef = useRef<HTMLInputElement>(null);
   const mainScrollRef = useRef<HTMLElement>(null);
   const prevSectionRef = useRef<HomeSection>(section);
+  const prevProjectQuerySortRef = useRef({ search: projectSearch, sort: projectSort });
 
   useIsomorphicLayoutEffect(() => {
     if (prevSectionRef.current !== section) {
@@ -665,6 +718,24 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
       resetBrowserThumbnailScrollState(0);
     }
   }, [section]);
+
+  useIsomorphicLayoutEffect(() => {
+    const prev = prevProjectQuerySortRef.current;
+    if (prev.search !== projectSearch || prev.sort !== projectSort) {
+      prevProjectQuerySortRef.current = { search: projectSearch, sort: projectSort };
+      const currentTop = mainScrollRef.current?.scrollTop ?? 0;
+      resetBrowserThumbnailScrollState(currentTop);
+    }
+  }, [projectSearch, projectSort]);
+
+  useEffect(() => {
+    if (projects.length === 0) return;
+    setNowMs(Date.now());
+    const timer = setInterval(() => {
+      setNowMs(Date.now());
+    }, 60_000);
+    return () => clearInterval(timer);
+  }, [projects.length > 0]);
 
   useEffect(() => {
     if (!canWriteProject) {
@@ -761,16 +832,28 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
     [designSystems, dsCategory, dsSourceFilter, dsPolarityFilter, dsSearch]
   );
 
+  const recentRailProjects = useMemo(
+    () => sortProjects(projects, 'updated-desc', locale),
+    [projects, locale]
+  );
+
+  const homeSortedProjects = useMemo(
+    () => sortProjects(projects, projectSort, locale),
+    [projects, projectSort, locale]
+  );
+
   const filteredProjects = useMemo(() => {
     const q = projectSearch.trim().toLowerCase();
-    if (!q) return projects;
-    return projects.filter(
-      (p) =>
-        p.name.toLowerCase().includes(q) ||
-        p.productGraph.brief.toLowerCase().includes(q) ||
-        matchesProjectDesignSystemSearch(p.productGraph.designSystemSlug, q, designSystems)
-    );
-  }, [projects, projectSearch, designSystems]);
+    const matched = !q
+      ? projects
+      : projects.filter(
+          (p) =>
+            p.name.toLowerCase().includes(q) ||
+            p.productGraph.brief.toLowerCase().includes(q) ||
+            matchesProjectDesignSystemSearch(p.productGraph.designSystemSlug, q, designSystems)
+        );
+    return sortProjects(matched, projectSort, locale);
+  }, [projects, projectSearch, designSystems, projectSort, locale]);
 
   const addHeroImages = (files: FileList | File[]) => {
     setHeroImageError(null);
@@ -879,6 +962,7 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
         proj={proj}
         detailed={detailed}
         dsLabel={dsLabel}
+        nowMs={nowMs}
         tokensCss={dsSlug ? tokensBySlug[dsSlug] : undefined}
         tokensPending={tokensPending}
         isRenaming={canWriteProject && renamingId === proj.id}
@@ -963,17 +1047,19 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
           </nav>
 
           <div className="flex min-h-0 flex-1 flex-col">
-            <div className="mb-1.5 shrink-0 px-2.5 text-[11px] font-medium text-[#8e8d87]">最近打开</div>
+            <div className="mb-1.5 shrink-0 px-2.5 text-[11px] font-medium text-[#8e8d87]">最近修改</div>
             <div className="thin-scroll -mx-1 -my-1 min-h-0 flex-1 space-y-0.5 overflow-y-auto p-1">
-              {projects.length === 0 ? (
+              {recentRailProjects.length === 0 ? (
                 <div className="px-2.5 py-1.5 text-[12px] text-[#9b9a94]">暂无项目</div>
               ) : (
-                projects.map((p) => (
+                recentRailProjects.map((p) => (
                   <SidebarRecentProjectItem
                     key={p.id}
                     projectId={p.id}
                     name={p.name}
                     activeStage={p.activeStage}
+                    updatedAt={p.updatedAt}
+                    nowMs={nowMs}
                     onOpenProject={onOpenProject}
                   />
                 ))
@@ -1380,15 +1466,35 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
             </div>
 
             <section className="mt-12 w-full border-t border-black/[0.07] pt-6">
-              <div className="mb-4 flex items-center justify-between gap-3">
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                 <h2 className="text-[13px] font-medium text-[#141413]">最近项目</h2>
-                <button
-                  type="button"
-                  onClick={() => onChangeSection('projects')}
-                  className="text-[12px] text-[#8e8d87] transition-colors hover:text-[#141413]"
-                >
-                  全部 {projects.length} 个
-                </button>
+                <div className="flex items-center gap-2.5">
+                  {projects.length > 0 && (
+                    <>
+                      <StudioSelect
+                        size="bare"
+                        data-hidesign-project-sort="home"
+                        aria-label="项目排序方式"
+                        value={projectSort}
+                        onChange={(e) => setProjectSort(e.target.value as ProjectSortOrder)}
+                        wrapperClassName="w-auto shrink-0 rounded-[5px] px-1.5 py-0.5 text-[12px] text-[#666560] transition-colors hover:bg-black/[0.04] hover:text-[#141413]"
+                        chevronClassName="text-[#8e8d87]"
+                      >
+                        <option value="updated-desc">最新修改</option>
+                        <option value="updated-asc">最早修改</option>
+                        <option value="name-asc">名称排序</option>
+                      </StudioSelect>
+                      <span aria-hidden="true" className="h-3 w-px bg-black/[0.1]" />
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onChangeSection('projects')}
+                    className="text-[12px] whitespace-nowrap text-[#8e8d87] transition-colors hover:text-[#141413]"
+                  >
+                    全部 {projects.length} 个
+                  </button>
+                </div>
               </div>
 
               {projects.length === 0 ? (
@@ -1423,7 +1529,7 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
                 </div>
               ) : (
                 <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
-                  {projects.slice(0, 6).map((proj) => renderProjectCard(proj, false))}
+                  {homeSortedProjects.slice(0, 6).map((proj) => renderProjectCard(proj, false))}
                 </div>
               )}
             </section>
@@ -1432,19 +1538,33 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
 
         {section === 'projects' && (
           <div className="mx-auto max-w-[1000px] px-4 py-6 sm:px-8 sm:py-9">
-            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-black/[0.06] pb-5">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-black/[0.06] pb-5">
               <div className="flex items-center gap-2">
                 <h1 className="studio-title text-[22px]">全部项目</h1>
                 <span className="font-mono text-[12px] text-[#8e8c84]">{projects.length}</span>
               </div>
-              <div className="relative w-60">
-                <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[#8e8d87]" />
-                <input
-                  value={projectSearch}
-                  onChange={(e) => setProjectSearch(e.target.value)}
-                  placeholder="搜索项目名称或规范..."
-                  className="h-8 w-full rounded-[7px] border border-black/[0.09] bg-[#f8f8f7] pr-3 pl-8 text-[12px] text-[#141413] outline-none focus:border-black/[0.28] focus:bg-white"
-                />
+              <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+                <StudioSelect
+                  size="xs"
+                  data-hidesign-project-sort="projects"
+                  aria-label="项目排序方式"
+                  value={projectSort}
+                  onChange={(e) => setProjectSort(e.target.value as ProjectSortOrder)}
+                  wrapperClassName="h-8 w-auto min-w-[108px] shrink-0 rounded-[7px] border border-black/[0.09] bg-[#f8f8f7] px-2.5 text-[12px] text-[#3d3d3a] transition-colors hover:border-black/[0.22] focus-within:border-black/[0.28] focus-within:bg-white"
+                >
+                  <option value="updated-desc">最新修改</option>
+                  <option value="updated-asc">最早修改</option>
+                  <option value="name-asc">名称排序</option>
+                </StudioSelect>
+                <div className="relative min-w-[180px] flex-1 sm:w-60 sm:flex-none">
+                  <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[#8e8d87]" />
+                  <input
+                    value={projectSearch}
+                    onChange={(e) => setProjectSearch(e.target.value)}
+                    placeholder="搜索项目名称或规范..."
+                    className="h-8 w-full rounded-[7px] border border-black/[0.09] bg-[#f8f8f7] pr-3 pl-8 text-[12px] text-[#141413] outline-none focus:border-black/[0.28] focus:bg-white"
+                  />
+                </div>
               </div>
             </div>
             {filteredProjects.length === 0 ? (

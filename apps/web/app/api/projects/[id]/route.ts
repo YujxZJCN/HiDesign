@@ -16,6 +16,7 @@ import {
 } from '@hidesign/db';
 import {
   applyProjectPatch,
+  isViewNavigationOnlyProjectPatch,
   resolveRequestUiLocale,
   stripHistoricalVersionContent,
   type ApplyProjectPatchMergeSummary,
@@ -140,34 +141,50 @@ export async function PUT(
           .slice(-MAX_SUPERSEDED_SEQS_PER_BUCKET)
       : [];
     let wasSuperseded = false;
-    const saved = await updateProjectAtomic(id, user.workspaceId, (existing) => {
-      if (clientSeqKey && (incomingSeq !== undefined || supersededSeqs.length > 0)) {
-        const supSet = getSupersededSeqSet(clientSeqKey, true)!;
-        if (incomingSeq !== undefined && supSet.has(incomingSeq)) {
-          wasSuperseded = true;
+    let wasNoopViewPatch = false;
+    const isViewOnlyPatch = isViewNavigationOnlyProjectPatch(safePatch);
+    const saved = await updateProjectAtomic(
+      id,
+      user.workspaceId,
+      (existing) => {
+        if (clientSeqKey && (incomingSeq !== undefined || supersededSeqs.length > 0)) {
+          const supSet = getSupersededSeqSet(clientSeqKey, true)!;
+          if (incomingSeq !== undefined && supSet.has(incomingSeq)) {
+            wasSuperseded = true;
+            return existing;
+          }
+          if (incomingSeq !== undefined) {
+            supSet.add(incomingSeq);
+          }
+          for (const s of supersededSeqs) {
+            supSet.add(s);
+          }
+          while (supSet.size > MAX_SUPERSEDED_SEQS_PER_BUCKET) {
+            const oldestSeq = supSet.values().next().value;
+            if (oldestSeq === undefined) break;
+            supSet.delete(oldestSeq);
+          }
+        }
+        const patched = applyProjectPatch(existing, safePatch, {
+          actor,
+          stripNewVersionActor: !actor,
+          locale: reqLocale,
+          onMergeSummary: (summary) => {
+            mergeSummary = summary;
+          },
+        });
+        if (
+          isViewOnlyPatch &&
+          patched.activeStage === existing.activeStage &&
+          patched.activeScreenFilePath === existing.activeScreenFilePath
+        ) {
+          wasNoopViewPatch = true;
           return existing;
         }
-        if (incomingSeq !== undefined) {
-          supSet.add(incomingSeq);
-        }
-        for (const s of supersededSeqs) {
-          supSet.add(s);
-        }
-        while (supSet.size > MAX_SUPERSEDED_SEQS_PER_BUCKET) {
-          const oldestSeq = supSet.values().next().value;
-          if (oldestSeq === undefined) break;
-          supSet.delete(oldestSeq);
-        }
-      }
-      return applyProjectPatch(existing, safePatch, {
-        actor,
-        stripNewVersionActor: !actor,
-        locale: reqLocale,
-        onMergeSummary: (summary) => {
-          mergeSummary = summary;
-        },
-      });
-    });
+        return patched;
+      },
+      { preserveUpdatedAt: isViewOnlyPatch }
+    );
     if (!saved) {
       return NextResponse.json({ error: 'Project not found' }, { status: 404 });
     }
@@ -199,16 +216,18 @@ export async function PUT(
       }
     }
     const changedKeys = Array.from(changedKeySet);
-    publishCollabProjectUpdate({
-      workspaceId: user.workspaceId,
-      projectId: saved.id,
-      senderClientId,
-      senderUserId: user.id,
-      senderUserName: user.name,
-      updatedAt: saved.updatedAt,
-      changedKeys,
-      project: saved,
-    });
+    if (!wasNoopViewPatch && changedKeys.length > 0) {
+      publishCollabProjectUpdate({
+        workspaceId: user.workspaceId,
+        projectId: saved.id,
+        senderClientId,
+        senderUserId: user.id,
+        senderUserName: user.name,
+        updatedAt: saved.updatedAt,
+        changedKeys,
+        project: saved,
+      });
+    }
     const hasMergeSummary =
       mergeSummary.mergedFiles.length > 0 ||
       mergeSummary.conflictFiles.length > 0 ||

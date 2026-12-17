@@ -6,7 +6,9 @@ import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import {
   normalizeProjectScreens,
   normalizeProjectWireframeCompat,
+  parseProjectUpdatedAtMs,
   sanitizeProjectSketchMetadata,
+  sortProjects,
   stripProjectForListSummary,
   toProjectListSummary,
   type ProjectCommentRecord,
@@ -821,7 +823,7 @@ export async function listProjects(workspaceId?: string): Promise<ProjectRecord[
       .select({ stateJson: schema.projects.stateJson })
       .from(schema.projects)
       .where(eq(schema.projects.workspaceId, ws))
-      .orderBy(desc(schema.projects.updatedAt));
+      .orderBy(desc(schema.projects.updatedAt), desc(schema.projects.createdAt));
     return rows.map((r) => normalizeLoadedProject(r.stateJson as ProjectRecord));
   }
 
@@ -830,7 +832,10 @@ export async function listProjects(workspaceId?: string): Promise<ProjectRecord[
   const scoped = cached.projects.filter(
     (p) => (p.workspaceId || DEFAULT_WORKSPACE_ID) === ws || (ws === DEFAULT_WORKSPACE_ID && p.workspaceId === 'ws-default')
   );
-  return scoped.map((p) => normalizeLoadedProject(p));
+  return sortProjects(
+    scoped.map((p) => normalizeLoadedProject(p)),
+    'updated-desc'
+  );
 }
 
 export async function listProjectSummaries(workspaceId?: string): Promise<ProjectListSummary[]> {
@@ -967,7 +972,20 @@ function stripTransientListSummaryFields(record: ProjectRecord): ProjectRecord {
   return clean;
 }
 
-export async function saveProject(project: ProjectRecord): Promise<ProjectRecord> {
+function resolveNextProjectUpdatedAt(
+  existingUpdatedAt: string | undefined,
+  preserveUpdatedAt?: boolean
+): string {
+  if (preserveUpdatedAt && Number.isFinite(parseProjectUpdatedAtMs(existingUpdatedAt))) {
+    return existingUpdatedAt!.trim();
+  }
+  return new Date().toISOString();
+}
+
+export async function saveProject(
+  project: ProjectRecord,
+  options?: { preserveUpdatedAt?: boolean }
+): Promise<ProjectRecord> {
   if (project.listSummaryOnly) {
     throw new Error('Refusing to persist unhydrated listSummaryOnly ProjectRecord shell');
   }
@@ -979,7 +997,7 @@ export async function saveProject(project: ProjectRecord): Promise<ProjectRecord
   const next: ProjectRecord = {
     ...normalized,
     workspaceId: normalized.workspaceId || DEFAULT_WORKSPACE_ID,
-    updatedAt: new Date().toISOString(),
+    updatedAt: resolveNextProjectUpdatedAt(normalized.updatedAt, options?.preserveUpdatedAt),
   };
 
   const pgDb = getPgDb();
@@ -1060,7 +1078,8 @@ export async function saveProject(project: ProjectRecord): Promise<ProjectRecord
 export async function updateProjectAtomic(
   projectId: string,
   workspaceId: string | undefined,
-  updater: (existing: ProjectRecord) => ProjectRecord
+  updater: (existing: ProjectRecord) => ProjectRecord,
+  options?: { preserveUpdatedAt?: boolean }
 ): Promise<ProjectRecord | null> {
   const pgDb = getPgDb();
   if (pgDb) {
@@ -1095,7 +1114,7 @@ export async function updateProjectAtomic(
         ...mutated,
         id: existing.id,
         workspaceId: existing.workspaceId || DEFAULT_WORKSPACE_ID,
-        updatedAt: new Date().toISOString(),
+        updatedAt: resolveNextProjectUpdatedAt(existing.updatedAt, options?.preserveUpdatedAt),
       };
       normalizedProjectCache.set(next, next);
       await tx
@@ -1154,7 +1173,7 @@ export async function updateProjectAtomic(
       ...mutated,
       id: existing.id,
       workspaceId: existing.workspaceId || DEFAULT_WORKSPACE_ID,
-      updatedAt: new Date().toISOString(),
+      updatedAt: resolveNextProjectUpdatedAt(existing.updatedAt, options?.preserveUpdatedAt),
     };
     normalizedProjectCache.set(next, next);
     store.projects[idx] = next;
