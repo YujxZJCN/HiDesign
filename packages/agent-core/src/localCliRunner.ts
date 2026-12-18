@@ -686,7 +686,7 @@ async function runCodexAppServerStream(
 
     try {
       await sendRpcRequest('initialize', {
-        clientInfo: { name: 'hidesign', title: 'HiDesign', version: '0.2.1' },
+        clientInfo: { name: 'hidesign', title: 'HiDesign', version: '0.2.2' },
       });
       sendRpcNotification('initialized');
 
