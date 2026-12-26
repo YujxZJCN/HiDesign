@@ -10,6 +10,10 @@ import {
   getManualEditInjectorHooks,
   type ManualEditInjectorHooks,
 } from './manualEditHooks';
+import type {
+  PrototypeFirstFrameTelemetry,
+  StreamingPreviewShellOptions,
+} from './types';
 
 export type { ManualEditInjectorHooks };
 
@@ -709,10 +713,16 @@ function buildHiDesignCoreBootstrapBody(
 
   // Surface uncaught prototype runtime errors (including synchronous <script> crashes) to workspace
   var reportedErrors = 0;
+  var reportedErrorMessages = [];
   function reportRuntimeError(msg, line) {
-    if (reportedErrors >= 3) return;
+    if (reportedErrors >= 5) return;
     var text = String(msg || '').trim();
     if (!text || /ResizeObserver/i.test(text)) return;
+    var formatted = typeof line === 'number' && line > 0 ? text.slice(0, 220) + ' (line ' + line + ')' : text.slice(0, 240);
+    if (reportedErrorMessages.indexOf(formatted) === -1) {
+      reportedErrorMessages.push(formatted);
+    }
+    if (reportedErrors >= 3) return;
     reportedErrors += 1;
     postParent({
       type: 'HIDESIGN_PREVIEW_RUNTIME_ERROR',
@@ -745,6 +755,7 @@ function buildHiDesignCoreBootstrapBody(
     dispatchCustom: dispatchCustom,
     notifyStoreListeners: notifyStoreListeners,
     reportRuntimeError: reportRuntimeError,
+    getReportedErrors: function () { return reportedErrorMessages.slice(); },
   };
   try { window.__HIDESIGN_RUNTIME_BOOT__ = coreHandle; } catch (e) {}
 `;
@@ -1933,7 +1944,286 @@ function buildHiDesignRuntimeBridgeScript(
     if (msg.type === 'HIDESIGN_INSPECT_REGION') {
       inspectRegion(msg.requestId, msg.bounds || null, msg.marks || []);
     }
+    if (msg.type === 'HIDESIGN_RUN_FIRST_FRAME_AUDIT') {
+      runFirstFrameAudit(msg.requestId, msg);
+    }
   });
+
+  function parseCssRgbaColor(str) {
+    if (!str || str === 'transparent') return { r: 0, g: 0, b: 0, a: 0 };
+    var m = String(str).match(/rgba?\\(\\s*([\\d.]+)\\s*[,\\s]\\s*([\\d.]+)\\s*[,\\s]\\s*([\\d.]+)(?:\\s*[,/]\\s*([\\d.]+%?))?\\s*\\)/i);
+    if (!m) return null;
+    var r = Math.max(0, Math.min(255, parseFloat(m[1])));
+    var g = Math.max(0, Math.min(255, parseFloat(m[2])));
+    var b = Math.max(0, Math.min(255, parseFloat(m[3])));
+    var a = 1;
+    if (m[4] !== undefined && m[4] !== '') {
+      a = String(m[4]).indexOf('%') !== -1 ? parseFloat(m[4]) / 100 : parseFloat(m[4]);
+      a = Math.max(0, Math.min(1, isNaN(a) ? 1 : a));
+    }
+    return { r: r, g: g, b: b, a: a };
+  }
+
+  function compositeRgba(fg, bg) {
+    var outA = fg.a + bg.a * (1 - fg.a);
+    if (outA <= 0.0001) return { r: 255, g: 255, b: 255, a: 0 };
+    return {
+      r: (fg.r * fg.a + bg.r * bg.a * (1 - fg.a)) / outA,
+      g: (fg.g * fg.a + bg.g * bg.a * (1 - fg.a)) / outA,
+      b: (fg.b * fg.a + bg.b * bg.a * (1 - fg.a)) / outA,
+      a: outA,
+    };
+  }
+
+  function srgbChannelLum(c) {
+    var v = c / 255;
+    return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+  }
+
+  function rgbaRelativeLum(rgb) {
+    return 0.2126 * srgbChannelLum(rgb.r) + 0.7152 * srgbChannelLum(rgb.g) + 0.0722 * srgbChannelLum(rgb.b);
+  }
+
+  function formatRgbHex(rgb) {
+    var toHex = function (n) {
+      var h = Math.max(0, Math.min(255, Math.round(n))).toString(16);
+      return h.length < 2 ? '0' + h : h;
+    };
+    return '#' + toHex(rgb.r) + toHex(rgb.g) + toHex(rgb.b);
+  }
+
+  function describeAuditSelector(el) {
+    if (!el || !el.tagName) return 'unknown';
+    var tag = el.tagName.toLowerCase();
+    var odId = el.getAttribute && el.getAttribute('data-od-id');
+    var id = el.id ? '#' + el.id : '';
+    var cls = '';
+    if (typeof el.className === 'string' && el.className.trim()) {
+      cls = '.' + el.className.trim().split(/\\s+/).slice(0, 2).join('.');
+    }
+    return tag + id + cls + (odId ? '[data-od-id="' + odId + '"]' : '');
+  }
+
+  function isAuditElementVisible(el, cs) {
+    if (!el || !cs) return false;
+    if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity || '1') < 0.15) return false;
+    if (el.hasAttribute('hidden') || el.getAttribute('aria-hidden') === 'true') return false;
+    var r = el.getBoundingClientRect();
+    return r.width > 1 && r.height > 1;
+  }
+
+  function resolveEffectiveBackgroundRgba(el, fallbackDark) {
+    var stack = [];
+    var cur = el;
+    while (cur && cur.nodeType === 1) {
+      var cs = window.getComputedStyle(cur);
+      if (cs.backgroundImage && cs.backgroundImage !== 'none') {
+        return null;
+      }
+      var parsed = parseCssRgbaColor(cs.backgroundColor);
+      if (parsed && parsed.a > 0.01) {
+        stack.push(parsed);
+        if (parsed.a >= 0.995) break;
+      }
+      cur = cur.parentElement;
+    }
+    var base = fallbackDark ? { r: 15, g: 15, b: 16, a: 1 } : { r: 255, g: 255, b: 255, a: 1 };
+    for (var i = stack.length - 1; i >= 0; i--) {
+      base = compositeRgba(stack[i], base);
+    }
+    return base;
+  }
+
+  function collectThemeContrastFailures(themeLabel) {
+    var isDark = themeLabel === 'dark';
+    var candidates = document.querySelectorAll('h1,h2,h3,h4,h5,h6,p,span,a,button,label,li,td,th,small,strong,em,div');
+    var failures = [];
+    var seenKeys = {};
+    for (var i = 0; i < candidates.length; i++) {
+      var el = candidates[i];
+      if (el.closest('[data-od-sandbox-shim],[data-od-edit-bridge],#hidesign-runtime-state-overlay')) continue;
+      if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+      var directText = '';
+      for (var c = 0; c < el.childNodes.length; c++) {
+        if (el.childNodes[c].nodeType === 3) {
+          directText += el.childNodes[c].nodeValue || '';
+        }
+      }
+      directText = directText.replace(/\\s+/g, ' ').trim();
+      if (!directText) continue;
+      var cs = window.getComputedStyle(el);
+      if (!isAuditElementVisible(el, cs)) continue;
+      var fgRaw = parseCssRgbaColor(cs.color);
+      if (!fgRaw || fgRaw.a < 0.2) continue;
+      var bg = resolveEffectiveBackgroundRgba(el, isDark);
+      if (!bg) continue;
+      var fg = compositeRgba(fgRaw, bg);
+      var l1 = rgbaRelativeLum(fg);
+      var l2 = rgbaRelativeLum(bg);
+      var ratio = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+      var fontSize = parseFloat(cs.fontSize || '14') || 14;
+      var fontWeight = parseInt(cs.fontWeight || '400', 10) || 400;
+      var isLarge = fontSize >= 24 || (fontSize >= 18.66 && fontWeight >= 700);
+      var required = isLarge ? 3.0 : 4.5;
+      if (ratio + 0.08 < required) {
+        var sel = describeAuditSelector(el);
+        var dedupKey = themeLabel + '::' + formatRgbHex(fg) + '::' + formatRgbHex(bg) + '::' + sel;
+        if (seenKeys[dedupKey]) continue;
+        seenKeys[dedupKey] = true;
+        failures.push({
+          theme: themeLabel,
+          selector: sel,
+          text: directText.slice(0, 48),
+          fg: formatRgbHex(fg),
+          bg: formatRgbHex(bg),
+          ratio: Number(ratio.toFixed(2)),
+          required: required,
+          deficit: required - ratio,
+        });
+      }
+      if (failures.length >= 24) break;
+    }
+    failures.sort(function (a, b) { return b.deficit - a.deficit; });
+    return failures.slice(0, 4).map(function (f) {
+      return {
+        theme: f.theme,
+        selector: f.selector,
+        text: f.text,
+        fg: f.fg,
+        bg: f.bg,
+        ratio: f.ratio,
+        required: f.required,
+      };
+    });
+  }
+
+  function hasDualThemeRulesInDocument() {
+    for (var i = 0; i < document.styleSheets.length; i++) {
+      try {
+        var rules = document.styleSheets[i].cssRules;
+        if (!rules) continue;
+        for (var j = 0; j < rules.length; j++) {
+          var txt = rules[j].selectorText || rules[j].cssText || '';
+          if (/data-theme|data-mode|\\.dark\\b/i.test(txt)) return true;
+        }
+      } catch (e) {}
+    }
+    return false;
+  }
+
+  function runFirstFrameAudit(requestId, opts) {
+    try {
+      ensureStableIds();
+      var runtimeErrors = core && typeof core.getReportedErrors === 'function' ? core.getReportedErrors() : [];
+
+      // 1. Unlabeled icon-only buttons / links
+      var unlabeledButtons = [];
+      var interactive = document.querySelectorAll('button, a[href], [role="button"]');
+      for (var i = 0; i < interactive.length && unlabeledButtons.length < 6; i++) {
+        var btn = interactive[i];
+        if (btn.closest('[data-od-sandbox-shim],[data-od-edit-bridge],#hidesign-runtime-state-overlay')) continue;
+        var bcs = window.getComputedStyle(btn);
+        if (!isAuditElementVisible(btn, bcs)) continue;
+        var visibleTxt = (btn.textContent || '').replace(/\\s+/g, '').trim();
+        var ariaLabel = (btn.getAttribute('aria-label') || '').trim();
+        var ariaLabelledBy = (btn.getAttribute('aria-labelledby') || '').trim();
+        var titleAttr = (btn.getAttribute('title') || '').trim();
+        if (visibleTxt || ariaLabel || ariaLabelledBy || titleAttr) continue;
+        var imgAlt = btn.querySelector('img[alt]');
+        if (imgAlt && (imgAlt.getAttribute('alt') || '').trim()) continue;
+        var svgTitle = btn.querySelector('svg title');
+        if (svgTitle && (svgTitle.textContent || '').trim()) continue;
+        unlabeledButtons.push({
+          selector: describeAuditSelector(btn),
+          tag: btn.tagName.toLowerCase(),
+          htmlSnippet: (btn.outerHTML || '').replace(/\\s+/g, ' ').slice(0, 180),
+        });
+      }
+
+      // 2. Light & Dark WCAG AA contrast audit (synchronous non-painting dual-theme sample)
+      var root = document.documentElement;
+      var curHasDark = root.classList.contains('dark') || root.getAttribute('data-theme') === 'dark' || root.getAttribute('data-mode') === 'dark';
+      var activeTheme = curHasDark ? 'dark' : 'light';
+      var contrastFailures = collectThemeContrastFailures(activeTheme);
+
+      if ((!opts || opts.checkDualTheme !== false) && hasDualThemeRulesInDocument()) {
+        var prevDataTheme = root.getAttribute('data-theme');
+        var prevDataMode = root.getAttribute('data-mode');
+        var prevHadDarkClass = root.classList.contains('dark');
+        var freezeEl = document.createElement('style');
+        freezeEl.setAttribute('data-od-sandbox-shim', 'true');
+        freezeEl.textContent = '*,*::before,*::after{transition:none!important;animation:none!important;}';
+        if (document.head) document.head.appendChild(freezeEl);
+        try {
+          var altTheme = activeTheme === 'dark' ? 'light' : 'dark';
+          root.setAttribute('data-theme', altTheme);
+          root.setAttribute('data-mode', altTheme);
+          if (altTheme === 'dark') root.classList.add('dark');
+          else root.classList.remove('dark');
+          var altFailures = collectThemeContrastFailures(altTheme);
+          contrastFailures = contrastFailures.concat(altFailures).slice(0, 6);
+        } finally {
+          if (prevDataTheme === null) root.removeAttribute('data-theme');
+          else root.setAttribute('data-theme', prevDataTheme);
+          if (prevDataMode === null) root.removeAttribute('data-mode');
+          else root.setAttribute('data-mode', prevDataMode);
+          if (prevHadDarkClass) root.classList.add('dark');
+          else root.classList.remove('dark');
+          if (freezeEl.parentNode) freezeEl.parentNode.removeChild(freezeEl);
+        }
+      }
+
+      // 3. Horizontal overflow check (authoritative at <= 400px mobile viewport or when requested)
+      var mobileOverflow = null;
+      var vw = Math.round(window.innerWidth || root.clientWidth || 0);
+      if (vw > 0 && (vw <= 400 || (opts && opts.checkOverflow))) {
+        var sw = Math.max(root.scrollWidth || 0, document.body ? document.body.scrollWidth || 0 : 0);
+        if (sw - vw > 4) {
+          var offenders = [];
+          var allEls = document.body ? document.body.querySelectorAll('*') : [];
+          for (var k = 0; k < allEls.length && offenders.length < 5; k++) {
+            var node = allEls[k];
+            if (node.closest('[data-od-sandbox-shim],[data-od-edit-bridge]')) continue;
+            var nr = node.getBoundingClientRect();
+            if (nr.width > 0 && nr.right > vw + 4) {
+              var osel = describeAuditSelector(node);
+              if (offenders.indexOf(osel) === -1) offenders.push(osel);
+            }
+          }
+          mobileOverflow = {
+            viewportWidth: vw,
+            scrollWidth: sw,
+            overflowPx: Math.round(sw - vw),
+            offendingSelectors: offenders,
+          };
+        }
+      }
+
+      postParent({
+        type: 'HIDESIGN_PREVIEW_FIRST_FRAME_TELEMETRY',
+        requestId: requestId || '',
+        filePath: navState.screen,
+        telemetry: {
+          runtimeErrors: runtimeErrors,
+          contrastFailures: contrastFailures,
+          unlabeledButtons: unlabeledButtons,
+          mobileOverflow: mobileOverflow,
+        },
+      });
+    } catch (err) {
+      postParent({
+        type: 'HIDESIGN_PREVIEW_FIRST_FRAME_TELEMETRY',
+        requestId: requestId || '',
+        filePath: navState.screen,
+        telemetry: {
+          runtimeErrors: [],
+          contrastFailures: [],
+          unlabeledButtons: [],
+          mobileOverflow: null,
+        },
+      });
+    }
+  }
 
   var lastCommentHover = null;
   document.addEventListener('pointerover', function (e) {
@@ -4093,4 +4383,406 @@ export function injectReadOnlyPreviewBridges(
   options: InjectPreviewRuntimeOptions = {}
 ): string {
   return injectPreviewBridgesWithHooks(rawHtml, { ...options, editModeEnabled: false });
+}
+
+function parsePureHexOrRgb(css: string): { r: number; g: number; b: number; a: number } | null {
+  const trimmed = (css || '').trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('#')) {
+    const hex = trimmed.slice(1);
+    if (hex.length === 3) {
+      return {
+        r: parseInt(hex[0] + hex[0], 16),
+        g: parseInt(hex[1] + hex[1], 16),
+        b: parseInt(hex[2] + hex[2], 16),
+        a: 1,
+      };
+    }
+    if (hex.length === 6 || hex.length === 8) {
+      return {
+        r: parseInt(hex.slice(0, 2), 16),
+        g: parseInt(hex.slice(2, 4), 16),
+        b: parseInt(hex.slice(4, 6), 16),
+        a: hex.length === 8 ? parseInt(hex.slice(6, 8), 16) / 255 : 1,
+      };
+    }
+    return null;
+  }
+  const m = trimmed.match(
+    /^rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)(?:\s*[,/]\s*([\d.]+%?))?\s*\)$/i
+  );
+  if (!m) return null;
+  const r = Math.max(0, Math.min(255, Number(m[1])));
+  const g = Math.max(0, Math.min(255, Number(m[2])));
+  const b = Math.max(0, Math.min(255, Number(m[3])));
+  let a = 1;
+  if (m[4]) {
+    a = m[4].endsWith('%') ? Number(m[4].slice(0, -1)) / 100 : Number(m[4]);
+    a = Math.max(0, Math.min(1, Number.isFinite(a) ? a : 1));
+  }
+  return { r, g, b, a };
+}
+
+/**
+ * Pure WCAG 2.1 contrast ratio calculator for hex (`#rgb` / `#rrggbb`) or `rgb()`/`rgba()` pairs.
+ */
+export function evaluateWcagContrastRatio(fgCss: string, bgCss: string): number | null {
+  const fgRaw = parsePureHexOrRgb(fgCss);
+  const bg = parsePureHexOrRgb(bgCss);
+  if (!fgRaw || !bg) return null;
+  const outA = fgRaw.a + bg.a * (1 - fgRaw.a);
+  const fg =
+    outA > 0
+      ? {
+          r: (fgRaw.r * fgRaw.a + bg.r * bg.a * (1 - fgRaw.a)) / outA,
+          g: (fgRaw.g * fgRaw.a + bg.g * bg.a * (1 - fgRaw.a)) / outA,
+          b: (fgRaw.b * fgRaw.a + bg.b * bg.a * (1 - fgRaw.a)) / outA,
+        }
+      : { r: 255, g: 255, b: 255 };
+  const chan = (c: number) => {
+    const v = c / 255;
+    return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+  };
+  const l1 = 0.2126 * chan(fg.r) + 0.7152 * chan(fg.g) + 0.0722 * chan(fg.b);
+  const l2 = 0.2126 * chan(bg.r) + 0.7152 * chan(bg.g) + 0.0722 * chan(bg.b);
+  return Number(((Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)).toFixed(2));
+}
+
+export function hasActionableFirstFrameTelemetry(
+  telemetry: PrototypeFirstFrameTelemetry | null | undefined
+): boolean {
+  if (!telemetry) return false;
+  if (telemetry.runtimeErrors.length > 0) return true;
+  if (telemetry.contrastFailures.length > 0) return true;
+  if (telemetry.unlabeledButtons.length > 0) return true;
+  if (telemetry.mobileOverflow && telemetry.mobileOverflow.overflowPx > 4) return true;
+  return false;
+}
+
+export function countFirstFrameTelemetryIssues(
+  telemetry: PrototypeFirstFrameTelemetry | null | undefined
+): number {
+  if (!telemetry) return 0;
+  return (
+    telemetry.runtimeErrors.length +
+    telemetry.contrastFailures.length +
+    telemetry.unlabeledButtons.length +
+    (telemetry.mobileOverflow && telemetry.mobileOverflow.overflowPx > 4 ? 1 : 0)
+  );
+}
+
+export function formatSelfHealPromptFromTelemetry(
+  filePath: string,
+  telemetry: PrototypeFirstFrameTelemetry,
+  locale: 'zh' | 'en' = 'zh'
+): { displayContent: string; prompt: string } {
+  const total = countFirstFrameTelemetryIssues(telemetry);
+  const sections: string[] = [];
+
+  if (telemetry.runtimeErrors.length > 0) {
+    sections.push(
+      locale === 'en'
+        ? `1. Runtime Script Errors:\n${telemetry.runtimeErrors.map((e) => `   - ${e}`).join('\n')}`
+        : `1. 运行时脚本异常：\n${telemetry.runtimeErrors.map((e) => `   - ${e}`).join('\n')}`
+    );
+  }
+  if (telemetry.contrastFailures.length > 0) {
+    sections.push(
+      locale === 'en'
+        ? `2. WCAG AA Contrast Failures (Light/Dark theme):\n${telemetry.contrastFailures
+            .map(
+              (c) =>
+                `   - [${c.theme}] ${c.selector} ("${c.text}"): fg ${c.fg} on bg ${c.bg} = ${c.ratio}:1 (requires >= ${c.required}:1)`
+            )
+            .join('\n')}`
+        : `2. 明暗双主题 WCAG AA 对比度失格：\n${telemetry.contrastFailures
+            .map(
+              (c) =>
+                `   - [${c.theme === 'dark' ? '暗色' : '亮色'}] ${c.selector}（「${c.text}」）：前景色 ${c.fg} / 背景色 ${c.bg} 对比度仅 ${c.ratio}:1（需 >= ${c.required}:1）`
+            )
+            .join('\n')}`
+    );
+  }
+  if (telemetry.unlabeledButtons.length > 0) {
+    sections.push(
+      locale === 'en'
+        ? `3. Unlabeled Icon-Only Controls (add descriptive aria-label):\n${telemetry.unlabeledButtons
+            .map((b) => `   - ${b.selector}: ${b.htmlSnippet}`)
+            .join('\n')}`
+        : `3. 无标签纯图标交互按钮（需补充清晰的 aria-label）：\n${telemetry.unlabeledButtons
+            .map((b) => `   - ${b.selector}: ${b.htmlSnippet}`)
+            .join('\n')}`
+    );
+  }
+  if (telemetry.mobileOverflow && telemetry.mobileOverflow.overflowPx > 4) {
+    const m = telemetry.mobileOverflow;
+    sections.push(
+      locale === 'en'
+        ? `4. ${m.viewportWidth}px Mobile Horizontal Overflow (+${m.overflowPx}px, scrollWidth=${m.scrollWidth}px):${
+            m.offendingSelectors.length > 0
+              ? `\n   - Overflowing selectors: ${m.offendingSelectors.join(', ')}`
+              : ''
+          }`
+        : `4. ${m.viewportWidth}px 移动端视口横向溢出（超出 +${m.overflowPx}px，scrollWidth=${m.scrollWidth}px）：${
+            m.offendingSelectors.length > 0
+              ? `\n   - 溢出节点：${m.offendingSelectors.join(', ')}`
+              : ''
+          }`
+    );
+  }
+
+  if (locale === 'en') {
+    return {
+      displayContent: `Auto-healing ${total} first-frame runtime / WCAG / 390px layout ${total === 1 ? 'issue' : 'issues'} in ${filePath}`,
+      prompt: [
+        `First-frame sandbox telemetry detected ${total} issue(s) on \`${filePath}\`. Apply targeted fixes using \`patch_html\` (do NOT strip existing interactive features or design tokens):`,
+        '',
+        ...sections,
+      ].join('\n\n'),
+    };
+  }
+  return {
+    displayContent: `首帧自检发现 ${total} 项体验/可访问性问题，正在自动修补 ${filePath}`,
+    prompt: [
+      `首帧沙箱遥测在 \`${filePath}\` 检测到以下 ${total} 项问题。请优先使用 \`patch_html\` 精准修复（保留全部既有交互逻辑与设计规范 Token）：`,
+      '',
+      ...sections,
+    ].join('\n\n'),
+  };
+}
+
+/**
+ * Sanitizes an incremental / truncated `write_html` HTML fragment for script-suspended progressive
+ * streaming preview:
+ * - Strips all complete AND trailing unclosed `<script>` blocks so partial JS never executes or throws.
+ * - Neutralizes inline `on*` event attributes outside `<style>`.
+ * - Trims any trailing half-open HTML tag (`<div class="...`) at the stream tail.
+ * - Cleanly closes any trailing unclosed `<style>` block after the last complete CSS rule `}` so
+ *   progressive CSS rules take effect immediately without swallowing subsequent DOM markup.
+ */
+export function prepareStreamingPreviewHtml(partialHtml: string): string {
+  if (!partialHtml) return '';
+  // 1. Strip complete <script>...</script> and any trailing unclosed <script...
+  let cleaned = partialHtml
+    .replace(/<script\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?<\/script\s*>/gi, '')
+    .replace(/<script\b[\s\S]*$/i, '');
+
+  // 2. Strip <base> and meta refresh
+  cleaned = cleaned
+    .replace(/<base\b(?:"[^"]*"|'[^']*'|[^>"'])*>/gi, '')
+    .replace(/<meta\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/gi, (full, attrs: string) =>
+      isMetaRefreshAttrs(attrs) ? '' : full
+    );
+
+  // 3. Handle trailing unclosed <style> block: keep up to last complete `}` and close `</style>`
+  const lower = cleaned.toLowerCase();
+  const lastStyleOpen = lower.lastIndexOf('<style');
+  const lastStyleClose = lower.lastIndexOf('</style');
+  if (lastStyleOpen !== -1 && lastStyleOpen > lastStyleClose) {
+    const openEnd = cleaned.indexOf('>', lastStyleOpen);
+    if (openEnd === -1) {
+      cleaned = cleaned.slice(0, lastStyleOpen);
+    } else {
+      const cssTail = cleaned.slice(openEnd + 1);
+      const lastBrace = cssTail.lastIndexOf('}');
+      const safeCss = lastBrace >= 0 ? cssTail.slice(0, lastBrace + 1) : '';
+      cleaned = `${cleaned.slice(0, openEnd + 1)}${safeCss}</style>`;
+    }
+  }
+
+  // 4. Trim trailing incomplete HTML tag `<...` at the very end of the buffer
+  const lastLt = cleaned.lastIndexOf('<');
+  const lastGt = cleaned.lastIndexOf('>');
+  if (lastLt > lastGt) {
+    cleaned = cleaned.slice(0, lastLt);
+  }
+
+  // 5. Strip inline event handler attributes (`onclick=...`, `onload=...`, etc.) outside raw `<style>`
+  cleaned = splitInjectRawBlocks(cleaned)
+    .map((seg) => {
+      if (seg.isRaw) return seg.text;
+      return seg.text.replace(
+        /<([A-Za-z][A-Za-z0-9:-]*)((?:"[^"]*"|'[^']*'|[^>"'])*)>/g,
+        (full, tag: string, attrs: string) => {
+          if (!/\son[a-z]+\s*=/i.test(attrs)) return full;
+          const stripped = attrs.replace(
+            /\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>"']+)/gi,
+            ''
+          );
+          return `<${tag}${stripped}>`;
+        }
+      );
+    })
+    .join('');
+
+  return cleaned;
+}
+
+/**
+ * Builds the zero-flicker, script-suspended streaming preview iframe shell:
+ * - Pre-renders the initial sanitized partial HTML/CSS immediately on first paint.
+ * - Listens for `HIDESIGN_STREAM_HTML_UPDATE` messages from the parent workspace and morphs
+ *   `<head>` styles + `<body>` DOM via `DOMParser` (which never executes `<script>`) at 60fps
+ *   without tearing down the iframe or reloading fonts.
+ */
+export function buildStreamingPreviewShellHtml(
+  initialPartialHtml: string,
+  options: StreamingPreviewShellOptions = {}
+): string {
+  const {
+    designTokensCss = '',
+    explicitTweaksCss = '',
+    themePolarity,
+    effectiveTheme,
+    parentOrigin = '*',
+    allowExternalAssets = false,
+  } = options;
+
+  const cspMetaTag = buildPrototypeSandboxCspMetaTag({ allowExternalAssets });
+  const safeTokensCss = escapeInjectCssStyleClose(designTokensCss);
+  const safeTweaksCss = escapeInjectCssStyleClose(explicitTweaksCss);
+  const sanitizedInitial = prepareStreamingPreviewHtml(initialPartialHtml);
+
+  // Extract initial author <style> blocks and <body> content if present
+  const authorStyles: string[] = [];
+  const styleRe = /<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi;
+  let sm: RegExpExecArray | null;
+  while ((sm = styleRe.exec(sanitizedInitial)) !== null) {
+    authorStyles.push(escapeInjectCssStyleClose(sm[1] || ''));
+  }
+
+  const htmlOpen = findFirstTagOutsideRaw(
+    sanitizedInitial,
+    /<html\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/i
+  );
+  const rawHtmlAttrs = htmlOpen ? htmlOpen.match[1] || '' : '';
+  const htmlAttrs = applyInitialHtmlTagAttributes(
+    rawHtmlAttrs,
+    'populated',
+    true,
+    themePolarity,
+    effectiveTheme
+  );
+
+  let initialBodyAttrs = '';
+  let initialBodyInner = '';
+  const bodyOpen = findFirstTagOutsideRaw(
+    sanitizedInitial,
+    /<body\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/i
+  );
+  if (bodyOpen) {
+    initialBodyAttrs = bodyOpen.match[1] || '';
+    const afterBody = sanitizedInitial.slice(bodyOpen.end);
+    const bodyClose = findLastTagOutsideRaw(afterBody, /<\/body\s*>/i);
+    initialBodyInner = bodyClose ? afterBody.slice(0, bodyClose.start) : afterBody;
+  } else {
+    // Model may output raw markup or still be before <body>; strip <doctype>/<head>/<html> wrappers
+    initialBodyInner = sanitizedInitial
+      .replace(/<!doctype\b[^>]*>/gi, '')
+      .replace(/<head\b[\s\S]*?<\/head\s*>/gi, '')
+      .replace(/<\/?(?:html|head|body)\b(?:"[^"]*"|'[^']*'|[^>"'])*>/gi, '');
+  }
+
+  const safeOriginJson = JSON.stringify(parentOrigin || '*');
+  const receiverScript = `<script data-od-sandbox-shim id="hidesign-stream-receiver">
+(function () {
+  var EXPECTED_ORIGIN = ${safeOriginJson};
+  function scrubNodeTree(root) {
+    if (!root || !root.querySelectorAll) return;
+    var scripts = root.querySelectorAll('script,base');
+    for (var i = 0; i < scripts.length; i++) {
+      if (scripts[i].parentNode) scripts[i].parentNode.removeChild(scripts[i]);
+    }
+    var all = root.querySelectorAll('*');
+    for (var j = 0; j < all.length; j++) {
+      var el = all[j];
+      var attrs = el.attributes;
+      if (!attrs) continue;
+      for (var k = attrs.length - 1; k >= 0; k--) {
+        if (/^on/i.test(attrs[k].name)) {
+          el.removeAttribute(attrs[k].name);
+        }
+      }
+    }
+  }
+  function applyStreamingHtml(rawHtml) {
+    if (typeof rawHtml !== 'string') return;
+    var parser = new DOMParser();
+    var parsed = parser.parseFromString(rawHtml, 'text/html');
+    if (!parsed) return;
+    scrubNodeTree(parsed);
+
+    // Sync author <style> blocks into single streaming style container
+    var cssChunks = [];
+    var styles = parsed.querySelectorAll('style');
+    for (var i = 0; i < styles.length; i++) {
+      cssChunks.push(styles[i].textContent || '');
+    }
+    var authorStyleEl = document.getElementById('hidesign-stream-author-styles');
+    if (authorStyleEl) {
+      var joinedCss = cssChunks.join('\\n');
+      if (authorStyleEl.textContent !== joinedCss) {
+        authorStyleEl.textContent = joinedCss;
+      }
+    }
+
+    // Sync allowed font <link rel="stylesheet"> tags without re-inserting existing hrefs
+    var links = parsed.querySelectorAll('link[rel="stylesheet"][href]');
+    for (var l = 0; l < links.length; l++) {
+      var href = links[l].getAttribute('href') || '';
+      if (!/^https:\\/\\/(?:fonts\\.googleapis\\.com|fonts\\.bunny\\.net|use\\.typekit\\.net|fonts\\.font\\.im)\\b/i.test(href)) continue;
+      if (!document.head.querySelector('link[data-hidesign-stream-font="' + CSS.escape(href) + '"]')) {
+        var linkEl = document.createElement('link');
+        linkEl.rel = 'stylesheet';
+        linkEl.href = href;
+        linkEl.setAttribute('data-hidesign-stream-font', href);
+        document.head.appendChild(linkEl);
+      }
+    }
+
+    if (parsed.body && document.body) {
+      if (parsed.body.className && document.body.className !== parsed.body.className) {
+        document.body.className = parsed.body.className;
+      }
+      var inlineStyle = parsed.body.getAttribute('style');
+      if (inlineStyle !== null) {
+        if (document.body.getAttribute('style') !== inlineStyle) {
+          document.body.setAttribute('style', inlineStyle);
+        }
+      }
+      document.body.innerHTML = parsed.body.innerHTML;
+    }
+  }
+  window.addEventListener('message', function (ev) {
+    if (ev.source !== window.parent) return;
+    if (EXPECTED_ORIGIN !== '*' && ev.origin !== EXPECTED_ORIGIN && ev.origin !== 'null') return;
+    var msg = ev.data;
+    if (!msg || typeof msg !== 'object') return;
+    if (msg.type === 'HIDESIGN_STREAM_HTML_UPDATE' && typeof msg.html === 'string') {
+      applyStreamingHtml(msg.html);
+    }
+  });
+})();
+</script>`;
+
+  return [
+    '<!DOCTYPE html>',
+    `<html${htmlAttrs} data-hidesign-streaming-preview="true">`,
+    '<head>',
+    '<meta charset="utf-8">',
+    '<meta name="viewport" content="width=device-width, initial-scale=1">',
+    cspMetaTag,
+    `<style data-od-sandbox-shim id="hidesign-design-tokens">\n${safeTokensCss}\n</style>`,
+    HIDESIGN_TOKEN_ALIASES_STYLE,
+    `<style data-od-sandbox-shim id="hidesign-stream-author-styles">\n${authorStyles.join('\n')}\n</style>`,
+    safeTweaksCss.trim()
+      ? `<style data-od-sandbox-shim id="hidesign-user-tweaks">\n${safeTweaksCss}\n</style>`
+      : '',
+    receiverScript,
+    '</head>',
+    `<body${initialBodyAttrs}>`,
+    initialBodyInner,
+    '</body>',
+    '</html>',
+  ].join('\n');
 }

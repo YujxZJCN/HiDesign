@@ -243,12 +243,28 @@ export interface StageSyncState {
   prototypeBaseline?: IdeaSyncSnapshot;
   prototypeSyncedAt?: string;
 
+  /** Fingerprint of Prototype HTML screens when Prototype was last forward-synced or baselined */
+  prototypeSyncedProtoRev?: string;
+  /** Fingerprint of Prototype HTML screens when Stage 1 (Idea) was last reverse-synced from Prototype */
+  ideaReverseSyncedProtoRev?: string;
+  /** Fingerprint of Prototype HTML screens when Stage 2 (Sketch) was last reverse-synced from Prototype */
+  sketchReverseSyncedProtoRev?: string;
+  reverseSyncedAt?: string;
+
   /** Explicit user dismissal keys so "保持当前 / 暂不更新" sticks until the next real upstream edit */
   dismissedSketchIdeaRev?: string;
   dismissedPrototypeDriftKey?: string;
+  dismissedReverseProtoRev?: string;
 }
 
-export type StageSyncSource = 'initial' | 'idea' | 'sketch' | 'idea-and-sketch';
+export type StageSyncSource =
+  | 'initial'
+  | 'idea'
+  | 'sketch'
+  | 'idea-and-sketch'
+  | 'prototype-to-idea'
+  | 'prototype-to-sketch'
+  | 'prototype-to-idea-and-sketch';
 
 export type StageSyncStatus = 'empty' | 'synced' | 'stale';
 
@@ -389,6 +405,7 @@ export function diffIdeaChanges(
 export interface StageWorkflowSummary {
   currentIdeaRev: string;
   currentSketchRev: string;
+  currentPrototypeRev: string;
   currentIdeaSnapshot: IdeaSyncSnapshot;
   sketchElementCount: number;
   prototypeScreenCount: number;
@@ -411,9 +428,283 @@ export interface StageWorkflowSummary {
   prototypeDriftDismissed: boolean;
   showPrototypeSyncBanner: boolean;
 
+  /** Reverse sync (Prototype -> Idea & Sketch) when Prototype has evolved ahead of upstream stages */
+  ideaBehindPrototype: boolean;
+  sketchBehindPrototype: boolean;
+  reverseDriftDismissed: boolean;
+  showIdeaReverseSyncBanner: boolean;
+  showSketchReverseSyncBanner: boolean;
+  showPrototypeReverseSyncBadge: boolean;
+
   ideaHasUnsyncedDownstream: boolean;
   ideaUnsyncedTargets: ('sketch' | 'prototype')[];
   ideaUnsyncedChanges: string[];
+}
+
+export function computePrototypeContentRev(
+  files: Record<string, string> | null | undefined,
+  screens?: ReadonlyArray<Pick<ScreenSpec, 'filePath' | 'title'>>
+): string {
+  if (!files) return '';
+  const keys = Object.keys(files)
+    .filter((k) => typeof files[k] === 'string' && files[k].trim().length > 0)
+    .sort();
+  if (keys.length === 0) return '';
+  const titleByPath = new Map<string, string>();
+  for (const s of screens || []) {
+    if (s?.filePath) titleByPath.set(s.filePath, (s.title || '').trim());
+  }
+  const parts = keys.map(
+    (fp) => `${fp}:${titleByPath.get(fp) || ''}:${fnv1aHash(files[fp])}:${files[fp].length}`
+  );
+  return fnv1aHash(parts.join('|'));
+}
+
+function stripHtmlTagsCompact(raw: string): string {
+  return raw
+    .replace(/<script\b[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style\b[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<svg\b[\s\S]*?<\/svg>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export interface ExtractedPrototypeScreenSummary {
+  filePath: string;
+  title: string;
+  isEntry?: boolean;
+  headings: string[];
+  interactiveControls: string[];
+  navTargets: string[];
+  landmarks: string[];
+}
+
+/**
+ * Extracts a structured semantic summary of finalized Stage 3 HTML screens (screen hierarchy,
+ * headings, interactive controls/tabs/forms/modals, and navigation targets) so Stage 1 (Idea)
+ * and Stage 2 (Sketch) can accurately reverse-synchronize from an iterated prototype.
+ */
+export function extractPrototypeStructureDigest(
+  files: Record<string, string> | null | undefined,
+  screens?: ReadonlyArray<ScreenSpec>,
+  entryFilePath?: string
+): {
+  screens: ExtractedPrototypeScreenSummary[];
+  markdownDigest: string;
+} {
+  if (!files || Object.keys(files).length === 0) {
+    return { screens: [], markdownDigest: '' };
+  }
+  const orderedPaths: string[] = [];
+  const seen = new Set<string>();
+  const screenMetaByPath = new Map<string, ScreenSpec>();
+  for (const s of screens || []) {
+    if (s?.filePath && files[s.filePath]) {
+      screenMetaByPath.set(s.filePath, s);
+      if (!seen.has(s.filePath)) {
+        seen.add(s.filePath);
+        orderedPaths.push(s.filePath);
+      }
+    }
+  }
+  for (const fp of Object.keys(files).sort()) {
+    if (!seen.has(fp) && files[fp]?.trim()) {
+      seen.add(fp);
+      orderedPaths.push(fp);
+    }
+  }
+
+  const summaries: ExtractedPrototypeScreenSummary[] = [];
+  for (const fp of orderedPaths) {
+    const html = files[fp] || '';
+    const meta = screenMetaByPath.get(fp);
+    const titleTag = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1];
+    const title =
+      (meta?.title || '').trim() ||
+      (titleTag ? stripHtmlTagsCompact(titleTag).slice(0, 64) : '') ||
+      fp;
+
+    const headings: string[] = [];
+    const headingRe = /<h([1-3])\b[^>]*>([\s\S]*?)<\/h\1>/gi;
+    let hm: RegExpExecArray | null;
+    while ((hm = headingRe.exec(html)) !== null && headings.length < 10) {
+      const txt = stripHtmlTagsCompact(hm[2]).slice(0, 72);
+      if (txt && !headings.includes(txt)) headings.push(txt);
+    }
+
+    const navTargets: string[] = [];
+    const navRe =
+      /\bdata-nav-target\s*=\s*["']([^"']+)["']|\bhref\s*=\s*["']([A-Za-z0-9_./-]+\.html(?:[?#][^"']*)?)["']|HiDesignNav\.go\(\s*["']([^"']+)["']/gi;
+    let nm: RegExpExecArray | null;
+    while ((nm = navRe.exec(html)) !== null && navTargets.length < 12) {
+      const rawTarget = (nm[1] || nm[2] || nm[3] || '').split(/[?#]/)[0].trim();
+      const norm = normalizeScreenFilePath(rawTarget);
+      if (norm && norm !== fp && !navTargets.includes(norm)) {
+        navTargets.push(norm);
+      }
+    }
+
+    const interactiveControls: string[] = [];
+    const controlRe =
+      /<(button|input|select|textarea)\b([^>]*)>([\s\S]*?)<\/\1>|<(input)\b([^>]*)\/?>/gi;
+    let cm: RegExpExecArray | null;
+    while ((cm = controlRe.exec(html)) !== null && interactiveControls.length < 14) {
+      const tag = (cm[1] || cm[4] || '').toLowerCase();
+      const attrs = cm[2] || cm[5] || '';
+      const body = cm[3] ? stripHtmlTagsCompact(cm[3]) : '';
+      const aria = attrs.match(/\baria-label\s*=\s*["']([^"']+)["']/i)?.[1]?.trim() || '';
+      const placeholder =
+        attrs.match(/\bplaceholder\s*=\s*["']([^"']+)["']/i)?.[1]?.trim() || '';
+      const label = (body || aria || placeholder).replace(/\s+/g, ' ').trim().slice(0, 48);
+      if (!label) continue;
+      const formatted = tag === 'input' || tag === 'select' || tag === 'textarea' ? `[${tag}] ${label}` : label;
+      if (!interactiveControls.includes(formatted)) {
+        interactiveControls.push(formatted);
+      }
+    }
+
+    const landmarks: string[] = [];
+    for (const [tag, label] of [
+      ['header', 'Header/Topbar'],
+      ['nav', 'Navigation'],
+      ['aside', 'Sidebar/Drawer'],
+      ['main', 'Main Workspace'],
+      ['dialog', 'Modal/Dialog'],
+      ['form', 'Form'],
+      ['table', 'Data Table'],
+      ['footer', 'Footer'],
+    ] as const) {
+      if (new RegExp(`<${tag}\\b`, 'i').test(html)) {
+        landmarks.push(label);
+      }
+    }
+    if (/\brole\s*=\s*["'](?:dialog|tablist|switch|menu)["']/i.test(html)) {
+      const roles = Array.from(
+        new Set(
+          Array.from(
+            html.matchAll(/\brole\s*=\s*["'](dialog|tablist|switch|menu)["']/gi),
+            (m) => `role=${m[1].toLowerCase()}`
+          )
+        )
+      );
+      for (const r of roles) {
+        if (!landmarks.includes(r)) landmarks.push(r);
+      }
+    }
+
+    const isEntry = entryFilePath ? fp === entryFilePath : summaries.length === 0;
+    summaries.push({
+      filePath: fp,
+      title,
+      ...(isEntry ? { isEntry: true } : {}),
+      headings,
+      interactiveControls,
+      navTargets,
+      landmarks,
+    });
+  }
+
+  const lines: string[] = [
+    `Finalized Stage 3 Prototype Screens (${summaries.length} screen${summaries.length === 1 ? '' : 's'}):`,
+  ];
+  summaries.forEach((s, idx) => {
+    lines.push(
+      `${idx + 1}. ${s.filePath} ("${s.title}"${s.isEntry ? ', entry' : ''})` +
+        (s.landmarks.length > 0 ? ` — Layout: ${s.landmarks.join(', ')}` : '')
+    );
+    if (s.headings.length > 0) {
+      lines.push(`   - Headings / Sections: ${s.headings.join(' | ')}`);
+    }
+    if (s.interactiveControls.length > 0) {
+      lines.push(`   - Key Features & Controls: ${s.interactiveControls.join(' · ')}`);
+    }
+    if (s.navTargets.length > 0) {
+      lines.push(`   - Flow Links To: ${s.navTargets.join(', ')}`);
+    }
+  });
+
+  return {
+    screens: summaries,
+    markdownDigest: lines.join('\n'),
+  };
+}
+
+export function buildReverseSyncToIdeaPrompt(
+  project: ProjectRecord,
+  locale: UiLocale = 'zh'
+): { displayContent: string; prompt: string } {
+  const digest = extractPrototypeStructureDigest(
+    project.files,
+    project.productGraph.screens,
+    project.productGraph.prototypeConfig?.entryFilePath || project.activeScreenFilePath
+  );
+  const screenCount = digest.screens.length || Object.keys(project.files || {}).length;
+  if (locale === 'en') {
+    return {
+      displayContent: `Reverse-sync product brief & feature checklist from ${screenCount} prototype ${screenCount === 1 ? 'screen' : 'screens'}`,
+      prompt: [
+        'Reverse-synchronize Stage 1 (Idea) differentially from the latest iterated Stage 3 HTML prototype below:',
+        '1. Update the Product Brief (`update_product_graph` -> `brief`) so positioning, core user workflows, and screen capabilities accurately reflect the finalized prototype (keep concise, clear product prose; preserve the currently selected direction ID and locked design system slug).',
+        '2. Update the P0 / P1 Product Scope feature checklist (`emit_genui_decision` on `stage="idea"`) so newly built prototype features, interactive states, and multi-screen flows are captured and obsolete items are cleaned up.',
+        '',
+        digest.markdownDigest,
+      ].join('\n'),
+    };
+  }
+  return {
+    displayContent: `从最新原型（${screenCount} 个页面）逆向同步简报与功能清单`,
+    prompt: [
+      '请基于下方「3 原型」多轮迭代后的最新 HTML 页面结构与交互功能，对「1 想法」执行逆向差量同步：',
+      '1. 调用 `update_product_graph` 差量更新产品简报（`brief`，必要时微调当前选中方向的描述以对齐最新定稿定位，保持当前选中的 `activeTensionId` 与已锁定的设计规范 `designSystemSlug` 不变）；',
+      '2. 调用 `emit_genui_decision` 更新「产品功能」P0 / P1 清单（补齐原型中新增的核心功能、交互抽屉/弹窗与跨页流转，清理已被废弃的旧项，并把已在原型落地的核心能力设为已勾选）。',
+      '',
+      digest.markdownDigest,
+    ].join('\n'),
+  };
+}
+
+export function buildReverseSyncToSketchPrompt(
+  project: ProjectRecord,
+  locale: UiLocale = 'zh'
+): { displayContent: string; prompt: string } {
+  const digest = extractPrototypeStructureDigest(
+    project.files,
+    project.productGraph.screens,
+    project.productGraph.prototypeConfig?.entryFilePath || project.activeScreenFilePath
+  );
+  const screenCount = digest.screens.length || Object.keys(project.files || {}).length;
+  const hasExistingSketch = countSanitizedSemanticSketchElements(project.sketchSceneJson) > 0;
+  if (locale === 'en') {
+    return {
+      displayContent: `Reverse-sync wireframe flow from ${screenCount} prototype ${screenCount === 1 ? 'screen' : 'screens'}`,
+      prompt: [
+        'Reverse-synchronize the Stage 2 (Sketch) wireframe canvas so its screen frames, key layout zones, interactive components, and navigation flow arrows match the finalized Stage 3 HTML prototype below:',
+        hasExistingSketch
+          ? '- Prefer `patch_sketch_elements` when existing wireframe frames only need incremental section/label/arrow updates, or call `generate_wireframe_sketch` (`mode="replace"`) if the screen topology changed substantially.'
+          : '- Call `generate_wireframe_sketch` to build clean wireframe frames and cross-screen flow arrows mirroring each prototype screen.',
+        '- Include every finalized screen and draw clear flow arrows for `Flow Links To` transitions.',
+        '',
+        digest.markdownDigest,
+      ].join('\n'),
+    };
+  }
+  return {
+    displayContent: `从最新原型（${screenCount} 个页面）逆向同步线框流转结构`,
+    prompt: [
+      '请根据下方「3 原型」最新定稿的页面结构、核心模块与跨页跳转关系，逆向同步更新「2 草图」线框画布：',
+      hasExistingSketch
+        ? '- 若现有线框画框仅需局部增补模块、文案或连线，优先调用 `patch_sketch_elements` 差量更新；若页面数量或整体信息架构已明显变化，调用 `generate_wireframe_sketch`（`mode="replace"`）重排对齐线框与流转箭头。'
+        : '- 调用 `generate_wireframe_sketch` 绘制与各原型页面一一对应的线框画框、核心区块及跨页流转箭头。',
+      '- 确保每个定稿页面的关键布局分区与跨页跳转连线完整清晰。',
+      '',
+      digest.markdownDigest,
+    ].join('\n'),
+  };
 }
 
 export function evaluateStageWorkflow(project: ProjectRecord): StageWorkflowSummary {
@@ -430,6 +721,9 @@ export function evaluateStageWorkflow(project: ProjectRecord): StageWorkflowSumm
       ? project.sketchElementCountSummary
       : loadedSketchElementCount;
   const loadedFileCount = Object.keys(project.files || {}).length;
+  const currentPrototypeRev = isSummaryShell
+    ? ''
+    : computePrototypeContentRev(project.files, project.productGraph.screens);
   const prototypeScreenCount =
     isSummaryShell && typeof project.screenCount === 'number'
       ? Math.max(loadedFileCount, project.screenCount)
@@ -519,6 +813,32 @@ export function evaluateStageWorkflow(project: ProjectRecord): StageWorkflowSumm
   const showPrototypeSyncBanner =
     (prototypeStaleFromIdea || prototypeStaleFromSketch) && !prototypeDriftDismissed;
 
+  // Reverse sync drift: Prototype has iterated ahead of recorded Idea / Sketch baselines
+  const ideaProtoBaseline = sync?.ideaReverseSyncedProtoRev ?? sync?.prototypeSyncedProtoRev;
+  const sketchProtoBaseline = sync?.sketchReverseSyncedProtoRev ?? sync?.prototypeSyncedProtoRev;
+  const ideaBehindPrototype =
+    hasPrototype &&
+    Boolean(currentPrototypeRev) &&
+    Boolean(ideaProtoBaseline) &&
+    currentPrototypeRev !== ideaProtoBaseline &&
+    !prototypeStaleFromIdea;
+  const sketchBehindPrototype =
+    hasPrototype &&
+    Boolean(currentPrototypeRev) &&
+    Boolean(sketchProtoBaseline) &&
+    currentPrototypeRev !== sketchProtoBaseline &&
+    !prototypeStaleFromSketch;
+  const reverseDriftDismissed =
+    (ideaBehindPrototype || sketchBehindPrototype) &&
+    Boolean(currentPrototypeRev) &&
+    sync?.dismissedReverseProtoRev === currentPrototypeRev;
+  const showIdeaReverseSyncBanner =
+    ideaBehindPrototype && !reverseDriftDismissed && !showSketchSyncBanner;
+  const showSketchReverseSyncBanner =
+    sketchBehindPrototype && !reverseDriftDismissed && !showSketchSyncBanner;
+  const showPrototypeReverseSyncBadge =
+    (ideaBehindPrototype || sketchBehindPrototype) && !reverseDriftDismissed;
+
   const stageStatus: Record<StageMode, StageSyncStatus> = {
     idea: ideaReady ? 'synced' : 'empty',
     sketch: !hasSketch ? 'empty' : showSketchSyncBanner ? 'stale' : 'synced',
@@ -534,6 +854,7 @@ export function evaluateStageWorkflow(project: ProjectRecord): StageWorkflowSumm
   return {
     currentIdeaRev,
     currentSketchRev,
+    currentPrototypeRev,
     currentIdeaSnapshot,
     sketchElementCount,
     prototypeScreenCount,
@@ -552,6 +873,12 @@ export function evaluateStageWorkflow(project: ProjectRecord): StageWorkflowSumm
     prototypeDriftKey,
     prototypeDriftDismissed,
     showPrototypeSyncBanner,
+    ideaBehindPrototype,
+    sketchBehindPrototype,
+    reverseDriftDismissed,
+    showIdeaReverseSyncBanner,
+    showSketchReverseSyncBanner,
+    showPrototypeReverseSyncBadge,
     ideaHasUnsyncedDownstream: ideaUnsyncedTargets.length > 0,
     ideaUnsyncedTargets,
     ideaUnsyncedChanges: Array.from(combinedChanges),
@@ -722,6 +1049,34 @@ export function markSketchSyncedWithIdea(
   };
 }
 
+/**
+ * Call BEFORE mutating an existing Stage 3 Prototype (`files`) during iterative edits
+ * (chat refinement, Direct Edit, or Source Editor) so the pre-edit Prototype revision is
+ * recorded as the baseline for detecting reverse drift (`Prototype -> Idea & Sketch`).
+ */
+export function prepareStageSyncBeforePrototypeMutation(
+  project: ProjectRecord
+): StageSyncState | undefined {
+  const oldProtoRev = computePrototypeContentRev(project.files, project.productGraph.screens);
+  if (!oldProtoRev) return project.stageSync;
+
+  const next: StageSyncState = { ...(project.stageSync || {}) };
+  let touched = false;
+  if (!next.prototypeSyncedProtoRev) {
+    next.prototypeSyncedProtoRev = oldProtoRev;
+    touched = true;
+  }
+  if (!next.ideaReverseSyncedProtoRev) {
+    next.ideaReverseSyncedProtoRev = next.prototypeSyncedProtoRev;
+    touched = true;
+  }
+  if (!next.sketchReverseSyncedProtoRev) {
+    next.sketchReverseSyncedProtoRev = next.prototypeSyncedProtoRev;
+    touched = true;
+  }
+  return touched ? next : project.stageSync;
+}
+
 export function markPrototypeSynced(
   project: ProjectRecord,
   nowIso = new Date().toISOString()
@@ -729,13 +1084,80 @@ export function markPrototypeSynced(
   const currentIdeaRev = computeIdeaContentRev(project.productGraph);
   const currentSnapshot = captureIdeaSnapshot(project.productGraph);
   const currentSketchRev = computeSketchContentRev(project.sketchSceneJson);
+  const currentProtoRev = computePrototypeContentRev(project.files, project.productGraph.screens);
   return {
     ...(project.stageSync || {}),
     prototypeSyncedIdeaRev: currentIdeaRev,
     prototypeSyncedSketchRev: currentSketchRev,
     prototypeBaseline: currentSnapshot,
     prototypeSyncedAt: nowIso,
+    ...(currentProtoRev
+      ? {
+          prototypeSyncedProtoRev: currentProtoRev,
+          ideaReverseSyncedProtoRev: currentProtoRev,
+          sketchReverseSyncedProtoRev: currentProtoRev,
+        }
+      : {}),
     dismissedPrototypeDriftKey: undefined,
+    dismissedReverseProtoRev: undefined,
+  };
+}
+
+/**
+ * Call AFTER reverse-synchronizing upstream Stage 1 (Idea) and/or Stage 2 (Sketch) from Stage 3 (Prototype).
+ * Updates both the reverse-sync prototype baseline AND the corresponding forward-sync baseline so
+ * reverse-updated Idea/Sketch artifacts never trigger a false ping-pong forward-drift banner.
+ */
+export function markReverseSyncedFromPrototype(
+  project: ProjectRecord,
+  target: 'idea' | 'sketch' | 'both',
+  nowIso = new Date().toISOString()
+): StageSyncState {
+  const currentIdeaRev = computeIdeaContentRev(project.productGraph);
+  const currentSnapshot = captureIdeaSnapshot(project.productGraph);
+  const currentSketchRev = computeSketchContentRev(project.sketchSceneJson);
+  const currentProtoRev = computePrototypeContentRev(project.files, project.productGraph.screens);
+  const prev = project.stageSync || {};
+  const next: StageSyncState = {
+    ...prev,
+    reverseSyncedAt: nowIso,
+    dismissedReverseProtoRev: undefined,
+    dismissedPrototypeDriftKey: undefined,
+  };
+  if (currentProtoRev && !next.prototypeSyncedProtoRev) {
+    next.prototypeSyncedProtoRev = currentProtoRev;
+  }
+  if (target === 'idea' || target === 'both') {
+    if (currentProtoRev) {
+      next.ideaReverseSyncedProtoRev = currentProtoRev;
+    }
+    next.prototypeSyncedIdeaRev = currentIdeaRev;
+    next.prototypeBaseline = currentSnapshot;
+    if (target === 'both') {
+      next.sketchSyncedIdeaRev = currentIdeaRev;
+      next.sketchBaseline = currentSnapshot;
+      next.dismissedSketchIdeaRev = undefined;
+    }
+  }
+  if (target === 'sketch' || target === 'both') {
+    if (currentProtoRev) {
+      next.sketchReverseSyncedProtoRev = currentProtoRev;
+    }
+    next.prototypeSyncedSketchRev = currentSketchRev;
+    if (!next.sketchSyncedIdeaRev || target === 'both') {
+      next.sketchSyncedIdeaRev = currentIdeaRev;
+      next.sketchBaseline = currentSnapshot;
+      next.sketchSyncedAt = next.sketchSyncedAt || nowIso;
+    }
+  }
+  return next;
+}
+
+export function dismissReversePrototypeDrift(project: ProjectRecord): StageSyncState {
+  const currentProtoRev = computePrototypeContentRev(project.files, project.productGraph.screens);
+  return {
+    ...(project.stageSync || {}),
+    dismissedReverseProtoRev: currentProtoRev || undefined,
   };
 }
 
@@ -2692,7 +3114,24 @@ function mergeStageSyncStates(
       base.sketchSyncedIdeaRev = fromRun.sketchSyncedIdeaRev;
       base.sketchBaseline = fromRun.sketchBaseline;
     }
-    if (!base.prototypeSyncedIdeaRev && fromRun.prototypeSyncedIdeaRev) {
+    const ideaReverseSyncChanged =
+      !baseFromRun ||
+      fromRun.ideaReverseSyncedProtoRev !== baseFromRun.ideaReverseSyncedProtoRev ||
+      fromRun.reverseSyncedAt !== baseFromRun.reverseSyncedAt ||
+      fromRun.dismissedReverseProtoRev !== baseFromRun.dismissedReverseProtoRev;
+    if (ideaReverseSyncChanged && fromRun.ideaReverseSyncedProtoRev) {
+      base.ideaReverseSyncedProtoRev = fromRun.ideaReverseSyncedProtoRev;
+      if (fromRun.prototypeSyncedProtoRev) {
+        base.prototypeSyncedProtoRev = fromRun.prototypeSyncedProtoRev;
+      }
+      if (fromRun.prototypeSyncedIdeaRev) {
+        base.prototypeSyncedIdeaRev = fromRun.prototypeSyncedIdeaRev;
+        base.prototypeBaseline = fromRun.prototypeBaseline;
+      }
+      base.reverseSyncedAt = fromRun.reverseSyncedAt;
+      base.dismissedReverseProtoRev = fromRun.dismissedReverseProtoRev;
+      base.dismissedPrototypeDriftKey = fromRun.dismissedPrototypeDriftKey;
+    } else if (!base.prototypeSyncedIdeaRev && fromRun.prototypeSyncedIdeaRev) {
       base.prototypeSyncedIdeaRev = fromRun.prototypeSyncedIdeaRev;
       base.prototypeBaseline = fromRun.prototypeBaseline;
     }
@@ -2714,7 +3153,23 @@ function mergeStageSyncStates(
       base.sketchSyncedAt = fromRun.sketchSyncedAt;
       base.dismissedSketchIdeaRev = fromRun.dismissedSketchIdeaRev;
     }
-    if (base.prototypeSyncedSketchRev === undefined && fromRun.prototypeSyncedSketchRev !== undefined) {
+    const sketchReverseSyncChanged =
+      !baseFromRun ||
+      fromRun.sketchReverseSyncedProtoRev !== baseFromRun.sketchReverseSyncedProtoRev ||
+      fromRun.reverseSyncedAt !== baseFromRun.reverseSyncedAt ||
+      fromRun.dismissedReverseProtoRev !== baseFromRun.dismissedReverseProtoRev;
+    if (sketchReverseSyncChanged && fromRun.sketchReverseSyncedProtoRev) {
+      base.sketchReverseSyncedProtoRev = fromRun.sketchReverseSyncedProtoRev;
+      if (fromRun.prototypeSyncedProtoRev) {
+        base.prototypeSyncedProtoRev = fromRun.prototypeSyncedProtoRev;
+      }
+      if (fromRun.prototypeSyncedSketchRev !== undefined) {
+        base.prototypeSyncedSketchRev = fromRun.prototypeSyncedSketchRev;
+      }
+      base.reverseSyncedAt = fromRun.reverseSyncedAt;
+      base.dismissedReverseProtoRev = fromRun.dismissedReverseProtoRev;
+      base.dismissedPrototypeDriftKey = fromRun.dismissedPrototypeDriftKey;
+    } else if (base.prototypeSyncedSketchRev === undefined && fromRun.prototypeSyncedSketchRev !== undefined) {
       base.prototypeSyncedSketchRev = fromRun.prototypeSyncedSketchRev;
     }
     if (!base.prototypeSyncedIdeaRev && fromRun.prototypeSyncedIdeaRev) {
@@ -2730,13 +3185,44 @@ function mergeStageSyncStates(
     fromRun.prototypeSyncedIdeaRev !== baseFromRun.prototypeSyncedIdeaRev ||
     fromRun.prototypeSyncedSketchRev !== baseFromRun.prototypeSyncedSketchRev ||
     fromRun.prototypeSyncedAt !== baseFromRun.prototypeSyncedAt ||
-    fromRun.dismissedPrototypeDriftKey !== baseFromRun.dismissedPrototypeDriftKey;
-  if (protoSyncChanged && fromRun.prototypeSyncedIdeaRev) {
-    base.prototypeSyncedIdeaRev = fromRun.prototypeSyncedIdeaRev;
-    base.prototypeBaseline = fromRun.prototypeBaseline;
-    base.prototypeSyncedSketchRev = fromRun.prototypeSyncedSketchRev;
-    base.prototypeSyncedAt = fromRun.prototypeSyncedAt;
-    base.dismissedPrototypeDriftKey = fromRun.dismissedPrototypeDriftKey;
+    fromRun.dismissedPrototypeDriftKey !== baseFromRun.dismissedPrototypeDriftKey ||
+    fromRun.prototypeSyncedProtoRev !== baseFromRun.prototypeSyncedProtoRev ||
+    fromRun.ideaReverseSyncedProtoRev !== baseFromRun.ideaReverseSyncedProtoRev ||
+    fromRun.sketchReverseSyncedProtoRev !== baseFromRun.sketchReverseSyncedProtoRev ||
+    fromRun.dismissedReverseProtoRev !== baseFromRun.dismissedReverseProtoRev;
+  if (protoSyncChanged) {
+    if (fromRun.prototypeSyncedIdeaRev) {
+      base.prototypeSyncedIdeaRev = fromRun.prototypeSyncedIdeaRev;
+      base.prototypeBaseline = fromRun.prototypeBaseline;
+      base.prototypeSyncedSketchRev = fromRun.prototypeSyncedSketchRev;
+      base.prototypeSyncedAt = fromRun.prototypeSyncedAt;
+      base.dismissedPrototypeDriftKey = fromRun.dismissedPrototypeDriftKey;
+    }
+    if (fromRun.prototypeSyncedProtoRev && !base.prototypeSyncedProtoRev) {
+      base.prototypeSyncedProtoRev = fromRun.prototypeSyncedProtoRev;
+    } else if (
+      fromRun.prototypeSyncedProtoRev &&
+      fromRun.prototypeSyncedAt !== baseFromRun?.prototypeSyncedAt
+    ) {
+      base.prototypeSyncedProtoRev = fromRun.prototypeSyncedProtoRev;
+    }
+    if (
+      fromRun.ideaReverseSyncedProtoRev &&
+      (!base.ideaReverseSyncedProtoRev ||
+        fromRun.prototypeSyncedAt !== baseFromRun?.prototypeSyncedAt)
+    ) {
+      base.ideaReverseSyncedProtoRev = fromRun.ideaReverseSyncedProtoRev;
+    }
+    if (
+      fromRun.sketchReverseSyncedProtoRev &&
+      (!base.sketchReverseSyncedProtoRev ||
+        fromRun.prototypeSyncedAt !== baseFromRun?.prototypeSyncedAt)
+    ) {
+      base.sketchReverseSyncedProtoRev = fromRun.sketchReverseSyncedProtoRev;
+    }
+    if (fromRun.dismissedReverseProtoRev !== baseFromRun?.dismissedReverseProtoRev) {
+      base.dismissedReverseProtoRev = fromRun.dismissedReverseProtoRev;
+    }
   }
   return base;
 }
@@ -2971,10 +3457,16 @@ export function mergeAgentResultIntoLatestProject(
     } else {
       delete nextIdeaGraph.designSystemLocked;
     }
+    const mergedIdeaCritiques = mergeCritiquesForPrototype(
+      latestBeforeSave.critiques || [],
+      agentResult.critiques || [],
+      baseBeforeRun?.critiques
+    );
     const nextIdeaProject: ProjectRecord = {
       ...latestBeforeSave,
       name: nameChanged ? agentResult.name : latestBeforeSave.name,
       productGraph: nextIdeaGraph,
+      critiques: mergedIdeaCritiques,
       messages: mergedMessages,
       versions: mergedVersions,
       updatedAt: mergedUpdatedAt,
@@ -3038,6 +3530,11 @@ export function mergeAgentResultIntoLatestProject(
     const otherStageSurfacesFromLatest = (latestBeforeSave.productGraph.genuiSurfaces || []).filter(
       (s) => s.stage !== 'sketch'
     );
+    const mergedSketchCritiques = mergeCritiquesForPrototype(
+      latestBeforeSave.critiques || [],
+      agentResult.critiques || [],
+      baseBeforeRun?.critiques
+    );
     const nextSketchProject: ProjectRecord = {
       ...latestBeforeSave,
       sketchSceneJson: sketchChanged
@@ -3050,6 +3547,7 @@ export function mergeAgentResultIntoLatestProject(
           ...otherStageSurfacesFromLatest,
         ],
       },
+      critiques: mergedSketchCritiques,
       messages: mergedMessages,
       versions: sketchMergedVersions,
       updatedAt: mergedUpdatedAt,

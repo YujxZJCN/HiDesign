@@ -203,6 +203,8 @@ export const WorkspaceChrome: React.FC<WorkspaceChromeProps> = React.memo(({
         </button>
 
         <button
+          type="button"
+          data-hidesign-model-settings-trigger="true"
           onClick={onOpenModelSettings}
           className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[6px] px-2.5 text-[12px] whitespace-nowrap text-[#68665f] transition hover:bg-black/[0.04] hover:text-[#181715]"
           title={isLiveModel ? `当前模型：${t(modelLabel)}` : '尚未配置模型或本地 CLI，点击配置'}

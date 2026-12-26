@@ -286,6 +286,8 @@ export interface CritiqueItemRecord {
   stage: StageMode;
   /** Optional target HTML screen filePath (e.g. 'detail.html') for multi-screen prototype reviews */
   filePath?: string;
+  /** Optional stage-specific target identifier (e.g. Stage 1 feature/section ID or Stage 2 frame/element ID) */
+  targetRef?: string;
   personaName: string;
   personaRole: string;
   severity: 'insight' | 'warning' | 'opportunity';
@@ -645,6 +647,10 @@ export interface AgentRunRequest {
     screenshotBase64?: string;
     targetedElements?: AnnotationTargetedElement[];
   };
+  /** Active Stage 2 Excalidraw selected element IDs for localized wireframe refinement */
+  selectedSketchElementIds?: string[];
+  /** Bounded 1-round automatic first-frame self-healing pass marker */
+  isAutoHealPass?: boolean;
   byok?: ByokProviderConfig;
   /** Active UI language preference so the Agent replies and authors copy in the matching language */
   locale?: UiLocale;
@@ -683,6 +689,13 @@ export interface ActiveAgentPendingUser {
 
 export type AgentRunLifecycleStatus = 'running' | 'completed' | 'error' | 'aborted' | 'interrupted';
 
+export interface StreamingHtmlPreviewFrame {
+  toolCallId: string;
+  filePath: string;
+  html: string;
+  done?: boolean;
+}
+
 export interface ActiveAgentRunSnapshot {
   runId: string;
   projectId: string;
@@ -700,6 +713,8 @@ export interface ActiveAgentRunSnapshot {
   baseProject?: ProjectRecord;
   latestProject?: ProjectRecord;
   latestCatalog?: AssetCatalog;
+  /** Live partial write_html preview while HTML/CSS is still streaming */
+  streamingHtmlPreview?: StreamingHtmlPreviewFrame;
   finalResponse?: AgentRunResponse;
   error?: string;
   errorCode?: 'MODEL_NOT_CONFIGURED' | 'MODEL_ERROR';
@@ -720,6 +735,13 @@ export type AgentStreamEvent =
   | { type: 'tool_start'; step: AgentToolStepRecord }
   | { type: 'tool_done'; step: AgentToolStepRecord }
   | { type: 'text_delta'; delta: string }
+  | {
+      type: 'html_preview_delta';
+      toolCallId: string;
+      filePath: string;
+      html: string;
+      done?: boolean;
+    }
   | { type: 'project_update'; project: ProjectRecord; switchStage?: StageMode }
   | {
       type: 'catalog_update';
@@ -762,6 +784,10 @@ export interface CreateCustomDesignSystemRequest {
   /** Skip secondary LLM enrichment call when the caller (e.g. Idea Agent) already authored tokens & DESIGN.md */
   skipLlmEnrichment?: boolean;
   referenceImageBase64?: string;
+  /** Active Stage 2 Excalidraw selected element IDs for localized wireframe refinement */
+  selectedSketchElementIds?: string[];
+  /** Bounded 1-round automatic first-frame self-healing pass marker */
+  isAutoHealPass?: boolean;
   byok?: ByokProviderConfig;
   /** Active UI language preference so the Agent replies and authors copy in the matching language */
   locale?: UiLocale;
@@ -797,6 +823,10 @@ export interface ExtractWebsiteDesignSystemRequest {
   previewOnly?: boolean;
   /** When true (default), enriches DESIGN.md & naming with configured workspace model if available */
   useAiEnhancement?: boolean;
+  /** Active Stage 2 Excalidraw selected element IDs for localized wireframe refinement */
+  selectedSketchElementIds?: string[];
+  /** Bounded 1-round automatic first-frame self-healing pass marker */
+  isAutoHealPass?: boolean;
   byok?: ByokProviderConfig;
   /** Active UI language preference so the Agent replies and authors copy in the matching language */
   locale?: UiLocale;
@@ -1063,6 +1093,8 @@ export function isDailyRunQuotaExceeded(
   );
 }
 
+export type ModelRoutingRole = 'fast' | 'flagship';
+
 export interface SavedModelProfile {
   id: string;
   provider: AiProviderId;
@@ -1071,6 +1103,10 @@ export interface SavedModelProfile {
   keyPreview: string;
   visionSupported?: boolean;
   visionOverride?: boolean;
+  /** Optional explicit smart-routing role ('fast' for Q&A/shuffle, 'flagship' for prototype coding) */
+  routingRole?: ModelRoutingRole;
+  /** When true, exclude this profile from automatic 429/5xx failover */
+  failoverDisabled?: boolean;
   updatedAt: string;
 }
 
@@ -1086,6 +1122,12 @@ export interface ByokVaultStatus {
   updatedAt?: string;
   /** Active saved model profile id (`${provider}::${model}`) */
   activeModelId?: string;
+  /** Optional saved profile id designated for fast Q&A / tension shuffle tasks */
+  fastModelId?: string;
+  /** Optional saved profile id designated for flagship prototype coding tasks */
+  flagshipModelId?: string;
+  /** Whether 429/5xx automatic failover across configured saved models is active */
+  autoFailoverEnabled?: boolean;
   /** Strictly user-saved models in this workspace (never hardcoded presets) */
   savedModels?: SavedModelProfile[];
 }
@@ -1141,6 +1183,7 @@ export interface TensionShuffleJobSnapshot {
 }
 
 export * from './sketchSemantic';
+export * from './sketchFreedrawNormalizer';
 export * from './stageWorkflow';
 export * from './sketchSanitizer';
 export * from './antiSlopLint';

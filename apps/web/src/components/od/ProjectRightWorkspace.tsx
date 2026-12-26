@@ -54,14 +54,17 @@ import {
 } from 'lucide-react';
 import {
   applyManualEditPatch,
+  buildStreamingPreviewShellHtml,
   extractDirectEditRuntimeOps,
   injectHiDesignPreviewBridges,
+  prepareStreamingPreviewHtml,
   stampSourceIds,
   type ManualEditBridgeMessage,
   type ManualEditPatch,
   type ManualEditPatchTargetMeta,
   type ManualEditStyles,
   type ManualEditTarget,
+  type PrototypeFirstFrameTelemetry,
 } from '@hidesign/open-design-kit/edit-mode';
 import {
   computeFramedStageHorizontalClearance,
@@ -95,6 +98,7 @@ import {
   buildExplicitTweaksCss,
   buildExplicitTweaksVars,
   computeSketchContentRev,
+  countLiveFreedrawElements,
   countSketchScreenFrames,
   DEFAULT_DESIGN_TWEAKS,
   evaluateStageWorkflow,
@@ -128,6 +132,7 @@ import {
   type CollabCursorState,
   type CollabPresencePeer,
   type DesignSystemCatalogItem,
+  type StreamingHtmlPreviewFrame,
   type DesignTweaks,
   type ProjectCommentRecord,
   type ProjectRecord,
@@ -229,8 +234,24 @@ export interface ProjectRightWorkspaceProps {
   }) => Promise<void>;
   onDismissSketchDrift: () => void;
   onDismissPrototypeDrift: () => void;
+  onReverseSyncFromPrototype?: (target: 'idea' | 'sketch' | 'both') => Promise<void> | void;
+  onDismissReverseDrift?: () => void;
   onGenerateWireframeSketch: () => Promise<void>;
   onFixRuntimeError?: (filePath: string, errorMessage: string) => Promise<void>;
+  /** Progressive script-suspended live write_html streaming preview frame */
+  streamingHtmlPreview?: StreamingHtmlPreviewFrame | null;
+  /** Post-generation automatic first-frame telemetry probe trigger */
+  autoAuditRequest?: { requestId: string; filePath: string } | null;
+  onFirstFrameTelemetry?: (
+    filePath: string,
+    telemetry: PrototypeFirstFrameTelemetry,
+    requestId: string
+  ) => void;
+  /** Active Stage 2 Excalidraw selected element IDs */
+  selectedSketchElementIds?: string[];
+  onSelectedSketchElementsChange?: (selectedIds: string[]) => void;
+  onRegisterSketchSelectionReader?: (reader: (() => string[]) | null) => void;
+  onTidyFreedrawSketch?: (selectedIds: string[]) => Promise<void> | void;
   onSketchSceneChange: (scene: ExcalidrawSketchScene, meta?: { isInitialSync?: boolean }) => void;
   onSaveSketch: (
     scene: ExcalidrawSketchScene,
@@ -1361,8 +1382,17 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
   onSyncPrototypeFromSketch,
   onDismissSketchDrift,
   onDismissPrototypeDrift,
+  onReverseSyncFromPrototype,
+  onDismissReverseDrift,
   onGenerateWireframeSketch,
   onFixRuntimeError,
+  streamingHtmlPreview = null,
+  autoAuditRequest = null,
+  onFirstFrameTelemetry,
+  selectedSketchElementIds = [],
+  onSelectedSketchElementsChange,
+  onRegisterSketchSelectionReader,
+  onTidyFreedrawSketch,
   onSketchSceneChange,
   onSaveSketch,
   onSelectScreenFile,
@@ -1595,6 +1625,19 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
   const [addingEmptyScopeOption, setAddingEmptyScopeOption] = useState(false);
   const [emptyScopeDraft, setEmptyScopeDraft] = useState({ label: '', description: '' });
   const [runtimeError, setRuntimeError] = useState<{ filePath: string; message: string } | null>(null);
+  const [reverseSyncMenuOpen, setReverseSyncMenuOpen] = useState(false);
+  const reverseSyncMenuRef = useRef<HTMLDivElement | null>(null);
+  const streamingIframeRef = useRef<HTMLIFrameElement | null>(null);
+  const streamingShellByToolIdRef = useRef<{ toolCallId: string; srcDoc: string } | null>(null);
+  const mobileProbeIframeRef = useRef<HTMLIFrameElement | null>(null);
+  const [activeMobileProbe, setActiveMobileProbe] = useState<{
+    requestId: string;
+    filePath: string;
+    srcDoc: string;
+  } | null>(null);
+  const handleIncomingFirstFrameTelemetryRef = useRef<
+    ((reqId: string, filePath: string, telemetry: PrototypeFirstFrameTelemetry) => void) | null
+  >(null);
   const [editNotice, setEditNotice] = useState<string | null>(null);
   const [exportingSketchPng, setExportingSketchPng] = useState(false);
   const sketchExporterRef = useRef<HiDesignSketchCanvasHandle | null>(null);
@@ -1636,6 +1679,41 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
   const activeScreenCaps = stateCapsByFile[activeFilePath] || null;
   const isCurrentViewStateNative =
     viewState === 'populated' || Boolean(activeScreenCaps?.nativeStates[viewState]);
+
+  const sketchFreedrawCounts = useMemo(() => {
+    if (stage !== 'sketch' || isHydratingSummary) {
+      return { total: 0, selected: 0 };
+    }
+    const total = countLiveFreedrawElements(project.sketchSceneJson);
+    if (total === 0) return { total: 0, selected: 0 };
+    const selected =
+      selectedSketchElementIds.length > 0
+        ? countLiveFreedrawElements(project.sketchSceneJson, selectedSketchElementIds)
+        : 0;
+    return { total, selected };
+  }, [stage, isHydratingSummary, project.sketchSceneJson, selectedSketchElementIds]);
+
+  useEffect(() => {
+    if (!reverseSyncMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (
+        reverseSyncMenuRef.current &&
+        e.target instanceof Node &&
+        !reverseSyncMenuRef.current.contains(e.target)
+      ) {
+        setReverseSyncMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setReverseSyncMenuOpen(false);
+    };
+    window.addEventListener('pointerdown', onPointerDown, { passive: true });
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [reverseSyncMenuOpen]);
 
   const handleReadySketchExporter = useCallback(
     (handle: HiDesignSketchCanvasHandle | null) => {
@@ -2828,6 +2906,175 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     broadcastToPreviewFrames({ type: 'HIDESIGN_SET_LOCALE', locale });
   }, [locale, broadcastToPreviewFrames]);
 
+  // Progressive script-suspended write_html live preview shell (zero-flicker postMessage morph)
+  const activeStreamingShellSrcDoc = useMemo(() => {
+    if (stage !== 'prototype' || !streamingHtmlPreview || !streamingHtmlPreview.html) {
+      streamingShellByToolIdRef.current = null;
+      return null;
+    }
+    if (
+      streamingShellByToolIdRef.current &&
+      streamingShellByToolIdRef.current.toolCallId === streamingHtmlPreview.toolCallId
+    ) {
+      return streamingShellByToolIdRef.current.srcDoc;
+    }
+    const parentOrigin =
+      typeof window !== 'undefined' &&
+      window.location?.origin &&
+      window.location.origin !== 'null'
+        ? window.location.origin
+        : '*';
+    const srcDoc = buildStreamingPreviewShellHtml(streamingHtmlPreview.html, {
+      filePath: streamingHtmlPreview.filePath,
+      designTokensCss: tokensCss,
+      explicitTweaksCss: buildExplicitTweaksCss(project.productGraph.tweaks),
+      themePolarity: getTweaksThemePolarity(project.productGraph.tweaks),
+      effectiveTheme: syncStateRef.current.effectivePolarity,
+      parentOrigin,
+      allowExternalAssets: Boolean(project.productGraph.prototypeConfig?.allowExternalAssets),
+    });
+    streamingShellByToolIdRef.current = {
+      toolCallId: streamingHtmlPreview.toolCallId,
+      srcDoc,
+    };
+    return srcDoc;
+  }, [
+    stage,
+    streamingHtmlPreview,
+    tokensCss,
+    project.productGraph.tweaks,
+    project.productGraph.prototypeConfig?.allowExternalAssets,
+  ]);
+
+  const pushLatestStreamingHtmlToIframe = useCallback(() => {
+    if (!streamingHtmlPreview?.html) return;
+    const win = streamingIframeRef.current?.contentWindow;
+    if (!win) return;
+    try {
+      win.postMessage(
+        {
+          type: 'HIDESIGN_STREAM_HTML_UPDATE',
+          filePath: streamingHtmlPreview.filePath,
+          html: prepareStreamingPreviewHtml(streamingHtmlPreview.html),
+        },
+        '*'
+      );
+    } catch {
+      // ignore cross-frame teardown race
+    }
+  }, [streamingHtmlPreview]);
+
+  useEffect(() => {
+    pushLatestStreamingHtmlToIframe();
+  }, [pushLatestStreamingHtmlToIframe]);
+
+  // First-frame post-generation sandbox telemetry coordinator (live frame + hidden 390px mobile media-query frame)
+  const onFirstFrameTelemetryRef = useRef(onFirstFrameTelemetry);
+  onFirstFrameTelemetryRef.current = onFirstFrameTelemetry;
+  const pendingAuditSessionRef = useRef<{
+    baseRequestId: string;
+    filePath: string;
+    primary?: PrototypeFirstFrameTelemetry;
+    mobile390?: PrototypeFirstFrameTelemetry;
+    settled: boolean;
+    timer: ReturnType<typeof setTimeout> | null;
+  } | null>(null);
+
+  const finalizePendingAuditSession = useCallback(() => {
+    const sess = pendingAuditSessionRef.current;
+    if (!sess || sess.settled) return;
+    sess.settled = true;
+    if (sess.timer) {
+      clearTimeout(sess.timer);
+      sess.timer = null;
+    }
+    setActiveMobileProbe(null);
+    const p = sess.primary;
+    const m = sess.mobile390;
+    const merged: PrototypeFirstFrameTelemetry = {
+      runtimeErrors: Array.from(
+        new Set([...(p?.runtimeErrors || []), ...(m?.runtimeErrors || [])])
+      ).slice(0, 4),
+      contrastFailures: (p?.contrastFailures || m?.contrastFailures || []).slice(0, 6),
+      unlabeledButtons: (p?.unlabeledButtons || m?.unlabeledButtons || []).slice(0, 6),
+      mobileOverflow: m?.mobileOverflow || p?.mobileOverflow || null,
+    };
+    onFirstFrameTelemetryRef.current?.(sess.filePath, merged, sess.baseRequestId);
+  }, []);
+
+  handleIncomingFirstFrameTelemetryRef.current = (reqId, _fp, telemetry) => {
+    const sess = pendingAuditSessionRef.current;
+    if (!sess || sess.settled) return;
+    if (reqId === sess.baseRequestId) {
+      sess.primary = telemetry;
+    } else if (reqId === `${sess.baseRequestId}:mobile390`) {
+      sess.mobile390 = telemetry;
+    } else {
+      return;
+    }
+    if (sess.primary && sess.mobile390) {
+      finalizePendingAuditSession();
+    }
+  };
+
+  useEffect(() => {
+    if (!autoAuditRequest || stage !== 'prototype' || !hasPrototypeFiles) return;
+    const targetFp = autoAuditRequest.filePath || activeFilePath;
+    const targetWarm = warmSrcDocs[targetFp];
+    if (!targetWarm) return;
+
+    const reqId = autoAuditRequest.requestId;
+    if (pendingAuditSessionRef.current?.baseRequestId === reqId) return;
+    if (pendingAuditSessionRef.current?.timer) {
+      clearTimeout(pendingAuditSessionRef.current.timer);
+    }
+
+    const session = {
+      baseRequestId: reqId,
+      filePath: targetFp,
+      settled: false,
+      timer: null as ReturnType<typeof setTimeout> | null,
+    };
+    pendingAuditSessionRef.current = session;
+
+    // Mount offscreen 390x844 real-viewport mobile overflow probe
+    setActiveMobileProbe({
+      requestId: `${reqId}:mobile390`,
+      filePath: targetFp,
+      srcDoc: targetWarm.srcDoc,
+    });
+
+    // Give live active iframe ~220ms to settle initial rAF / DOMContentLoaded scripts before sampling
+    const primaryKickTimer = setTimeout(() => {
+      if (session.settled) return;
+      const targetWin =
+        iframeMapRef.current.get(targetFp)?.contentWindow || iframeRef.current?.contentWindow;
+      if (targetWin) {
+        try {
+          targetWin.postMessage(
+            {
+              type: 'HIDESIGN_RUN_FIRST_FRAME_AUDIT',
+              requestId: reqId,
+              checkDualTheme: true,
+              checkOverflow: false,
+            },
+            '*'
+          );
+        } catch {
+          // fallback handled by session timeout
+        }
+      }
+    }, 220);
+
+    session.timer = setTimeout(() => {
+      finalizePendingAuditSession();
+    }, 1350);
+
+    return () => {
+      clearTimeout(primaryKickTimer);
+    };
+  }, [autoAuditRequest, stage, hasPrototypeFiles, activeFilePath, warmSrcDocs, finalizePendingAuditSession]);
+
   const postTweaksPreviewImmediate = useCallback(
     (nextTweaks: DesignTweaks) => {
       liveTweaksPreviewRef.current = nextTweaks;
@@ -3823,6 +4070,12 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
           }
         | { type: 'HIDESIGN_IFRAME_ESCAPE' }
         | { type: 'HIDESIGN_PREVIEW_RUNTIME_ERROR'; filePath?: string; message?: string; line?: number }
+        | {
+            type: 'HIDESIGN_PREVIEW_FIRST_FRAME_TELEMETRY';
+            requestId?: string;
+            filePath?: string;
+            telemetry?: PrototypeFirstFrameTelemetry;
+          }
         | ({ type: 'HIDESIGN_COMMENT_TARGET_PICKED' } & PendingPinDraft)
         | {
             type: 'HIDESIGN_ANCHOR_SNAPSHOTS';
@@ -4011,6 +4264,20 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
               : `${msg.message} (第 ${msg.line} 行)`
             : msg.message,
         });
+        return;
+      }
+
+      if (
+        msg.type === 'HIDESIGN_PREVIEW_FIRST_FRAME_TELEMETRY' &&
+        typeof msg.requestId === 'string' &&
+        msg.requestId &&
+        msg.telemetry
+      ) {
+        handleIncomingFirstFrameTelemetryRef.current?.(
+          msg.requestId,
+          msg.filePath || syncStateRef.current.activeFilePath,
+          msg.telemetry
+        );
         return;
       }
 
@@ -4631,6 +4898,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                   )}
                   <button
                     type="button"
+                    data-hidesign-stage-tab={tabId}
                     onClick={() => requestChangeStage(tabId)}
                     title={statusTip}
                     className={`relative inline-flex h-[40px] shrink-0 items-center gap-1 whitespace-nowrap px-2 text-[12.5px] transition sm:px-2.5 ${
@@ -4797,7 +5065,80 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
             </div>
           )}
 
+          {stage === 'prototype' &&
+            hasPrototypeFiles &&
+            canWriteProject &&
+            onReverseSyncFromPrototype && (
+              <div ref={reverseSyncMenuRef} className="relative">
+                <button
+                  type="button"
+                  disabled={agentBusy}
+                  data-hidesign-reverse-sync-trigger="true"
+                  onClick={() => setReverseSyncMenuOpen((prev) => !prev)}
+                  className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-[6px] px-1.5 text-[12px] text-[#666560] transition hover:bg-black/[0.04] hover:text-[#141413] disabled:opacity-40 sm:px-2"
+                  title="将多轮迭代后的原型页面结构与新增功能逆向同步回「1 想法」与「2 草图」"
+                >
+                  <Undo2 className="h-3.5 w-3.5" />
+                  <span className={chatCollapsed ? 'hidden md:inline' : 'hidden xl:inline'}>
+                    逆向同步
+                  </span>
+                  {workflow.showPrototypeReverseSyncBadge && (
+                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#b84a27]" />
+                  )}
+                </button>
+                {reverseSyncMenuOpen && (
+                  <div
+                    data-hidesign-reverse-sync-menu="true"
+                    className="fixed top-[84px] right-3 z-50 flex w-[236px] max-w-[calc(100vw-24px)] flex-col gap-0.5 rounded-[8px] border border-black/[0.1] bg-white p-1.5 text-[11.5px] shadow-[0_12px_32px_rgba(20,20,19,0.14)] sm:absolute sm:top-full sm:right-0 sm:mt-1.5"
+                  >
+                    <div className="px-2 py-1 text-[10.5px] font-medium text-[#8a8880]">
+                      从定稿原型逆向更新上游阶段
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setReverseSyncMenuOpen(false);
+                        void onReverseSyncFromPrototype('idea');
+                      }}
+                      className="flex w-full items-center justify-between rounded-[6px] px-2 py-1.5 text-left text-[#181715] transition hover:bg-[#f4f3ef]"
+                    >
+                      <span>同步至「1 想法」简报与功能</span>
+                      {workflow.ideaBehindPrototype && (
+                        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#b84a27]" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setReverseSyncMenuOpen(false);
+                        void onReverseSyncFromPrototype('sketch');
+                      }}
+                      className="flex w-full items-center justify-between rounded-[6px] px-2 py-1.5 text-left text-[#181715] transition hover:bg-[#f4f3ef]"
+                    >
+                      <span>同步至「2 草图」页面线框</span>
+                      {workflow.sketchBehindPrototype && (
+                        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#b84a27]" />
+                      )}
+                    </button>
+                    <div className="my-0.5 h-px bg-black/[0.06]" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setReverseSyncMenuOpen(false);
+                        void onReverseSyncFromPrototype('both');
+                      }}
+                      className="flex w-full items-center justify-between rounded-[6px] px-2 py-1.5 text-left font-medium text-[#181715] transition hover:bg-[#f4f3ef]"
+                    >
+                      <span>一键同步至想法与草图</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
           <button
+            type="button"
+            data-hidesign-critique-trigger="true"
             onClick={onToggleCritique}
             className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-[6px] px-1.5 text-[12px] text-[#666560] transition hover:bg-black/[0.04] hover:text-[#141413] sm:px-2"
             title={
@@ -4912,6 +5253,36 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
 
         return (
         <div className="flex flex-1 min-h-0 flex-col">
+          {canWriteProject && workflow.showIdeaReverseSyncBanner && onReverseSyncFromPrototype && (
+            <div
+              data-hidesign-top-region="idea-reverse-sync-banner"
+              className="flex flex-wrap items-center justify-between gap-2 border-b border-black/[0.08] bg-[#f7f6f2] px-3.5 py-2 text-[11.5px] text-[#3d3d3a]"
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#b84a27]" />
+                <span>「3 原型」已完成新一轮迭代，可将新增功能与页面定位逆向同步回产品简报与功能清单。</span>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <button
+                  type="button"
+                  disabled={agentBusy}
+                  onClick={() => void onReverseSyncFromPrototype('idea')}
+                  className="rounded-[6px] bg-[#141413] px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-[#2b2b28] disabled:opacity-40"
+                >
+                  从原型逆向同步
+                </button>
+                {onDismissReverseDrift && (
+                  <button
+                    type="button"
+                    onClick={onDismissReverseDrift}
+                    className="rounded-[6px] px-2 py-1 text-[11px] text-[#666560] transition hover:bg-black/[0.05] hover:text-[#141413]"
+                  >
+                    暂不更新
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
           <div
             ref={ideaScrollRef}
             className="thin-scroll flex-1 overflow-y-auto px-4 py-5 sm:px-8 sm:py-7"
@@ -6168,6 +6539,38 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
          ================================================================ */}
       {stage === 'sketch' && (
         <div className="flex flex-1 min-h-0 flex-col">
+          {/* Reverse Prototype->Sketch Drift Banner (shown when Prototype iterated ahead of Sketch) */}
+          {canWriteProject && workflow.showSketchReverseSyncBanner && onReverseSyncFromPrototype && (
+            <div
+              data-hidesign-top-region="sketch-reverse-sync-banner"
+              className="flex flex-wrap items-center justify-between gap-2 border-b border-black/[0.08] bg-[#f7f6f2] px-3.5 py-2 text-[11.5px] text-[#3d3d3a]"
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#b84a27]" />
+                <span>「3 原型」已迭代新增页面或交互结构，可逆向同步更新当前线框流转图。</span>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <button
+                  type="button"
+                  disabled={agentBusy}
+                  onClick={() => void onReverseSyncFromPrototype('sketch')}
+                  className="rounded-[6px] bg-[#141413] px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-[#2b2b28] disabled:opacity-40"
+                >
+                  从原型逆向同步
+                </button>
+                {onDismissReverseDrift && (
+                  <button
+                    type="button"
+                    onClick={onDismissReverseDrift}
+                    className="rounded-[6px] px-2 py-1 text-[11px] text-[#666560] transition hover:bg-black/[0.05] hover:text-[#141413]"
+                  >
+                    暂不更新
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* Upstream Idea Drift Banner (only shown when Idea was edited after Sketch was built) */}
           {canWriteProject && workflow.showSketchSyncBanner && (
             <div
@@ -6374,6 +6777,8 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
               previewRevision={sketchPreviewRevision}
               deferCanvasMount={isHydratingSummary}
               summaryElementCount={workflow.sketchElementCount}
+              onSelectedElementIdsChange={onSelectedSketchElementsChange}
+              onReadySelectionReader={onRegisterSketchSelectionReader}
               scene={sketchScene}
               sceneRevision={sketchRevision}
               onSceneChange={!isHydratingSummary && canWriteProject ? onSketchSceneChange : undefined}
@@ -6506,6 +6911,42 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                       : `草图 · ${workflow.sketchElementCount} 元素`}
                   </span>
                 </span>
+              )}
+
+              {selectedSketchElementIds.length > 0 && (
+                <span
+                  data-hidesign-sketch-selection-pill="true"
+                  className="inline-flex items-center gap-1 rounded-full border border-black/[0.1] bg-white px-2.5 py-0.5 text-[11px] font-medium text-[#141413]"
+                  title="对话改稿将自动优先针对框选元素局部精修，不覆盖未选中区域"
+                >
+                  <span>
+                    {isEn
+                      ? `${selectedSketchElementIds.length} selected · Targeted refine`
+                      : `已框选 ${selectedSketchElementIds.length} 项 · 对话优先局部精修`}
+                  </span>
+                </span>
+              )}
+
+              {canWriteProject && sketchFreedrawCounts.total > 0 && onTidyFreedrawSketch && (
+                <button
+                  type="button"
+                  disabled={agentBusy || saving}
+                  data-hidesign-tidy-freedraw="true"
+                  onClick={() => void onTidyFreedrawSketch(selectedSketchElementIds)}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-[6px] border border-black/[0.12] bg-white px-2.5 py-1 text-[11px] font-medium text-[#141413] transition hover:border-black/[0.28] hover:bg-[#f4f3ef] disabled:opacity-40"
+                  title="将手绘自由笔迹一键几何识别并规整为 8px 网格对齐的标准线框形状与箭头"
+                >
+                  <PenTool className="h-3 w-3" />
+                  <span>
+                    {sketchFreedrawCounts.selected > 0
+                      ? isEn
+                        ? `Tidy Selected Strokes (${sketchFreedrawCounts.selected})`
+                        : `规整选中笔迹 (${sketchFreedrawCounts.selected})`
+                      : isEn
+                        ? `Tidy Freedraw (${sketchFreedrawCounts.total})`
+                        : `规整手绘 (${sketchFreedrawCounts.total})`}
+                  </span>
+                </button>
               )}
             </div>
 
@@ -8790,6 +9231,34 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                     <span>正在加载页面...</span>
                   </div>
                 </div>
+              ) : !hasPrototypeFiles && activeStreamingShellSrcDoc && streamingHtmlPreview ? (
+                <div
+                  data-hidesign-streaming-preview-stage="true"
+                  className="relative h-full w-full bg-white"
+                >
+                  <iframe
+                    key={`stream-blank-${streamingHtmlPreview.toolCallId}`}
+                    ref={streamingIframeRef}
+                    title={`${project.name}-${streamingHtmlPreview.filePath}-streaming`}
+                    sandbox="allow-scripts"
+                    srcDoc={activeStreamingShellSrcDoc}
+                    onLoad={pushLatestStreamingHtmlToIframe}
+                    className="block h-full w-full border-0 bg-white"
+                  />
+                  <div
+                    data-hidesign-streaming-preview-badge="true"
+                    className="pointer-events-none absolute top-3 left-3 z-20 inline-flex items-center gap-1.5 rounded-full border border-black/[0.1] bg-white/95 px-2.5 py-1 text-[11px] font-medium text-[#181715] shadow-[0_6px_18px_rgba(20,20,19,0.1)] backdrop-blur-md"
+                  >
+                    <Loader2 className="h-3 w-3 shrink-0 animate-spin text-[#181715]" />
+                    <span>正在流式构建画面</span>
+                    <span className="font-mono text-[10.5px] text-[#68665f]">
+                      <RawText>{streamingHtmlPreview.filePath}</RawText>
+                    </span>
+                    <span className="text-[10.5px] font-normal text-[#8a8880]">
+                      · 交互脚本将在生成后激活
+                    </span>
+                  </div>
+                </div>
               ) : !hasPrototypeFiles ? (
                 <div className="thin-scroll flex h-full flex-col items-center overflow-y-auto bg-[#fafaf9] px-6 py-6 text-center sm:px-8">
                   <div
@@ -9022,6 +9491,38 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                         />
                       );
                     })}
+                    {activeStreamingShellSrcDoc &&
+                      streamingHtmlPreview &&
+                      (streamingHtmlPreview.filePath === activeFilePath ||
+                        !(streamingHtmlPreview.filePath in (project.files || {}))) && (
+                        <div
+                          data-hidesign-streaming-preview-stage="true"
+                          className="absolute inset-0 z-10 bg-white"
+                        >
+                          <iframe
+                            key={`stream-overlay-${streamingHtmlPreview.toolCallId}`}
+                            ref={streamingIframeRef}
+                            title={`${project.name}-${streamingHtmlPreview.filePath}-streaming`}
+                            sandbox="allow-scripts"
+                            srcDoc={activeStreamingShellSrcDoc}
+                            onLoad={pushLatestStreamingHtmlToIframe}
+                            className="block h-full w-full border-0 bg-white"
+                          />
+                          <div
+                            data-hidesign-streaming-preview-badge="true"
+                            className="pointer-events-none absolute top-3 left-3 z-20 inline-flex items-center gap-1.5 rounded-full border border-black/[0.1] bg-white/95 px-2.5 py-1 text-[11px] font-medium text-[#181715] shadow-[0_6px_18px_rgba(20,20,19,0.1)] backdrop-blur-md"
+                          >
+                            <Loader2 className="h-3 w-3 shrink-0 animate-spin text-[#181715]" />
+                            <span>正在流式构建画面</span>
+                            <span className="font-mono text-[10.5px] text-[#68665f]">
+                              <RawText>{streamingHtmlPreview.filePath}</RawText>
+                            </span>
+                            <span className="text-[10.5px] font-normal text-[#8a8880]">
+                              · 交互脚本将在生成后激活
+                            </span>
+                          </div>
+                        </div>
+                      )}
                   </div>
 
                   {/* Live Remote Collaborator Cursors over Prototype Preview */}
@@ -9318,6 +9819,48 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
             )}
           </div>
         </div>
+      )}
+
+      {/* Offscreen 390x844 Mobile Media-Query Telemetry Probe (mounted briefly post-generation only) */}
+      {stage === 'prototype' && activeMobileProbe && (
+        <iframe
+          key={activeMobileProbe.requestId}
+          ref={mobileProbeIframeRef}
+          title="hidesign-mobile-390-probe"
+          aria-hidden="true"
+          tabIndex={-1}
+          sandbox="allow-scripts"
+          srcDoc={activeMobileProbe.srcDoc}
+          onLoad={(e) => {
+            const win = e.currentTarget.contentWindow;
+            if (!win) return;
+            setTimeout(() => {
+              try {
+                win.postMessage(
+                  {
+                    type: 'HIDESIGN_RUN_FIRST_FRAME_AUDIT',
+                    requestId: activeMobileProbe.requestId,
+                    checkDualTheme: false,
+                    checkOverflow: true,
+                  },
+                  '*'
+                );
+              } catch {
+                // ignore
+              }
+            }, 140);
+          }}
+          style={{
+            position: 'fixed',
+            left: '-9999px',
+            top: 0,
+            width: '390px',
+            height: '844px',
+            visibility: 'hidden',
+            pointerEvents: 'none',
+            border: 0,
+          }}
+        />
       )}
 
       {/* Prototype Runtime Script Error Self-Heal Bar */}

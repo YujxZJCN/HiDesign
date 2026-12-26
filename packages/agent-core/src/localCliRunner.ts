@@ -1,5 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import type { CoreMessage } from 'ai';
@@ -50,6 +52,17 @@ interface MaterializedImage {
   base64: string;
 }
 
+export interface LocalCliToolInputStartInfo {
+  toolCallId: string;
+  toolName: string;
+}
+
+export interface LocalCliToolInputJsonDeltaInfo {
+  toolCallId: string;
+  toolName: string;
+  partialJson: string;
+}
+
 export interface LocalCliAgentStreamOptions {
   provider: LocalCliProviderId;
   model?: string;
@@ -63,6 +76,8 @@ export interface LocalCliAgentStreamOptions {
   onTextDelta: (delta: string) => void;
   onThinkingDelta: (delta: string) => void;
   onToolBoundary?: () => void;
+  onToolInputStart?: (info: LocalCliToolInputStartInfo) => void;
+  onToolInputJsonDelta?: (info: LocalCliToolInputJsonDeltaInfo) => void;
   onActivity?: () => void;
 }
 
@@ -347,9 +362,545 @@ async function requireLocalCliBinary(provider: LocalCliProviderId): Promise<stri
   return bin;
 }
 
+function stripMcpHidesignToolPrefix(rawName: string): string {
+  return (rawName || '').trim().replace(/^mcp__hidesign__/, '');
+}
+
+export interface LocalCliWarmPoolConfig {
+  enabled?: boolean;
+  idleTtlMs?: number;
+  maxWarmProcesses?: number;
+}
+
+export interface LocalCliWarmPoolStats {
+  enabled: boolean;
+  idleTtlMs: number;
+  maxWarmProcesses: number;
+  idleCount: number;
+  busyCount: number;
+  totalSpawned: number;
+  warmHits: number;
+  idleReclaimed: number;
+  evictedCount: number;
+}
+
+interface ActiveTurnCodexHandlers {
+  onLine: (line: string) => void;
+  onStderrActivity: (text: string) => void;
+  onUnexpectedClose: (err: Error) => void;
+  targetMcp?: RunningLocalMcpServer;
+}
+
+interface WarmCodexSession {
+  id: string;
+  poolKey: string;
+  binary: string;
+  workDir: string;
+  child: ChildProcess;
+  proxyServer: http.Server;
+  proxyUrl: string;
+  proxyToken: string;
+  stderrChunks: string[];
+  nextRpcId: number;
+  activeTurn: ActiveTurnCodexHandlers | null;
+  idleTimer: ReturnType<typeof setTimeout> | null;
+  closed: boolean;
+  reusedCount: number;
+  lastUsedAt: number;
+}
+
+const warmPoolState = {
+  enabled: process.env.HIDESIGN_DISABLE_CLI_WARM_POOL !== 'true',
+  idleTtlMs: 90_000,
+  maxWarmProcesses: 2,
+  idleByKey: new Map<string, WarmCodexSession>(),
+  busySessions: new Set<WarmCodexSession>(),
+  totalSpawned: 0,
+  warmHits: 0,
+  idleReclaimed: 0,
+  evictedCount: 0,
+  exitHookRegistered: false,
+};
+
+export function configureLocalCliWarmPool(cfg: LocalCliWarmPoolConfig): LocalCliWarmPoolStats {
+  if (typeof cfg.enabled === 'boolean') {
+    warmPoolState.enabled = cfg.enabled;
+  }
+  if (typeof cfg.idleTtlMs === 'number' && Number.isFinite(cfg.idleTtlMs) && cfg.idleTtlMs >= 20) {
+    warmPoolState.idleTtlMs = Math.trunc(cfg.idleTtlMs);
+  }
+  if (
+    typeof cfg.maxWarmProcesses === 'number' &&
+    Number.isFinite(cfg.maxWarmProcesses) &&
+    cfg.maxWarmProcesses >= 0
+  ) {
+    warmPoolState.maxWarmProcesses = Math.trunc(cfg.maxWarmProcesses);
+  }
+  return getLocalCliWarmPoolStats();
+}
+
+export function getLocalCliWarmPoolStats(): LocalCliWarmPoolStats {
+  return {
+    enabled: warmPoolState.enabled,
+    idleTtlMs: warmPoolState.idleTtlMs,
+    maxWarmProcesses: warmPoolState.maxWarmProcesses,
+    idleCount: warmPoolState.idleByKey.size,
+    busyCount: warmPoolState.busySessions.size,
+    totalSpawned: warmPoolState.totalSpawned,
+    warmHits: warmPoolState.warmHits,
+    idleReclaimed: warmPoolState.idleReclaimed,
+    evictedCount: warmPoolState.evictedCount,
+  };
+}
+
+function setSessionHandlesReferenced(session: WarmCodexSession, referenced: boolean): void {
+  const method = referenced ? 'ref' : 'unref';
+  try {
+    session.proxyServer[method]();
+  } catch {
+    // ignore
+  }
+  try {
+    (session.child as unknown as { ref?: () => void; unref?: () => void })[method]?.();
+    (session.child.stdin as unknown as { ref?: () => void; unref?: () => void } | null)?.[method]?.();
+    (session.child.stdout as unknown as { ref?: () => void; unref?: () => void } | null)?.[method]?.();
+    (session.child.stderr as unknown as { ref?: () => void; unref?: () => void } | null)?.[method]?.();
+  } catch {
+    // ignore
+  }
+}
+
+async function destroyWarmCodexSession(
+  session: WarmCodexSession,
+  reason: 'idle' | 'evict' | 'dispose'
+): Promise<void> {
+  if (session.closed) return;
+  session.closed = true;
+  if (session.idleTimer) {
+    clearTimeout(session.idleTimer);
+    session.idleTimer = null;
+  }
+  if (warmPoolState.idleByKey.get(session.poolKey) === session) {
+    warmPoolState.idleByKey.delete(session.poolKey);
+  }
+  warmPoolState.busySessions.delete(session);
+  if (reason === 'idle') {
+    warmPoolState.idleReclaimed += 1;
+  } else if (reason === 'evict') {
+    warmPoolState.evictedCount += 1;
+  }
+  session.activeTurn = null;
+  // When an explicit caller awaits session teardown ('dispose' / 'evict'), hold an active
+  // event-loop ref until proxyServer.close() + child exit settle so Linux epoll never drains
+  // mid-await on previously unref'd idle handles.
+  const keepAlive = reason !== 'idle' ? setInterval(() => {}, 30_000) : null;
+  if (reason !== 'idle') {
+    setSessionHandlesReferenced(session, true);
+  }
+  try {
+    try {
+      session.child.stdin?.end();
+    } catch {
+      // ignore
+    }
+    await new Promise<void>((resolve) => {
+      try {
+        session.proxyServer.close(() => resolve());
+      } catch {
+        resolve();
+      }
+    });
+    await killChildGracefully(session.child);
+    await fs.rm(session.workDir, { recursive: true, force: true }).catch(() => {});
+  } finally {
+    if (keepAlive) clearInterval(keepAlive);
+  }
+}
+
+export async function disposeLocalCliWarmPool(): Promise<void> {
+  const all = [
+    ...Array.from(warmPoolState.idleByKey.values()),
+    ...Array.from(warmPoolState.busySessions.values()),
+  ];
+  warmPoolState.idleByKey.clear();
+  warmPoolState.busySessions.clear();
+  await Promise.all(all.map((s) => destroyWarmCodexSession(s, 'dispose')));
+}
+
+function ensureWarmPoolExitHook(): void {
+  if (warmPoolState.exitHookRegistered) return;
+  warmPoolState.exitHookRegistered = true;
+  process.once('exit', () => {
+    for (const s of [
+      ...Array.from(warmPoolState.idleByKey.values()),
+      ...Array.from(warmPoolState.busySessions.values()),
+    ]) {
+      try {
+        if (s.child.exitCode === null && s.child.signalCode === null) {
+          s.child.kill('SIGKILL');
+        }
+      } catch {
+        // ignore
+      }
+    }
+  });
+}
+
+function isWarmSessionHealthy(session: WarmCodexSession): boolean {
+  return (
+    !session.closed &&
+    session.child.exitCode === null &&
+    session.child.signalCode === null &&
+    Boolean(session.child.stdin && !session.child.stdin.destroyed && session.child.stdin.writable)
+  );
+}
+
+async function createWarmCodexSession(params: {
+  poolKey: string;
+  binary: string;
+  baseEnv: NodeJS.ProcessEnv;
+  userMcpServers: string[];
+  allowedToolNames: string[];
+  onActivity?: () => void;
+}): Promise<WarmCodexSession> {
+  ensureWarmPoolExitHook();
+  const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hidesign-codex-warm-'));
+  const proxyToken = crypto.randomBytes(32).toString('hex');
+
+  let sessionRef: WarmCodexSession | null = null;
+  const proxyServer = http.createServer(async (req, res) => {
+    const authHeader = String(req.headers.authorization || '');
+    const expected = `Bearer ${proxyToken}`;
+    const authBuf = Buffer.from(authHeader);
+    const expBuf = Buffer.from(expected);
+    if (authBuf.length !== expBuf.length || !crypto.timingSafeEqual(authBuf, expBuf)) {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Unauthorized' }));
+      return;
+    }
+    const targetMcp = sessionRef?.activeTurn?.targetMcp;
+    if (!targetMcp) {
+      res.writeHead(503, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'No active MCP turn attached' }));
+      return;
+    }
+    const bodyChunks: Buffer[] = [];
+    for await (const chunk of req) {
+      bodyChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    }
+    const rawBody = Buffer.concat(bodyChunks);
+    try {
+      const upstreamRes = await fetch(targetMcp.url, {
+        method: req.method || 'POST',
+        headers: {
+          'Content-Type': String(req.headers['content-type'] || 'application/json'),
+          Accept: String(req.headers.accept || 'application/json'),
+          Authorization: `Bearer ${targetMcp.token}`,
+        },
+        body: req.method === 'GET' || req.method === 'HEAD' ? undefined : rawBody,
+      });
+      const respBytes = Buffer.from(await upstreamRes.arrayBuffer());
+      const outHeaders: Record<string, string> = {};
+      const ct = upstreamRes.headers.get('content-type');
+      if (ct) outHeaders['Content-Type'] = ct;
+      res.writeHead(upstreamRes.status, outHeaders);
+      res.end(respBytes);
+    } catch (err) {
+      res.writeHead(502, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          error: err instanceof Error ? err.message : 'Upstream local MCP forward error',
+        })
+      );
+    }
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    proxyServer.once('error', reject);
+    proxyServer.listen(0, '127.0.0.1', () => {
+      proxyServer.removeListener('error', reject);
+      resolve();
+    });
+  });
+
+  const addr = proxyServer.address();
+  const port = typeof addr === 'object' && addr ? addr.port : 0;
+  const proxyUrl = `http://127.0.0.1:${port}/mcp`;
+
+  try {
+    const args: string[] = [
+      'app-server',
+      '--stdio',
+      '-c',
+      `mcp_servers.hidesign.url=${JSON.stringify(proxyUrl)}`,
+      '-c',
+      'mcp_servers.hidesign.bearer_token_env_var="HIDESIGN_LOCAL_MCP_TOKEN"',
+      '-c',
+      'mcp_servers.hidesign.enabled=true',
+      '-c',
+      'mcp_servers.hidesign.required=true',
+    ];
+    for (const override of CODEX_ISOLATION_FEATURE_OVERRIDES) {
+      args.push('-c', override);
+    }
+    for (const serverName of params.userMcpServers) {
+      args.push('-c', formatCodexMcpDisableOverride(serverName));
+    }
+    for (const toolName of params.allowedToolNames) {
+      if (SAFE_TOOL_NAME_RE.test(toolName)) {
+        args.push('-c', `mcp_servers.hidesign.tools.${toolName}.approval_mode="approve"`);
+      }
+    }
+
+    const env: NodeJS.ProcessEnv = {
+      ...params.baseEnv,
+      HIDESIGN_LOCAL_MCP_TOKEN: proxyToken,
+    };
+    params.onActivity?.();
+
+    const child = spawn(params.binary, args, {
+      cwd: workDir,
+      env,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    warmPoolState.totalSpawned += 1;
+
+    child.once('spawn', () => {
+      params.onActivity?.();
+    });
+    child.stdin?.on('error', () => {
+      // Ignore EPIPE when child exits before stdin drains
+    });
+
+    const session: WarmCodexSession = {
+      id: `warm-codex-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      poolKey: params.poolKey,
+      binary: params.binary,
+      workDir,
+      child,
+      proxyServer,
+      proxyUrl,
+      proxyToken,
+      stderrChunks: [],
+      nextRpcId: 1,
+      activeTurn: null,
+      idleTimer: null,
+      closed: false,
+      reusedCount: 0,
+      lastUsedAt: Date.now(),
+    };
+    sessionRef = session;
+
+    child.stderr?.on('data', (chunk: Buffer) => {
+      if (chunk.length === 0) return;
+      const text = chunk.toString('utf8');
+      if (session.stderrChunks.length < 40) {
+        session.stderrChunks.push(text);
+      }
+      session.activeTurn?.onStderrActivity(text);
+    });
+
+    let stdoutBuf = '';
+    child.stdout?.on('data', (chunk: Buffer) => {
+      if (chunk.length === 0) return;
+      stdoutBuf += chunk.toString('utf8');
+      let nlIdx: number;
+      while ((nlIdx = stdoutBuf.indexOf('\n')) !== -1) {
+        const line = stdoutBuf.slice(0, nlIdx).trim();
+        stdoutBuf = stdoutBuf.slice(nlIdx + 1);
+        if (line) session.activeTurn?.onLine(line);
+      }
+    });
+    child.stdout?.on('end', () => {
+      const rem = stdoutBuf.trim();
+      stdoutBuf = '';
+      if (rem) session.activeTurn?.onLine(rem);
+    });
+
+    const handleChildGone = (err: Error) => {
+      const active = session.activeTurn;
+      session.activeTurn = null;
+      if (active) {
+        active.onUnexpectedClose(err);
+      }
+      void destroyWarmCodexSession(session, 'evict');
+    };
+
+    child.once('error', (err) => handleChildGone(err));
+    child.once('close', (code, sig) => {
+      const stderrTail = session.stderrChunks.join('').trim().slice(-600);
+      handleChildGone(
+        new Error(
+          stderrTail || `Codex app-server exited unexpectedly (code=${code}, signal=${sig})`
+        )
+      );
+    });
+
+    // Complete JSON-RPC initialize + initialized handshake once at warm session boot
+    await new Promise<void>((resolve, reject) => {
+      const initId = session.nextRpcId++;
+      const timer = setTimeout(() => {
+        session.activeTurn = null;
+        reject(new Error('Codex app-server RPC "initialize" timed out after 30000ms'));
+      }, 30_000);
+      timer.unref();
+      session.activeTurn = {
+        onStderrActivity: () => params.onActivity?.(),
+        onUnexpectedClose: (err) => {
+          clearTimeout(timer);
+          reject(err);
+        },
+        onLine: (line) => {
+          try {
+            const msg = JSON.parse(line) as Record<string, unknown>;
+            if (msg.id === initId) {
+              clearTimeout(timer);
+              session.activeTurn = null;
+              if (msg.error && typeof msg.error === 'object') {
+                const errObj = msg.error as { message?: string };
+                reject(new Error(errObj.message || JSON.stringify(msg.error)));
+              } else {
+                child.stdin?.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'initialized' })}\n`);
+                resolve();
+              }
+            }
+          } catch {
+            // ignore non-json noise
+          }
+        },
+      };
+      child.stdin?.write(
+        `${JSON.stringify({
+          jsonrpc: '2.0',
+          id: initId,
+          method: 'initialize',
+          params: { clientInfo: { name: 'hidesign', title: 'HiDesign', version: '0.2.2' } },
+        })}\n`
+      );
+    });
+
+    return session;
+  } catch (err) {
+    try {
+      proxyServer.close();
+    } catch {
+      // ignore
+    }
+    await fs.rm(workDir, { recursive: true, force: true }).catch(() => {});
+    throw err;
+  }
+}
+
+async function acquireCodexSession(params: {
+  binary: string;
+  userMcpServers: string[];
+  allowedToolNames: string[];
+  onActivity?: () => void;
+}): Promise<{ session: WarmCodexSession; isWarmHit: boolean }> {
+  let binSig = params.binary;
+  try {
+    const st = await fs.stat(params.binary);
+    binSig = `${params.binary}:${st.ino}:${Math.trunc(st.mtimeMs)}`;
+  } catch {
+    // fallback to path string
+  }
+  const baseEnv = await buildLiveSanitizedCliEnv();
+  const envEntries = Object.entries(baseEnv)
+    .filter(([k, v]) => k !== 'HIDESIGN_LOCAL_MCP_TOKEN' && typeof v === 'string')
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([k, v]) => `${k}=${v}`)
+    .join('\0');
+  const envSig = crypto.createHash('sha256').update(envEntries).digest('hex').slice(0, 16);
+  const sortedAllowed = [...params.allowedToolNames].sort().join(',');
+  const sortedDisabled = [...params.userMcpServers].sort().join(',');
+  const poolKey = `${binSig}::${envSig}::${sortedDisabled}::${sortedAllowed}`;
+
+  if (warmPoolState.enabled && warmPoolState.maxWarmProcesses > 0) {
+    const existing = warmPoolState.idleByKey.get(poolKey);
+    if (existing) {
+      warmPoolState.idleByKey.delete(poolKey);
+      if (existing.idleTimer) {
+        clearTimeout(existing.idleTimer);
+        existing.idleTimer = null;
+      }
+      if (isWarmSessionHealthy(existing)) {
+        setSessionHandlesReferenced(existing, true);
+        existing.reusedCount += 1;
+        existing.lastUsedAt = Date.now();
+        warmPoolState.warmHits += 1;
+        warmPoolState.busySessions.add(existing);
+        return { session: existing, isWarmHit: true };
+      }
+      await destroyWarmCodexSession(existing, 'evict');
+    }
+  }
+
+  const fresh = await createWarmCodexSession({
+    poolKey,
+    binary: params.binary,
+    baseEnv,
+    userMcpServers: params.userMcpServers,
+    allowedToolNames: params.allowedToolNames,
+    onActivity: params.onActivity,
+  });
+  setSessionHandlesReferenced(fresh, true);
+  warmPoolState.busySessions.add(fresh);
+  return { session: fresh, isWarmHit: false };
+}
+
+async function releaseCodexSessionToPool(
+  session: WarmCodexSession,
+  healthyAfterTurn: boolean
+): Promise<void> {
+  warmPoolState.busySessions.delete(session);
+  session.activeTurn = null;
+  session.stderrChunks.length = 0;
+
+  if (
+    !healthyAfterTurn ||
+    !warmPoolState.enabled ||
+    warmPoolState.maxWarmProcesses <= 0 ||
+    !isWarmSessionHealthy(session) ||
+    warmPoolState.idleByKey.has(session.poolKey)
+  ) {
+    await destroyWarmCodexSession(session, 'evict');
+    return;
+  }
+
+  while (warmPoolState.idleByKey.size >= warmPoolState.maxWarmProcesses) {
+    let oldestKey: string | undefined;
+    let oldestTime = Infinity;
+    for (const [k, s] of warmPoolState.idleByKey.entries()) {
+      if (s.lastUsedAt < oldestTime) {
+        oldestTime = s.lastUsedAt;
+        oldestKey = k;
+      }
+    }
+    if (!oldestKey) break;
+    const victim = warmPoolState.idleByKey.get(oldestKey);
+    warmPoolState.idleByKey.delete(oldestKey);
+    if (victim) {
+      await destroyWarmCodexSession(victim, 'evict');
+    }
+  }
+
+  // Remove spawn scratch workDir before parking idle so zero temporary directories linger on disk
+  await fs.rm(session.workDir, { recursive: true, force: true }).catch(() => {});
+
+  session.lastUsedAt = Date.now();
+  setSessionHandlesReferenced(session, false);
+  const timer = setTimeout(() => {
+    void destroyWarmCodexSession(session, 'idle');
+  }, warmPoolState.idleTtlMs);
+  timer.unref();
+  session.idleTimer = timer;
+  warmPoolState.idleByKey.set(session.poolKey, session);
+}
+
 /**
- * Runs an ephemeral per-turn streaming Codex session via `codex app-server --stdio`
- * with per-run loopback HTTP MCP server injection and optional `localImage` inputs.
+ * Runs a streaming Codex session via `codex app-server --stdio` backed by an idle-reclaimed
+ * warm process pool (`initialize` pre-warmed + loopback HTTP MCP multiplexer) with per-turn
+ * isolated temp image directory and transparent crash retry.
  */
 async function runCodexAppServerStream(
   opts: LocalCliAgentStreamOptions
@@ -360,393 +911,376 @@ async function runCodexAppServerStream(
   }
   opts.onActivity?.();
 
-  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hidesign-codex-run-'));
-  let child: ChildProcess | null = null;
+  const userMcpServers = await readCodexConfiguredMcpServerNames();
+  const explicitModel = normalizeExplicitCliModel(opts.model);
+  const fullSystemPrompt = appendLocalCliToolContract(opts.systemPrompt, opts.allowedToolNames);
+  const combinedUserPrompt = formatHistoryAndUserPrompt(opts.historyMessages, opts.userText);
 
-  try {
-    const materializedImages = await materializeImagesForCli(tempDir, opts.images);
-    const explicitModel = normalizeExplicitCliModel(opts.model);
-    const fullSystemPrompt = appendLocalCliToolContract(opts.systemPrompt, opts.allowedToolNames);
-    const combinedUserPrompt = formatHistoryAndUserPrompt(opts.historyMessages, opts.userText);
-
-    const userMcpServers = await readCodexConfiguredMcpServerNames();
-
-    const args: string[] = [
-      'app-server',
-      '--stdio',
-      '-c',
-      `mcp_servers.hidesign.url=${JSON.stringify(opts.mcpServer.url)}`,
-      '-c',
-      'mcp_servers.hidesign.bearer_token_env_var="HIDESIGN_LOCAL_MCP_TOKEN"',
-      '-c',
-      'mcp_servers.hidesign.enabled=true',
-      '-c',
-      'mcp_servers.hidesign.required=true',
-    ];
-
-    for (const override of CODEX_ISOLATION_FEATURE_OVERRIDES) {
-      args.push('-c', override);
-    }
-
-    for (const serverName of userMcpServers) {
-      args.push('-c', formatCodexMcpDisableOverride(serverName));
-    }
-
-    for (const toolName of opts.allowedToolNames) {
-      if (SAFE_TOOL_NAME_RE.test(toolName)) {
-        args.push('-c', `mcp_servers.hidesign.tools.${toolName}.approval_mode="approve"`);
-      }
-    }
-
-    const env = await buildLiveSanitizedCliEnv({
-      HIDESIGN_LOCAL_MCP_TOKEN: opts.mcpServer.token,
-    });
-    opts.onActivity?.();
-
-    child = spawn(binary, args, {
-      cwd: tempDir,
-      env,
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
-    child.once('spawn', () => {
-      opts.onActivity?.();
-    });
-    child.stdin?.on('error', () => {
-      // Ignore EPIPE when child exits before stdin write drains
-    });
-
-    const stderrChunks: string[] = [];
-    child.stderr?.on('data', (chunk: Buffer) => {
-      if (chunk.length > 0) {
-        opts.onActivity?.();
-      }
-      if (stderrChunks.length < 40) {
-        stderrChunks.push(chunk.toString('utf8'));
-      }
-    });
-
-    let nextRpcId = 1;
-    const pendingRpc = new Map<
-      number,
-      { resolve: (val: unknown) => void; reject: (err: Error) => void; method: string }
-    >();
-
-    const writeJsonLine = (payload: unknown) => {
-      if (!child?.stdin || child.stdin.destroyed || !child.stdin.writable) return;
-      child.stdin.write(`${JSON.stringify(payload)}\n`);
-    };
-
-    const sendRpcRequest = <T = Record<string, unknown>>(
-      method: string,
-      params: Record<string, unknown>,
-      timeoutMs = 30_000
-    ): Promise<T> =>
-      new Promise<T>((resolve, reject) => {
-        const id = nextRpcId++;
-        const timer = setTimeout(() => {
-          pendingRpc.delete(id);
-          reject(new Error(`Codex app-server RPC "${method}" timed out after ${timeoutMs}ms`));
-        }, timeoutMs);
-        timer.unref();
-        pendingRpc.set(id, {
-          method,
-          resolve: (val) => {
-            clearTimeout(timer);
-            resolve(val as T);
-          },
-          reject: (err) => {
-            clearTimeout(timer);
-            reject(err);
-          },
-        });
-        writeJsonLine({ jsonrpc: '2.0', id, method, params });
-      });
-
-    const sendRpcNotification = (method: string, params?: Record<string, unknown>) => {
-      writeJsonLine({ jsonrpc: '2.0', method, ...(params ? { params } : {}) });
-    };
-
-    const sendRpcResponse = (id: string | number, result: Record<string, unknown>) => {
-      writeJsonLine({ jsonrpc: '2.0', id, result });
-    };
-
-    let activeThreadId: string | null = null;
-    let activeTurnId: string | null = null;
-    let turnStarting = false;
-    let resolvedModelName: string | undefined = explicitModel;
-    let accumulatedText = '';
-    const streamedItemIds = new Set<string>();
-    let lastProtocolError = '';
-    let latestCodexUsage: CliTokenUsage | undefined;
-
-    let settleTurn!: (outcome: { ok: true } | { ok: false; error: Error }) => void;
-    let turnSettled = false;
-    const finishTurn = (outcome: { ok: true } | { ok: false; error: Error }) => {
-      if (turnSettled) return;
-      turnSettled = true;
-      settleTurn(outcome);
-    };
-    const turnPromise = new Promise<{ ok: true } | { ok: false; error: Error }>((resolve) => {
-      settleTurn = resolve;
-    });
-
-    const emitText = (delta: string) => {
-      if (!delta) return;
-      accumulatedText += delta;
-      opts.onTextDelta(delta);
-    };
-
-    const processStdoutLine = (line: string) => {
-      if (!line) return;
-      let msg: Record<string, unknown>;
-      try {
-        msg = JSON.parse(line) as Record<string, unknown>;
-      } catch {
-        return;
-      }
-
-      const msgId = msg.id;
-      const method = typeof msg.method === 'string' ? msg.method : undefined;
-      const params =
-        msg.params && typeof msg.params === 'object'
-          ? (msg.params as Record<string, unknown>)
-          : {};
-
-      // 1. Server -> Client Request (must reply with schema-exact payloads!)
-      if (msgId !== undefined && method) {
-        if (
-          method === 'mcpServer/elicitation/request' &&
-          params.serverName === 'hidesign'
-        ) {
-          sendRpcResponse(msgId as string | number, { action: 'accept', content: {} });
-        } else if (method === 'mcpServer/elicitation/request') {
-          sendRpcResponse(msgId as string | number, { action: 'decline' });
-        } else if (method === 'item/tool/requestUserInput') {
-          sendRpcResponse(msgId as string | number, { answers: {} });
-        } else if (method === 'item/permissions/requestApproval') {
-          sendRpcResponse(msgId as string | number, { permissions: {} });
-        } else if (method === 'execCommandApproval' || method === 'applyPatchApproval') {
-          sendRpcResponse(msgId as string | number, {
-            decision: {
-              denied: {
-                rejection:
-                  'Local shell and file operations are disabled in HiDesign; use HiDesign MCP tools only.',
-              },
-            },
-          });
-        } else {
-          // Strictly deny item/commandExecution/requestApproval, item/fileChange/requestApproval, etc.
-          sendRpcResponse(msgId as string | number, {
-            decision: 'decline',
-          });
-        }
-        return;
-      }
-
-      // 2. Response to our Client -> Server Request
-      if (msgId !== undefined && typeof msgId === 'number' && pendingRpc.has(msgId)) {
-        const waiter = pendingRpc.get(msgId)!;
-        pendingRpc.delete(msgId);
-        if (msg.error && typeof msg.error === 'object') {
-          const errObj = msg.error as { message?: string };
-          waiter.reject(new Error(errObj.message || JSON.stringify(msg.error)));
-        } else {
-          waiter.resolve(msg.result);
-        }
-        return;
-      }
-
-      // 3. Server -> Client Notifications
-      if (!method) return;
-
-      if (method === 'item/agentMessage/delta') {
-        const delta = typeof params.delta === 'string' ? params.delta : '';
-        const itemId = typeof params.itemId === 'string' ? params.itemId : '';
-        if (itemId) streamedItemIds.add(itemId);
-        if (delta) emitText(delta);
-      } else if (
-        method === 'item/reasoning/summaryTextDelta' ||
-        method === 'item/reasoning/textDelta'
-      ) {
-        const delta = typeof params.delta === 'string' ? params.delta : '';
-        if (delta) opts.onThinkingDelta(delta);
-      } else if (method === 'item/started') {
-        const item = params.item as Record<string, unknown> | undefined;
-        if (item?.type === 'mcpToolCall') {
-          opts.onToolBoundary?.();
-        } else if (item?.type === 'agentMessage' && accumulatedText.trim().length > 0) {
-          opts.onToolBoundary?.();
-        }
-      } else if (method === 'item/completed') {
-        const item = params.item as Record<string, unknown> | undefined;
-        if (item?.type === 'agentMessage') {
-          const itemId = typeof item.id === 'string' ? item.id : '';
-          const itemText = typeof item.text === 'string' ? item.text : '';
-          if (itemText && (!itemId || !streamedItemIds.has(itemId))) {
-            emitText(itemText);
-          }
-        }
-      } else if (method === 'thread/tokenUsage/updated' || method === 'turn/tokenUsage/updated') {
-        const parsed =
-          extractCliTokenUsage(params.tokenUsage) ||
-          extractCliTokenUsage(params.usage) ||
-          extractCliTokenUsage(params);
-        if (parsed) {
-          latestCodexUsage = parsed;
-        }
-      } else if (method === 'error') {
-        const errObj = params.error as { message?: string } | undefined;
-        const willRetry = Boolean(params.willRetry);
-        const errMsg = errObj?.message || JSON.stringify(params);
-        if (errMsg) lastProtocolError = errMsg;
-        if (!willRetry && (turnStarting || activeTurnId)) {
-          finishTurn({ ok: false, error: new Error(errMsg) });
-        }
-      } else if (method === 'turn/completed') {
-        const turn = params.turn as
-          | { status?: string; error?: { message?: string } | null; usage?: unknown; tokenUsage?: unknown }
-          | undefined;
-        const turnUsage =
-          extractCliTokenUsage(turn?.usage) ||
-          extractCliTokenUsage(turn?.tokenUsage) ||
-          extractCliTokenUsage(params.usage) ||
-          extractCliTokenUsage(params.tokenUsage);
-        if (turnUsage) {
-          latestCodexUsage = turnUsage;
-        }
-        const status = turn?.status || 'completed';
-        if (status === 'failed') {
-          const errMsg = turn?.error?.message || lastProtocolError || 'Codex turn failed';
-          finishTurn({ ok: false, error: new Error(errMsg) });
-        } else if (status === 'interrupted') {
-          if (opts.signal?.aborted) {
-            finishTurn({ ok: false, error: createAbortError() });
-          } else {
-            finishTurn({
-              ok: false,
-              error: new Error(turn?.error?.message || 'Codex 执行被中断'),
-            });
-          }
-        } else {
-          finishTurn({ ok: true });
-        }
-      }
-    };
-
-    let stdoutBuf = '';
-    child.stdout?.on('data', (chunk: Buffer) => {
-      if (chunk.length > 0) {
-        opts.onActivity?.();
-      }
-      stdoutBuf += chunk.toString('utf8');
-      let nlIdx: number;
-      while ((nlIdx = stdoutBuf.indexOf('\n')) !== -1) {
-        const line = stdoutBuf.slice(0, nlIdx).trim();
-        stdoutBuf = stdoutBuf.slice(nlIdx + 1);
-        processStdoutLine(line);
-      }
-    });
-    child.stdout?.on('end', () => {
-      const rem = stdoutBuf.trim();
-      stdoutBuf = '';
-      if (rem) processStdoutLine(rem);
-    });
-
-    child.once('error', (err) => {
-      for (const w of pendingRpc.values()) w.reject(err);
-      pendingRpc.clear();
-      finishTurn({ ok: false, error: err });
-    });
-
-    child.once('close', (code, sig) => {
-      const stderrTail = stderrChunks.join('').trim().slice(-600);
-      const exitErr = opts.signal?.aborted
-        ? createAbortError()
-        : new Error(
-            lastProtocolError ||
-              stderrTail ||
-              `Codex app-server exited unexpectedly (code=${code}, signal=${sig})`
-          );
-      for (const w of pendingRpc.values()) w.reject(exitErr);
-      pendingRpc.clear();
-      finishTurn({ ok: false, error: exitErr });
-    });
-
-    const onAbort = () => {
-      if (activeThreadId && activeTurnId) {
-        sendRpcNotification('turn/interrupt', {
-          threadId: activeThreadId,
-          turnId: activeTurnId,
-        });
-      }
-      finishTurn({ ok: false, error: createAbortError() });
-      void killChildGracefully(child);
-    };
-    opts.signal?.addEventListener('abort', onAbort, { once: true });
+  const runAttempt = async (allowWarmRetry: boolean): Promise<LocalCliRunResult> => {
+    const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hidesign-codex-turn-'));
+    let acquired: { session: WarmCodexSession; isWarmHit: boolean } | null = null;
+    let healthyAfterTurn = false;
 
     try {
-      await sendRpcRequest('initialize', {
-        clientInfo: { name: 'hidesign', title: 'HiDesign', version: '0.2.2' },
+      const materializedImages = await materializeImagesForCli(tempDir, opts.images);
+      acquired = await acquireCodexSession({
+        binary,
+        userMcpServers,
+        allowedToolNames: opts.allowedToolNames,
+        onActivity: opts.onActivity,
       });
-      sendRpcNotification('initialized');
+      const { session, isWarmHit } = acquired;
 
-      const threadStartParams: Record<string, unknown> = {
-        cwd: tempDir,
-        ephemeral: true,
-        approvalPolicy: 'untrusted',
-        sandbox: 'read-only',
-        developerInstructions: fullSystemPrompt,
+      const pendingRpc = new Map<
+        number,
+        { resolve: (val: unknown) => void; reject: (err: Error) => void; method: string }
+      >();
+
+      const writeJsonLine = (payload: unknown) => {
+        if (!session.child.stdin || session.child.stdin.destroyed || !session.child.stdin.writable) {
+          return;
+        }
+        session.child.stdin.write(`${JSON.stringify(payload)}\n`);
       };
-      if (explicitModel) {
-        threadStartParams.model = explicitModel;
-      }
 
-      const threadRes = await sendRpcRequest<{
-        thread?: { id?: string };
-        model?: string;
-      }>('thread/start', threadStartParams, 30_000);
+      const sendRpcRequest = <T = Record<string, unknown>>(
+        method: string,
+        params: Record<string, unknown>,
+        timeoutMs = 30_000
+      ): Promise<T> =>
+        new Promise<T>((resolve, reject) => {
+          const id = session.nextRpcId++;
+          const timer = setTimeout(() => {
+            pendingRpc.delete(id);
+            reject(new Error(`Codex app-server RPC "${method}" timed out after ${timeoutMs}ms`));
+          }, timeoutMs);
+          timer.unref();
+          pendingRpc.set(id, {
+            method,
+            resolve: (val) => {
+              clearTimeout(timer);
+              resolve(val as T);
+            },
+            reject: (err) => {
+              clearTimeout(timer);
+              reject(err);
+            },
+          });
+          writeJsonLine({ jsonrpc: '2.0', id, method, params });
+        });
 
-      activeThreadId = threadRes.thread?.id || null;
-      if (!activeThreadId) {
-        throw new Error('Codex app-server did not return a thread ID');
-      }
-      if (!resolvedModelName && typeof threadRes.model === 'string' && threadRes.model.trim()) {
-        resolvedModelName = threadRes.model.trim();
-      }
+      const sendRpcNotification = (method: string, params?: Record<string, unknown>) => {
+        writeJsonLine({ jsonrpc: '2.0', method, ...(params ? { params } : {}) });
+      };
 
-      const turnInputs: Array<Record<string, unknown>> = [
-        { type: 'text', text: combinedUserPrompt },
-        ...materializedImages.map((img) => ({ type: 'localImage', path: img.filePath })),
-      ];
+      const sendRpcResponse = (id: string | number, result: Record<string, unknown>) => {
+        writeJsonLine({ jsonrpc: '2.0', id, result });
+      };
 
-      turnStarting = true;
-      const turnRes = await sendRpcRequest<{ turn?: { id?: string } }>(
-        'turn/start',
-        {
-          threadId: activeThreadId,
-          input: turnInputs,
+      let activeThreadId: string | null = null;
+      let activeTurnId: string | null = null;
+      let turnStarting = false;
+      let resolvedModelName: string | undefined = explicitModel;
+      let accumulatedText = '';
+      const streamedItemIds = new Set<string>();
+      const codexToolNameById = new Map<string, string>();
+      let lastProtocolError = '';
+      let latestCodexUsage: CliTokenUsage | undefined;
+
+      let settleTurn!: (outcome: { ok: true } | { ok: false; error: Error }) => void;
+      let turnSettled = false;
+      const finishTurn = (outcome: { ok: true } | { ok: false; error: Error }) => {
+        if (turnSettled) return;
+        turnSettled = true;
+        settleTurn(outcome);
+      };
+      const turnPromise = new Promise<{ ok: true } | { ok: false; error: Error }>((resolve) => {
+        settleTurn = resolve;
+      });
+
+      const emitText = (delta: string) => {
+        if (!delta) return;
+        accumulatedText += delta;
+        opts.onTextDelta(delta);
+      };
+
+      session.activeTurn = {
+        targetMcp: opts.mcpServer,
+        onStderrActivity: () => opts.onActivity?.(),
+        onUnexpectedClose: (closeErr) => {
+          const exitErr = opts.signal?.aborted
+            ? createAbortError()
+            : lastProtocolError
+              ? new Error(lastProtocolError)
+              : closeErr;
+          for (const w of pendingRpc.values()) w.reject(exitErr);
+          pendingRpc.clear();
+          finishTurn({ ok: false, error: exitErr });
         },
-        30_000
-      );
-      activeTurnId = turnRes.turn?.id || null;
+        onLine: (line) => {
+          opts.onActivity?.();
+          let msg: Record<string, unknown>;
+          try {
+            msg = JSON.parse(line) as Record<string, unknown>;
+          } catch {
+            return;
+          }
 
-      const outcome = await turnPromise;
-      if (!outcome.ok) {
-        throw outcome.error;
-      }
+          const msgId = msg.id;
+          const method = typeof msg.method === 'string' ? msg.method : undefined;
+          const params =
+            msg.params && typeof msg.params === 'object'
+              ? (msg.params as Record<string, unknown>)
+              : {};
 
-      return {
-        text: accumulatedText,
-        modelUsed: resolvedModelName,
-        ...(latestCodexUsage ? { tokenUsage: latestCodexUsage } : {}),
+          if (msgId !== undefined && method) {
+            if (
+              method === 'mcpServer/elicitation/request' &&
+              params.serverName === 'hidesign'
+            ) {
+              sendRpcResponse(msgId as string | number, { action: 'accept', content: {} });
+            } else if (method === 'mcpServer/elicitation/request') {
+              sendRpcResponse(msgId as string | number, { action: 'decline' });
+            } else if (method === 'item/tool/requestUserInput') {
+              sendRpcResponse(msgId as string | number, { answers: {} });
+            } else if (method === 'item/permissions/requestApproval') {
+              sendRpcResponse(msgId as string | number, { permissions: {} });
+            } else if (method === 'execCommandApproval' || method === 'applyPatchApproval') {
+              sendRpcResponse(msgId as string | number, {
+                decision: {
+                  denied: {
+                    rejection:
+                      'Local shell and file operations are disabled in HiDesign; use HiDesign MCP tools only.',
+                  },
+                },
+              });
+            } else {
+              sendRpcResponse(msgId as string | number, {
+                decision: 'decline',
+              });
+            }
+            return;
+          }
+
+          if (msgId !== undefined && typeof msgId === 'number' && pendingRpc.has(msgId)) {
+            const waiter = pendingRpc.get(msgId)!;
+            pendingRpc.delete(msgId);
+            if (msg.error && typeof msg.error === 'object') {
+              const errObj = msg.error as { message?: string };
+              waiter.reject(new Error(errObj.message || JSON.stringify(msg.error)));
+            } else {
+              waiter.resolve(msg.result);
+            }
+            return;
+          }
+
+          if (!method) return;
+
+          if (method === 'item/agentMessage/delta') {
+            const delta = typeof params.delta === 'string' ? params.delta : '';
+            const itemId = typeof params.itemId === 'string' ? params.itemId : '';
+            if (itemId) streamedItemIds.add(itemId);
+            if (delta) emitText(delta);
+          } else if (
+            method === 'item/reasoning/summaryTextDelta' ||
+            method === 'item/reasoning/textDelta'
+          ) {
+            const delta = typeof params.delta === 'string' ? params.delta : '';
+            if (delta) opts.onThinkingDelta(delta);
+          } else if (method === 'item/started') {
+            const item = params.item as Record<string, unknown> | undefined;
+            if (item?.type === 'mcpToolCall') {
+              opts.onToolBoundary?.();
+              const itemId = typeof item.id === 'string' && item.id ? item.id : `codex-tc-${Date.now()}`;
+              const rawTool =
+                typeof item.tool === 'string'
+                  ? item.tool
+                  : typeof item.name === 'string'
+                    ? item.name
+                    : '';
+              const toolName = stripMcpHidesignToolPrefix(rawTool);
+              if (toolName) {
+                codexToolNameById.set(itemId, toolName);
+                opts.onToolInputStart?.({ toolCallId: itemId, toolName });
+              }
+            } else if (item?.type === 'agentMessage' && accumulatedText.trim().length > 0) {
+              opts.onToolBoundary?.();
+            }
+          } else if (
+            method === 'item/mcpToolCall/argumentsDelta' ||
+            method === 'item/mcpToolCall/delta' ||
+            method === 'item/toolCall/delta'
+          ) {
+            const itemId = typeof params.itemId === 'string' ? params.itemId : '';
+            const delta =
+              typeof params.delta === 'string'
+                ? params.delta
+                : typeof params.argumentsDelta === 'string'
+                  ? params.argumentsDelta
+                  : '';
+            const toolName =
+              (itemId ? codexToolNameById.get(itemId) : undefined) ||
+              stripMcpHidesignToolPrefix(typeof params.tool === 'string' ? params.tool : '');
+            if (delta && toolName) {
+              opts.onToolInputJsonDelta?.({
+                toolCallId: itemId || 'codex-tc',
+                toolName,
+                partialJson: delta,
+              });
+            }
+          } else if (method === 'item/completed') {
+            const item = params.item as Record<string, unknown> | undefined;
+            if (item?.type === 'agentMessage') {
+              const itemId = typeof item.id === 'string' ? item.id : '';
+              const itemText = typeof item.text === 'string' ? item.text : '';
+              if (itemText && (!itemId || !streamedItemIds.has(itemId))) {
+                emitText(itemText);
+              }
+            }
+          } else if (method === 'thread/tokenUsage/updated' || method === 'turn/tokenUsage/updated') {
+            const parsed =
+              extractCliTokenUsage(params.tokenUsage) ||
+              extractCliTokenUsage(params.usage) ||
+              extractCliTokenUsage(params);
+            if (parsed) {
+              latestCodexUsage = parsed;
+            }
+          } else if (method === 'error') {
+            const errObj = params.error as { message?: string } | undefined;
+            const willRetry = Boolean(params.willRetry);
+            const errMsg = errObj?.message || JSON.stringify(params);
+            if (errMsg) lastProtocolError = errMsg;
+            if (!willRetry && (turnStarting || activeTurnId)) {
+              finishTurn({ ok: false, error: new Error(errMsg) });
+            }
+          } else if (method === 'turn/completed') {
+            const turn = params.turn as
+              | {
+                  status?: string;
+                  error?: { message?: string } | null;
+                  usage?: unknown;
+                  tokenUsage?: unknown;
+                }
+              | undefined;
+            const turnUsage =
+              extractCliTokenUsage(turn?.usage) ||
+              extractCliTokenUsage(turn?.tokenUsage) ||
+              extractCliTokenUsage(params.usage) ||
+              extractCliTokenUsage(params.tokenUsage);
+            if (turnUsage) {
+              latestCodexUsage = turnUsage;
+            }
+            const status = turn?.status || 'completed';
+            if (status === 'failed') {
+              const errMsg = turn?.error?.message || lastProtocolError || 'Codex turn failed';
+              finishTurn({ ok: false, error: new Error(errMsg) });
+            } else if (status === 'interrupted') {
+              if (opts.signal?.aborted) {
+                finishTurn({ ok: false, error: createAbortError() });
+              } else {
+                finishTurn({
+                  ok: false,
+                  error: new Error(turn?.error?.message || 'Codex 执行被中断'),
+                });
+              }
+            } else {
+              finishTurn({ ok: true });
+            }
+          }
+        },
       };
+
+      const onAbort = () => {
+        if (activeThreadId && activeTurnId) {
+          sendRpcNotification('turn/interrupt', {
+            threadId: activeThreadId,
+            turnId: activeTurnId,
+          });
+        }
+        finishTurn({ ok: false, error: createAbortError() });
+        void destroyWarmCodexSession(session, 'evict');
+      };
+      opts.signal?.addEventListener('abort', onAbort, { once: true });
+
+      try {
+        const threadStartParams: Record<string, unknown> = {
+          cwd: tempDir,
+          ephemeral: true,
+          approvalPolicy: 'untrusted',
+          sandbox: 'read-only',
+          developerInstructions: fullSystemPrompt,
+        };
+        if (explicitModel) {
+          threadStartParams.model = explicitModel;
+        }
+
+        let threadRes: { thread?: { id?: string }; model?: string };
+        try {
+          threadRes = await sendRpcRequest<{
+            thread?: { id?: string };
+            model?: string;
+          }>('thread/start', threadStartParams, 30_000);
+        } catch (threadErr) {
+          // If a warm process died between checkout and thread/start, transparently retry once fresh
+          if (isWarmHit && allowWarmRetry && !opts.signal?.aborted) {
+            await destroyWarmCodexSession(session, 'evict');
+            acquired = null;
+            return await runAttempt(false);
+          }
+          throw threadErr;
+        }
+
+        activeThreadId = threadRes.thread?.id || null;
+        if (!activeThreadId) {
+          throw new Error('Codex app-server did not return a thread ID');
+        }
+        if (!resolvedModelName && typeof threadRes.model === 'string' && threadRes.model.trim()) {
+          resolvedModelName = threadRes.model.trim();
+        }
+
+        const turnInputs: Array<Record<string, unknown>> = [
+          { type: 'text', text: combinedUserPrompt },
+          ...materializedImages.map((img) => ({ type: 'localImage', path: img.filePath })),
+        ];
+
+        turnStarting = true;
+        const turnRes = await sendRpcRequest<{ turn?: { id?: string } }>(
+          'turn/start',
+          {
+            threadId: activeThreadId,
+            input: turnInputs,
+          },
+          30_000
+        );
+        activeTurnId = turnRes.turn?.id || null;
+
+        const outcome = await turnPromise;
+        if (!outcome.ok) {
+          throw outcome.error;
+        }
+
+        healthyAfterTurn = !opts.signal?.aborted && isWarmSessionHealthy(session);
+        return {
+          text: accumulatedText,
+          modelUsed: resolvedModelName,
+          ...(latestCodexUsage ? { tokenUsage: latestCodexUsage } : {}),
+        };
+      } finally {
+        opts.signal?.removeEventListener('abort', onAbort);
+        for (const w of pendingRpc.values()) {
+          w.reject(new Error('Turn finalized'));
+        }
+        pendingRpc.clear();
+      }
     } finally {
-      opts.signal?.removeEventListener('abort', onAbort);
+      if (acquired) {
+        await releaseCodexSessionToPool(acquired.session, healthyAfterTurn);
+      }
+      await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
     }
-  } finally {
-    await killChildGracefully(child);
-    await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
-  }
+  };
+
+  return runAttempt(true);
 }
 
 /**
@@ -766,6 +1300,8 @@ async function runClaudeStreamJson(opts: {
   onTextDelta?: (delta: string) => void;
   onThinkingDelta?: (delta: string) => void;
   onToolBoundary?: () => void;
+  onToolInputStart?: (info: LocalCliToolInputStartInfo) => void;
+  onToolInputJsonDelta?: (info: LocalCliToolInputJsonDeltaInfo) => void;
   onActivity?: () => void;
 }): Promise<LocalCliRunResult> {
   const binary = await requireLocalCliBinary('local-claude');
@@ -886,6 +1422,7 @@ async function runClaudeStreamJson(opts: {
     let assistantTurnsCompletionTokens = 0;
     let assistantTurnsTotalTokens = 0;
     let finalResultUsage: CliTokenUsage | undefined;
+    const activeToolBlockByIndex = new Map<number, { id: string; name: string }>();
 
     const emitText = (delta: string) => {
       if (!delta) return;
@@ -929,10 +1466,21 @@ async function runClaudeStreamJson(opts: {
       } else if (msgType === 'stream_event') {
         const ev = msg.event as Record<string, unknown> | undefined;
         if (!ev) return;
+        const blockIndex = typeof ev.index === 'number' && Number.isFinite(ev.index) ? ev.index : 0;
         if (ev.type === 'content_block_start') {
           const block = ev.content_block as Record<string, unknown> | undefined;
           if (block?.type === 'tool_use') {
             opts.onToolBoundary?.();
+            const rawToolName = typeof block.name === 'string' ? block.name : '';
+            const toolName = stripMcpHidesignToolPrefix(rawToolName);
+            const toolCallId =
+              typeof block.id === 'string' && block.id.trim()
+                ? block.id.trim()
+                : `claude-tc-${Date.now()}-${blockIndex}`;
+            if (toolName) {
+              activeToolBlockByIndex.set(blockIndex, { id: toolCallId, name: toolName });
+              opts.onToolInputStart?.({ toolCallId, toolName });
+            }
           }
         } else if (ev.type === 'content_block_delta') {
           const delta = ev.delta as Record<string, unknown> | undefined;
@@ -941,7 +1489,18 @@ async function runClaudeStreamJson(opts: {
             emitText(delta.text);
           } else if (delta?.type === 'thinking_delta' && typeof delta.thinking === 'string') {
             opts.onThinkingDelta?.(delta.thinking);
+          } else if (delta?.type === 'input_json_delta' && typeof delta.partial_json === 'string') {
+            const activeTool = activeToolBlockByIndex.get(blockIndex);
+            if (activeTool && delta.partial_json) {
+              opts.onToolInputJsonDelta?.({
+                toolCallId: activeTool.id,
+                toolName: activeTool.name,
+                partialJson: delta.partial_json,
+              });
+            }
           }
+        } else if (ev.type === 'content_block_stop') {
+          activeToolBlockByIndex.delete(blockIndex);
         }
       } else if (msgType === 'assistant') {
         const inner = msg.message as
@@ -986,6 +1545,7 @@ async function runClaudeStreamJson(opts: {
 
         // Reset per-assistant-turn partial flag so multi-step tool turns work cleanly
         sawPartialTextThisTurn = false;
+        activeToolBlockByIndex.clear();
       } else if (msgType === 'result') {
         const parsedResultUsage =
           extractClaudeModelUsageMap(msg.modelUsage) || extractCliTokenUsage(msg.usage);
@@ -1293,6 +1853,8 @@ export async function runLocalCliAgentStream(
     onTextDelta: opts.onTextDelta,
     onThinkingDelta: opts.onThinkingDelta,
     onToolBoundary: opts.onToolBoundary,
+    onToolInputStart: opts.onToolInputStart,
+    onToolInputJsonDelta: opts.onToolInputJsonDelta,
     onActivity: opts.onActivity,
   });
 }

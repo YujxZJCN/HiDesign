@@ -1,6 +1,7 @@
 import {
   assertSafeByokBaseUrl,
   checkRateLimit,
+  classifyAgentWorkloadTier,
   formatModelErrorForUser,
   getLocalCliAccessPolicy,
   MODEL_NOT_CONFIGURED_MESSAGE,
@@ -13,6 +14,7 @@ import {
   getPersistentWorkspaceUsage,
   getProjectById,
   getWorkspaceByokConfig,
+  getWorkspaceByokRoutingChain,
   recordIncrementalWorkspaceTokens,
   releaseReservedWorkspaceRunQuota,
   reservePersistentWorkspaceRunQuota,
@@ -98,10 +100,21 @@ export async function POST(request: Request) {
     });
   }
 
-  const vaultByok =
+  const hasExplicitRequestByok = Boolean(
     body.byok && (isLocalCliProvider(body.byok.provider) || body.byok.apiKey?.trim())
-      ? body.byok
-      : await getWorkspaceByokConfig(user.workspaceId);
+  );
+  const taskTier = classifyAgentWorkloadTier(body);
+  const cliAllowed = getLocalCliAccessPolicy().allowed;
+  const routingChain = hasExplicitRequestByok
+    ? []
+    : await getWorkspaceByokRoutingChain(user.workspaceId, {
+        taskTier,
+        allowLocalCli: cliAllowed,
+      });
+  const vaultByok = hasExplicitRequestByok
+    ? body.byok
+    : routingChain[0] || (await getWorkspaceByokConfig(user.workspaceId));
+  const fallbackByokConfigs = routingChain.slice(1);
   const effectiveRequest: AgentRunRequest = {
     ...body,
     byok: vaultByok,
@@ -210,6 +223,7 @@ export async function POST(request: Request) {
     project,
     request: effectiveRequest,
     workspaceId: user.workspaceId,
+    fallbackByokConfigs,
     actor,
     persistProject: async (projectBeforeRun, result) => {
       // Atomic stage-scoped diff merge preserves any mid-stream stage switches, renames, comments,

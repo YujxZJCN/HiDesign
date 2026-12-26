@@ -8,6 +8,7 @@ import {
   type AiProviderId,
   type ByokProviderConfig,
   type ByokVaultStatus,
+  type ModelRoutingRole,
   type SavedModelProfile,
 } from '@hidesign/shared';
 import {
@@ -30,6 +31,8 @@ export interface StoredModelProfile {
   encryptedApiKey: string;
   keyPreview: string;
   visionSupported?: boolean;
+  routingRole?: ModelRoutingRole;
+  failoverDisabled?: boolean;
   updatedAt: string;
 }
 
@@ -212,6 +215,7 @@ export function getNormalizedStoredProfiles(entry: StoredVaultEntry): StoredMode
         ? legacyActiveId
         : makeModelProfileId(entry.provider, activeModel, activeBaseUrl || 'official');
 
+  const existingMatchedActive = matchedActiveIdx >= 0 ? normalizedList[matchedActiveIdx] : undefined;
   const activeProfile: StoredModelProfile = {
     id: activeId,
     provider: entry.provider,
@@ -220,6 +224,10 @@ export function getNormalizedStoredProfiles(entry: StoredVaultEntry): StoredMode
     encryptedApiKey: activeIsLocal ? KEYLESS_LOCAL_AUTH_MARKER : entry.encryptedApiKey,
     keyPreview: activeIsLocal ? LOCAL_CLI_KEY_PREVIEW : entry.keyPreview,
     visionSupported: entry.visionSupported,
+    ...(existingMatchedActive?.routingRole ? { routingRole: existingMatchedActive.routingRole } : {}),
+    ...(typeof existingMatchedActive?.failoverDisabled === 'boolean'
+      ? { failoverDisabled: existingMatchedActive.failoverDisabled }
+      : {}),
     updatedAt: entry.updatedAt,
   };
 
@@ -245,6 +253,8 @@ function toPublicSavedModel(p: StoredModelProfile): SavedModelProfile {
     keyPreview: p.keyPreview,
     visionOverride: p.visionSupported,
     visionSupported: p.visionSupported,
+    ...(p.routingRole ? { routingRole: p.routingRole } : {}),
+    ...(typeof p.failoverDisabled === 'boolean' ? { failoverDisabled: p.failoverDisabled } : {}),
     updatedAt: p.updatedAt,
   };
 }
@@ -255,6 +265,9 @@ export function buildVaultStatusFromEntry(entry: StoredVaultEntry): ByokVaultSta
     matchesProfileEndpoint(p, entry.provider, entry.model, entry.baseUrl)
   );
   const activeModelId = activeProfile?.id || `${entry.provider}::${entry.model.trim()}`;
+  const fastProfile = profiles.find((p) => p.routingRole === 'fast');
+  const flagshipProfile = profiles.find((p) => p.routingRole === 'flagship');
+  const failoverCandidates = profiles.filter((p) => !p.failoverDisabled);
   return {
     configured: true,
     provider: entry.provider,
@@ -265,6 +278,9 @@ export function buildVaultStatusFromEntry(entry: StoredVaultEntry): ByokVaultSta
     visionSupported: entry.visionSupported,
     updatedAt: entry.updatedAt,
     activeModelId,
+    ...(fastProfile ? { fastModelId: fastProfile.id } : {}),
+    ...(flagshipProfile ? { flagshipModelId: flagshipProfile.id } : {}),
+    autoFailoverEnabled: profiles.length >= 2 ? failoverCandidates.length >= 2 : true,
     savedModels: profiles.map(toPublicSavedModel),
   };
 }
@@ -378,6 +394,10 @@ export function computeNextVaultEntryOnSave(
     encryptedApiKey,
     keyPreview,
     visionSupported: visionOverride,
+    ...(exactEndpointMatch?.routingRole ? { routingRole: exactEndpointMatch.routingRole } : {}),
+    ...(typeof exactEndpointMatch?.failoverDisabled === 'boolean'
+      ? { failoverDisabled: exactEndpointMatch.failoverDisabled }
+      : {}),
     updatedAt: nowIso,
   };
 
@@ -804,6 +824,236 @@ export async function getWorkspaceByokStatus(workspaceId: string): Promise<ByokV
   const entry = store.vaults[workspaceId];
   if (!entry) return { configured: false };
   return buildVaultStatusFromEntry(entry);
+}
+
+export interface ModelRoutingUpdatePatch {
+  /** Profile ID to designate for fast Q&A / tension shuffle tasks (`null` or `""` clears fast routing) */
+  fastModelId?: string | null;
+  /** Profile ID to designate for flagship prototype coding tasks (`null` or `""` clears flagship routing) */
+  flagshipModelId?: string | null;
+  /** Enable or disable automatic 429/5xx failover across saved profiles */
+  autoFailoverEnabled?: boolean;
+}
+
+export function computeNextVaultEntryOnUpdateRouting(
+  workspaceId: string,
+  existing: StoredVaultEntry | undefined,
+  patch: ModelRoutingUpdatePatch,
+  nowIso = new Date().toISOString()
+): StoredVaultEntry | null {
+  if (!existing) return null;
+  const profiles = getNormalizedStoredProfiles(existing);
+  if (profiles.length === 0) return null;
+
+  const fastTarget =
+    typeof patch.fastModelId === 'string' && patch.fastModelId.trim()
+      ? findProfileByModelId(profiles, patch.fastModelId.trim())
+      : undefined;
+  if (typeof patch.fastModelId === 'string' && patch.fastModelId.trim() && !fastTarget) {
+    throw new Error('未找到指定的快模型配置');
+  }
+
+  const flagshipTarget =
+    typeof patch.flagshipModelId === 'string' && patch.flagshipModelId.trim()
+      ? findProfileByModelId(profiles, patch.flagshipModelId.trim())
+      : undefined;
+  if (typeof patch.flagshipModelId === 'string' && patch.flagshipModelId.trim() && !flagshipTarget) {
+    throw new Error('未找到指定的旗舰模型配置');
+  }
+
+  const nextProfiles = profiles.map((p) => {
+    let nextRole = p.routingRole;
+    if (patch.fastModelId !== undefined) {
+      if (fastTarget && p.id === fastTarget.id) {
+        nextRole = 'fast';
+      } else if (nextRole === 'fast') {
+        nextRole = undefined;
+      }
+    }
+    if (patch.flagshipModelId !== undefined) {
+      if (flagshipTarget && p.id === flagshipTarget.id) {
+        nextRole = 'flagship';
+      } else if (nextRole === 'flagship') {
+        nextRole = undefined;
+      }
+    }
+    let nextFailoverDisabled = p.failoverDisabled;
+    if (typeof patch.autoFailoverEnabled === 'boolean') {
+      nextFailoverDisabled = patch.autoFailoverEnabled ? undefined : true;
+    }
+    const copy: StoredModelProfile = { ...p };
+    if (nextRole) {
+      copy.routingRole = nextRole;
+    } else {
+      delete copy.routingRole;
+    }
+    if (nextFailoverDisabled) {
+      copy.failoverDisabled = true;
+    } else {
+      delete copy.failoverDisabled;
+    }
+    return copy;
+  });
+
+  return {
+    ...existing,
+    workspaceId,
+    updatedAt: nowIso,
+    profiles: nextProfiles,
+  };
+}
+
+export async function updateWorkspaceModelRouting(
+  workspaceId: string,
+  patch: ModelRoutingUpdatePatch
+): Promise<ByokVaultStatus | null> {
+  const pgDb = getPgDb();
+  if (pgDb) {
+    return pgDb.transaction(async (tx) => {
+      await tx.execute(
+        sql`SELECT pg_advisory_xact_lock(${PG_VAULT_LOCK_NAMESPACE}, ${pgVaultAdvisoryLockKey(workspaceId)})`
+      );
+      const [existingRow] = await tx
+        .select()
+        .from(schema.workspaceVaultSecrets)
+        .where(eq(schema.workspaceVaultSecrets.workspaceId, workspaceId))
+        .for('update')
+        .limit(1);
+      if (!existingRow) return null;
+      const now = new Date();
+      const nextEntry = computeNextVaultEntryOnUpdateRouting(
+        workspaceId,
+        pgRowToStoredVaultEntry(existingRow),
+        patch,
+        now.toISOString()
+      );
+      if (!nextEntry) return null;
+      await tx
+        .update(schema.workspaceVaultSecrets)
+        .set({
+          profiles: nextEntry.profiles || [],
+          updatedAt: now,
+        })
+        .where(eq(schema.workspaceVaultSecrets.workspaceId, workspaceId));
+      return buildVaultStatusFromEntry(nextEntry);
+    });
+  }
+
+  return withVaultLock(async () => {
+    const store = await readVaultStore();
+    const existing = store.vaults[workspaceId];
+    if (!existing) return null;
+    const nextEntry = computeNextVaultEntryOnUpdateRouting(workspaceId, existing, patch);
+    if (!nextEntry) return null;
+    store.vaults[workspaceId] = nextEntry;
+    await writeVaultStore(store);
+    return buildVaultStatusFromEntry(nextEntry);
+  });
+}
+
+function decryptStoredProfileToByokConfig(profile: StoredModelProfile): ByokProviderConfig | undefined {
+  try {
+    if (isLocalCliProvider(profile.provider)) {
+      return {
+        provider: profile.provider,
+        model: profile.model || LOCAL_CLI_DEFAULT_MODEL,
+        apiKey: '',
+        visionSupported: profile.visionSupported,
+      };
+    }
+    if (isKeylessStoredSecret(profile.provider, profile.encryptedApiKey)) {
+      return undefined;
+    }
+    const apiKey = decryptSecret(profile.encryptedApiKey);
+    return {
+      provider: profile.provider,
+      model: profile.model,
+      baseUrl: profile.baseUrl,
+      apiKey,
+      visionSupported: profile.visionSupported,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+export interface ResolveByokRoutingChainOptions {
+  /** Workload tier: 'fast' prefers profile with routingRole='fast'; 'flagship' prefers routingRole='flagship' */
+  taskTier?: 'fast' | 'flagship' | 'default';
+  /** Whether local-cli profiles are permitted in the current runtime environment (default: true) */
+  allowLocalCli?: boolean;
+}
+
+/**
+ * Resolves the ordered `[primary, ...failoverBackups]` BYOK config chain from a `StoredVaultEntry`:
+ * - Selects the task-routed primary profile (`routingRole === 'fast'` for fast Q&A / tension shuffle,
+ *   `routingRole === 'flagship'` for prototype coding, falling back to the workspace's active profile).
+ * - Appends remaining non-disabled saved profiles in priority order when automatic 429/5xx failover is enabled.
+ */
+export function resolveByokRoutingChainFromEntry(
+  entry: StoredVaultEntry,
+  opts?: ResolveByokRoutingChainOptions
+): ByokProviderConfig[] {
+  const allowLocalCli = opts?.allowLocalCli ?? true;
+  const profiles = getNormalizedStoredProfiles(entry).filter(
+    (p) => allowLocalCli || !isLocalCliProvider(p.provider)
+  );
+  if (profiles.length === 0) return [];
+
+  const activeProfile =
+    profiles.find((p) => matchesProfileEndpoint(p, entry.provider, entry.model, entry.baseUrl)) ||
+    profiles[0];
+
+  let primaryProfile = activeProfile;
+  if (opts?.taskTier === 'fast') {
+    const fast = profiles.find((p) => p.routingRole === 'fast');
+    if (fast) primaryProfile = fast;
+  } else if (opts?.taskTier === 'flagship') {
+    const flagship = profiles.find((p) => p.routingRole === 'flagship');
+    if (flagship) primaryProfile = flagship;
+  }
+
+  const orderedProfiles: StoredModelProfile[] = [primaryProfile];
+  const autoFailoverActive = profiles.some((p) => !p.failoverDisabled);
+  if (autoFailoverActive) {
+    // Active profile is the highest-priority backup if primary was routed to a fast/flagship profile
+    if (activeProfile.id !== primaryProfile.id && !activeProfile.failoverDisabled) {
+      orderedProfiles.push(activeProfile);
+    }
+    for (const p of profiles) {
+      if (p.id === primaryProfile.id || p.id === activeProfile.id) continue;
+      if (p.failoverDisabled) continue;
+      orderedProfiles.push(p);
+    }
+  }
+
+  const out: ByokProviderConfig[] = [];
+  for (const p of orderedProfiles) {
+    const cfg = decryptStoredProfileToByokConfig(p);
+    if (cfg) out.push(cfg);
+  }
+  return out;
+}
+
+export async function getWorkspaceByokRoutingChain(
+  workspaceId: string,
+  opts?: ResolveByokRoutingChainOptions
+): Promise<ByokProviderConfig[]> {
+  const pgDb = getPgDb();
+  if (pgDb) {
+    const [row] = await pgDb
+      .select()
+      .from(schema.workspaceVaultSecrets)
+      .where(eq(schema.workspaceVaultSecrets.workspaceId, workspaceId))
+      .limit(1);
+    if (!row) return [];
+    return resolveByokRoutingChainFromEntry(pgRowToStoredVaultEntry(row), opts);
+  }
+
+  const store = await readVaultStore();
+  const entry = store.vaults[workspaceId];
+  if (!entry) return [];
+  return resolveByokRoutingChainFromEntry(entry, opts);
 }
 
 export async function getWorkspaceByokConfig(

@@ -38,6 +38,7 @@ import {
   LOCAL_CLI_DEFAULT_MODEL,
   normalizeProjectScreens,
   resolveEntryScreenFilePath,
+  STAGE_META,
   type AiProviderId,
   type AntiSlopFinding,
   type AuthCapabilities,
@@ -85,6 +86,11 @@ export const ModelSettingsModal: React.FC<{
   onSaveVault: (cfg: ByokProviderConfig) => Promise<void>;
   onSelectSavedModel?: (modelId: string) => Promise<void>;
   onDeleteSavedModel?: (modelId: string) => Promise<void>;
+  onUpdateModelRouting?: (patch: {
+    fastModelId?: string | null;
+    flagshipModelId?: string | null;
+    autoFailoverEnabled?: boolean;
+  }) => Promise<void>;
   onClearVault: () => Promise<void>;
   onRequireAuth?: () => void;
   onClose: () => void;
@@ -99,6 +105,7 @@ export const ModelSettingsModal: React.FC<{
   onSaveVault,
   onSelectSavedModel,
   onDeleteSavedModel,
+  onUpdateModelRouting,
   onClearVault,
   onRequireAuth,
   onClose,
@@ -714,6 +721,121 @@ export const ModelSettingsModal: React.FC<{
                 );
               })}
             </div>
+
+            {savedModels.length >= 2 && canManageVault && onUpdateModelRouting && (
+              <div
+                data-hidesign-model-routing="true"
+                className="mt-2 rounded-[8px] border border-black/[0.08] bg-[#faf9f6] p-2.5 text-[11px]"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 font-medium text-[#181715]">
+                    <span>多模型智能路由与容灾</span>
+                    <InfoTip
+                      size="xs"
+                      label="智能路由说明"
+                      content="可为轻量问答与方向洗牌指定响应更快的模型，为原型编码指定主力旗舰模型；开启容灾后遇到 429 限流或 5xx 故障将自动切换备用模型。"
+                    />
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const rankOf = (m: SavedModelProfile) => {
+                          const lower = m.model.toLowerCase();
+                          if (/(?:haiku|mini|nano|flash|lite|small|instant|8b|7b)/i.test(lower)) return 0;
+                          if (
+                            isLocalCliProvider(m.provider) ||
+                            /(?:opus|sonnet|pro|reasoner|r1|gpt-5|gpt-4\.1|gpt-4o|o1|o3|o4)/i.test(lower)
+                          ) {
+                            return 2;
+                          }
+                          return 1;
+                        };
+                        const byFast = [...savedModels].sort((a, b) => rankOf(a) - rankOf(b));
+                        const byStrong = [...savedModels].sort((a, b) => rankOf(b) - rankOf(a));
+                        const fastId = byFast[0]?.id || null;
+                        const flagId =
+                          byStrong[0] && byStrong[0].id !== fastId
+                            ? byStrong[0].id
+                            : byStrong[1]?.id || byStrong[0]?.id || null;
+                        void onUpdateModelRouting({
+                          fastModelId: fastId,
+                          flagshipModelId: flagId,
+                          autoFailoverEnabled: true,
+                        });
+                      }}
+                      className="text-[10.5px] text-[#57554e] underline decoration-black/20 underline-offset-2 hover:text-[#181715]"
+                    >
+                      自动匹配分级
+                    </button>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={vaultStatus.autoFailoverEnabled !== false}
+                      onClick={() => {
+                        void onUpdateModelRouting({
+                          autoFailoverEnabled: vaultStatus.autoFailoverEnabled === false,
+                        });
+                      }}
+                      className={`inline-flex items-center gap-1 rounded-[5px] border px-1.5 py-0.5 text-[10.5px] transition ${
+                        vaultStatus.autoFailoverEnabled !== false
+                          ? 'border-[#15803d]/30 bg-emerald-50/80 text-[#15803d]'
+                          : 'border-black/[0.1] bg-white text-[#68665f]'
+                      }`}
+                    >
+                      <span>429/5xx 容灾</span>
+                      <span className="font-mono text-[9.5px]">
+                        {vaultStatus.autoFailoverEnabled !== false ? 'ON' : 'OFF'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <div className="flex flex-col gap-1">
+                    <span className="text-[10.5px] text-[#68665f]">问答 / 方向洗牌（快模型）</span>
+                    <StudioSelect
+                      size="xs"
+                      value={vaultStatus.fastModelId || ''}
+                      onChange={(e) => {
+                        void onUpdateModelRouting({
+                          fastModelId: e.target.value || null,
+                        });
+                      }}
+                      wrapperClassName="w-full rounded-[6px] border border-black/[0.1] bg-white px-2 py-1 text-[11px] text-[#181715]"
+                    >
+                      <option value="">{tx('跟随当前主模型', 'Follow active model')}</option>
+                      {savedModels.map((m) => (
+                        <option key={`fast-${m.id}`} value={m.id}>
+                          {formatModelDisplayLabel(m.provider, m.model, locale)}
+                        </option>
+                      ))}
+                    </StudioSelect>
+                  </div>
+
+                  <div className="flex flex-col gap-1">
+                    <span className="text-[10.5px] text-[#68665f]">原型编码 / 审查（旗舰模型）</span>
+                    <StudioSelect
+                      size="xs"
+                      value={vaultStatus.flagshipModelId || ''}
+                      onChange={(e) => {
+                        void onUpdateModelRouting({
+                          flagshipModelId: e.target.value || null,
+                        });
+                      }}
+                      wrapperClassName="w-full rounded-[6px] border border-black/[0.1] bg-white px-2 py-1 text-[11px] text-[#181715]"
+                    >
+                      <option value="">{tx('跟随当前主模型', 'Follow active model')}</option>
+                      {savedModels.map((m) => (
+                        <option key={`flagship-${m.id}`} value={m.id}>
+                          {formatModelDisplayLabel(m.provider, m.model, locale)}
+                        </option>
+                      ))}
+                    </StudioSelect>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -3023,6 +3145,8 @@ export const CritiqueDrawer: React.FC<{
   hydrating?: boolean;
   critiques: CritiqueItemRecord[];
   activeStage?: 'idea' | 'sketch' | 'prototype';
+  hasIdeaReady?: boolean;
+  hasSketchElements?: boolean;
   hasPrototypeFiles?: boolean;
   activeHtml?: string;
   activeFilePath?: string;
@@ -3046,6 +3170,8 @@ export const CritiqueDrawer: React.FC<{
   hydrating = false,
   critiques,
   activeStage = 'prototype',
+  hasIdeaReady = true,
+  hasSketchElements = false,
   hasPrototypeFiles = true,
   activeHtml = '',
   activeFilePath,
@@ -3069,6 +3195,7 @@ export const CritiqueDrawer: React.FC<{
 
   const antiSlopResult = useMemo(() => {
     if (!open || !hasPrototypeFiles) return null;
+    if (activeStage !== 'prototype') return null;
     if (hydrating) return null;
     const fileMap =
       files && Object.keys(files).length > 0
@@ -3088,7 +3215,7 @@ export const CritiqueDrawer: React.FC<{
       p0Count: projectAudit.p0Count,
       p1Count: projectAudit.p1Count,
     };
-  }, [open, hydrating, hasPrototypeFiles, files, screens, activeHtml, activeFilePath]);
+  }, [open, hydrating, activeStage, hasPrototypeFiles, files, screens, activeHtml, activeFilePath]);
 
   const titleByPath = useMemo(() => {
     const map = new Map<string, string>();
@@ -3111,8 +3238,28 @@ export const CritiqueDrawer: React.FC<{
   }, [open, onClose]);
 
   if (!open) return null;
-  const needsSwitchToProto = activeStage !== 'prototype';
+  const isStageArtifactReady = (st: 'idea' | 'sketch' | 'prototype') =>
+    st === 'idea' ? hasIdeaReady : st === 'sketch' ? hasSketchElements : hasPrototypeFiles;
+  const currentStageReady = isStageArtifactReady(activeStage);
+  const runReviewButtonLabel =
+    activeStage === 'idea'
+      ? '开始需求完备性走查'
+      : activeStage === 'sketch'
+        ? '开始线框流转走查'
+        : '开始设计走查';
+  const emptyUnreadyHint =
+    activeStage === 'idea'
+      ? '请先在「1 想法」输入产品构想'
+      : activeStage === 'sketch'
+        ? '请先在「2 草图」绘制或生成线框'
+        : '请先在「3 原型」生成页面';
   const openItems = critiques.filter((c) => !c.resolved);
+  const fixableOpenItems = openItems.filter((c) => isStageArtifactReady(c.stage || 'prototype'));
+  const activeStageFixableOpenItems = fixableOpenItems.filter(
+    (c) => (c.stage || 'prototype') === activeStage
+  );
+  const batchFixTargets =
+    activeStageFixableOpenItems.length > 0 ? activeStageFixableOpenItems : fixableOpenItems;
   const resolvedItems = critiques.filter((c) => c.resolved);
   const visibleCritiques =
     filterMode === 'open' ? openItems : [...openItems, ...resolvedItems];
@@ -3130,7 +3277,7 @@ export const CritiqueDrawer: React.FC<{
             size="xs"
             align="end"
             label="设计审查说明"
-            content="结合本地质感自检与模型设计走查，检查信息层级、交互状态、视觉质感与设计规范。"
+            content="覆盖全三阶段：1 想法（需求与功能边界完备性）、2 草图（交互死胡同与空/错态检查）、3 原型（界面质感、无障碍与设计规范）。"
           />
           <span className="rounded bg-[#f4f3ef] px-1.5 py-0.5 font-mono text-[10px] font-normal text-[#68665f]">
             {openItems.length} 待处理
@@ -3296,22 +3443,22 @@ export const CritiqueDrawer: React.FC<{
                 {onFixAllCritiques && (
                   <button
                     type="button"
-                    disabled={!hasPrototypeFiles || agentBusy}
-                    onClick={() => onFixAllCritiques(openItems)}
+                    disabled={batchFixTargets.length === 0 || agentBusy}
+                    onClick={() => onFixAllCritiques(batchFixTargets)}
                     className="flex-1 rounded-[6px] bg-[#181715] px-2.5 py-1.5 text-[11.5px] font-medium text-white transition hover:bg-[#2e2c29] disabled:opacity-40"
                   >
                     {agentBusy
                       ? '处理中...'
-                      : `全部采纳并修改 (${openItems.length})`}
+                      : `全部采纳并修改 (${batchFixTargets.length})`}
                   </button>
                 )}
-                {canWriteProject && onRunReview && hasPrototypeFiles && (
+                {canWriteProject && onRunReview && currentStageReady && (
                   <button
                     type="button"
                     disabled={agentBusy}
                     onClick={onRunReview}
                     className="shrink-0 rounded-[6px] border border-black/[0.12] bg-white px-2.5 py-1.5 text-[11.5px] text-[#3d3c37] transition hover:border-black/[0.25] hover:text-[#181715] disabled:opacity-40"
-                    title="基于最新页面重新走查"
+                    title="对当前阶段执行新一轮走查"
                   >
                     重新走查
                   </button>
@@ -3324,7 +3471,7 @@ export const CritiqueDrawer: React.FC<{
                 <Check className="h-3.5 w-3.5 text-emerald-700" />
                 全部 {resolvedItems.length} 条意见已处理
               </span>
-              {canWriteProject && onRunReview && hasPrototypeFiles && (
+              {canWriteProject && onRunReview && currentStageReady && (
                 <button
                   type="button"
                   disabled={agentBusy}
@@ -3384,9 +3531,9 @@ export const CritiqueDrawer: React.FC<{
         ) : critiques.length === 0 ? (
           <div className="rounded-[8px] border border-dashed border-black/[0.1] bg-[#faf9f6] p-4 text-center text-[12px]">
             <div className="font-medium text-[#181715]">
-              {hasPrototypeFiles ? '暂无走查记录' : '请先在「3 原型」生成页面'}
+              {currentStageReady ? '暂无走查记录' : emptyUnreadyHint}
             </div>
-            {canWriteProject && onRunReview && hasPrototypeFiles && (isLiveModel || canManageVault ? (
+            {canWriteProject && onRunReview && currentStageReady && (isLiveModel || canManageVault ? (
               <button
                 type="button"
                 disabled={agentBusy}
@@ -3401,9 +3548,7 @@ export const CritiqueDrawer: React.FC<{
                   ? '处理中...'
                   : !isLiveModel
                     ? '先配置模型后走查'
-                    : needsSwitchToProto
-                      ? '切至原型并走查'
-                      : '开始设计走查'}
+                    : runReviewButtonLabel}
               </button>
             ) : (
               <div
@@ -3430,6 +3575,9 @@ export const CritiqueDrawer: React.FC<{
             >
               <div className="flex items-center justify-between gap-2 text-[11px] text-[#8a8880]">
                 <div className="flex min-w-0 items-center gap-1.5">
+                  <span className="shrink-0 rounded bg-black/[0.05] px-1.5 py-0.5 text-[9.5px] font-medium text-[#57554e]">
+                    {t(STAGE_META[c.stage || 'prototype']?.shortTitle || '3 原型')}
+                  </span>
                   <span className="truncate">
                     <RawText>{c.personaName}</RawText> · <RawText>{t(c.personaRole)}</RawText>
                   </span>
@@ -3486,13 +3634,17 @@ export const CritiqueDrawer: React.FC<{
                   <button
                     type="button"
                     onClick={() => onFixCritique(c)}
-                    disabled={!hasPrototypeFiles || agentBusy}
+                    disabled={!isStageArtifactReady(c.stage || 'prototype') || agentBusy}
                     className="flex-1 rounded-[6px] bg-[#181715] py-1.5 text-[11.5px] font-medium text-white hover:bg-[#2e2c29] disabled:opacity-40"
                   >
                     {agentBusy
                       ? '处理中...'
-                      : needsSwitchToProto
-                        ? '切至原型采纳修改'
+                      : (c.stage || 'prototype') !== activeStage
+                        ? (c.stage || 'prototype') === 'idea'
+                          ? '切至想法采纳修改'
+                          : (c.stage || 'prototype') === 'sketch'
+                            ? '切至草图采纳修改'
+                            : '切至原型采纳修改'
                         : '采纳并修改'}
                   </button>
                   {onToggleResolveCritique && (

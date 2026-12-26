@@ -9,6 +9,7 @@ import {
   ensureSnapshotBeforeOverwrite,
   evaluateStageWorkflow,
   extractLiveSketchElements,
+  extractPrototypeStructureDigest,
   formatAntiSlopWarningsForAgent,
   formatIdeaFeatureActionLabel,
   formatModelDisplayLabel,
@@ -20,7 +21,9 @@ import {
   lintPrototypeAntiSlop,
   LOCAL_CLI_DEFAULT_MODEL,
   markPrototypeSynced,
+  markReverseSyncedFromPrototype,
   markSketchSyncedWithIdea,
+  normalizeFreedrawSketchScene,
   normalizeLegacyIdeaTraceLabel,
   normalizeProjectScreens,
   normalizeProjectWireframeCompat,
@@ -31,6 +34,7 @@ import {
   parseNavTarget,
   prepareStageSyncBeforeDesignSystemMutation,
   prepareStageSyncBeforeIdeaMutation,
+  prepareStageSyncBeforePrototypeMutation,
   prepareStageSyncBeforeSketchMutation,
   reorderProjectScreens,
   resolveActiveBranchName,
@@ -54,6 +58,7 @@ import {
   type AgentToolStepRecord,
   type AntiSlopFinding,
   type AssetCatalog,
+  type ByokProviderConfig,
   type ChatTurnRecord,
   type CritiqueItemRecord,
   type DesignSystemCatalogItem,
@@ -100,6 +105,7 @@ import {
 import {
   formatModelErrorForUser,
   isImageUnsupportedError,
+  isRetryableFailoverModelError,
   resolveModelRuntime,
   resolveRecommendedMaxOutputTokens,
   shouldUseExplicitPromptCacheControl,
@@ -107,6 +113,7 @@ import {
   type ResolvedModel,
   type ResolvedModelTarget,
 } from './modelRouter';
+import { createThrottledWriteHtmlPreviewController } from './writeHtmlStreamParser';
 export {
   applyHtmlNodePatch,
   applyHtmlPatchOperations,
@@ -1158,12 +1165,21 @@ export function getAllowedToolsForStage(stage: StageMode): string[] {
       'update_product_graph',
       'create_design_system',
       'update_design_system',
+      'run_design_review',
+      'resolve_critiques',
       'emit_genui_decision',
       'propose_stage_action',
     ];
   }
   if (stage === 'sketch') {
-    return ['generate_wireframe_sketch', 'emit_genui_decision', 'propose_stage_action'];
+    return [
+      'generate_wireframe_sketch',
+      'patch_sketch_elements',
+      'run_design_review',
+      'resolve_critiques',
+      'emit_genui_decision',
+      'propose_stage_action',
+    ];
   }
   return [
     'read_html',
@@ -2626,7 +2642,9 @@ export function buildSketchStageSystemRules(opts: {
 
   return [
     `STRICT STAGE BOUNDARY — YOU ARE IN STAGE 2 (草图 SKETCH) ONLY:`,
-    `- Your ONLY job in SKETCH stage is to architect or refine low-fidelity Excalidraw wireframes via \`generate_wireframe_sketch\` (never a generic 4-box template).`,
+    `- Your ONLY job in SKETCH stage is to architect or refine low-fidelity Excalidraw wireframes via \`generate_wireframe_sketch\` (for full/new wireframes or \`mode="append"\`) and \`patch_sketch_elements\` (for targeted localized edits, updating/deleting/adding specific elements, or tidying freehand strokes without wiping unselected elements), or audit wireframe flow completeness via \`run_design_review\`.`,
+    `- LOCALIZED REFINEMENT & SELECTION PRIORITY: Whenever the user has selected specific canvas elements (\`Selected Sketch Elements\` in context) OR asks for a localized edit to an existing wireframe (e.g. changing a button/card/header, adding a modal/empty state, deleting an element, or tidying freehand strokes), you MUST prefer \`patch_sketch_elements\` so unselected elements remain intact! Only use \`generate_wireframe_sketch(mode="replace")\` when drawing from scratch or explicitly asked to redraw the entire canvas.`,
+    `- STAGE 2 WIREFRAME DESIGN REVIEW (\`run_design_review\`): When asked to review/audit the sketch, inspect for interaction dead-ends (screens with no back/exit/next flow arrow), missing empty/loading/error states, unclear primary CTA hierarchy, and missing P0 features from Stage 1, and publish actionable findings via \`run_design_review\` (and call \`resolve_critiques\` right after fixing open critique items via \`patch_sketch_elements\`).`,
     `- ORTHOGONAL WIREFRAME CONFIGURATION (${directive}):`,
     `  * Visual style "${resolved.styleSlug}" governs ONLY strokes, fills, roughness (default ${preset.defaultRoughness}), palette, annotations, and canvas background — NEVER let the style override Target Device or Screen Layout.`,
     `  * ${deviceInstruction}`,
@@ -2904,6 +2922,592 @@ export const GENERATE_WIREFRAME_SKETCH_PARAMETERS = z.object({
       `Freeform Excalidraw wireframe elements (up to ${MAX_AGENT_SKETCH_ELEMENTS} processed per call; use mode="append" for additional screens)`
     ),
 });
+
+const SKETCH_ELEMENT_INPUT_SCHEMA = z.object({
+  type: z.string().default('rectangle'),
+  x: optionalSketchNumberSchema.describe('Canvas X coordinate in pixels (default 80)'),
+  y: optionalSketchNumberSchema.describe('Canvas Y coordinate in pixels (default 80)'),
+  width: optionalSketchNumberSchema,
+  height: optionalSketchNumberSchema,
+  points: z
+    .array(z.array(z.coerce.number()))
+    .nullish()
+    .describe('Optional relative [dx, dy] polyline points (2–24 pairs) for multi-segment line/arrow routing'),
+  label: z.string().nullish(),
+  text: z.string().nullish(),
+  strokeColor: z.string().nullish(),
+  textColor: z.string().nullish(),
+  backgroundColor: z.string().nullish(),
+  fillStyle: z.string().nullish(),
+  strokeStyle: z.string().nullish(),
+  strokeWidth: optionalSketchNumberSchema,
+  roughness: optionalSketchNumberSchema,
+  opacity: optionalSketchNumberSchema,
+  fontSize: optionalSketchNumberSchema,
+  fontFamily: optionalSketchFontFamilySchema,
+  textAlign: z.string().nullish(),
+  verticalAlign: z.string().nullish(),
+  roundness: optionalSketchRoundnessSchema,
+  startArrowhead: z.string().nullish(),
+  endArrowhead: z.string().nullish(),
+});
+
+export const PATCH_SKETCH_ELEMENTS_PARAMETERS = z.object({
+  label: z.string().default('局部精修线框').describe('Short version snapshot label describing this localized wireframe patch'),
+  removeIds: z
+    .array(z.string())
+    .nullish()
+    .describe('Element IDs from Active Sketch Element ID Index / Selected Sketch Elements to delete (automatically cleans up bound text children)'),
+  update: z
+    .array(
+      z.object({
+        id: z.string().describe('Target existing sketch element ID'),
+        type: z.string().nullish(),
+        x: optionalSketchNumberSchema,
+        y: optionalSketchNumberSchema,
+        width: optionalSketchNumberSchema,
+        height: optionalSketchNumberSchema,
+        points: z.array(z.array(z.coerce.number())).nullish(),
+        label: z.string().nullish().describe('Updated text/label (pass "" to clear)'),
+        text: z.string().nullish(),
+        strokeColor: z.string().nullish(),
+        textColor: z.string().nullish(),
+        backgroundColor: z.string().nullish(),
+        fillStyle: z.string().nullish(),
+        strokeStyle: z.string().nullish(),
+        strokeWidth: optionalSketchNumberSchema,
+        roughness: optionalSketchNumberSchema,
+        opacity: optionalSketchNumberSchema,
+        fontSize: optionalSketchNumberSchema,
+        fontFamily: optionalSketchFontFamilySchema,
+        textAlign: z.string().nullish(),
+        verticalAlign: z.string().nullish(),
+        roundness: optionalSketchRoundnessSchema,
+        startArrowhead: z.string().nullish(),
+        endArrowhead: z.string().nullish(),
+      })
+    )
+    .nullish()
+    .describe('In-place property updates for specific existing sketch elements by ID'),
+  add: z
+    .array(SKETCH_ELEMENT_INPUT_SCHEMA)
+    .nullish()
+    .describe('New wireframe elements to add onto the canvas without overwriting existing unselected elements'),
+  tidyFreedraw: z
+    .boolean()
+    .nullish()
+    .describe('Set true to also geometrically normalize freehand (freedraw) Apple Pencil strokes into clean grid-aligned shapes'),
+  syncedWithUpstream: z
+    .boolean()
+    .optional()
+    .describe('Set true when this patch incorporates pending upstream Stage 1 (Idea) changes'),
+});
+
+export interface PatchSketchElementUpdateItem extends AgentSketchInputElement {
+  id: string;
+}
+
+export interface PatchSketchSceneResult {
+  ok: boolean;
+  error?: string;
+  sceneJson: string;
+  updatedCount: number;
+  addedCount: number;
+  removedCount: number;
+  tidiedStrokeCount: number;
+  semanticCount: number;
+}
+
+function resolveCanonicalSketchElementId(el: Record<string, unknown>, idx: number): string {
+  return typeof el.id === 'string' && el.id.trim() ? el.id.trim() : `sk-idx-${idx}`;
+}
+
+/**
+ * Formats an ID-addressable digest of live Stage 2 Excalidraw elements for the Agent prompt,
+ * highlighting `selectedElementIds` when the user has box-selected a region for targeted editing.
+ */
+export function summarizeSketchElementsForAgent(
+  sketchSceneJson: string | null | undefined,
+  selectedElementIds?: ReadonlyArray<string>
+): string {
+  if (!sketchSceneJson) return '';
+  const cleaned = sanitizeExcalidrawSceneJson(sketchSceneJson).json;
+  let elements: unknown[] = [];
+  try {
+    const parsed = JSON.parse(cleaned) as { elements?: unknown[] };
+    if (Array.isArray(parsed?.elements)) elements = parsed.elements;
+  } catch {
+    return '';
+  }
+  if (elements.length === 0) return '';
+
+  const boundTextByContainer = new Map<string, string>();
+  const containerIdByBoundTextId = new Map<string, string>();
+  elements.forEach((raw) => {
+    if (!raw || typeof raw !== 'object' || (raw as { isDeleted?: boolean }).isDeleted) return;
+    const el = raw as Record<string, unknown>;
+    if (String(el.type || '').toLowerCase() === 'text' && typeof el.containerId === 'string' && el.containerId) {
+      const txt = String(el.originalText ?? el.text ?? '').replace(/\s+/g, ' ').trim();
+      if (txt) boundTextByContainer.set(el.containerId, txt);
+      if (typeof el.id === 'string' && el.id) {
+        containerIdByBoundTextId.set(el.id, el.containerId);
+      }
+    }
+  });
+
+  const normalizedSelected = new Set<string>();
+  for (const rawId of selectedElementIds || []) {
+    const id = (rawId || '').trim();
+    if (!id) continue;
+    normalizedSelected.add(containerIdByBoundTextId.get(id) || id);
+  }
+
+  const selectedLines: string[] = [];
+  const unselectedLines: string[] = [];
+
+  elements.forEach((raw, idx) => {
+    if (!raw || typeof raw !== 'object' || (raw as { isDeleted?: boolean }).isDeleted) return;
+    const el = raw as Record<string, unknown>;
+    const type = String(el.type || '').toLowerCase();
+    if (type === 'text' && typeof el.containerId === 'string' && el.containerId) {
+      return; // Folded into parent container
+    }
+    const id = resolveCanonicalSketchElementId(el, idx);
+    const x = Math.round(Number(el.x) || 0);
+    const y = Math.round(Number(el.y) || 0);
+    const w = Math.round(Number(el.width) || 0);
+    const h = Math.round(Number(el.height) || 0);
+    const rawLabel =
+      boundTextByContainer.get(id) ||
+      (typeof el.label === 'string'
+        ? el.label
+        : el.label && typeof el.label === 'object'
+          ? String((el.label as { text?: unknown }).text || '')
+          : '') ||
+      String(el.originalText ?? el.text ?? '');
+    const label = rawLabel.replace(/\s+/g, ' ').trim().slice(0, 80);
+    const stroke = typeof el.strokeColor === 'string' ? el.strokeColor : '';
+    const bg =
+      typeof el.backgroundColor === 'string' && el.backgroundColor !== 'transparent'
+        ? ` fill=${el.backgroundColor}`
+        : '';
+
+    const summary = `[id="${id}"] ${type} @ (${x}, ${y}) ${w}×${h}${stroke ? ` stroke=${stroke}` : ''}${bg}${label ? ` label="${label}"` : ''}`;
+    if (normalizedSelected.has(id)) {
+      selectedLines.push(`- ${summary}`);
+    } else {
+      unselectedLines.push(`- ${summary}`);
+    }
+  });
+
+  if (selectedLines.length === 0 && unselectedLines.length === 0) return '';
+
+  const sections: string[] = [];
+  if (selectedLines.length > 0) {
+    sections.push(
+      `SELECTED SKETCH ELEMENTS ON CANVAS (${selectedLines.length} selected — FOCUS LOCALIZED EDITS HERE via \`patch_sketch_elements\`; DO NOT wipe unselected elements):`,
+      ...selectedLines
+    );
+    if (unselectedLines.length > 0) {
+      sections.push(
+        `Surrounding Unselected Elements (${unselectedLines.length} total, showing up to 60 for spatial context):`,
+        ...unselectedLines.slice(0, 60)
+      );
+    }
+  } else {
+    sections.push(
+      `Active Sketch Element ID Index (${unselectedLines.length} logical elements — use \`patch_sketch_elements\` with these IDs for localized updates/deletions/additions):`,
+      ...unselectedLines.slice(0, 90)
+    );
+  }
+  return sections.join('\n');
+}
+
+/**
+ * Applies targeted `removeIds`, in-place `update` mutations, new `add` elements, and optional
+ * `tidyFreedraw` normalization onto an existing Excalidraw scene without overwriting unselected elements.
+ */
+export function applyPatchSketchElements(opts: {
+  existingSceneJson: string | null | undefined;
+  templateSlug?: string | null;
+  removeIds?: ReadonlyArray<string> | null;
+  update?: ReadonlyArray<PatchSketchElementUpdateItem> | null;
+  add?: ReadonlyArray<AgentSketchInputElement> | null;
+  tidyFreedraw?: boolean | null;
+  selectedElementIds?: ReadonlyArray<string>;
+  now?: Date;
+}): PatchSketchSceneResult {
+  const now = opts.now ?? new Date();
+  const nowMs = now.getTime();
+  const templateSlug = opts.templateSlug || 'wireframe-sketch';
+  const preset = getWireframeTemplatePreset(templateSlug);
+
+  let workingJson = sanitizeExcalidrawSceneJson(opts.existingSceneJson, now).json;
+  let tidiedStrokeCount = 0;
+
+  if (opts.tidyFreedraw) {
+    const tidied = normalizeFreedrawSketchScene(workingJson, {
+      selectedElementIds: opts.selectedElementIds,
+      now,
+    });
+    if (tidied.changed) {
+      workingJson = tidied.sceneJson;
+      tidiedStrokeCount = tidied.normalizedStrokeCount;
+    }
+  }
+
+  let parsedDoc: Record<string, unknown> = {};
+  let rawElements: unknown[] = [];
+  try {
+    const cand = JSON.parse(workingJson) as unknown;
+    if (cand && typeof cand === 'object' && !Array.isArray(cand)) {
+      parsedDoc = cand as Record<string, unknown>;
+      if (Array.isArray(parsedDoc.elements)) {
+        rawElements = parsedDoc.elements;
+      }
+    }
+  } catch {
+    parsedDoc = {};
+  }
+
+  const liveElements: Array<Record<string, unknown>> = [];
+  const existingTombstones: Array<Record<string, unknown>> = [];
+  rawElements.forEach((raw, idx) => {
+    if (!raw || typeof raw !== 'object') return;
+    const copy: Record<string, unknown> = JSON.parse(JSON.stringify(raw));
+    if (typeof copy.id !== 'string' || !copy.id.trim()) {
+      copy.id = `sk-idx-${idx}`;
+    }
+    if ((copy as { isDeleted?: boolean }).isDeleted) {
+      existingTombstones.push(copy);
+      return;
+    }
+    liveElements.push(copy);
+  });
+
+  const removeSet = new Set(
+    (opts.removeIds || []).map((id) => (id || '').trim()).filter(Boolean)
+  );
+  // Cascade remove bound text children whose parent container is removed
+  if (removeSet.size > 0) {
+    for (const el of liveElements) {
+      if (
+        String(el.type || '').toLowerCase() === 'text' &&
+        typeof el.containerId === 'string' &&
+        removeSet.has(el.containerId) &&
+        typeof el.id === 'string'
+      ) {
+        removeSet.add(el.id);
+      }
+    }
+  }
+
+  let nonceStep = 1;
+  const nextNonce = () => ((nowMs + (nonceStep++) * 7919) % 2_000_000_000) + 1;
+  const makeTombstone = (el: Record<string, unknown>): Record<string, unknown> => {
+    const prevVersion =
+      typeof el.version === 'number' && Number.isFinite(el.version)
+        ? Math.max(1, Math.trunc(el.version))
+        : 1;
+    return {
+      ...el,
+      isDeleted: true,
+      version: prevVersion + 1,
+      versionNonce: nextNonce(),
+      updated: nowMs,
+    };
+  };
+
+  let removedCount = 0;
+  const surviving: Array<Record<string, unknown>> = [];
+  const newTombstones: Array<Record<string, unknown>> = [];
+  for (const el of liveElements) {
+    const id = String(el.id);
+    if (removeSet.has(id)) {
+      // Only count logical elements toward removedCount (exclude cascaded bound text children)
+      if (!(String(el.type || '').toLowerCase() === 'text' && typeof el.containerId === 'string' && removeSet.has(el.containerId))) {
+        removedCount += 1;
+      }
+      newTombstones.push(makeTombstone(el));
+      continue;
+    }
+    if (Array.isArray(el.boundElements) && removeSet.size > 0) {
+      el.boundElements = (el.boundElements as Array<{ id?: string; type?: string }>).filter(
+        (b) => !(b && typeof b.id === 'string' && removeSet.has(b.id))
+      );
+    }
+    surviving.push(el);
+  }
+
+  const byId = new Map<string, Record<string, unknown>>();
+  const boundTextChildByContainer = new Map<string, Record<string, unknown>>();
+  for (const el of surviving) {
+    const id = String(el.id);
+    byId.set(id, el);
+    if (
+      String(el.type || '').toLowerCase() === 'text' &&
+      typeof el.containerId === 'string' &&
+      el.containerId
+    ) {
+      boundTextChildByContainer.set(el.containerId, el);
+    }
+  }
+
+  let updatedCount = 0;
+  const bumpElement = (el: Record<string, unknown>) => {
+    if (typeof el.versionNonce === 'number') {
+      el.version = (typeof el.version === 'number' && Number.isFinite(el.version) ? Math.max(1, Math.trunc(el.version)) : 1) + 1;
+      el.versionNonce = nextNonce();
+      el.updated = nowMs;
+    }
+  };
+
+  for (const patch of opts.update || []) {
+    const targetId = (patch?.id || '').trim();
+    if (!targetId) continue;
+    const target = byId.get(targetId);
+    if (!target) continue;
+
+    let touched = false;
+    const curType = String(target.type || '').toLowerCase();
+
+    if (patch.type && patch.type.trim()) {
+      const t = patch.type.trim().toLowerCase();
+      if (['rectangle', 'ellipse', 'diamond', 'arrow', 'line', 'text'].includes(t) && t !== curType) {
+        target.type = t;
+        touched = true;
+      }
+    }
+    const nx = toFiniteNumber(patch.x);
+    if (nx !== null) {
+      target.x = clampCoord(nx);
+      touched = true;
+    }
+    const ny = toFiniteNumber(patch.y);
+    if (ny !== null) {
+      target.y = clampCoord(ny);
+      touched = true;
+    }
+    const nw = toFiniteNumber(patch.width);
+    if (nw !== null && nw > 0) {
+      target.width = Math.max(4, Math.round(nw));
+      touched = true;
+    }
+    const nh = toFiniteNumber(patch.height);
+    if (nh !== null && nh > 0) {
+      target.height = Math.max(4, Math.round(nh));
+      touched = true;
+    }
+    if (patch.strokeColor?.trim()) {
+      target.strokeColor = patch.strokeColor.trim();
+      touched = true;
+    }
+    if (patch.backgroundColor?.trim()) {
+      target.backgroundColor = patch.backgroundColor.trim();
+      touched = true;
+    }
+    if (patch.fillStyle) {
+      const pf = normalizeSketchFillStyle(patch.fillStyle);
+      if (pf.value) {
+        target.fillStyle = pf.value;
+        if (pf.isNone) target.backgroundColor = 'transparent';
+        touched = true;
+      }
+    }
+    if (patch.strokeStyle) {
+      target.strokeStyle = normalizeSketchStrokeStyle(patch.strokeStyle, 'solid');
+      touched = true;
+    }
+    const nsw = toFiniteNumber(patch.strokeWidth);
+    if (nsw !== null && nsw > 0) {
+      target.strokeWidth = Math.max(1, Math.min(4, Math.round(nsw * 2) / 2));
+      touched = true;
+    }
+    const nr = toFiniteNumber(patch.roughness);
+    if (nr !== null) {
+      target.roughness = Math.max(0, Math.min(2, Math.round(nr)));
+      touched = true;
+    }
+    const nop = normalizeSketchOpacity(patch.opacity);
+    if (nop !== undefined) {
+      target.opacity = nop;
+      touched = true;
+    }
+    if (patch.roundness !== undefined && patch.roundness !== null) {
+      const wantsRound = patch.roundness !== false && patch.roundness !== 0;
+      target.roundness = wantsRound ? { type: 3 } : null;
+      touched = true;
+    }
+    if (Array.isArray(patch.points) && patch.points.length >= 2) {
+      const lin = normalizeLinearPoints(
+        patch.points,
+        Number(target.x) || 0,
+        Number(target.y) || 0,
+        Number(target.width) || 80,
+        Number(target.height) || 0
+      );
+      target.x = lin.x;
+      target.y = lin.y;
+      target.points = lin.points;
+      target.width = lin.width;
+      target.height = lin.height;
+      touched = true;
+    }
+    if (patch.startArrowhead !== undefined) {
+      const ah = normalizeSketchArrowhead(patch.startArrowhead);
+      if (ah !== undefined) {
+        target.startArrowhead = ah;
+        touched = true;
+      }
+    }
+    if (patch.endArrowhead !== undefined) {
+      const ah = normalizeSketchArrowhead(patch.endArrowhead);
+      if (ah !== undefined) {
+        target.endArrowhead = ah;
+        touched = true;
+      }
+    }
+
+    const incomingRawText =
+      patch.label !== undefined && patch.label !== null
+        ? patch.label
+        : patch.text !== undefined && patch.text !== null
+          ? patch.text
+          : undefined;
+
+    if (incomingRawText !== undefined) {
+      const cleanLabel = incomingRawText.trim() ? sanitizeSketchLabel(incomingRawText.trim(), now) : '';
+      if (String(target.type || '').toLowerCase() === 'text') {
+        target.text = cleanLabel;
+        if ('originalText' in target || typeof target.versionNonce === 'number') {
+          target.originalText = cleanLabel;
+          target.rawText = cleanLabel;
+        }
+        if (patch.textColor?.trim()) target.strokeColor = patch.textColor.trim();
+        const fs = toFiniteNumber(patch.fontSize);
+        if (fs !== null && fs >= 10 && fs <= 64) target.fontSize = Math.round(fs);
+        const ff = normalizeSketchFontFamily(patch.fontFamily);
+        if (ff !== undefined) target.fontFamily = ff;
+        const ta = normalizeSketchTextAlign(patch.textAlign);
+        if (ta !== undefined) target.textAlign = ta;
+        touched = true;
+      } else {
+        const boundChild = boundTextChildByContainer.get(targetId);
+        if (boundChild) {
+          if (!cleanLabel) {
+            const childId = String(boundChild.id);
+            const idxInSurv = surviving.indexOf(boundChild);
+            if (idxInSurv >= 0) surviving.splice(idxInSurv, 1);
+            newTombstones.push(makeTombstone(boundChild));
+            boundTextChildByContainer.delete(targetId);
+            if (Array.isArray(target.boundElements)) {
+              target.boundElements = (target.boundElements as Array<{ id?: string }>).filter(
+                (b) => b?.id !== childId
+              );
+            }
+          } else {
+            boundChild.text = cleanLabel;
+            boundChild.originalText = cleanLabel;
+            boundChild.rawText = cleanLabel;
+            if (patch.textColor?.trim()) boundChild.strokeColor = patch.textColor.trim();
+            const fs = toFiniteNumber(patch.fontSize);
+            if (fs !== null && fs >= 10 && fs <= 64) boundChild.fontSize = Math.round(fs);
+            const ff = normalizeSketchFontFamily(patch.fontFamily);
+            if (ff !== undefined) boundChild.fontFamily = ff;
+            const ta = normalizeSketchTextAlign(patch.textAlign);
+            if (ta !== undefined) boundChild.textAlign = ta;
+            const va = normalizeSketchVerticalAlign(patch.verticalAlign);
+            if (va !== undefined) boundChild.verticalAlign = va;
+            bumpElement(boundChild);
+          }
+          touched = true;
+        } else if (cleanLabel) {
+          const labelObj: Record<string, unknown> = { text: cleanLabel };
+          if (patch.textColor?.trim()) labelObj.strokeColor = patch.textColor.trim();
+          const fs = toFiniteNumber(patch.fontSize);
+          if (fs !== null && fs >= 10 && fs <= 64) labelObj.fontSize = Math.round(fs);
+          const ff = normalizeSketchFontFamily(patch.fontFamily);
+          if (ff !== undefined) labelObj.fontFamily = ff;
+          const ta = normalizeSketchTextAlign(patch.textAlign);
+          if (ta !== undefined) labelObj.textAlign = ta;
+          const va = normalizeSketchVerticalAlign(patch.verticalAlign);
+          if (va !== undefined) labelObj.verticalAlign = va;
+          target.label = labelObj;
+          // Demote newly-labeled container to raw skeleton while preserving `target.id`
+          // so `hydrateSketchElements` cleanly builds `${id}__label` bound text metrics on render.
+          delete target.versionNonce;
+          touched = true;
+        } else if (target.label) {
+          delete target.label;
+          touched = true;
+        }
+      }
+    }
+
+    if (touched) {
+      bumpElement(target);
+      updatedCount += 1;
+    }
+  }
+
+  let addedCount = 0;
+  if (Array.isArray(opts.add) && opts.add.length > 0) {
+    const remainingBudget = Math.max(0, MAX_TOTAL_SKETCH_ELEMENTS - surviving.length);
+    if (remainingBudget > 0) {
+      const normalizedAdd = normalizeAgentSketchElements(
+        [...opts.add],
+        templateSlug,
+        now,
+        Math.min(MAX_AGENT_SKETCH_ELEMENTS, remainingBudget)
+      );
+      addedCount = normalizedAdd.length;
+      surviving.push(...normalizedAdd);
+    }
+  }
+
+  const totalOps = removedCount + updatedCount + addedCount + tidiedStrokeCount;
+  if (totalOps === 0) {
+    return {
+      ok: false,
+      error:
+        'No matching sketch elements were updated, added, removed, or tidied. Check element IDs in Active Sketch Element ID Index and supply valid removeIds, update, add, or tidyFreedraw=true.',
+      sceneJson: workingJson,
+      updatedCount: 0,
+      addedCount: 0,
+      removedCount: 0,
+      tidiedStrokeCount: 0,
+      semanticCount: countSemanticSketchElementsFromArray(surviving),
+    };
+  }
+
+  const appState =
+    parsedDoc.appState && typeof parsedDoc.appState === 'object'
+      ? { ...preset.canvasAppState, ...(parsedDoc.appState as Record<string, unknown>) }
+      : { ...preset.canvasAppState };
+  const files =
+    parsedDoc.files && typeof parsedDoc.files === 'object'
+      ? (parsedDoc.files as Record<string, unknown>)
+      : {};
+
+  const sceneJson = JSON.stringify({
+    type: 'excalidraw',
+    version: 2,
+    source: 'hidesign-agent-patch',
+    elements: [...surviving, ...existingTombstones, ...newTombstones],
+    appState,
+    files,
+  });
+
+  return {
+    ok: true,
+    sceneJson,
+    updatedCount,
+    addedCount,
+    removedCount,
+    tidiedStrokeCount,
+    semanticCount: countSemanticSketchElementsFromArray(surviving),
+  };
+}
 
 export interface AgentCreateDesignSystemInput {
   name: string;
@@ -3339,6 +3943,8 @@ export function getStreamingToolStartLabel(
       return isEn ? 'Updating prototype architecture...' : '正在更新页面架构策略...';
     case 'generate_wireframe_sketch':
       return isEn ? 'Drawing wireframe sketch...' : '正在绘制线框草图...';
+    case 'patch_sketch_elements':
+      return isEn ? 'Refining selected wireframe elements...' : '正在局部精修线框元素...';
     case 'update_product_graph':
       return isEn ? 'Updating product brief & directions...' : '正在更新想法方案与产品图谱...';
     case 'create_design_system':
@@ -3380,7 +3986,8 @@ export async function streamCloudDesignAgent(
   resolvedModelOverride?: ResolvedModel,
   actor?: VersionActorInfo,
   onActivity?: () => void,
-  onStepTokenUsage?: (stepTokens: number) => void
+  onStepTokenUsage?: (stepTokens: number) => void,
+  fallbackByokConfigs?: ByokProviderConfig[]
 ): Promise<AgentRunResponse> {
   const pingActivity = () => {
     if (!signal?.aborted) {
@@ -3388,10 +3995,10 @@ export async function streamCloudDesignAgent(
     }
   };
   // Strictly require a real configured cloud LLM or authorized local CLI — never fabricate mock output.
-  const resolvedModel: ResolvedModelTarget | null = resolvedModelOverride
+  const initialResolvedModel: ResolvedModelTarget | null = resolvedModelOverride
     ? { kind: 'cloud', ...resolvedModelOverride }
     : resolveModelRuntime(request.byok, { onStreamActivity: pingActivity });
-  if (!resolvedModel) {
+  if (!initialResolvedModel) {
     if (isLocalCliProvider(request.byok?.provider)) {
       const policy = getLocalCliAccessPolicy();
       if (!policy.allowed) {
@@ -3401,6 +4008,25 @@ export async function streamCloudDesignAgent(
       }
     }
     throw new ModelNotConfiguredError();
+  }
+  let resolvedModel: ResolvedModelTarget = initialResolvedModel;
+  const resolvedFailoverQueue: ResolvedModelTarget[] = [];
+  if (!resolvedModelOverride && Array.isArray(fallbackByokConfigs) && fallbackByokConfigs.length > 0) {
+    const primaryKey = `${initialResolvedModel.provider}::${initialResolvedModel.modelId}::${
+      initialResolvedModel.kind === 'cloud' ? initialResolvedModel.baseUrl || '' : ''
+    }`;
+    const seenKeys = new Set<string>([primaryKey]);
+    for (const candidateCfg of fallbackByokConfigs) {
+      const candidateResolved = resolveModelRuntime(candidateCfg, { onStreamActivity: pingActivity });
+      if (!candidateResolved) continue;
+      const key = `${candidateResolved.provider}::${candidateResolved.modelId}::${
+        candidateResolved.kind === 'cloud' ? candidateResolved.baseUrl || '' : ''
+      }`;
+      if (!seenKeys.has(key)) {
+        seenKeys.add(key);
+        resolvedFailoverQueue.push(candidateResolved);
+      }
+    }
   }
 
   const next: ProjectRecord = normalizeProjectScreens(
@@ -3699,21 +4325,42 @@ export async function streamCloudDesignAgent(
           request.syncSource !== 'sketch' &&
           request.syncSource !== 'idea-and-sketch'));
 
-    const openCritiques = (next.critiques || []).filter((c) => !c.resolved);
+    const openCritiques = (next.critiques || []).filter(
+      (c) => !c.resolved && (!c.stage || c.stage === stage)
+    );
     const openComments = (next.comments || []).filter((c) => c.status === 'open');
+    const isReverseSyncRun =
+      request.syncSource === 'prototype-to-idea' ||
+      request.syncSource === 'prototype-to-sketch' ||
+      request.syncSource === 'prototype-to-idea-and-sketch';
+    const reversePrototypeDigest =
+      isReverseSyncRun && hasExistingPrototype
+        ? extractPrototypeStructureDigest(
+            next.files,
+            next.productGraph.screens,
+            resolveEntryScreenFilePath(next)
+          ).markdownDigest
+        : '';
+    const sketchElementIndexContext =
+      stage === 'sketch'
+        ? summarizeSketchElementsForAgent(next.sketchSceneJson, request.selectedSketchElementIds)
+        : '';
+
+    const stageOpenCritiqueChecklist =
+      openCritiques.length > 0
+        ? `Active Unresolved Design Review Checklist for ${STAGE_META[stage].shortTitle} (${openCritiques.length} items in top-right「审查」drawer — call \`resolve_critiques\` right after fixing them so the drawer badge clears!):\n${openCritiques
+            .slice(0, 20)
+            .map(
+              (c, i) =>
+                `${i + 1}. [id=${c.id}] (${c.severity}) ${c.title} — ${c.comment} | Fix: ${c.fixPrompt}`
+            )
+            .join('\n')}`
+        : '';
 
     const prototypeLiveFeedbackContext =
       stage === 'prototype'
         ? [
-            openCritiques.length > 0
-              ? `Active Unresolved Design Review Checklist (${openCritiques.length} items in top-right「审查」drawer — call \`resolve_critiques\` right after fixing them so the drawer badge clears!):\n${openCritiques
-                  .slice(0, 20)
-                  .map(
-                    (c, i) =>
-                      `${i + 1}. [id=${c.id}] (${c.severity}) ${c.title} — ${c.comment} | Fix: ${c.fixPrompt}`
-                  )
-                  .join('\n')}`
-              : '',
+            stageOpenCritiqueChecklist,
             openComments.length > 0
               ? `Active Open Canvas Pin / Guest Comments (${openComments.length} items — call \`resolve_comments\` right after fixing them so pins clear!):\n${openComments
                   .slice(0, 20)
@@ -3738,9 +4385,16 @@ export async function streamCloudDesignAgent(
           ]
             .filter(Boolean)
             .join('\n\n')
-        : stage === 'sketch' && workflowAtStart.showSketchSyncBanner
-          ? `Pending Upstream Drift Banner on「2 草图」: 「1 想法」changed (${workflowAtStart.sketchIdeaChanges.join('、')}). If the user asks in chat to redraw/update the sketch to match the latest Idea, pass \`syncedWithUpstream: true\` on \`generate_wireframe_sketch\` so the banner clears automatically. For unrelated minor layout tweaks, leave \`syncedWithUpstream\` false.`
-          : '';
+        : stage === 'sketch'
+          ? [
+              stageOpenCritiqueChecklist,
+              workflowAtStart.showSketchSyncBanner
+                ? `Pending Upstream Drift Banner on「2 草图」: 「1 想法」changed (${workflowAtStart.sketchIdeaChanges.join('、')}). If the user asks in chat to redraw/update the sketch to match the latest Idea, pass \`syncedWithUpstream: true\` on \`generate_wireframe_sketch\` or \`patch_sketch_elements\` so the banner clears automatically. For unrelated minor layout tweaks, leave \`syncedWithUpstream\` false.`
+                : '',
+            ]
+              .filter(Boolean)
+              .join('\n\n')
+          : stageOpenCritiqueChecklist;
 
     const crossStageHandoffRules = [
       `CROSS-STAGE INTENT & HANDOFF CARD RULE (APPLIES TO ALL STAGES):`,
@@ -3776,6 +4430,7 @@ export async function streamCloudDesignAgent(
             `    - To tweak an existing custom (\`custom-*\`) design system in this workspace, call \`update_design_system\` (and pass updated \`designMd\` whenever you revise visual guidelines). Built-in design systems are read-only — call \`create_design_system\` to create a custom variant.`,
             `    - NEVER say Step 04 only supports built-in design systems or that custom design systems cannot be added — even if an earlier message in conversation history claimed that limitation, custom visual design system creation IS NOW FULLY SUPPORTED via \`create_design_system\`; call it immediately instead of replying with text-only drafts.`,
             `- WHEN REFINING EXISTING IDEA: Only pass the fields the user asked to change to \`update_product_graph\` — NEVER clobber existing \`tensionCards\`, \`activeTensionId\`, or Step 03 product features unless explicitly requested.`,
+            `- STAGE 1 REQUIREMENT REVIEW (\`run_design_review\`): When asked to review/audit the Stage 1 product definition, evaluate target persona/scenario sharpness, direction differentiation & trade-offs, P0/P1 scope completeness (missing onboarding/auth/permission/empty/edge workflows), and visual system fit, publishing structured actionable findings via \`run_design_review\` (and calling \`resolve_critiques\` right after applying fixes via \`update_product_graph\` / \`emit_genui_decision\`).`,
             hasExistingSketch || hasExistingPrototype
               ? `- DOWNSTREAM ARTIFACTS ALREADY EXIST (${hasExistingSketch ? 'Sketch wireframe exists' : 'no Sketch'}, ${hasExistingPrototype ? `${Object.keys(next.files).length} Prototype screen(s) exist` : 'no Prototype'}): You are revising Stage 1 (想法) ONLY. After saving your Idea updates, concisely tell the user they can sync downstream via the right bottom bar — and if they explicitly asked to sync Sketch or Prototype too, ALSO call \`propose_stage_action\` so they can execute it in 1 click.`
               : `- NEVER output HTML code. Stay in Stage 1 unless the user asks to move to Sketch or Prototype — if they ask to advance now, call \`propose_stage_action\`.`,
@@ -3874,6 +4529,8 @@ export async function streamCloudDesignAgent(
       resolvedDecisions ? `Confirmed Product Features:\n${resolvedDecisions}` : '',
       ideaFullSpecContext,
       prototypeLiveFeedbackContext,
+      reversePrototypeDigest ? `REVERSE SYNC SOURCE (STAGE 3 PROTOTYPE STRUCTURE):\n${reversePrototypeDigest}` : '',
+      sketchElementIndexContext,
       sketchIsStaleForPrototype
         ? `STALE SKETCH GUARD: Stage 2 (Sketch) predates the latest Stage 1 (Idea) revision and has been bypassed/superseded. Follow the latest Brief, Selected Product Direction, Confirmed Product Features, Design System, and current HTML screens — do NOT follow outdated layouts from the stale Sketch.`
         : stage !== 'idea' && sketchSummary
@@ -4155,6 +4812,15 @@ export async function streamCloudDesignAgent(
                     }
                   }
 
+                  if (
+                    request.syncSource === 'prototype-to-idea' ||
+                    request.syncSource === 'prototype-to-idea-and-sketch'
+                  ) {
+                    next.stageSync = markReverseSyncedFromPrototype(
+                      next,
+                      request.syncSource === 'prototype-to-idea-and-sketch' ? 'both' : 'idea'
+                    );
+                  }
                   actionsTaken.push(
                     changedParts.length > 0
                       ? `更新${changedParts.join('、')}`
@@ -4409,6 +5075,14 @@ export async function streamCloudDesignAgent(
                   next.sketchSceneJson = sceneJson;
                   // Clear Idea->Sketch drift on initial generation, explicit Idea sync, or chat-confirmed upstream sync
                   if (
+                    request.syncSource === 'prototype-to-sketch' ||
+                    request.syncSource === 'prototype-to-idea-and-sketch'
+                  ) {
+                    next.stageSync = markReverseSyncedFromPrototype(
+                      next,
+                      request.syncSource === 'prototype-to-idea-and-sketch' ? 'both' : 'sketch'
+                    );
+                  } else if (
                     request.syncSource === 'idea' ||
                     request.syncSource === 'initial' ||
                     !hadSketchBefore ||
@@ -4471,6 +5145,120 @@ export async function streamCloudDesignAgent(
                   return res.mode === 'append'
                     ? `追加线框元素（+${res.addedCount}，共 ${res.elementCount} 个${truncSuffix}）`
                     : `绘制线框草图（${res.elementCount} 个元素${truncSuffix}）`;
+                }
+              );
+            },
+          }),
+          patch_sketch_elements: tool({
+            description:
+              'Targeted localized update, deletion, addition, or freehand stroke normalization on the Stage 2 Excalidraw wireframe canvas without overwriting unselected elements. Always prefer this tool over generate_wireframe_sketch(mode="replace") when selectedElementIds exist or when refining specific regions of an existing wireframe.',
+            parameters: PATCH_SKETCH_ELEMENTS_PARAMETERS,
+            execute: async ({
+              label,
+              removeIds,
+              update,
+              add,
+              tidyFreedraw,
+              syncedWithUpstream,
+            }) => {
+              return runToolStep(
+                'patch_sketch_elements',
+                `局部精修线框（${label || '局部调整'}）`,
+                async () => {
+                  const patched = applyPatchSketchElements({
+                    existingSceneJson: next.sketchSceneJson,
+                    templateSlug: resolvedSketchStyleSlug,
+                    removeIds,
+                    update: (update || []) as PatchSketchElementUpdateItem[],
+                    add: (add || []) as AgentSketchInputElement[],
+                    tidyFreedraw,
+                    selectedElementIds: request.selectedSketchElementIds,
+                  });
+                  if (!patched.ok) {
+                    return {
+                      ok: false as const,
+                      error: patched.error || 'No sketch elements matched patch parameters.',
+                    };
+                  }
+                  const sceneJson = patched.sceneJson;
+                  next.stageSync = prepareStageSyncBeforeSketchMutation(next, sceneJson);
+                  const prevVerLen = next.versions.length;
+                  const parentBeforeBackup = resolveParentVersionId(
+                    next,
+                    'excalidraw_scene',
+                    'sketch.excalidraw.json'
+                  );
+                  const branchName = resolveActiveBranchName(
+                    next,
+                    'excalidraw_scene',
+                    'sketch.excalidraw.json',
+                    'sketch'
+                  );
+                  next.versions = ensureSnapshotBeforeOverwrite(
+                    next,
+                    { kind: 'excalidraw_scene' },
+                    undefined,
+                    actor,
+                    runLocale
+                  );
+                  next.sketchSceneJson = sceneJson;
+                  if (
+                    request.syncSource === 'prototype-to-sketch' ||
+                    request.syncSource === 'prototype-to-idea-and-sketch'
+                  ) {
+                    next.stageSync = markReverseSyncedFromPrototype(
+                      next,
+                      request.syncSource === 'prototype-to-idea-and-sketch' ? 'both' : 'sketch'
+                    );
+                  } else if (
+                    request.syncSource === 'idea' ||
+                    !hadSketchBefore ||
+                    Boolean(syncedWithUpstream)
+                  ) {
+                    next.stageSync = markSketchSyncedWithIdea(next);
+                  }
+                  const newSketchVerId = `ver-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+                  next.versions.push({
+                    id: newSketchVerId,
+                    projectId: next.id,
+                    parentVersionId:
+                      next.versions.length > prevVerLen
+                        ? next.versions[next.versions.length - 1]?.id ?? parentBeforeBackup
+                        : parentBeforeBackup,
+                    branchName,
+                    stage: 'sketch',
+                    kind: 'excalidraw_scene',
+                    filePath: 'sketch.excalidraw.json',
+                    label:
+                      label ||
+                      (runLocale === 'en' ? 'Localized wireframe refinement' : '局部精修线框'),
+                    content: sceneJson,
+                    createdAt: new Date().toISOString(),
+                    ...versionActorFields,
+                  });
+                  next.activeVersionByKey = {
+                    ...(next.activeVersionByKey || {}),
+                    [getArtifactVersionKey('excalidraw_scene', 'sketch.excalidraw.json')]:
+                      newSketchVerId,
+                  };
+                  const summaryParts: string[] = [];
+                  if (patched.updatedCount > 0) summaryParts.push(`更新 ${patched.updatedCount}`);
+                  if (patched.addedCount > 0) summaryParts.push(`新增 ${patched.addedCount}`);
+                  if (patched.removedCount > 0) summaryParts.push(`移除 ${patched.removedCount}`);
+                  if (patched.tidiedStrokeCount > 0)
+                    summaryParts.push(`规整手绘 ${patched.tidiedStrokeCount}`);
+                  actionsTaken.push(
+                    `局部精修线框（${summaryParts.join('、')}，共 ${patched.semanticCount} 个元素）`
+                  );
+                  emit({ type: 'project_update', project: next });
+                  return {
+                    ok: true as const,
+                    updatedCount: patched.updatedCount,
+                    addedCount: patched.addedCount,
+                    removedCount: patched.removedCount,
+                    tidiedStrokeCount: patched.tidiedStrokeCount,
+                    elementCount: patched.semanticCount,
+                  };
                 }
               );
             },
@@ -4611,6 +5399,9 @@ export async function streamCloudDesignAgent(
                     actor,
                     runLocale
                   );
+                  if (!isBlankProject && !request.syncSource && !syncedWithUpstream) {
+                    next.stageSync = prepareStageSyncBeforePrototypeMutation(next);
+                  }
                   next.files[filePath] = finalHtml;
                   next.activeScreenFilePath = filePath;
                   writtenScreensThisRun.add(filePath);
@@ -4796,6 +5587,9 @@ export async function streamCloudDesignAgent(
                     actor,
                     runLocale
                   );
+                  if (!isBlankProject && !request.syncSource && !syncedWithUpstream) {
+                    next.stageSync = prepareStageSyncBeforePrototypeMutation(next);
+                  }
                   next.files[filePath] = audit.sanitizedHtml;
                   if (isBlankProject || Boolean(request.syncSource) || Boolean(syncedWithUpstream)) {
                     next.stageSync = markPrototypeSynced(next);
@@ -4867,6 +5661,7 @@ export async function streamCloudDesignAgent(
                 async () => {
                   const linkScan = scanPrototypeScreenLinks(next.files);
                   const incoming = linkScan.incomingByFile[filePath] || [];
+                  const preDeleteSync = prepareStageSyncBeforePrototypeMutation(next);
                   const res = deleteScreenFromProject(next, filePath, {
                     ...(actor ? { actor } : {}),
                     locale: runLocale,
@@ -4879,6 +5674,9 @@ export async function streamCloudDesignAgent(
                     };
                   }
                   Object.assign(next, res.project);
+                  if (preDeleteSync) {
+                    next.stageSync = preDeleteSync;
+                  }
                   writtenScreensThisRun.delete(filePath);
                   finalVersionIdByScreen.delete(filePath);
                   primaryIntentLabelByScreen.delete(filePath);
@@ -4920,6 +5718,7 @@ export async function streamCloudDesignAgent(
                 'rename_screen',
                 `重命名页面 ${oldFilePath}${newFilePath ? ` → ${newFilePath}` : newTitle ? `（「${newTitle}」）` : ''}`,
                 async () => {
+                  const preRenameSync = prepareStageSyncBeforePrototypeMutation(next);
                   const res = rewriteScreenReferencesInProject(next, oldFilePath, {
                     newFilePath,
                     newTitle,
@@ -4933,6 +5732,9 @@ export async function streamCloudDesignAgent(
                     };
                   }
                   Object.assign(next, res.project);
+                  if (preRenameSync) {
+                    next.stageSync = preRenameSync;
+                  }
                   if (res.resolvedFilePath !== oldFilePath) {
                     if (writtenScreensThisRun.has(oldFilePath)) {
                       writtenScreensThisRun.delete(oldFilePath);
@@ -5128,11 +5930,25 @@ export async function streamCloudDesignAgent(
                   };
                   // In Idea stage, replace prior Idea-stage feature checklist cleanly so stale cards never accumulate
                   if (stage === 'idea') {
-                    next.stageSync = prepareStageSyncBeforeIdeaMutation(next);
-                    next.productGraph.genuiSurfaces = [
-                      newCard,
-                      ...next.productGraph.genuiSurfaces.filter((s) => (s.stage || 'idea') !== 'idea'),
-                    ];
+                    if (
+                      request.syncSource === 'prototype-to-idea' ||
+                      request.syncSource === 'prototype-to-idea-and-sketch'
+                    ) {
+                      next.productGraph.genuiSurfaces = [
+                        newCard,
+                        ...next.productGraph.genuiSurfaces.filter((s) => (s.stage || 'idea') !== 'idea'),
+                      ];
+                      next.stageSync = markReverseSyncedFromPrototype(
+                        next,
+                        request.syncSource === 'prototype-to-idea-and-sketch' ? 'both' : 'idea'
+                      );
+                    } else {
+                      next.stageSync = prepareStageSyncBeforeIdeaMutation(next);
+                      next.productGraph.genuiSurfaces = [
+                        newCard,
+                        ...next.productGraph.genuiSurfaces.filter((s) => (s.stage || 'idea') !== 'idea'),
+                      ];
+                    }
                   } else {
                     next.productGraph.genuiSurfaces.unshift(newCard);
                   }
@@ -5224,19 +6040,23 @@ export async function streamCloudDesignAgent(
           }),
           run_design_review: tool({
             description:
-              'Publish structured UX, visual craft, and anti-AI-slop design critique findings into the workspace Design Review drawer (explicitly inspect for default purple/indigo accents, emoji icons, cliché buzzword copy, card-itis, CJK leading/tracking defects, accent overuse, and missing interactive/focus states). Replaces prior open findings by default so re-running review stays clean.',
+              'Publish structured design, requirement, or wireframe flow critique findings into the workspace Design Review drawer across ALL 3 stages: Stage 1 Idea (requirement & P0/P1 scope completeness, persona/direction sharpness), Stage 2 Sketch (wireframe flow dead-ends, missing empty/loading/error states, CTA hierarchy), and Stage 3 Prototype (UX, WCAG accessibility, visual craft, and anti-AI-slop compliance). Replaces prior open findings of the current stage by default.',
             parameters: z.object({
               replaceOpen: z
                 .boolean()
                 .optional()
                 .default(true)
-                .describe('Replace prior unresolved findings (keeps resolved history)'),
+                .describe('Replace prior unresolved findings of the current stage (keeps resolved history and other stages)'),
               items: z.array(
                 z.object({
                   filePath: z
                     .string()
                     .optional()
-                    .describe('Optional target HTML screen filename e.g. index.html or detail.html'),
+                    .describe('Optional target HTML screen filename e.g. index.html or detail.html (Stage 3)'),
+                  targetRef: z
+                    .string()
+                    .optional()
+                    .describe('Optional target section/feature ID (Stage 1) or sketch element/frame ID (Stage 2)'),
                   personaName: z.string(),
                   personaRole: z.string(),
                   severity: z.enum(['insight', 'warning', 'opportunity']),
@@ -5253,16 +6073,20 @@ export async function streamCloudDesignAgent(
                 async () => {
                   const stamped: CritiqueItemRecord[] = items.map((item, idx) => {
                     const normFp = item.filePath ? normalizeScreenFilePath(item.filePath) || item.filePath : undefined;
+                    const cleanRef = item.targetRef?.trim() || undefined;
                     return {
                       id: `crit-${Date.now()}-${idx}`,
                       stage,
                       ...item,
                       ...(normFp ? { filePath: normFp } : {}),
+                      ...(cleanRef ? { targetRef: cleanRef } : {}),
                       resolved: false,
                     };
                   });
                   const keptPrior = replaceOpen
-                    ? next.critiques.filter((c) => c.resolved)
+                    ? next.critiques.filter(
+                        (c) => c.resolved || (c.stage && c.stage !== stage)
+                      )
                     : next.critiques;
                   next.critiques = [...stamped, ...keptPrior];
                   actionsTaken.push(`写入 ${stamped.length} 条结构化设计审查建议`);
@@ -5476,6 +6300,49 @@ export async function streamCloudDesignAgent(
         }
       };
 
+      const writeHtmlPreviewControllers = new Map<
+        string,
+        ReturnType<typeof createThrottledWriteHtmlPreviewController>
+      >();
+      const startWriteHtmlPreview = (toolCallId: string, toolName: string) => {
+        if (stage !== 'prototype' || toolName !== 'write_html' || !toolCallId) return;
+        if (writeHtmlPreviewControllers.has(toolCallId)) return;
+        writeHtmlPreviewControllers.set(
+          toolCallId,
+          createThrottledWriteHtmlPreviewController({
+            toolCallId,
+            defaultFilePath: activeFilePath || 'index.html',
+            onEmit: (frame) => {
+              if (signal?.aborted) return;
+              emit({
+                type: 'html_preview_delta',
+                toolCallId: frame.toolCallId,
+                filePath: frame.filePath,
+                html: frame.html,
+                ...(frame.done ? { done: true } : {}),
+              });
+            },
+          })
+        );
+      };
+      const pushWriteHtmlPreviewDelta = (
+        toolCallId: string,
+        toolName: string | undefined,
+        jsonDelta: string
+      ) => {
+        if (stage !== 'prototype' || !toolCallId || !jsonDelta) return;
+        if (!writeHtmlPreviewControllers.has(toolCallId) && toolName === 'write_html') {
+          startWriteHtmlPreview(toolCallId, toolName);
+        }
+        writeHtmlPreviewControllers.get(toolCallId)?.pushDelta(jsonDelta);
+      };
+      const finishAllWriteHtmlPreviews = () => {
+        for (const ctrl of writeHtmlPreviewControllers.values()) {
+          ctrl.finish();
+        }
+        writeHtmlPreviewControllers.clear();
+      };
+
       if (resolvedModel.kind === 'local-cli') {
         const stageToolDefs = buildStageToolDefinitions();
         const mcpServer = await startLocalMcpServer(stageToolDefs, {
@@ -5513,6 +6380,12 @@ export async function streamCloudDesignAgent(
               emit({ type: 'thinking_delta', delta });
             },
             onToolBoundary: markToolBoundary,
+            onToolInputStart: ({ toolCallId, toolName }) => {
+              startWriteHtmlPreview(toolCallId, toolName);
+            },
+            onToolInputJsonDelta: ({ toolCallId, toolName, partialJson }) => {
+              pushWriteHtmlPreviewDelta(toolCallId, toolName, partialJson);
+            },
             onActivity: pingActivity,
           });
           if (
@@ -5529,6 +6402,7 @@ export async function streamCloudDesignAgent(
             onStepTokenUsage?.(Math.round(cliResult.tokenUsage.totalTokens));
           }
         } finally {
+          finishAllWriteHtmlPreviews();
           await mcpServer.close();
         }
         const tail = prefixFilter.flush();
@@ -5605,9 +6479,19 @@ export async function streamCloudDesignAgent(
           if (part.type === 'tool-call-streaming-start') {
             markToolBoundary();
             announceStreamingToolStart(part.toolCallId, part.toolName);
+            startWriteHtmlPreview(part.toolCallId, part.toolName);
           } else if (part.type === 'tool-call-delta') {
-            // Keep feeding watchdog via pingActivity() while large tool JSON payloads stream
+            // Feed watchdog AND parse incremental write_html HTML/CSS deltas for live preview
+            pushWriteHtmlPreviewDelta(
+              part.toolCallId,
+              part.toolName,
+              typeof part.argsTextDelta === 'string' ? part.argsTextDelta : ''
+            );
           } else if (part.type === 'tool-call' || part.type === 'tool-result') {
+            if ('toolCallId' in part && typeof part.toolCallId === 'string') {
+              writeHtmlPreviewControllers.get(part.toolCallId)?.finish();
+              writeHtmlPreviewControllers.delete(part.toolCallId);
+            }
             markToolBoundary();
           } else if (part.type === 'text-delta') {
             const filtered = prefixFilter.push(part.textDelta);
@@ -5666,6 +6550,7 @@ export async function streamCloudDesignAgent(
         streamThrew = true;
         throw streamErr;
       } finally {
+        finishAllWriteHtmlPreviews();
         // Settle any sibling tool execution already in progress (e.g. parallel tool 0 running async I/O
         // while tool 1 threw InvalidToolArgumentsError in parseToolCall) so terminal statuses never race.
         if (!signal?.aborted && inFlightToolPromises.size > 0) {
@@ -5732,27 +6617,68 @@ export async function streamCloudDesignAgent(
     try {
       const hasAttachedImages = userParts.some((p) => p.type === 'image');
       let fullText = '';
-      try {
-        fullText = await executeStreamAttempt(userParts);
-      } catch (firstErr) {
-        if (
-          !signal?.aborted &&
-          hasAttachedImages &&
-          actionsTaken.length === 0 &&
-          isImageUnsupportedError(firstErr)
-        ) {
-          visionDegradeNotice =
-            runLocale === 'en'
-              ? `Note: Upstream model "${resolvedModel.modelId}" rejected image input; automatically retried with text and DOM context.`
-              : `提示：上游模型「${resolvedModel.modelId}」拒绝了图片输入，已自动降级为纯文本与 DOM 结构上下文重试。`;
-          const warnChunk = `${visionDegradeNotice}\n`;
-          thinkingAcc += warnChunk;
-          emit({ type: 'thinking_delta', delta: warnChunk });
-          fullText = await executeStreamAttempt(
-            userParts.filter((p): p is { type: 'text'; text: string } => p.type === 'text')
-          );
-        } else {
+      const runWithVisionFallback = async (): Promise<string> => {
+        try {
+          return await executeStreamAttempt(userParts);
+        } catch (firstErr) {
+          if (
+            !signal?.aborted &&
+            hasAttachedImages &&
+            actionsTaken.length === 0 &&
+            isImageUnsupportedError(firstErr)
+          ) {
+            visionDegradeNotice =
+              runLocale === 'en'
+                ? `Note: Upstream model "${resolvedModel.modelId}" rejected image input; automatically retried with text and DOM context.`
+                : `提示：上游模型「${resolvedModel.modelId}」拒绝了图片输入，已自动降级为纯文本与 DOM 结构上下文重试。`;
+            const warnChunk = `${visionDegradeNotice}\n`;
+            thinkingAcc += warnChunk;
+            emit({ type: 'thinking_delta', delta: warnChunk });
+            return await executeStreamAttempt(
+              userParts.filter((p): p is { type: 'text'; text: string } => p.type === 'text')
+            );
+          }
           throw firstErr;
+        }
+      };
+
+      while (true) {
+        try {
+          fullText = await runWithVisionFallback();
+          break;
+        } catch (attemptErr) {
+          if (
+            !signal?.aborted &&
+            actionsTaken.length === 0 &&
+            resolvedFailoverQueue.length > 0 &&
+            isRetryableFailoverModelError(attemptErr)
+          ) {
+            const failedLabel = formatModelDisplayLabel(
+              resolvedModel.provider,
+              resolvedModel.modelId,
+              runLocale
+            );
+            const nextCandidate = resolvedFailoverQueue.shift()!;
+            resolvedModel = nextCandidate;
+            effectiveModelUsed =
+              resolvedModel.kind === 'local-cli' &&
+              resolvedModel.modelId.toLowerCase() === LOCAL_CLI_DEFAULT_MODEL
+                ? formatModelDisplayLabel(resolvedModel.provider, resolvedModel.modelId, runLocale)
+                : resolvedModel.modelId;
+            const nextLabel = formatModelDisplayLabel(
+              resolvedModel.provider,
+              resolvedModel.modelId,
+              runLocale
+            );
+            const failoverNotice =
+              runLocale === 'en'
+                ? `Note: Model "${failedLabel}" hit a rate limit or upstream 5xx error; automatically failing over to backup model "${nextLabel}".\n`
+                : `提示：模型「${failedLabel}」触发限流或上游繁忙，已自动切换至备用模型「${nextLabel}」继续执行。\n`;
+            thinkingAcc += failoverNotice;
+            emit({ type: 'thinking_delta', delta: failoverNotice });
+            continue;
+          }
+          throw attemptErr;
         }
       }
 
@@ -5774,6 +6700,9 @@ export async function streamCloudDesignAgent(
               actor,
               runLocale
             );
+            if (!isBlankProject && !request.syncSource) {
+              next.stageSync = prepareStageSyncBeforePrototypeMutation(next);
+            }
             next.files[activeFilePath] = audit.sanitizedHtml;
             next.activeScreenFilePath = activeFilePath;
             writtenScreensThisRun.add(activeFilePath);
@@ -5811,30 +6740,37 @@ export async function streamCloudDesignAgent(
         }
       }
 
-      // Conservative cross-module fallback: if HTML was actually modified in Prototype stage in response
-      // to an explicit "adopt/fix ALL critiques" or "fix ALL comments" prompt, and the model hit maxSteps
-      // or forgot the final resolve tool call, still synchronize the checklist/pin statuses cleanly!
-      if (stage === 'prototype') {
-        const mutatedHtmlThisRun =
-          toolSteps.some((s) => (s.name === 'write_html' || s.name === 'patch_html') && s.status === 'done') ||
-          actionsTaken.some((a) => a.startsWith('更新 '));
-        const calledResolveCritiques = toolSteps.some(
+      // Conservative cross-module fallback across all 3 stages: if stage artifacts were mutated in
+      // response to an explicit "adopt/fix ALL critiques" prompt and the model omitted resolve_critiques,
+      // synchronize the current stage's open critique checklist cleanly.
+      {
+        const mutatedStageArtifactThisRun =
+          stage === 'prototype'
+            ? toolSteps.some(
+                (s) => (s.name === 'write_html' || s.name === 'patch_html') && s.status === 'done'
+              ) || actionsTaken.some((a) => a.startsWith('更新 '))
+            : stage === 'sketch'
+              ? toolSteps.some(
+                  (s) =>
+                    (s.name === 'generate_wireframe_sketch' ||
+                      s.name === 'patch_sketch_elements') &&
+                    s.status === 'done'
+                )
+              : toolSteps.some(
+                  (s) =>
+                    (s.name === 'update_product_graph' || s.name === 'emit_genui_decision') &&
+                    s.status === 'done'
+                );
+        const calledResolveCritiquesAnyStage = toolSteps.some(
           (s) => s.name === 'resolve_critiques' && s.status === 'done'
         );
-        const calledResolveComments = toolSteps.some(
-          (s) => s.name === 'resolve_comments' && s.status === 'done'
-        );
-        const calledRunReview = toolSteps.some(
+        const calledRunReviewAnyStage = toolSteps.some(
           (s) => s.name === 'run_design_review' && s.status === 'done'
         );
-        const calledSetArchitecture = toolSteps.some(
-          (s) => s.name === 'set_prototype_architecture' && s.status === 'done'
-        );
-
         if (
-          mutatedHtmlThisRun &&
-          !calledResolveCritiques &&
-          !calledRunReview &&
+          mutatedStageArtifactThisRun &&
+          !calledResolveCritiquesAnyStage &&
+          !calledRunReviewAnyStage &&
           openCritiques.length > 0 &&
           shouldAutoResolveOpenCritiques(request.prompt)
         ) {
@@ -5852,6 +6788,18 @@ export async function streamCloudDesignAgent(
             emit({ type: 'project_update', project: next });
           }
         }
+      }
+
+      if (stage === 'prototype') {
+        const mutatedHtmlThisRun =
+          toolSteps.some((s) => (s.name === 'write_html' || s.name === 'patch_html') && s.status === 'done') ||
+          actionsTaken.some((a) => a.startsWith('更新 '));
+        const calledResolveComments = toolSteps.some(
+          (s) => s.name === 'resolve_comments' && s.status === 'done'
+        );
+        const calledSetArchitecture = toolSteps.some(
+          (s) => s.name === 'set_prototype_architecture' && s.status === 'done'
+        );
 
         if (
           mutatedHtmlThisRun &&

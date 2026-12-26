@@ -259,3 +259,43 @@ export function emptyManualEditStyles(): ManualEditStyles {
     return acc;
   }, {} as ManualEditStyles);
 }
+
+export interface PrototypeContrastFailure {
+  theme: 'light' | 'dark';
+  selector: string;
+  text: string;
+  fg: string;
+  bg: string;
+  ratio: number;
+  required: number;
+}
+
+export interface PrototypeUnlabeledButtonFinding {
+  selector: string;
+  tag: string;
+  htmlSnippet: string;
+}
+
+export interface PrototypeMobileOverflowFinding {
+  viewportWidth: number;
+  scrollWidth: number;
+  overflowPx: number;
+  offendingSelectors: string[];
+}
+
+export interface PrototypeFirstFrameTelemetry {
+  runtimeErrors: string[];
+  contrastFailures: PrototypeContrastFailure[];
+  unlabeledButtons: PrototypeUnlabeledButtonFinding[];
+  mobileOverflow: PrototypeMobileOverflowFinding | null;
+}
+
+export interface StreamingPreviewShellOptions {
+  filePath?: string;
+  designTokensCss?: string;
+  explicitTweaksCss?: string;
+  themePolarity?: 'auto' | 'light' | 'dark';
+  effectiveTheme?: 'light' | 'dark';
+  parentOrigin?: string;
+  allowExternalAssets?: boolean;
+}

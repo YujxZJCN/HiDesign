@@ -24,3 +24,4 @@ export * from './tensionShuffle';
 export * from './urlGuard';
 export * from './websiteBrowserCapture';
 export * from './websiteDesignExtractor';
+export * from './writeHtmlStreamParser';

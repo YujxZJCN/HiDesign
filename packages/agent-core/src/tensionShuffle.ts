@@ -13,7 +13,11 @@ import {
   type DesignSystemPromptCandidate,
 } from './assetsLoader';
 import { generateLocalCliText } from './localCliRunner';
-import { formatModelErrorForUser, resolveModelRuntime } from './modelRouter';
+import {
+  formatModelErrorForUser,
+  isRetryableFailoverModelError,
+  resolveModelRuntime,
+} from './modelRouter';
 
 export interface ShuffleTensionPromptInput {
   projectName: string;
@@ -204,6 +208,8 @@ export interface ShuffleSingleTensionCardOptions {
   project: ProjectRecord;
   tensionId: string;
   byok?: ByokProviderConfig;
+  /** Optional ordered failover BYOK profiles for automatic 429/5xx recovery */
+  fallbackByokConfigs?: ByokProviderConfig[];
   previousTitles?: string[];
   locale?: UiLocale;
   signal?: AbortSignal;
@@ -219,8 +225,25 @@ export async function shuffleSingleTensionCard(
     throw new Error('未找到对应的产品方向卡片');
   }
 
-  const resolved = resolveModelRuntime(opts.byok);
-  if (!resolved) {
+  const candidateConfigs: Array<ByokProviderConfig | undefined> = [
+    opts.byok,
+    ...(opts.fallbackByokConfigs || []),
+  ];
+  const resolvedCandidates = candidateConfigs
+    .map((cfg) => resolveModelRuntime(cfg))
+    .filter((r): r is NonNullable<ReturnType<typeof resolveModelRuntime>> => Boolean(r));
+  // Deduplicate by (provider, modelId)
+  const uniqueResolved: typeof resolvedCandidates = [];
+  const seenModelKeys = new Set<string>();
+  for (const item of resolvedCandidates) {
+    const key = `${item.provider}::${item.modelId}::${item.kind === 'cloud' ? item.baseUrl || '' : ''}`;
+    if (!seenModelKeys.has(key)) {
+      seenModelKeys.add(key);
+      uniqueResolved.push(item);
+    }
+  }
+
+  if (uniqueResolved.length === 0) {
     throw new Error('请先配置模型 API Key 或启用本地 CLI 后再重新生成方向');
   }
 
@@ -257,51 +280,69 @@ export async function shuffleSingleTensionCard(
     locale: opts.locale,
   });
 
-  const controller = new AbortController();
-  const timeoutMs = resolved.kind === 'local-cli' ? 60_000 : 35_000;
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
-  const onExternalAbort = () => controller.abort();
-  if (opts.signal) {
-    if (opts.signal.aborted) controller.abort();
-    else opts.signal.addEventListener('abort', onExternalAbort, { once: true });
-  }
-
   const systemPrompt =
     opts.locale === 'en'
       ? 'You are a principal product strategy designer. Propose a distinct, concrete product direction in restrained, natural English with zero marketing buzzwords. Output strictly a single JSON object.'
       : '你是资深产品策略设计师。请用克制、自然、具体的中文提出差异化产品定位方向，杜绝空泛宣传语和 AI 套话，严格按要求输出单个 JSON 对象。';
 
-  try {
-    const rawText =
-      resolved.kind === 'local-cli'
-        ? (
-            await generateLocalCliText({
-              provider: resolved.provider,
-              model: resolved.explicitModel,
-              systemPrompt,
-              prompt,
-              signal: controller.signal,
-              timeoutMs,
-            })
-          ).text
-        : (
-            await generateText({
-              model: resolved.model,
-              system: systemPrompt,
-              prompt,
-              temperature: 0.9,
-              maxTokens: 600,
-              abortSignal: controller.signal,
-            })
-          ).text;
-    return parseShuffledTensionCardJson(rawText, targetCard, validSlugs, swatchAccentBySlug);
-  } catch (err) {
-    const formatted = formatModelErrorForUser(err, resolved.provider, resolved.modelId);
-    throw new Error(opts.locale === 'en' ? translateUiText(formatted.error, 'en') : formatted.error);
-  } finally {
-    clearTimeout(timeout);
-    opts.signal?.removeEventListener('abort', onExternalAbort);
+  let lastErr: unknown;
+  let lastResolved = uniqueResolved[0];
+  for (let idx = 0; idx < uniqueResolved.length; idx += 1) {
+    const resolved = uniqueResolved[idx];
+    lastResolved = resolved;
+    const controller = new AbortController();
+    const timeoutMs = resolved.kind === 'local-cli' ? 60_000 : 35_000;
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+    const onExternalAbort = () => controller.abort();
+    if (opts.signal) {
+      if (opts.signal.aborted) controller.abort();
+      else opts.signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+
+    try {
+      const rawText =
+        resolved.kind === 'local-cli'
+          ? (
+              await generateLocalCliText({
+                provider: resolved.provider,
+                model: resolved.explicitModel,
+                systemPrompt,
+                prompt,
+                signal: controller.signal,
+                timeoutMs,
+              })
+            ).text
+          : (
+              await generateText({
+                model: resolved.model,
+                system: systemPrompt,
+                prompt,
+                temperature: 0.9,
+                maxTokens: 600,
+                abortSignal: controller.signal,
+              })
+            ).text;
+      return parseShuffledTensionCardJson(rawText, targetCard, validSlugs, swatchAccentBySlug);
+    } catch (err) {
+      lastErr = err;
+      const canFailover =
+        idx + 1 < uniqueResolved.length &&
+        !opts.signal?.aborted &&
+        isRetryableFailoverModelError(err);
+      if (!canFailover) {
+        const formatted = formatModelErrorForUser(err, resolved.provider, resolved.modelId);
+        throw new Error(
+          opts.locale === 'en' ? translateUiText(formatted.error, 'en') : formatted.error
+        );
+      }
+    } finally {
+      clearTimeout(timeout);
+      opts.signal?.removeEventListener('abort', onExternalAbort);
+    }
   }
+
+  const formatted = formatModelErrorForUser(lastErr, lastResolved.provider, lastResolved.modelId);
+  throw new Error(opts.locale === 'en' ? translateUiText(formatted.error, 'en') : formatted.error);
 }
 
 const SHUFFLE_JOB_RETENTION_MS = 2 * 60 * 1000;
@@ -367,6 +408,7 @@ export interface StartTensionShuffleJobOptions {
   project: ProjectRecord;
   tensionId: string;
   byok?: ByokProviderConfig;
+  fallbackByokConfigs?: ByokProviderConfig[];
   previousTitles?: string[];
   locale?: UiLocale;
   persistResult: (card: TensionCard) => Promise<ProjectRecord | null>;
@@ -421,6 +463,7 @@ export function startTensionShuffleJob(opts: StartTensionShuffleJobOptions): {
             project: opts.project,
             tensionId: opts.tensionId,
             byok: opts.byok,
+            fallbackByokConfigs: opts.fallbackByokConfigs,
             previousTitles: opts.previousTitles,
             locale: opts.locale,
             signal: abortController.signal,

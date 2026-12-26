@@ -52,13 +52,20 @@ function makeProject(overrides: Partial<ProjectRecord> = {}): ProjectRecord {
   };
 }
 
-test('getAllowedToolsForStage exposes resolve_critiques and resolve_comments strictly in prototype stage', () => {
+test('getAllowedToolsForStage exposes run_design_review & resolve_critiques across all 3 stages while keeping resolve_comments strictly in prototype stage', () => {
   const ideaTools = getAllowedToolsForStage('idea');
   const sketchTools = getAllowedToolsForStage('sketch');
   const protoTools = getAllowedToolsForStage('prototype');
 
-  assert.equal(ideaTools.includes('resolve_critiques'), false);
-  assert.equal(sketchTools.includes('resolve_critiques'), false);
+  assert.ok(ideaTools.includes('run_design_review'));
+  assert.ok(ideaTools.includes('resolve_critiques'));
+  assert.equal(ideaTools.includes('resolve_comments'), false);
+
+  assert.ok(sketchTools.includes('run_design_review'));
+  assert.ok(sketchTools.includes('resolve_critiques'));
+  assert.equal(sketchTools.includes('resolve_comments'), false);
+
+  assert.ok(protoTools.includes('run_design_review'));
   assert.ok(protoTools.includes('resolve_critiques'));
   assert.ok(protoTools.includes('resolve_comments'));
 });

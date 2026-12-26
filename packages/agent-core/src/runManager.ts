@@ -14,8 +14,10 @@ import {
   type AgentStreamEvent,
   type AgentToolStepRecord,
   type AssetCatalog,
+  type ByokProviderConfig,
   type ProjectRecord,
   type StageMode,
+  type StreamingHtmlPreviewFrame,
   type VersionActorInfo,
 } from '@hidesign/shared';
 import { resolveModelRuntime } from './modelRouter';
@@ -55,6 +57,7 @@ interface InternalAgentRun {
   baseProject?: ProjectRecord;
   latestProject?: ProjectRecord;
   latestCatalog?: AssetCatalog;
+  streamingHtmlPreview?: StreamingHtmlPreviewFrame;
   finalResponse?: AgentRunResponse;
   error?: string;
   errorCode?: 'MODEL_NOT_CONFIGURED' | 'MODEL_ERROR';
@@ -264,6 +267,9 @@ function toSnapshot(
     ...(includeProjects && run.baseProject ? { baseProject: run.baseProject } : {}),
     ...(includeProjects && run.latestProject ? { latestProject: run.latestProject } : {}),
     ...(includeProjects && run.latestCatalog ? { latestCatalog: run.latestCatalog } : {}),
+    ...(run.status === 'running' && run.streamingHtmlPreview
+      ? { streamingHtmlPreview: { ...run.streamingHtmlPreview } }
+      : {}),
     ...(includeProjects && run.finalResponse ? { finalResponse: run.finalResponse } : {}),
     ...(run.error ? { error: run.error } : {}),
     ...(run.errorCode ? { errorCode: run.errorCode } : {}),
@@ -284,6 +290,8 @@ export interface StartAgentRunOptions {
   project: ProjectRecord;
   request: AgentRunRequest;
   workspaceId: string;
+  /** Optional ordered failover BYOK profiles for automatic 429/5xx recovery */
+  fallbackByokConfigs?: ByokProviderConfig[];
   /** Optional server-verified triggering member stamped onto Agent-authored version snapshots (accounts mode) */
   actor?: VersionActorInfo;
   persistProject: (
@@ -526,10 +534,21 @@ export function startAgentRun(options: StartAgentRunOptions): {
       } else {
         entry.toolSteps.push({ ...ev.step });
       }
+      if (ev.step.name === 'write_html') {
+        entry.streamingHtmlPreview = undefined;
+      }
     } else if (ev.type === 'text_delta') {
       entry.text += ev.delta;
+    } else if (ev.type === 'html_preview_delta') {
+      entry.streamingHtmlPreview = {
+        toolCallId: ev.toolCallId,
+        filePath: ev.filePath,
+        html: ev.html,
+        ...(ev.done ? { done: true } : {}),
+      };
     } else if (ev.type === 'project_update') {
       entry.latestProject = ev.project;
+      entry.streamingHtmlPreview = undefined;
     } else if (ev.type === 'catalog_update') {
       entry.latestCatalog = ev.catalog;
     }
@@ -547,10 +566,12 @@ export function startAgentRun(options: StartAgentRunOptions): {
         undefined,
         options.actor,
         onActivity,
-        handleStepTokenUsage
+        handleStepTokenUsage,
+        options.fallbackByokConfigs
       );
 
       clearWatchdog();
+      entry.streamingHtmlPreview = undefined;
       if (timedOutByWatchdog) {
         return;
       }
@@ -590,6 +611,7 @@ export function startAgentRun(options: StartAgentRunOptions): {
       entry.subscribers.clear();
     } catch (err) {
       clearWatchdog();
+      entry.streamingHtmlPreview = undefined;
       if (timedOutByWatchdog) {
         return;
       }

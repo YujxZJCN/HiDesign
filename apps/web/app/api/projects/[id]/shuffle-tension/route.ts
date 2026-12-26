@@ -18,6 +18,7 @@ import {
   getPersistentWorkspaceUsage,
   getProjectById,
   getWorkspaceByokConfig,
+  getWorkspaceByokRoutingChain,
   recordIncrementalWorkspaceTokens,
   releaseReservedWorkspaceRunQuota,
   reservePersistentWorkspaceRunQuota,
@@ -231,7 +232,15 @@ export async function POST(
       );
     }
 
-    const savedByok = await getWorkspaceByokConfig(user.workspaceId);
+    const routingChain = await getWorkspaceByokRoutingChain(user.workspaceId, {
+      taskTier: 'fast',
+      allowLocalCli: getLocalCliAccessPolicy().allowed,
+    });
+    const savedByok = routingChain[0] || (await getWorkspaceByokConfig(user.workspaceId));
+    const fallbackByokConfigs =
+      body.byok && (isLocalCliProvider(body.byok.provider) || body.byok.apiKey?.trim())
+        ? []
+        : routingChain.slice(1);
     const savedCloudByok =
       savedByok && !isLocalCliProvider(savedByok.provider) ? savedByok : undefined;
     const effectiveByok: ByokProviderConfig | undefined =
@@ -317,6 +326,7 @@ export async function POST(
       project,
       tensionId,
       byok: effectiveByok,
+      fallbackByokConfigs,
       locale: resolveRequestUiLocale(request.headers, body.locale),
       previousTitles: Array.isArray(body.previousTitles)
         ? body.previousTitles.filter((t): t is string => typeof t === 'string').slice(0, 8)
