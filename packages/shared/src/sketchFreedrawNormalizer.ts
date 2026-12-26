@@ -243,6 +243,91 @@ function isClosedLoopStroke(entry: ExtractedFreedraw): boolean {
   return false;
 }
 
+function isDarkCanvasBackground(rawBg: unknown): boolean {
+  if (typeof rawBg !== 'string') return false;
+  const trimmed = rawBg.trim();
+  if (!trimmed.startsWith('#')) return false;
+  const hex = trimmed.slice(1);
+  let r = 255;
+  let g = 255;
+  let b = 255;
+  if (hex.length === 3) {
+    r = parseInt(hex[0] + hex[0], 16);
+    g = parseInt(hex[1] + hex[1], 16);
+    b = parseInt(hex[2] + hex[2], 16);
+  } else if (hex.length === 6 || hex.length === 8) {
+    r = parseInt(hex.slice(0, 2), 16);
+    g = parseInt(hex.slice(2, 4), 16);
+    b = parseInt(hex.slice(4, 6), 16);
+  } else {
+    return false;
+  }
+  if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) return false;
+  return (0.299 * r + 0.587 * g + 0.114 * b) / 255 < 0.38;
+}
+
+function detectSingleStrokeContinuousArrowShaft(entry: ExtractedFreedraw): Point2D[] | null {
+  const { points, width, height } = entry;
+  if (points.length < 4) return null;
+  if (Math.hypot(width, height) < 32) return null;
+  if (isClosedLoopStroke(entry)) return null;
+
+  const start = points[0];
+  let tipIdx = -1;
+  let tipDist = 0;
+  for (let i = 1; i < points.length - 1; i += 1) {
+    const d = distance(start, points[i]);
+    if (d > tipDist) {
+      tipDist = d;
+      tipIdx = i;
+    }
+  }
+  if (tipIdx < 1 || tipDist < 28) return null;
+
+  let prefixLen = 0;
+  for (let i = 1; i <= tipIdx; i += 1) {
+    prefixLen += distance(points[i - 1], points[i]);
+  }
+  if (prefixLen > tipDist * 1.45) return null;
+
+  const tip = points[tipIdx];
+  let tailLen = 0;
+  let maxTailDistFromTip = 0;
+  for (let i = tipIdx + 1; i < points.length; i += 1) {
+    tailLen += distance(points[i - 1], points[i]);
+    const dTip = distance(tip, points[i]);
+    if (dTip > maxTailDistFromTip) maxTailDistFromTip = dTip;
+  }
+  if (
+    tailLen < 7 ||
+    tailLen > Math.min(160, tipDist * 1.4) ||
+    maxTailDistFromTip > Math.min(56, tipDist * 0.6)
+  ) {
+    return null;
+  }
+
+  const ux = (tip.x - start.x) / tipDist;
+  const uy = (tip.y - start.y) / tipDist;
+
+  // Require at least one post-tip barb point reversing sharply back against the shaft (>= ~110 deg)
+  // with clear lateral barb spread so 90-degree L-bends (dot ~= 0) never false-positive.
+  let hasBackwardBarb = false;
+  for (let i = tipIdx + 1; i < points.length; i += 1) {
+    const vx = points[i].x - tip.x;
+    const vy = points[i].y - tip.y;
+    const vLen = Math.hypot(vx, vy);
+    if (vLen < 6) continue;
+    const dot = (vx * ux + vy * uy) / vLen;
+    const lateral = Math.abs(vx * -uy + vy * ux);
+    if (dot <= -0.35 && lateral >= 2.5 && lateral <= 40) {
+      hasBackwardBarb = true;
+      break;
+    }
+  }
+  if (!hasBackwardBarb) return null;
+  return points.slice(0, tipIdx + 1);
+}
+
 function detectChevronArrowheadMatch(
   shaft: ExtractedFreedraw,
   candidate: ExtractedFreedraw
@@ -259,6 +344,7 @@ function detectChevronArrowheadMatch(
     return null;
   }
   if (isClosedLoopStroke(candidate)) return null;
+  if (detectSingleStrokeContinuousArrowShaft(candidate)) return null;
 
   // A chevron/V arrowhead bends near its middle vertex (path length > chord, with 1 clear apex)
   const hPts = candidate.points;
@@ -526,15 +612,111 @@ export function normalizeFreedrawSketchScene(
     : [];
   const targetFreedraws = selectedFreedraws.length > 0 ? selectedFreedraws : allFreedraws;
 
-  // Step 1: Pair two-stroke arrows (open shaft stroke + nearby chevron V-head stroke)
+  // Step 1a: Merge 4-stroke disconnected hand-drawn rectangles FIRST so box edges aren't mispaired as arrow shafts
   const consumedHeadIds = new Set<string>();
   const arrowHeadByShaftId = new Map<string, { head: ExtractedFreedraw; end: 'start' | 'end' }>();
-
   const openCandidates = targetFreedraws.filter((f) => !isClosedLoopStroke(f));
+
+  interface MergedFourStrokeBox {
+    primary: ExtractedFreedraw;
+    minX: number;
+    minY: number;
+    width: number;
+    height: number;
+  }
+  const mergedFourStrokeBoxes = new Map<string, MergedFourStrokeBox>();
+  {
+    const straightOpen = openCandidates.filter(
+      (f) => !detectSingleStrokeContinuousArrowShaft(f)
+    );
+    const horizontals = straightOpen.filter(
+      (f) => f.width >= 28 && f.height <= Math.max(16, f.width * 0.22) && f.pathLength <= f.width * 1.35
+    );
+    const verticals = straightOpen.filter(
+      (f) => f.height >= 24 && f.width <= Math.max(16, f.height * 0.22) && f.pathLength <= f.height * 1.35
+    );
+    const usedInBox = new Set<string>();
+    for (let hi = 0; hi < horizontals.length; hi += 1) {
+      const h1 = horizontals[hi];
+      if (usedInBox.has(h1.id)) continue;
+      for (let hj = hi + 1; hj < horizontals.length; hj += 1) {
+        const h2 = horizontals[hj];
+        if (usedInBox.has(h2.id)) continue;
+        const top = (h1.minY + h1.maxY) / 2 <= (h2.minY + h2.maxY) / 2 ? h1 : h2;
+        const bottom = top === h1 ? h2 : h1;
+        const topY = (top.minY + top.maxY) / 2;
+        const bottomY = (bottom.minY + bottom.maxY) / 2;
+        const approxH = bottomY - topY;
+        if (approxH < 20) continue;
+
+        let matchedQuad: [ExtractedFreedraw, ExtractedFreedraw] | null = null;
+        for (let vi = 0; vi < verticals.length && !matchedQuad; vi += 1) {
+          const v1 = verticals[vi];
+          if (usedInBox.has(v1.id) || v1.id === top.id || v1.id === bottom.id) continue;
+          for (let vj = vi + 1; vj < verticals.length; vj += 1) {
+            const v2 = verticals[vj];
+            if (usedInBox.has(v2.id) || v2.id === top.id || v2.id === bottom.id) continue;
+            const left = (v1.minX + v1.maxX) / 2 <= (v2.minX + v2.maxX) / 2 ? v1 : v2;
+            const right = left === v1 ? v2 : v1;
+            const leftX = (left.minX + left.maxX) / 2;
+            const rightX = (right.minX + right.maxX) / 2;
+            const approxW = rightX - leftX;
+            if (approxW < 28) continue;
+            const tol = Math.max(22, Math.min(approxW, approxH) * 0.26);
+            if (
+              Math.abs(top.minX - leftX) <= tol &&
+              Math.abs(top.maxX - rightX) <= tol &&
+              Math.abs(bottom.minX - leftX) <= tol &&
+              Math.abs(bottom.maxX - rightX) <= tol &&
+              Math.abs(left.minY - topY) <= tol &&
+              Math.abs(left.maxY - bottomY) <= tol &&
+              Math.abs(right.minY - topY) <= tol &&
+              Math.abs(right.maxY - bottomY) <= tol
+            ) {
+              matchedQuad = [left, right];
+              break;
+            }
+          }
+        }
+
+        if (matchedQuad) {
+          const [left, right] = matchedQuad;
+          const quad = [top, bottom, left, right].sort((a, b) => a.index - b.index);
+          const primary = quad[0];
+          for (const member of quad) {
+            usedInBox.add(member.id);
+            if (member.id !== primary.id) {
+              consumedHeadIds.add(member.id);
+            }
+          }
+          const minX = Math.min(left.minX, top.minX, bottom.minX);
+          const maxX = Math.max(right.maxX, top.maxX, bottom.maxX);
+          const minY = Math.min(top.minY, left.minY, right.minY);
+          const maxY = Math.max(bottom.maxY, left.maxY, right.maxY);
+          mergedFourStrokeBoxes.set(primary.id, {
+            primary,
+            minX,
+            minY,
+            width: maxX - minX,
+            height: maxY - minY,
+          });
+          break;
+        }
+      }
+    }
+  }
+
+  // Step 1b: Pair two-stroke arrows (open shaft stroke + nearby chevron V-head stroke)
   for (const shaft of openCandidates) {
-    if (consumedHeadIds.has(shaft.id)) continue;
+    if (consumedHeadIds.has(shaft.id) || mergedFourStrokeBoxes.has(shaft.id)) continue;
     for (const candHead of openCandidates) {
-      if (candHead.id === shaft.id || consumedHeadIds.has(candHead.id)) continue;
+      if (
+        candHead.id === shaft.id ||
+        consumedHeadIds.has(candHead.id) ||
+        mergedFourStrokeBoxes.has(candHead.id)
+      ) {
+        continue;
+      }
       if (arrowHeadByShaftId.has(candHead.id)) continue;
       const matchEnd = detectChevronArrowheadMatch(shaft, candHead);
       if (matchEnd) {
@@ -602,6 +784,19 @@ export function normalizeFreedrawSketchScene(
       continue;
     }
 
+    const mergedQuadBox = mergedFourStrokeBoxes.get(entry.id);
+    if (mergedQuadBox) {
+      pendingBoxes.push({
+        entry,
+        kind: 'rectangle',
+        x: Math.round(mergedQuadBox.minX),
+        y: Math.round(mergedQuadBox.minY),
+        width: Math.max(gridStep * 3, Math.round(mergedQuadBox.width)),
+        height: Math.max(gridStep * 3, Math.round(mergedQuadBox.height)),
+      });
+      continue;
+    }
+
     if (isClosedLoopStroke(entry)) {
       const kind = classifyClosedShapeKind(entry);
       pendingBoxes.push({
@@ -611,6 +806,19 @@ export function normalizeFreedrawSketchScene(
         y: Math.round(entry.minY),
         width: Math.max(gridStep * 3, Math.round(entry.width)),
         height: Math.max(gridStep * 3, Math.round(entry.height)),
+      });
+      continue;
+    }
+
+    const singleStrokeArrowPts = detectSingleStrokeContinuousArrowShaft(entry);
+    if (singleStrokeArrowPts) {
+      const conn = buildOrthogonalOrStraightConnectorPoints(singleStrokeArrowPts, gridStep);
+      pendingLinears.push({
+        entry,
+        kind: 'arrow',
+        arrowEnd: 'end',
+        origin: conn.origin,
+        relPoints: conn.relPoints,
       });
       continue;
     }
@@ -672,6 +880,9 @@ export function normalizeFreedrawSketchScene(
   const recognizedCounts = { ...emptyCounts };
   const normalizedElementIds: string[] = [];
 
+  const isDarkCanvas = isDarkCanvasBackground(
+    isPlainRecord(doc.appState) ? doc.appState.viewBackgroundColor : undefined
+  );
   const containerBoxes: Array<{ index: number; shape: Record<string, unknown>; area: number }> = [];
 
   for (const box of pendingBoxes) {
@@ -685,7 +896,7 @@ export function normalizeFreedrawSketchScene(
       box.entry.raw.backgroundColor.trim() &&
       box.entry.raw.backgroundColor.trim().toLowerCase() !== 'transparent'
         ? box.entry.raw.backgroundColor.trim()
-        : isLargeContainer && box.kind === 'rectangle'
+        : isLargeContainer && box.kind === 'rectangle' && !isDarkCanvas
           ? '#ffffff'
           : 'transparent';
 
@@ -753,7 +964,7 @@ export function normalizeFreedrawSketchScene(
   const hoistedLargeContainers: Array<Record<string, unknown>> = [];
   const hoistedSet = new Set<Record<string, unknown>>();
   for (const c of containerBoxes.sort((a, b) => b.area - a.area)) {
-    if (c.area >= 200 * 140 && c.shape.backgroundColor === '#ffffff') {
+    if (c.area >= 200 * 140 && c.shape.type === 'rectangle') {
       hoistedLargeContainers.push(c.shape);
       hoistedSet.add(c.shape);
     }

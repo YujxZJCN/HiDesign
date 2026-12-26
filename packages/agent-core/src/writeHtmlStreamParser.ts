@@ -87,7 +87,7 @@ function decodePartialJsonStringValue(
         // Handle UTF-16 high surrogate paired with trailing \uDCxx
         if (code >= 0xd800 && code <= 0xdbff) {
           if (i + 12 > n) {
-            if (buf.slice(i + 6).startsWith('\\') || n - (i + 6) < 2) {
+            if (i + 6 >= n || (buf[i + 6] === '\\' && (i + 7 >= n || buf[i + 7] === 'u'))) {
               return { value: out, closed: false, endIdx: n };
             }
           } else if (buf[i + 6] === '\\' && buf[i + 7] === 'u') {

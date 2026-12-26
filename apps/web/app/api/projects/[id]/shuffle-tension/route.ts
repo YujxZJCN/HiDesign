@@ -232,15 +232,30 @@ export async function POST(
       );
     }
 
+    const cliAllowed = getLocalCliAccessPolicy().allowed;
     const routingChain = await getWorkspaceByokRoutingChain(user.workspaceId, {
       taskTier: 'fast',
-      allowLocalCli: getLocalCliAccessPolicy().allowed,
+      allowLocalCli: cliAllowed,
     });
     const savedByok = routingChain[0] || (await getWorkspaceByokConfig(user.workspaceId));
-    const fallbackByokConfigs =
+    const rawFallbackConfigs =
       body.byok && (isLocalCliProvider(body.byok.provider) || body.byok.apiKey?.trim())
         ? []
         : routingChain.slice(1);
+    const fallbackByokConfigs: ByokProviderConfig[] = [];
+    for (const candidate of rawFallbackConfigs) {
+      try {
+        if (isLocalCliProvider(candidate.provider)) {
+          if (!cliAllowed) continue;
+          normalizeExplicitCliModel(candidate.model);
+        } else if (candidate.baseUrl?.trim()) {
+          await assertSafeByokBaseUrl(candidate.baseUrl);
+        }
+        fallbackByokConfigs.push(candidate);
+      } catch {
+        // Drop any failover candidate that fails request-time DNS/SSRF or CLI validation
+      }
+    }
     const savedCloudByok =
       savedByok && !isLocalCliProvider(savedByok.provider) ? savedByok : undefined;
     const effectiveByok: ByokProviderConfig | undefined =

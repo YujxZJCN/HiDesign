@@ -904,6 +904,8 @@ export const OpenDesignApp: React.FC<{
   stageRef.current = stage;
   const streamingActiveRef = useRef<boolean>(streaming.active);
   streamingActiveRef.current = streaming.active;
+  const queuedItemsRef = useRef<QueuedChatItem[]>(queuedItems);
+  queuedItemsRef.current = queuedItems;
   const shufflingTensionRef = useRef(shufflingTension);
   shufflingTensionRef.current = shufflingTension;
   const catalogRef = useRef<AssetCatalog | null>(catalog);
@@ -4088,6 +4090,7 @@ export const OpenDesignApp: React.FC<{
         pendingUser,
       });
 
+      let wasStoppedByUser = false;
       try {
         const res = await fetch('/api/agent/stream', {
           method: 'POST',
@@ -4244,10 +4247,12 @@ export const OpenDesignApp: React.FC<{
           notify(errMsg.split('｜')[0]);
         }
       } finally {
+        wasStoppedByUser = userRequestedStopRef.current;
         if (abortControllerRef.current === controller) {
           abortControllerRef.current = null;
           activeRunIdRef.current = null;
           userRequestedStopRef.current = false;
+          streamingActiveRef.current = false;
           liveStreamMetaRef.current = { active: false, toolSteps: [] };
           streamingTextStoreRef.current?.reset();
           setStreamingHtmlPreview(null);
@@ -4258,14 +4263,18 @@ export const OpenDesignApp: React.FC<{
       if (conflictRunToAttach) {
         return attachToAgentRun(conflictRunToAttach);
       }
+      if (wasStoppedByUser) {
+        return null;
+      }
 
       // Bounded 1-round zero-click post-generation first-frame self-healing probe
       if (
         completedProject &&
         runStage === 'prototype' &&
         !opts.isAutoHealPass &&
-        !userRequestedStopRef.current &&
-        !pageUnloadingRef.current
+        !wasStoppedByUser &&
+        !pageUnloadingRef.current &&
+        !queuedItemsRef.current.some((q) => q.projectId === completedProject!.id)
       ) {
         const beforeProtoRev = computePrototypeContentRev(
           baseBeforeRun.files,
@@ -4664,6 +4673,7 @@ export const OpenDesignApp: React.FC<{
           latest.productGraph.prototypeConfig?.architecture === 'single-spa';
         return normalizeProjectScreens({
           ...latest,
+          stageSync: prepareStageSyncBeforePrototypeMutation(latest),
           activeScreenFilePath: filePath,
           productGraph: {
             ...latest.productGraph,
@@ -4722,6 +4732,7 @@ export const OpenDesignApp: React.FC<{
       let rewrittenLinksCount = 0;
       let resolvedFp = oldFilePath;
       void mutateAndPersistProject(pid, (latest) => {
+        const preSync = prepareStageSyncBeforePrototypeMutation(latest);
         const res = rewriteScreenReferencesInProject(latest, oldFilePath, {
           newTitle: nextTitle,
           newFilePath: nextFilePath && nextFilePath !== oldFilePath ? nextFilePath : undefined,
@@ -4732,7 +4743,7 @@ export const OpenDesignApp: React.FC<{
         }
         rewrittenLinksCount = res.rewrittenLinksCount;
         resolvedFp = res.resolvedFilePath;
-        return res.project;
+        return preSync ? { ...res.project, stageSync: preSync } : res.project;
       }).then(({ ok }) => {
         if (errorMsg) {
           notify(errorMsg);
@@ -4759,6 +4770,7 @@ export const OpenDesignApp: React.FC<{
       let removedComments = 0;
       let errorMsg: string | undefined;
       void mutateAndPersistProject(pid, (latest) => {
+        const preSync = prepareStageSyncBeforePrototypeMutation(latest);
         const actor = optimisticVersionActorRef.current;
         const res = deleteScreenFromProject(latest, filePath, {
           ...(actor ? { actor } : {}),
@@ -4769,7 +4781,7 @@ export const OpenDesignApp: React.FC<{
           return latest;
         }
         removedComments = res.removedCommentsCount;
-        return res.project;
+        return preSync ? { ...res.project, stageSync: preSync } : res.project;
       }).then(({ ok }) => {
         if (errorMsg) {
           notify(errorMsg);
@@ -4856,6 +4868,7 @@ export const OpenDesignApp: React.FC<{
           latest.productGraph.prototypeConfig?.architecture === 'single-spa';
         return normalizeProjectScreens({
           ...latest,
+          stageSync: prepareStageSyncBeforePrototypeMutation(latest),
           activeScreenFilePath: candidate,
           files: nextFiles,
           versions: [...latest.versions, v1],
@@ -7874,6 +7887,9 @@ export const OpenDesignApp: React.FC<{
 
       const proj = activeProjectRef.current;
       if (!proj || proj.activeStage !== 'prototype' || !proj.files[filePath]) return;
+      const currentActiveFp = proj.activeScreenFilePath || Object.keys(proj.files)[0];
+      if (currentActiveFp && currentActiveFp !== filePath) return;
+      if (queuedItemsRef.current.length > 0) return;
 
       autoHealedRequestIdsRef.current.add(requestId);
       const loc = localeRef.current === 'en' ? 'en' : 'zh';
