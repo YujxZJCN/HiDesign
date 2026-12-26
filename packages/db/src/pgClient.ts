@@ -41,6 +41,42 @@ export function getPgDb(): HiDesignPgDb | null {
 }
 
 /**
+ * Executes a bounded `SELECT 1` readiness probe against PostgreSQL when `DATABASE_URL` is set.
+ */
+export async function pingPgDb(timeoutMs = 3_000): Promise<{
+  configured: boolean;
+  ok: boolean;
+  latencyMs?: number;
+  error?: string;
+}> {
+  const db = getPgDb();
+  if (!db || !cachedClient) {
+    return { configured: false, ok: true };
+  }
+  const client = cachedClient;
+  const started = Date.now();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      client`SELECT 1 AS ok`,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`PostgreSQL ping timed out after ${timeoutMs}ms`)), timeoutMs);
+      }),
+    ]);
+    return { configured: true, ok: true, latencyMs: Date.now() - started };
+  } catch (err) {
+    return {
+      configured: true,
+      ok: false,
+      latencyMs: Date.now() - started,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/**
  * Cleanly closes the cached PostgreSQL pool (used by shutdown hooks & integration tests).
  */
 export async function closePgDb(): Promise<void> {

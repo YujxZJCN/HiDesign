@@ -1,4 +1,3 @@
-import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { resolveDataRoot } from '@hidesign/db';
@@ -116,20 +115,16 @@ async function readJournalEntries(customDataRoot?: string): Promise<JournalEntry
 
 async function writeJournalEntries(entries: JournalEntry[], customDataRoot?: string): Promise<void> {
   const filePath = getJournalFilePath(customDataRoot);
-  fsSync.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
+  await fs.mkdir(path.dirname(filePath), { recursive: true, mode: 0o700 });
   const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
   try {
-    fsSync.writeFileSync(tmpPath, JSON.stringify({ runs: entries }, null, 2), {
+    await fs.writeFile(tmpPath, JSON.stringify({ runs: entries }, null, 2), {
       encoding: 'utf8',
       mode: 0o600,
     });
-    fsSync.renameSync(tmpPath, filePath);
+    await fs.rename(tmpPath, filePath);
   } catch (err) {
-    try {
-      fsSync.unlinkSync(tmpPath);
-    } catch {
-      // ignore
-    }
+    await fs.unlink(tmpPath).catch(() => undefined);
     throw err;
   }
 }
@@ -787,6 +782,11 @@ export async function cancelWorkspaceAgentRuns(
     await persistJournalFromMemory(opts?.journalDataRoot);
   }
   return cancelled;
+}
+
+/** Waits for any queued async journal writes to finish (for graceful shutdown & deterministic tests) */
+export function flushAgentRunJournalWrites(): Promise<void> {
+  return getStore().journalWriteChain.then(() => undefined);
 }
 
 /** Test-only helper to reset in-memory run state cleanly between isolated unit tests */

@@ -1,7 +1,106 @@
 import { subscribeToAgentRun } from '@hidesign/agent-core';
-import type { AgentStreamEvent } from '@hidesign/shared';
+import {
+  stripHistoricalVersionContent,
+  type ActiveAgentRunSnapshot,
+  type AgentStreamEvent,
+  type ProjectRecord,
+  type StageMode,
+} from '@hidesign/shared';
 
 const SSE_HEARTBEAT_MS = 15_000;
+
+/**
+ * Strips heavy non-diffing fields from `snapshot.baseProject` for reload (`mode: 'attach'`) SSE frames:
+ * preserves `productGraph`, `versions` DAG metadata (`id`/`parentVersionId`/`groupId`), `activeVersionByKey`,
+ * `stageSync`, and active-stage `files` or `sketchSceneJson` so `mergeAgentResultIntoLatestProject`
+ * merges concurrent mid-run user edits losslessly while dropping 100% of historical version HTML,
+ * chat messages/Base64 attachments, and comments.
+ */
+export function stripBaseProjectForWireSnapshot(
+  base: ProjectRecord,
+  stage: StageMode
+): ProjectRecord {
+  return {
+    ...base,
+    files: stage === 'prototype' ? base.files : {},
+    sketchSceneJson: stage === 'sketch' ? base.sketchSceneJson : '{}',
+    messages: [],
+    comments: [],
+    versions: (base.versions || []).map((v) =>
+      v.contentOmitted && v.content === ''
+        ? v
+        : {
+            ...v,
+            content: '',
+            contentOmitted: true,
+            contentBytes:
+              typeof v.contentBytes === 'number' && v.contentBytes > 0
+                ? v.contentBytes
+                : v.content.length,
+          }
+    ),
+  };
+}
+
+export function sanitizeRunSnapshotForWire(
+  snapshot: ActiveAgentRunSnapshot,
+  mode: 'start' | 'attach'
+): ActiveAgentRunSnapshot {
+  const {
+    baseProject,
+    latestProject,
+    finalResponse,
+    ...rest
+  } = snapshot;
+
+  return {
+    ...rest,
+    ...(mode === 'attach' && baseProject
+      ? { baseProject: stripBaseProjectForWireSnapshot(baseProject, snapshot.stage) }
+      : {}),
+    ...(latestProject
+      ? { latestProject: stripHistoricalVersionContent(latestProject) }
+      : {}),
+    // When `status === 'completed'`, `agentSseResponse` emits `{ type: 'done', response }` right next,
+    // so never duplicate `finalResponse.project` inside `run_snapshot` on the wire.
+    ...(finalResponse && snapshot.status !== 'completed'
+      ? {
+          finalResponse: {
+            ...finalResponse,
+            project: stripHistoricalVersionContent(finalResponse.project),
+          },
+        }
+      : {}),
+  };
+}
+
+export function sanitizeAgentStreamEventForWire(
+  ev: AgentStreamEvent,
+  mode: 'start' | 'attach' = 'start'
+): AgentStreamEvent {
+  if (ev.type === 'project_update') {
+    return {
+      ...ev,
+      project: stripHistoricalVersionContent(ev.project),
+    };
+  }
+  if (ev.type === 'done') {
+    return {
+      ...ev,
+      response: {
+        ...ev.response,
+        project: stripHistoricalVersionContent(ev.response.project),
+      },
+    };
+  }
+  if (ev.type === 'run_snapshot') {
+    return {
+      type: 'run_snapshot',
+      snapshot: sanitizeRunSnapshotForWire(ev.snapshot, mode),
+    };
+  }
+  return ev;
+}
 
 export function createAgentRunSseResponse(opts: {
   runId: string;
@@ -56,8 +155,9 @@ export function createAgentRunSseResponse(opts: {
       };
 
       const sendEvent = (ev: AgentStreamEvent) => {
-        sendRaw(`data: ${JSON.stringify(ev)}\n\n`);
-        if (ev.type === 'done' || ev.type === 'error' || ev.type === 'aborted') {
+        const wireEvent = sanitizeAgentStreamEventForWire(ev, opts.mode);
+        sendRaw(`data: ${JSON.stringify(wireEvent)}\n\n`);
+        if (wireEvent.type === 'done' || wireEvent.type === 'error' || wireEvent.type === 'aborted') {
           closeStream();
         }
       };
@@ -94,7 +194,7 @@ export function createAgentRunSseResponse(opts: {
           sendRaw(
             `data: ${JSON.stringify({
               type: 'run_snapshot',
-              snapshot,
+              snapshot: sanitizeRunSnapshotForWire(snapshot, 'start'),
             } satisfies AgentStreamEvent)}\n\n`
           );
         }
@@ -102,7 +202,7 @@ export function createAgentRunSseResponse(opts: {
         sendRaw(
           `data: ${JSON.stringify({
             type: 'run_snapshot',
-            snapshot,
+            snapshot: sanitizeRunSnapshotForWire(snapshot, 'attach'),
           } satisfies AgentStreamEvent)}\n\n`
         );
       }

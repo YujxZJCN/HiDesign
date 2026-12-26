@@ -20,6 +20,7 @@ export interface ProjectWorkspaceBootstrap {
   usage: UsageSummaryRecord | null;
   catalog: AssetCatalog | null;
   activeProject: ProjectRecord | null;
+  initialProjects?: ProjectRecord[];
   designBundle: { designMd: string; tokensCss: string } | null;
   projectNotFound: boolean;
 }

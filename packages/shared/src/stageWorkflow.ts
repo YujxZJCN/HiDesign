@@ -6,6 +6,7 @@ import type {
   ProjectCommentRecord,
   ProjectListSummary,
   ProjectRecord,
+  ProjectSummaryDescriptor,
   PrototypeConfig,
   ScreenSpec,
   StageMode,
@@ -3905,8 +3906,38 @@ function resolveCoverFileEntry(project: ProjectRecord): { coverFilePath: string;
   return { coverFilePath: project.activeScreenFilePath || 'index.html', coverHtml: '' };
 }
 
+const SKETCH_ELEMENT_COUNT_CACHE_MAX = 128;
+const sketchSemanticCountCache = new Map<string, number>();
+
+function fastCountSketchElementsForSummary(sketchSceneJson?: string): number {
+  if (!sketchSceneJson) return 0;
+  const trimmed = sketchSceneJson.trim();
+  if (!trimmed || trimmed === '{}' || trimmed === 'null') return 0;
+  // Fast O(1) skip for blank or empty-elements Excalidraw documents (avoids JSON.parse on non-sketch projects)
+  if (
+    trimmed === '{"elements":[],"appState":null,"files":{}}' ||
+    !trimmed.includes('"elements"') ||
+    /"elements"\s*:\s*\[\s*\]/.test(trimmed)
+  ) {
+    return 0;
+  }
+  const cached = sketchSemanticCountCache.get(trimmed);
+  if (cached !== undefined) return cached;
+  const computed = countSanitizedSemanticSketchElements(trimmed);
+  if (sketchSemanticCountCache.size >= SKETCH_ELEMENT_COUNT_CACHE_MAX) {
+    const oldestKey = sketchSemanticCountCache.keys().next().value;
+    if (oldestKey !== undefined) sketchSemanticCountCache.delete(oldestKey);
+  }
+  sketchSemanticCountCache.set(trimmed, computed);
+  return computed;
+}
+
 function stripExcalidrawEmbeddedFilesForSummary(sketchSceneJson?: string): string {
   if (!sketchSceneJson || !sketchSceneJson.trim()) return '';
+  // Fast O(1) path when `files` map is absent or empty (`"files":{}`)
+  if (!/"files"\s*:\s*\{\s*"/.test(sketchSceneJson)) {
+    return sketchSceneJson;
+  }
   try {
     const parsed = JSON.parse(sketchSceneJson) as Record<string, unknown>;
     if (parsed && typeof parsed === 'object' && parsed.files && Object.keys(parsed.files as object).length > 0) {
@@ -3959,16 +3990,19 @@ export function toProjectListSummary(project: ProjectRecord): ProjectListSummary
     project.messageCount >= loadedMsgCount
       ? project.messageCount
       : loadedMsgCount;
-  const loadedSketchCount =
-    project.sketchSceneJson && project.sketchSceneJson.trim()
-      ? countSanitizedSemanticSketchElements(project.sketchSceneJson)
-      : 0;
   const sketchElementCount =
     project.listSummaryOnly &&
     typeof project.sketchElementCountSummary === 'number' &&
-    project.sketchElementCountSummary >= loadedSketchCount
+    (!project.sketchSceneJson || !project.sketchSceneJson.trim() || project.activeStage !== 'sketch')
       ? project.sketchElementCountSummary
-      : loadedSketchCount;
+      : (() => {
+          const loadedSketchCount = fastCountSketchElementsForSummary(project.sketchSceneJson);
+          return project.listSummaryOnly &&
+            typeof project.sketchElementCountSummary === 'number' &&
+            project.sketchElementCountSummary >= loadedSketchCount
+            ? project.sketchElementCountSummary
+            : loadedSketchCount;
+        })();
   const hasSketch =
     sketchElementCount > 0 ||
     Boolean(project.listSummaryOnly && project.hasSketchSummary === true);
@@ -4013,6 +4047,18 @@ export function toProjectListSummary(project: ProjectRecord): ProjectListSummary
     shareEnabled: project.shareEnabled,
     updatedAt: project.updatedAt,
   };
+}
+
+export function toProjectSummaryDescriptor(
+  summary: ProjectListSummary
+): ProjectSummaryDescriptor {
+  const {
+    coverHtml: _coverHtml,
+    sketchSceneJson: _sketchSceneJson,
+    productGraph: _productGraph,
+    ...descriptor
+  } = summary;
+  return descriptor;
 }
 
 /**

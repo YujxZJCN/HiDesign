@@ -40,6 +40,7 @@ if (isNodeTestRunner) {
       'HIDESIGN_DATA_DIR',
       'HIDESIGN_ALLOW_TEST_LIVE_SERVICES',
       'HIDESIGN_STORE_FLUSH_DEBOUNCE_MS',
+      'HIDESIGN_CI_POSTGRES_URL',
     ]);
     const exactScrubKeys = new Set([
       'DATABASE_URL',

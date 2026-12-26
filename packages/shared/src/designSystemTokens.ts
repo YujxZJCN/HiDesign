@@ -1,5 +1,5 @@
 import type { DesignSystemCatalogItem } from './index';
-import { translateUiText, type UiLocale } from './i18n';
+import { translateUiText, type UiLocale } from './i18nRuntime';
 
 export type DesignSystemStyleMood = 'minimal' | 'editorial' | 'bold' | 'dark' | 'soft';
 

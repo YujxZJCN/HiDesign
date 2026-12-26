@@ -5,11 +5,13 @@
  * Declarative State Slots, Cross-Page Nav/Store Bridge, DOM Comment Anchor
  * telemetry, and DrawOverlay region inspection runtime bridge.
  */
+import '@hidesign/open-design-kit/manual-edit-preload';
 import {
-  buildManualEditBridge,
-  buildManualEditBridgeStyle,
-  buildManualEditKeyboardGuard,
-} from './bridge';
+  getManualEditInjectorHooks,
+  type ManualEditInjectorHooks,
+} from './manualEditHooks';
+
+export type { ManualEditInjectorHooks };
 
 export interface InjectPreviewRuntimeOptions {
   editModeEnabled?: boolean;
@@ -3934,9 +3936,10 @@ function applyInitialHtmlTagAttributes(
  * Polarity Runtime, Cross-Page Nav/Store Bridge, Opaque-Origin Storage/Cookie/History Shims,
  * DOM Comment Anchoring telemetry, and Region Inspection into any HTML prototype string.
  */
-export function injectHiDesignPreviewBridges(
+export function injectPreviewBridgesWithHooks(
   rawHtml: string,
-  options: InjectPreviewRuntimeOptions = {}
+  options: InjectPreviewRuntimeOptions = {},
+  manualEditHooks?: ManualEditInjectorHooks
 ): string {
   const {
     editModeEnabled = false,
@@ -3984,15 +3987,40 @@ export function injectHiDesignPreviewBridges(
   const cspMetaTag = buildPrototypeSandboxCspMetaTag({ allowExternalAssets });
   const safeTokensCss = escapeInjectCssStyleClose(designTokensCss);
   const tokenTag = `<style data-od-sandbox-shim id="hidesign-design-tokens">\n${safeTokensCss}\n</style>`;
-  const preAuthorScripts = `${buildHiDesignPreAuthorBootstrapScript(filePath, parentOrigin, initialQuery, initialHash, initialStore)}\n${buildManualEditKeyboardGuard()}`;
+  const preAuthorBootstrap = buildHiDesignPreAuthorBootstrapScript(
+    filePath,
+    parentOrigin,
+    initialQuery,
+    initialHash,
+    initialStore
+  );
+  const preAuthorScripts = manualEditHooks
+    ? `${preAuthorBootstrap}\n${manualEditHooks.buildManualEditKeyboardGuard()}`
+    : preAuthorBootstrap;
   const baseHeadInject = `${cspMetaTag}\n${tokenTag}\n${HIDESIGN_TOKEN_ALIASES_STYLE}\n${preAuthorScripts}`;
 
   const safeTweaksCss = escapeInjectCssStyleClose(explicitTweaksCss);
   const tweaksTag = safeTweaksCss.trim()
     ? `<style data-od-sandbox-shim id="hidesign-user-tweaks">\n${safeTweaksCss}\n</style>\n`
     : '';
-  const tailHeadInject = `${tweaksTag}${HIDESIGN_RUNTIME_BRIDGE_STYLE}\n${buildManualEditBridgeStyle()}`;
-  const bodyInject = `${buildManualEditBridge(editModeEnabled)}\n${buildHiDesignRuntimeBridgeScript(filePath, parentOrigin, initialQuery, initialHash, initialStore, collabPointerTracking, locale === 'en' ? 'en' : 'zh', origThemeAttr, origModeAttr, origHasDarkClass)}`;
+  const tailHeadInject = manualEditHooks
+    ? `${tweaksTag}${HIDESIGN_RUNTIME_BRIDGE_STYLE}\n${manualEditHooks.buildManualEditBridgeStyle()}`
+    : `${tweaksTag}${HIDESIGN_RUNTIME_BRIDGE_STYLE}`;
+  const runtimeBridgeScript = buildHiDesignRuntimeBridgeScript(
+    filePath,
+    parentOrigin,
+    initialQuery,
+    initialHash,
+    initialStore,
+    collabPointerTracking,
+    locale === 'en' ? 'en' : 'zh',
+    origThemeAttr,
+    origModeAttr,
+    origHasDarkClass
+  );
+  const bodyInject = manualEditHooks
+    ? `${manualEditHooks.buildManualEditBridge(editModeEnabled)}\n${runtimeBridgeScript}`
+    : runtimeBridgeScript;
 
   if (htmlOpenMatch) {
     const updatedTag = `<html${applyInitialHtmlTagAttributes(rawHtmlAttrs, normalizedState, initialStateIsNative, resolvedThemePolarity, effectiveTheme)}>`;
@@ -4046,4 +4074,23 @@ export function injectHiDesignPreviewBridges(
   }
 
   return html;
+}
+
+export function injectHiDesignPreviewBridges(
+  rawHtml: string,
+  options: InjectPreviewRuntimeOptions = {}
+): string {
+  return injectPreviewBridgesWithHooks(rawHtml, options, getManualEditInjectorHooks());
+}
+
+/**
+ * Lightweight read-only preview runtime injector for `/share/[slug]` and standalone HTML exports.
+ * Provides 100% of Design System tokens, CSP, view states, theme polarity, cross-page navigation,
+ * and comment pin anchoring WITHOUT bundling the 340 KB Direct Edit `bridge.ts` kernel.
+ */
+export function injectReadOnlyPreviewBridges(
+  rawHtml: string,
+  options: InjectPreviewRuntimeOptions = {}
+): string {
+  return injectPreviewBridgesWithHooks(rawHtml, { ...options, editModeEnabled: false });
 }

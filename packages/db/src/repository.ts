@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, lt, or, sql } from 'drizzle-orm';
 import {
   normalizeProjectScreens,
   normalizeProjectWireframeCompat,
@@ -818,36 +818,330 @@ function normalizeLoadedProject(project: ProjectRecord): ProjectRecord {
   return normalized;
 }
 
-export async function listProjects(workspaceId?: string): Promise<ProjectRecord[]> {
+export interface ProjectListPaginationOptions {
+  limit?: number;
+  cursor?: string | null;
+}
+
+export interface PaginatedProjectListResult<T> {
+  items: T[];
+  nextCursor: string | null;
+  hasMore: boolean;
+}
+
+interface DecodedProjectCursor {
+  updatedAtMs?: number;
+  id: string;
+}
+
+export function encodeProjectListCursor(item: { id: string; updatedAt?: string }): string {
+  const updatedAtMs = parseProjectUpdatedAtMs(item.updatedAt);
+  return Buffer.from(
+    JSON.stringify({
+      id: item.id,
+      ...(Number.isFinite(updatedAtMs) ? { u: Math.floor(updatedAtMs) } : {}),
+    }),
+    'utf8'
+  ).toString('base64url');
+}
+
+export function decodeProjectListCursor(raw?: string | null): DecodedProjectCursor | null {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return null;
+  try {
+    const decoded = JSON.parse(Buffer.from(trimmed, 'base64url').toString('utf8')) as {
+      id?: unknown;
+      u?: unknown;
+    };
+    if (decoded && typeof decoded.id === 'string' && decoded.id.trim()) {
+      return {
+        id: decoded.id.trim(),
+        ...(typeof decoded.u === 'number' && Number.isFinite(decoded.u)
+          ? { updatedAtMs: decoded.u }
+          : {}),
+      };
+    }
+  } catch {
+    // Allow plain project ID cursor fallback
+  }
+  return { id: trimmed };
+}
+
+function normalizePaginationLimit(rawLimit?: number): number | undefined {
+  if (typeof rawLimit !== 'number' || !Number.isFinite(rawLimit) || rawLimit <= 0) {
+    return undefined;
+  }
+  return Math.min(200, Math.max(1, Math.floor(rawLimit)));
+}
+
+function sliceItemsWithCursor<T extends { id: string; updatedAt?: string }>(
+  ordered: T[],
+  options?: ProjectListPaginationOptions
+): PaginatedProjectListResult<T> {
+  const limit = normalizePaginationLimit(options?.limit);
+  const cursor = decodeProjectListCursor(options?.cursor);
+  let startIdx = 0;
+  if (cursor) {
+    const exactIdx = ordered.findIndex((item) => item.id === cursor.id);
+    if (exactIdx >= 0) {
+      startIdx = exactIdx + 1;
+    } else if (cursor.updatedAtMs !== undefined) {
+      const fallbackIdx = ordered.findIndex((item) => {
+        const ts = parseProjectUpdatedAtMs(item.updatedAt);
+        if (!Number.isFinite(ts)) return true;
+        if (ts < cursor.updatedAtMs!) return true;
+        if (ts === cursor.updatedAtMs! && item.id < cursor.id) return true;
+        return false;
+      });
+      startIdx = fallbackIdx >= 0 ? fallbackIdx : ordered.length;
+    } else {
+      startIdx = ordered.length;
+    }
+  }
+  if (!limit) {
+    return {
+      items: ordered.slice(startIdx),
+      nextCursor: null,
+      hasMore: false,
+    };
+  }
+  const window = ordered.slice(startIdx, startIdx + limit + 1);
+  const hasMore = window.length > limit;
+  const items = hasMore ? window.slice(0, limit) : window;
+  const last = items[items.length - 1];
+  return {
+    items,
+    nextCursor: hasMore && last ? encodeProjectListCursor(last) : null,
+    hasMore,
+  };
+}
+
+function isUndefinedSummaryColumnError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  const code = (err as { code?: string } | null)?.code;
+  return code === '42703' || /summary_json/i.test(msg);
+}
+
+async function syncRemoteBlobsIsolated(
+  project: ProjectRecord,
+  previousFilePaths?: Iterable<string>,
+  previousFiles?: Record<string, string>
+): Promise<void> {
+  try {
+    await syncRemoteBlobsIfConfigured(project, previousFilePaths, previousFiles);
+  } catch (err) {
+    console.warn(
+      `[storage] S3 write-through mirror failed after primary save for project "${project.id}":`,
+      err instanceof Error ? err.message : err
+    );
+  }
+}
+
+export async function listProjectsPage(
+  workspaceId?: string,
+  options?: ProjectListPaginationOptions
+): Promise<PaginatedProjectListResult<ProjectRecord>> {
   const ws = workspaceId || DEFAULT_WORKSPACE_ID;
+  const limit = normalizePaginationLimit(options?.limit);
+  const decodedCursor = decodeProjectListCursor(options?.cursor);
   const pgDb = getPgDb();
   if (pgDb) {
-    const rows = await pgDb
+    let cursorClause = eq(schema.projects.workspaceId, ws);
+    if (decodedCursor) {
+      let cursorDate: Date | null =
+        decodedCursor.updatedAtMs !== undefined ? new Date(decodedCursor.updatedAtMs) : null;
+      if (!cursorDate) {
+        const anchorRows = await pgDb
+          .select({ updatedAt: schema.projects.updatedAt })
+          .from(schema.projects)
+          .where(and(eq(schema.projects.workspaceId, ws), eq(schema.projects.id, decodedCursor.id)))
+          .limit(1);
+        cursorDate = anchorRows[0]?.updatedAt ?? null;
+      }
+      if (!cursorDate) {
+        return { items: [], nextCursor: null, hasMore: false };
+      }
+      cursorClause = and(
+        eq(schema.projects.workspaceId, ws),
+        or(
+          lt(schema.projects.updatedAt, cursorDate),
+          and(eq(schema.projects.updatedAt, cursorDate), lt(schema.projects.id, decodedCursor.id))
+        )!
+      )!;
+    }
+
+    const baseQuery = pgDb
       .select({ stateJson: schema.projects.stateJson })
       .from(schema.projects)
-      .where(eq(schema.projects.workspaceId, ws))
-      .orderBy(desc(schema.projects.updatedAt), desc(schema.projects.createdAt));
-    return rows.map((r) => normalizeLoadedProject(r.stateJson as ProjectRecord));
+      .where(cursorClause)
+      .orderBy(
+        desc(schema.projects.updatedAt),
+        desc(schema.projects.createdAt),
+        desc(schema.projects.id)
+      );
+    const rows = limit ? await baseQuery.limit(limit + 1) : await baseQuery;
+    const hasMore = Boolean(limit && rows.length > limit);
+    const pageRows = hasMore && limit ? rows.slice(0, limit) : rows;
+    const items = pageRows.map((r) => normalizeLoadedProject(r.stateJson as ProjectRecord));
+    const last = items[items.length - 1];
+    return {
+      items,
+      nextCursor: hasMore && last ? encodeProjectListCursor(last) : null,
+      hasMore,
+    };
   }
 
   const cached = await readStoreCachedInternal();
-  if (!cached) return [];
+  if (!cached) return { items: [], nextCursor: null, hasMore: false };
   const scoped = cached.projects.filter(
-    (p) => (p.workspaceId || DEFAULT_WORKSPACE_ID) === ws || (ws === DEFAULT_WORKSPACE_ID && p.workspaceId === 'ws-default')
+    (p) =>
+      (p.workspaceId || DEFAULT_WORKSPACE_ID) === ws ||
+      (ws === DEFAULT_WORKSPACE_ID && p.workspaceId === 'ws-default')
   );
-  return sortProjects(
+  const sorted = sortProjects(
     scoped.map((p) => normalizeLoadedProject(p)),
     'updated-desc'
   );
+  return sliceItemsWithCursor(sorted, options);
 }
 
-export async function listProjectSummaries(workspaceId?: string): Promise<ProjectListSummary[]> {
-  const projects = await listProjects(workspaceId);
-  return projects.map((p) => toProjectListSummary(p));
+export async function listProjects(
+  workspaceId?: string,
+  options?: ProjectListPaginationOptions
+): Promise<ProjectRecord[]> {
+  const page = await listProjectsPage(workspaceId, options);
+  return page.items;
 }
 
-export async function listProjectsForCards(workspaceId?: string): Promise<ProjectRecord[]> {
-  const summaries = await listProjectSummaries(workspaceId);
+export async function listProjectSummariesPage(
+  workspaceId?: string,
+  options?: ProjectListPaginationOptions
+): Promise<PaginatedProjectListResult<ProjectListSummary>> {
+  const ws = workspaceId || DEFAULT_WORKSPACE_ID;
+  const limit = normalizePaginationLimit(options?.limit);
+  const decodedCursor = decodeProjectListCursor(options?.cursor);
+  const pgDb = getPgDb();
+  if (pgDb) {
+    try {
+      let cursorClause = eq(schema.projects.workspaceId, ws);
+      if (decodedCursor) {
+        let cursorDate: Date | null =
+          decodedCursor.updatedAtMs !== undefined ? new Date(decodedCursor.updatedAtMs) : null;
+        if (!cursorDate) {
+          const anchorRows = await pgDb
+            .select({ updatedAt: schema.projects.updatedAt })
+            .from(schema.projects)
+            .where(
+              and(eq(schema.projects.workspaceId, ws), eq(schema.projects.id, decodedCursor.id))
+            )
+            .limit(1);
+          cursorDate = anchorRows[0]?.updatedAt ?? null;
+        }
+        if (!cursorDate) {
+          return { items: [], nextCursor: null, hasMore: false };
+        }
+        cursorClause = and(
+          eq(schema.projects.workspaceId, ws),
+          or(
+            lt(schema.projects.updatedAt, cursorDate),
+            and(
+              eq(schema.projects.updatedAt, cursorDate),
+              lt(schema.projects.id, decodedCursor.id)
+            )
+          )!
+        )!;
+      }
+
+      const baseQuery = pgDb
+        .select({
+          id: schema.projects.id,
+          summaryJson: schema.projects.summaryJson,
+          updatedAt: schema.projects.updatedAt,
+        })
+        .from(schema.projects)
+        .where(cursorClause)
+        .orderBy(
+          desc(schema.projects.updatedAt),
+          desc(schema.projects.createdAt),
+          desc(schema.projects.id)
+        );
+      const rows = limit ? await baseQuery.limit(limit + 1) : await baseQuery;
+      const hasMore = Boolean(limit && rows.length > limit);
+      const pageRows = hasMore && limit ? rows.slice(0, limit) : rows;
+
+      const missingIds = pageRows
+        .filter((r) => !r.summaryJson || typeof r.summaryJson !== 'object')
+        .map((r) => r.id);
+      const backfilledById = new Map<string, ProjectListSummary>();
+      if (missingIds.length > 0) {
+        const rawLegacyRows = await pgDb
+          .select({ id: schema.projects.id, stateJson: schema.projects.stateJson })
+          .from(schema.projects)
+          .where(inArray(schema.projects.id, missingIds));
+        await Promise.all(
+          rawLegacyRows.map(async (legacyRow) => {
+            const hydrated = normalizeLoadedProject(legacyRow.stateJson as ProjectRecord);
+            const computed = toProjectListSummary(hydrated);
+            backfilledById.set(legacyRow.id, computed);
+            await pgDb
+              .update(schema.projects)
+              .set({ summaryJson: computed })
+              .where(eq(schema.projects.id, legacyRow.id))
+              .catch(() => undefined);
+          })
+        );
+      }
+
+      const items: ProjectListSummary[] = [];
+      for (const row of pageRows) {
+        if (row.summaryJson && typeof row.summaryJson === 'object') {
+          items.push(row.summaryJson as ProjectListSummary);
+        } else {
+          const filled = backfilledById.get(row.id);
+          if (filled) items.push(filled);
+        }
+      }
+      const last = items[items.length - 1];
+      return {
+        items,
+        nextCursor: hasMore && last ? encodeProjectListCursor(last) : null,
+        hasMore,
+      };
+    } catch (err) {
+      if (!isUndefinedSummaryColumnError(err)) {
+        throw err;
+      }
+      // Graceful fallback when running against an unmigrated database prior to 0003_projects_summary_json.sql
+      const fallbackPage = await listProjectsPage(workspaceId, options);
+      return {
+        items: fallbackPage.items.map((p) => toProjectListSummary(p)),
+        nextCursor: fallbackPage.nextCursor,
+        hasMore: fallbackPage.hasMore,
+      };
+    }
+  }
+
+  const fullPage = await listProjectsPage(workspaceId, options);
+  return {
+    items: fullPage.items.map((p) => toProjectListSummary(p)),
+    nextCursor: fullPage.nextCursor,
+    hasMore: fullPage.hasMore,
+  };
+}
+
+export async function listProjectSummaries(
+  workspaceId?: string,
+  options?: ProjectListPaginationOptions
+): Promise<ProjectListSummary[]> {
+  const page = await listProjectSummariesPage(workspaceId, options);
+  return page.items;
+}
+
+export async function listProjectsForCards(
+  workspaceId?: string,
+  options?: ProjectListPaginationOptions
+): Promise<ProjectRecord[]> {
+  const summaries = await listProjectSummaries(workspaceId, options);
   return summaries.map((s) => stripProjectForListSummary(s));
 }
 
@@ -1019,6 +1313,7 @@ export async function saveProject(
         previousPgFiles = { ...prevState.files };
       }
     }
+    const nextSummary = toProjectListSummary(next);
     await pgDb
       .insert(schema.projects)
       .values({
@@ -1031,6 +1326,7 @@ export async function saveProject(
         designSystemSlug: next.productGraph.designSystemSlug,
         productGraph: next.productGraph,
         stateJson: next,
+        summaryJson: nextSummary,
         currentHeadVersionId: next.versions[next.versions.length - 1]?.id ?? null,
         updatedAt: new Date(next.updatedAt),
       })
@@ -1044,11 +1340,12 @@ export async function saveProject(
           designSystemSlug: next.productGraph.designSystemSlug,
           productGraph: next.productGraph,
           stateJson: next,
+          summaryJson: nextSummary,
           currentHeadVersionId: next.versions[next.versions.length - 1]?.id ?? null,
           updatedAt: new Date(next.updatedAt),
         },
       });
-    await syncRemoteBlobsIfConfigured(next, previousFilePaths, previousPgFiles);
+    await syncRemoteBlobsIsolated(next, previousFilePaths, previousPgFiles);
     return next;
   }
 
@@ -1069,7 +1366,7 @@ export async function saveProject(
     await commitStoreMutation(targetState, store);
   });
 
-  await syncRemoteBlobsIfConfigured(next, previousFilePaths, previousLocalFiles);
+  await syncRemoteBlobsIsolated(next, previousFilePaths, previousLocalFiles);
   return next;
 }
 
@@ -1120,6 +1417,7 @@ export async function updateProjectAtomic(
         updatedAt: resolveNextProjectUpdatedAt(existing.updatedAt, options?.preserveUpdatedAt),
       };
       normalizedProjectCache.set(next, next);
+      const nextSummary = toProjectListSummary(next);
       await tx
         .update(schema.projects)
         .set({
@@ -1130,6 +1428,7 @@ export async function updateProjectAtomic(
           designSystemSlug: next.productGraph.designSystemSlug,
           productGraph: next.productGraph,
           stateJson: next,
+          summaryJson: nextSummary,
           currentHeadVersionId: next.versions[next.versions.length - 1]?.id ?? null,
           updatedAt: new Date(next.updatedAt),
         })
@@ -1138,7 +1437,7 @@ export async function updateProjectAtomic(
       return next;
     });
     if (savedPg && wrotePgUpdate) {
-      await syncRemoteBlobsIfConfigured(savedPg, previousFilePaths, previousPgFiles);
+      await syncRemoteBlobsIsolated(savedPg, previousFilePaths, previousPgFiles);
     }
     return savedPg;
   }
@@ -1186,7 +1485,7 @@ export async function updateProjectAtomic(
   });
 
   if (saved && wroteUpdate) {
-    await syncRemoteBlobsIfConfigured(saved, previousFilePaths, previousLocalFiles);
+    await syncRemoteBlobsIsolated(saved, previousFilePaths, previousLocalFiles);
   }
   return saved;
 }

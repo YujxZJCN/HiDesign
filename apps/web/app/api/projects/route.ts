@@ -1,14 +1,15 @@
 import { NextResponse } from 'next/server';
 import {
   createNewProject,
-  listProjectSummaries,
-  listProjects,
+  listProjectSummariesPage,
+  listProjectsPage,
   resolveRequestUser,
 } from '@hidesign/db';
 import {
   resolveRequestUiLocale,
   stripHistoricalVersionContent,
   stripProjectForListSummary,
+  toProjectSummaryDescriptor,
   type StageMode,
 } from '@hidesign/shared';
 import { checkWorkspacePermission } from '../../../src/lib/authz';
@@ -25,17 +26,30 @@ export async function GET(request: Request) {
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     const searchParams = new URL(request.url).searchParams;
     const summary = searchParams.get('summary') === '1';
+    const rawLimit = searchParams.get('limit');
+    const parsedLimit =
+      rawLimit !== null && rawLimit.trim() !== '' ? Number(rawLimit) : undefined;
+    const limit =
+      typeof parsedLimit === 'number' && Number.isFinite(parsedLimit) && parsedLimit > 0
+        ? Math.min(200, Math.floor(parsedLimit))
+        : undefined;
+    const cursor = searchParams.get('cursor')?.trim() || undefined;
+    const pagination = limit || cursor ? { limit, cursor } : undefined;
+
     if (summary) {
-      const summaries = await listProjectSummaries(user.workspaceId);
+      const page = await listProjectSummariesPage(user.workspaceId, pagination);
       return NextResponse.json({
-        projects: summaries.map(stripProjectForListSummary),
-        summaries,
+        projects: page.items.map(stripProjectForListSummary),
+        // Metadata-only descriptors (omits duplicate coverHtml, sketchSceneJson & productGraph -> ~50% smaller wire payload)
+        summaries: page.items.map(toProjectSummaryDescriptor),
+        ...(pagination ? { nextCursor: page.nextCursor, hasMore: page.hasMore } : {}),
       });
     }
-    const projects = await listProjects(user.workspaceId);
+    const page = await listProjectsPage(user.workspaceId, pagination);
     const lite = searchParams.get('lite') === '1';
     return NextResponse.json({
-      projects: lite ? projects.map(stripHistoricalVersionContent) : projects,
+      projects: lite ? page.items.map(stripHistoricalVersionContent) : page.items,
+      ...(pagination ? { nextCursor: page.nextCursor, hasMore: page.hasMore } : {}),
     });
   } catch (err) {
     return NextResponse.json({ error: String(err) }, { status: 500 });

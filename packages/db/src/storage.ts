@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
+import net from 'node:net';
 import path from 'node:path';
 
 export interface BlobStorageAdapter {
@@ -85,12 +86,43 @@ export class LocalBlobStorage implements BlobStorageAdapter {
   }
 }
 
+export const DEFAULT_S3_REQUEST_TIMEOUT_MS = 8_000;
+
 export interface S3Config {
   endpoint: string;
   bucket: string;
   region: string;
   accessKeyId: string;
   secretAccessKey: string;
+  /** Defaults to true for custom S3/MinIO endpoints; set false for AWS virtual-hosted bucket URLs */
+  forcePathStyle?: boolean;
+  /** Per-request HTTP timeout in milliseconds (defaults to S3_REQUEST_TIMEOUT_MS or 8000ms) */
+  requestTimeoutMs?: number;
+}
+
+export function resolveS3ForcePathStyle(
+  explicit?: boolean,
+  env: NodeJS.ProcessEnv = process.env
+): boolean {
+  if (typeof explicit === 'boolean') return explicit;
+  const raw = (env.S3_FORCE_PATH_STYLE || '').trim().toLowerCase();
+  if (raw === 'false' || raw === '0' || raw === 'no' || raw === 'off') return false;
+  if (raw === 'true' || raw === '1' || raw === 'yes' || raw === 'on') return true;
+  return true;
+}
+
+export function resolveS3RequestTimeoutMs(
+  explicit?: number,
+  env: NodeJS.ProcessEnv = process.env
+): number {
+  if (typeof explicit === 'number' && Number.isFinite(explicit) && explicit > 0) {
+    return Math.max(50, Math.floor(explicit));
+  }
+  const raw = Number((env.S3_REQUEST_TIMEOUT_MS || '').trim());
+  if (Number.isFinite(raw) && raw > 0) {
+    return Math.max(50, Math.floor(raw));
+  }
+  return DEFAULT_S3_REQUEST_TIMEOUT_MS;
 }
 
 function sha256Hex(data: string | Buffer): string {
@@ -119,14 +151,38 @@ export class S3BlobStorage implements BlobStorageAdapter {
     this.cfg = cfg;
   }
 
+  private resolveObjectUrl(cleanKey: string): URL {
+    const base = this.cfg.endpoint.replace(/\/+$/, '');
+    const baseUrl = new URL(base);
+    const baseHostClean = baseUrl.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    const usePathStyle =
+      resolveS3ForcePathStyle(this.cfg.forcePathStyle) ||
+      net.isIP(baseHostClean) !== 0 ||
+      baseHostClean === 'localhost' ||
+      this.cfg.bucket.includes('.');
+    const basePath = baseUrl.pathname.replace(/\/+$/, '');
+    if (usePathStyle) {
+      return new URL(
+        `${baseUrl.origin}${basePath}/${encodeRfc3986Segment(this.cfg.bucket)}/${cleanKey}`
+      );
+    }
+    const virtualUrl = new URL(baseUrl.toString());
+    virtualUrl.hostname = `${this.cfg.bucket}.${baseUrl.hostname}`;
+    virtualUrl.pathname = `${basePath}/${cleanKey}`;
+    return virtualUrl;
+  }
+
+  private createTimeoutSignal(): AbortSignal {
+    return AbortSignal.timeout(resolveS3RequestTimeoutMs(this.cfg.requestTimeoutMs));
+  }
+
   private signRequest(method: 'GET' | 'PUT' | 'DELETE', key: string, body: Buffer, contentType?: string) {
     const cleanKey = key
       .replace(/^\/+/, '')
       .split('/')
       .map((seg) => encodeRfc3986Segment(seg))
       .join('/');
-    const base = this.cfg.endpoint.replace(/\/+$/, '');
-    const url = new URL(`${base}/${encodeRfc3986Segment(this.cfg.bucket)}/${cleanKey}`);
+    const url = this.resolveObjectUrl(cleanKey);
 
     const now = new Date();
     const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, '');
@@ -177,7 +233,12 @@ export class S3BlobStorage implements BlobStorageAdapter {
     const buf = typeof body === 'string' ? Buffer.from(body, 'utf8') : body;
     const effectiveType = contentType?.trim() || inferBlobContentType(key);
     const { url, headers } = this.signRequest('PUT', key, buf, effectiveType);
-    const res = await fetch(url, { method: 'PUT', headers, body: new Uint8Array(buf) });
+    const res = await fetch(url, {
+      method: 'PUT',
+      headers,
+      body: new Uint8Array(buf),
+      signal: this.createTimeoutSignal(),
+    });
     if (!res.ok) {
       throw new Error(`S3 putObject failed (${res.status}): ${await res.text()}`);
     }
@@ -186,7 +247,11 @@ export class S3BlobStorage implements BlobStorageAdapter {
 
   async getObject(key: string): Promise<string | null> {
     const { url, headers } = this.signRequest('GET', key, Buffer.alloc(0));
-    const res = await fetch(url, { method: 'GET', headers });
+    const res = await fetch(url, {
+      method: 'GET',
+      headers,
+      signal: this.createTimeoutSignal(),
+    });
     if (res.status === 404) return null;
     if (!res.ok) {
       throw new Error(`S3 getObject failed (${res.status})`);
@@ -196,7 +261,11 @@ export class S3BlobStorage implements BlobStorageAdapter {
 
   async deleteObject(key: string): Promise<void> {
     const { url, headers } = this.signRequest('DELETE', key, Buffer.alloc(0));
-    const res = await fetch(url, { method: 'DELETE', headers });
+    const res = await fetch(url, {
+      method: 'DELETE',
+      headers,
+      signal: this.createTimeoutSignal(),
+    });
     if (res.status === 404) return;
     if (!res.ok) {
       throw new Error(`S3 deleteObject failed (${res.status}): ${await res.text().catch(() => '')}`);
@@ -229,6 +298,8 @@ export function createBlobStorage(): BlobStorageAdapter {
       region: process.env.S3_REGION?.trim() || 'auto',
       accessKeyId,
       secretAccessKey,
+      forcePathStyle: resolveS3ForcePathStyle(),
+      requestTimeoutMs: resolveS3RequestTimeoutMs(),
     });
   }
 

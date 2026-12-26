@@ -1,12 +1,13 @@
 'use client';
 
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import dynamic from 'next/dynamic';
 import {
   parseSketchWorkspaceDocument,
   serializeExcalidrawSketchScene,
-  type DrawAnnotationSubmission,
   type ExcalidrawSketchScene,
-} from '@hidesign/open-design-kit';
+} from '@hidesign/open-design-kit/sketch-model';
+import type { DrawAnnotationSubmission } from '@hidesign/open-design-kit/draw-overlay';
 import {
   addScopeOptionToProject,
   applyDesignTweaksPatch,
@@ -136,7 +137,8 @@ import {
   type StreamingChatState,
   type StreamingTextStore,
 } from './ProjectChatPane';
-import { ProjectRightWorkspace } from './ProjectRightWorkspace';
+import type { ProjectRightWorkspaceProps } from './ProjectRightWorkspace';
+import type { VersionTreeModalProps } from './VersionTreeModal';
 import { preloadSketchCanvasModule } from './SketchCanvasHost';
 import { SKETCH_PREVIEW_PREPAINT_SCRIPT } from '../../lib/sketchPreviewCache';
 import {
@@ -159,8 +161,17 @@ import {
   CritiqueDrawer,
   ModelSettingsModal,
   ShareHandoffModal,
-  VersionTreeModal,
 } from '../StudioModals';
+
+const ProjectRightWorkspace = dynamic<ProjectRightWorkspaceProps>(
+  () => import('./ProjectRightWorkspace').then((mod) => mod.ProjectRightWorkspace),
+  { ssr: true }
+);
+
+const VersionTreeModal = dynamic<VersionTreeModalProps>(
+  () => import('./VersionTreeModal').then((mod) => mod.VersionTreeModal),
+  { ssr: false }
+);
 import { CommandPaletteModal } from './CommandPaletteModal';
 import type { NotificationWorkspaceSyncEvent } from './NotificationBell';
 import { StudioErrorBoundary } from './StudioErrorBoundary';
@@ -441,7 +452,11 @@ export const OpenDesignApp: React.FC<{
   }
 
   const [projects, setProjects] = useState<ProjectRecord[]>(() =>
-    bootstrappedProject ? [bootstrappedProject] : []
+    bootstrappedProject
+      ? [bootstrappedProject]
+      : Array.isArray(initialBootstrap?.initialProjects)
+        ? initialBootstrap!.initialProjects!
+        : []
   );
   const projectsRef = useRef<ProjectRecord[]>(projects);
   projectsRef.current = projects;

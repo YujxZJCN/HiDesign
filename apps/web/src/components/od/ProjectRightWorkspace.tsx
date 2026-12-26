@@ -175,7 +175,7 @@ interface PendingPinDraft {
   anchorRect?: { x: number; y: number; width: number; height: number };
 }
 
-interface ProjectRightWorkspaceProps {
+export interface ProjectRightWorkspaceProps {
   project: ProjectRecord;
   stage: StageMode;
   workflow?: StageWorkflowSummary;

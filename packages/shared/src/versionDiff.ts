@@ -4,7 +4,7 @@ import {
   localizeSystemVersionLabel,
   translateUiText,
   type UiLocale,
-} from './i18n';
+} from './i18nRuntime';
 import type {
   ArtifactVersionRecord,
   PrototypeViewState,
