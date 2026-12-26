@@ -874,3 +874,20 @@ test('P0-A4: Anthropic & OpenRouter Prompt Caching injects cache_control: { type
     }
   });
 });
+
+test('P0-A5 (Review Regression): validateModuleScriptSyntax supports Unicode ECMAScript identifiers in import/export declarations', () => {
+  const unicodeModuleErr = validateModuleScriptSyntax(`
+    import 默认图表, { 渲染曲线 as 绘制趋势 } from './charts.mjs';
+    export const 默认配置 = { 阈值: 95 };
+    export async function 刷新看板() {
+      const 数据 = await Promise.resolve(默认配置);
+      return 绘制趋势 ? 默认图表 : 数据;
+    }
+  `);
+  assert.equal(unicodeModuleErr, null);
+
+  const unicodeBrokenErr = validateModuleScriptSyntax(`
+    export const 默认配置 = { 阈值: ;
+  `);
+  assert.notEqual(unicodeBrokenErr, null);
+});

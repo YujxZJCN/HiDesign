@@ -644,10 +644,16 @@ test('P0-C4a: S3BlobStorage enforces AbortSignal.timeout, supports S3_FORCE_PATH
       const json = (await res.json()) as {
         ok: boolean;
         status: string;
-        checks: { storage: { driver: string; ok: boolean } };
+        checks: { storage: { driver: string; ok: boolean; error?: string } };
       };
       assert.equal(json.ok, false);
       assert.equal(json.status, 'unhealthy');
+      assert.equal(json.checks.storage.error, 'database_unreachable');
+      assert.equal(
+        JSON.stringify(json).includes(String(deadPort)),
+        false,
+        '/api/health 503 must not leak internal database host/port strings'
+      );
       assert.equal(json.checks.storage.driver, 'postgres');
       assert.equal(json.checks.storage.ok, false);
     }
@@ -858,6 +864,61 @@ test(
           const listedNotifs = await listUserNotifications(reg.user.id);
           assert.equal(listedNotifs.notifications.length, 1);
           assert.equal(listedNotifs.notifications[0].meta?.isPublicShare, true);
+
+          // 6. Review Regression: SQL keyset cursor pagination with identical updated_at timestamps & inverted created_at vs id order never skips rows
+          const tieWs = 'ws-pg-tie-cursor';
+          const tieIso = '2026-06-15T12:00:00.000Z';
+          const tieA = await createNewProject('Tie Low ID', 'Newer created_at, lower lexical id', {
+            workspaceId: tieWs,
+          });
+          const tieB = await createNewProject('Tie High ID', 'Older created_at, higher lexical id', {
+            workspaceId: tieWs,
+          });
+          await saveProject(
+            {
+              ...tieA,
+              id: 'proj-tie-100',
+              shareSlug: 'tie-share-slug-100-unique-token-p0c',
+              updatedAt: tieIso,
+            },
+            { preserveUpdatedAt: true }
+          );
+          await saveProject(
+            {
+              ...tieB,
+              id: 'proj-tie-900',
+              shareSlug: 'tie-share-slug-900-unique-token-p0c',
+              updatedAt: tieIso,
+            },
+            { preserveUpdatedAt: true }
+          );
+          // Force inverted created_at in PostgreSQL: proj-tie-100 has NEWER created_at than proj-tie-900 while sharing identical updated_at!
+          const tieSql = postgres(activeDbUrl, { max: 1 });
+          try {
+            await tieSql`DELETE FROM projects WHERE workspace_id = ${tieWs} AND id NOT IN ('proj-tie-100', 'proj-tie-900')`;
+            await tieSql`UPDATE projects SET created_at = '2026-06-15T11:59:00.000Z', updated_at = ${tieIso} WHERE id = 'proj-tie-100'`;
+            await tieSql`UPDATE projects SET created_at = '2026-06-15T11:01:00.000Z', updated_at = ${tieIso} WHERE id = 'proj-tie-900'`;
+          } finally {
+            await tieSql.end({ timeout: 2 });
+          }
+
+          const tiePage1 = await listProjectSummariesPage(tieWs, { limit: 1 });
+          assert.equal(tiePage1.items.length, 1);
+          assert.equal(tiePage1.items[0].id, 'proj-tie-900');
+          assert.equal(tiePage1.hasMore, true);
+          assert.ok(tiePage1.nextCursor);
+
+          const tiePage2 = await listProjectSummariesPage(tieWs, {
+            limit: 1,
+            cursor: tiePage1.nextCursor,
+          });
+          assert.equal(
+            tiePage2.items.length,
+            1,
+            'Second page must NOT skip equal-updatedAt sibling with inverted created_at'
+          );
+          assert.equal(tiePage2.items[0].id, 'proj-tie-100');
+          assert.equal(tiePage2.hasMore, false);
         }
       );
     } finally {

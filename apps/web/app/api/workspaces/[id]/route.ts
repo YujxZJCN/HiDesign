@@ -81,22 +81,14 @@ export async function DELETE(
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     const { id } = await context.params;
 
-    let confirmName: string | undefined;
-    const rawText = await request.text().catch(() => '');
-    if (rawText.trim()) {
-      try {
-        const parsed: unknown = JSON.parse(rawText);
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-          return NextResponse.json({ error: '请求格式不正确' }, { status: 400 });
-        }
-        const body = parsed as { confirmName?: unknown };
-        if (typeof body.confirmName === 'string') {
-          confirmName = body.confirmName;
-        }
-      } catch {
-        return NextResponse.json({ error: '请求格式不正确' }, { status: 400 });
-      }
-    }
+    const parsedBody = await readJsonBodyWithLimit<{ confirmName?: unknown }>(request, {
+      maxBytes: API_BODY_LIMIT_AUTH_BYTES,
+      allowEmptyBody: true,
+      invalidBodyError: '请求格式不正确',
+    });
+    if (!parsedBody.ok) return parsedBody.response;
+    const confirmName =
+      typeof parsedBody.data.confirmName === 'string' ? parsedBody.data.confirmName : undefined;
 
     // Perform DB/auth authorization & deletion FIRST; abort in-flight runs before cascading data cleanup!
     const { deletedWorkspaceId, nextUser, affectedUserIds } = await deleteWorkspaceForUser(user, id, {

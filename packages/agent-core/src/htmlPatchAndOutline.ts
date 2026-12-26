@@ -168,10 +168,27 @@ function readJsStringLiteral(
   return { ok: false, error: 'Unterminated string literal in module declaration' };
 }
 
+const JS_ID_START_RE = /[\p{ID_Start}_$]/u;
+const JS_ID_CONTINUE_RE = /[\p{ID_Continue}$]/u;
+
+function isJsIdentifierStartAt(code: string, pos: number): boolean {
+  if (pos >= code.length) return false;
+  const cp = code.codePointAt(pos);
+  if (cp === undefined) return false;
+  return JS_ID_START_RE.test(String.fromCodePoint(cp));
+}
+
 function readJsIdentifier(code: string, from: number): { ident: string; end: number } | null {
-  if (from >= code.length || !/[A-Za-z_$]/.test(code[from])) return null;
-  let i = from + 1;
-  while (i < code.length && /[A-Za-z0-9_$]/.test(code[i])) i += 1;
+  if (!isJsIdentifierStartAt(code, from)) return null;
+  const firstCp = code.codePointAt(from)!;
+  let i = from + (firstCp > 0xffff ? 2 : 1);
+  while (i < code.length) {
+    const cp = code.codePointAt(i);
+    if (cp === undefined) break;
+    const chStr = String.fromCodePoint(cp);
+    if (!JS_ID_CONTINUE_RE.test(chStr)) break;
+    i += cp > 0xffff ? 2 : 1;
+  }
   return { ident: code.slice(from, i), end: i };
 }
 
@@ -820,7 +837,7 @@ function neutralizeAwaitForTopLevelReturnCheck(code: string): string {
       prevToken = '/re/';
       continue;
     }
-    if (/[A-Za-z_$]/.test(ch)) {
+    if (isJsIdentifierStartAt(code, i)) {
       const id = readJsIdentifier(code, i)!;
       const wsAfter = skipJsWsAndComments(code, id.end);
       const isObjKey = code[wsAfter.idx] === ':';
@@ -1028,7 +1045,7 @@ export function validateModuleScriptSyntax(body: string): string | null {
       prevToken = '/re/';
       continue;
     }
-    if (/[A-Za-z_$]/.test(ch)) {
+    if (isJsIdentifierStartAt(body, i)) {
       const id = readJsIdentifier(body, i)!;
       if (id.ident === 'import' && prevToken !== '.' && prevToken !== '?.') {
         const wsNext = skipJsWsAndComments(body, id.end);

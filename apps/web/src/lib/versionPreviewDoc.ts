@@ -24,6 +24,7 @@ export interface VersionPreviewOptions {
   initialStore?: Record<string, unknown>;
   locale?: UiLocale;
   allowExternalAssets?: boolean;
+  parentOrigin?: string;
 }
 
 function safeInlineJson(value: unknown): string {
@@ -339,6 +340,13 @@ html[data-hidesign-state="error"][data-hidesign-state-native="false"] #hidesign-
   const safeOrigDark = origHasDarkClass ? 'true' : 'false';
   const safeManagedKeys = safeInlineJson(MANAGED_PREVIEW_TOKEN_KEYS);
   const safeInitialCssVars = safeInlineJson(initialCssVars);
+  const resolvedParentOrigin =
+    typeof options?.parentOrigin === 'string' &&
+    options.parentOrigin.trim() &&
+    options.parentOrigin.trim() !== 'null'
+      ? options.parentOrigin.trim()
+      : '*';
+  const safeParentOrigin = safeInlineJson(resolvedParentOrigin);
 
   // Pre-body runtime stub ensures snapshots calling window.HiDesignNav / window.HiDesignStore /
   // localStorage / sessionStorage / document.cookie / history.replaceState on initial parse/execution
@@ -346,22 +354,27 @@ html[data-hidesign-state="error"][data-hidesign-state-native="false"] #hidesign-
   const preBodyRuntimeStub = `<script data-hidesign-vdiff-runtime-stub>
 (function(){
   var SLOT = ${safeSlot};
+  var PARENT_ORIGIN = ${safeParentOrigin};
   var navState = { screen: ${safeFilePath}, query: ${safeInitialQuery}, hash: ${safeInitialHash} };
   var memStore = Object.assign({}, ${safeInitialStore} || {});
   var listeners = [];
   var LS_PREFIX = '__hd_ls__:';
   var SS_PREFIX = '__hd_ss__:';
 
+  function postVdiffToParent(payload){
+    if (!window.parent || window.parent === window || typeof window.parent.postMessage !== 'function') return;
+    if (PARENT_ORIGIN && PARENT_ORIGIN !== '*' && PARENT_ORIGIN !== 'null') {
+      try { window.parent.postMessage(payload, PARENT_ORIGIN); return; } catch(e){}
+    }
+    try { window.parent.postMessage(payload, '*'); } catch(e){}
+  }
+
   function isInternalStorageKey(k){
     return typeof k === 'string' && (k.indexOf(LS_PREFIX) === 0 || k.indexOf(SS_PREFIX) === 0);
   }
   function postStoreChange(payload){
     if (SLOT !== 'preview') return;
-    try {
-      if (window.parent && window.parent !== window && typeof window.parent.postMessage === 'function') {
-        window.parent.postMessage(payload, '*');
-      }
-    } catch(e){}
+    postVdiffToParent(payload);
   }
 
   try {
@@ -523,16 +536,14 @@ html[data-hidesign-state="error"][data-hidesign-state-native="false"] #hidesign-
           var parsed = parseTarget(target);
           if (!parsed) return false;
           var finalQuery = (params ? serializeParams(params) : '') || parsed.query;
-          try {
-            window.parent.postMessage({
-              type: 'HIDESIGN_VDIFF_NAVIGATE',
-              slot: SLOT,
-              targetScreen: parsed.targetScreen,
-              query: finalQuery,
-              hash: parsed.hash,
-              rawTarget: String(target || '')
-            }, '*');
-          } catch(e){}
+          postVdiffToParent({
+            type: 'HIDESIGN_VDIFF_NAVIGATE',
+            slot: SLOT,
+            targetScreen: parsed.targetScreen,
+            query: finalQuery,
+            hash: parsed.hash,
+            rawTarget: String(target || '')
+          });
           if (SLOT !== 'preview' && typeof window.__HIDESIGN_VDIFF_TOAST__ === 'function') {
             try {
               var pfx = window.__HIDESIGN_LOCALE__ === 'en' ? 'Cross-screen target: ' : '跨页跳转目标：';
@@ -544,10 +555,10 @@ html[data-hidesign-state="error"][data-hidesign-state-native="false"] #hidesign-
           return true;
         },
         back: function(){
-          try { window.parent.postMessage({ type: 'HIDESIGN_VDIFF_HISTORY_NAV', slot: SLOT, direction: 'back' }, '*'); } catch(e){}
+          postVdiffToParent({ type: 'HIDESIGN_VDIFF_HISTORY_NAV', slot: SLOT, direction: 'back' });
         },
         forward: function(){
-          try { window.parent.postMessage({ type: 'HIDESIGN_VDIFF_HISTORY_NAV', slot: SLOT, direction: 'forward' }, '*'); } catch(e){}
+          postVdiffToParent({ type: 'HIDESIGN_VDIFF_HISTORY_NAV', slot: SLOT, direction: 'forward' });
         },
         getCurrentScreen: function(){ return navState.screen; },
         getQuery: function(){ return navState.query; },
@@ -642,17 +653,15 @@ html[data-hidesign-state="error"][data-hidesign-state-native="false"] #hidesign-
         assign: function(u){ vdLocProxy.href = u; },
         replace: function(u){ vdLocProxy.href = u; },
         reload: function(){
-          try {
-            window.parent.postMessage({
-              type: 'HIDESIGN_VDIFF_NAVIGATE',
-              slot: SLOT,
-              targetScreen: navState.screen,
-              query: navState.query || '',
-              hash: navState.hash || '',
-              rawTarget: navState.screen + (navState.query || '') + (navState.hash || ''),
-              reload: true
-            }, '*');
-          } catch(e){}
+          postVdiffToParent({
+            type: 'HIDESIGN_VDIFF_NAVIGATE',
+            slot: SLOT,
+            targetScreen: navState.screen,
+            query: navState.query || '',
+            hash: navState.hash || '',
+            rawTarget: navState.screen + (navState.query || '') + (navState.hash || ''),
+            reload: true
+          });
         },
         toString: function(){ return vdLocProxy.href; }
       };
@@ -669,6 +678,14 @@ html[data-hidesign-state="error"][data-hidesign-state-native="false"] #hidesign-
   const syncScript = `<script data-hidesign-vdiff-shim>
 (function(){
   var SLOT = ${safeSlot};
+  var PARENT_ORIGIN = ${safeParentOrigin};
+  function postVdiffToParent(payload){
+    if (!window.parent || window.parent === window || typeof window.parent.postMessage !== 'function') return;
+    if (PARENT_ORIGIN && PARENT_ORIGIN !== '*' && PARENT_ORIGIN !== 'null') {
+      try { window.parent.postMessage(payload, PARENT_ORIGIN); return; } catch(e){}
+    }
+    try { window.parent.postMessage(payload, '*'); } catch(e){}
+  }
   var INITIAL_VIEW_STATE = ${safeInitialState};
   var activeLocale = ${safeInitialLocale};
   try { window.__HIDESIGN_LOCALE__ = activeLocale; } catch(e){}
@@ -975,9 +992,7 @@ html[data-hidesign-state="error"][data-hidesign-state-native="false"] #hidesign-
       ev.preventDefault();
       var nextState = recoverBtn.getAttribute('data-hidesign-recover') || 'populated';
       applyViewState(nextState, false, true);
-      try {
-        window.parent.postMessage({ type: 'HIDESIGN_VDIFF_STATE_RECOVERED', slot: SLOT, targetState: nextState }, '*');
-      } catch(e){}
+      postVdiffToParent({ type: 'HIDESIGN_VDIFF_STATE_RECOVERED', slot: SLOT, targetState: nextState });
       if (!navEl) return;
     }
 
@@ -1004,18 +1019,16 @@ html[data-hidesign-state="error"][data-hidesign-state-native="false"] #hidesign-
         }
         ev.preventDefault();
         if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
-        try {
-          window.parent.postMessage({
-            type: 'HIDESIGN_VDIFF_NAVIGATE',
-            slot: SLOT,
-            targetScreen: parsedNav.targetScreen,
-            query: navQuery,
-            hash: navHash,
-            rawTarget: (navQuery !== parsedNav.query || navHash !== parsedNav.hash)
-              ? (parsedNav.targetScreen + navQuery + navHash)
-              : rawNav
-          }, '*');
-        } catch(e){}
+        postVdiffToParent({
+          type: 'HIDESIGN_VDIFF_NAVIGATE',
+          slot: SLOT,
+          targetScreen: parsedNav.targetScreen,
+          query: navQuery,
+          hash: navHash,
+          rawTarget: (navQuery !== parsedNav.query || navHash !== parsedNav.hash)
+            ? (parsedNav.targetScreen + navQuery + navHash)
+            : rawNav
+        });
         if (SLOT !== 'preview') {
           showVdiffToast(
             (activeLocale === 'en' ? 'Cross-screen target: ' : '跨页跳转目标：') + parsedNav.targetScreen + (navQuery || '') + (navHash || '')
@@ -1042,16 +1055,14 @@ html[data-hidesign-state="error"][data-hidesign-state-native="false"] #hidesign-
     if (/\\.html?(?:[?#]|$)/i.test(href)) {
       var parsedHref = parseLocalHtmlTarget(href);
       if (parsedHref) {
-        try {
-          window.parent.postMessage({
-            type: 'HIDESIGN_VDIFF_NAVIGATE',
-            slot: SLOT,
-            targetScreen: parsedHref.targetScreen,
-            query: parsedHref.query,
-            hash: parsedHref.hash,
-            rawTarget: href
-          }, '*');
-        } catch(e){}
+        postVdiffToParent({
+          type: 'HIDESIGN_VDIFF_NAVIGATE',
+          slot: SLOT,
+          targetScreen: parsedHref.targetScreen,
+          query: parsedHref.query,
+          hash: parsedHref.hash,
+          rawTarget: href
+        });
         if (SLOT !== 'preview') {
           showVdiffToast(
             (activeLocale === 'en' ? 'Cross-screen target: ' : '跨页跳转目标：') + parsedHref.targetScreen + (parsedHref.query || '') + (parsedHref.hash || '')
@@ -1096,16 +1107,14 @@ html[data-hidesign-state="error"][data-hidesign-state-native="false"] #hidesign-
             }
           } catch(_){}
         }
-        try {
-          window.parent.postMessage({
-            type: 'HIDESIGN_VDIFF_NAVIGATE',
-            slot: SLOT,
-            targetScreen: parsedAction.targetScreen,
-            query: finalQuery,
-            hash: parsedAction.hash,
-            rawTarget: rawAction
-          }, '*');
-        } catch(e){}
+        postVdiffToParent({
+          type: 'HIDESIGN_VDIFF_NAVIGATE',
+          slot: SLOT,
+          targetScreen: parsedAction.targetScreen,
+          query: finalQuery,
+          hash: parsedAction.hash,
+          rawTarget: rawAction
+        });
         if (SLOT !== 'preview') {
           showVdiffToast(
             (activeLocale === 'en' ? 'Cross-screen target: ' : '跨页跳转目标：') + parsedAction.targetScreen + finalQuery + (parsedAction.hash || '')
@@ -1390,24 +1399,22 @@ html[data-hidesign-state="error"][data-hidesign-state-native="false"] #hidesign-
     var effMaxScrollX = dm.canDocScrollX
       ? dm.maxScrollX
       : (largestX ? Math.max(0, largestX.scrollWidth - largestX.clientWidth) : 0);
-    try {
-      window.parent.postMessage({
-        type: 'HIDESIGN_VDIFF_METRICS',
-        slot: SLOT,
-        ready: Boolean(isReady),
-        canDocScroll: dm.canDocScrollY,
-        canDocScrollX: dm.canDocScrollX,
-        hasInnerScrollables: entries.length > 0,
-        hasVerticalInnerScrollables: hasVertInner,
-        hasHorizontalInnerScrollables: hasHorizInner,
-        scrollTop: effScrollTop,
-        scrollLeft: effScrollLeft,
-        maxScrollY: effMaxScrollY,
-        maxScrollX: effMaxScrollX,
-        scrollHeight: effScrollHeight,
-        clientHeight: effClientHeight
-      }, '*');
-    } catch (e) {}
+    postVdiffToParent({
+      type: 'HIDESIGN_VDIFF_METRICS',
+      slot: SLOT,
+      ready: Boolean(isReady),
+      canDocScroll: dm.canDocScrollY,
+      canDocScrollX: dm.canDocScrollX,
+      hasInnerScrollables: entries.length > 0,
+      hasVerticalInnerScrollables: hasVertInner,
+      hasHorizontalInnerScrollables: hasHorizInner,
+      scrollTop: effScrollTop,
+      scrollLeft: effScrollLeft,
+      maxScrollY: effMaxScrollY,
+      maxScrollX: effMaxScrollX,
+      scrollHeight: effScrollHeight,
+      clientHeight: effClientHeight
+    });
   }
 
   function markDirectInteraction(){
@@ -1417,9 +1424,7 @@ html[data-hidesign-state="error"][data-hidesign-state-native="false"] #hidesign-
     var now = Date.now();
     if (wasGuarded || now - lastInteractSentAt > 80) {
       lastInteractSentAt = now;
-      try {
-        window.parent.postMessage({ type: 'HIDESIGN_VDIFF_INTERACT', slot: SLOT }, '*');
-      } catch (e) {}
+      postVdiffToParent({ type: 'HIDESIGN_VDIFF_INTERACT', slot: SLOT });
     }
   }
 
@@ -1480,9 +1485,7 @@ html[data-hidesign-state="error"][data-hidesign-state-native="false"] #hidesign-
     var key = payload.scope + ':' + payload.containerIndex + ':' + Math.round(payload.scrollTop) + ':' + Math.round(payload.scrollLeft);
     if (key === lastSentKey) return;
     lastSentKey = key;
-    try {
-      window.parent.postMessage(payload, '*');
-    } catch (e) {}
+    postVdiffToParent(payload);
   }, { passive: true, capture: true });
 
   window.addEventListener('resize', function(){
@@ -1628,19 +1631,17 @@ html[data-hidesign-state="error"][data-hidesign-state-native="false"] #hidesign-
       lastRemoteTop = resTop;
       lastRemoteLeft = resLeft;
       if (d.reportResult) {
-        try {
-          window.parent.postMessage({
-            type: 'HIDESIGN_VDIFF_WHEEL_RESULT',
-            slot: SLOT,
-            seq: typeof d.seq === 'number' ? d.seq : 0,
-            scope: resScope,
-            containerIndex: resIdx,
-            scrollTop: resTop,
-            scrollLeft: resLeft,
-            maxScrollY: resMaxY,
-            maxScrollX: resMaxX
-          }, '*');
-        } catch (e) {}
+        postVdiffToParent({
+          type: 'HIDESIGN_VDIFF_WHEEL_RESULT',
+          slot: SLOT,
+          seq: typeof d.seq === 'number' ? d.seq : 0,
+          scope: resScope,
+          containerIndex: resIdx,
+          scrollTop: resTop,
+          scrollLeft: resLeft,
+          maxScrollY: resMaxY,
+          maxScrollX: resMaxX
+        });
       }
     } else if (d.type === 'HIDESIGN_VDIFF_RESET_SCROLL') {
       remoteGuardUntil = Date.now() + 140;

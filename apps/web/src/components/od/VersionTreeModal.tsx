@@ -554,6 +554,7 @@ export interface VersionTreeModalProps {
     patch: { label?: string; branchName?: string; pinned?: boolean; note?: string }
   ) => void | Promise<boolean | void>;
   onDeleteVersion?: (versionId: string) => void | Promise<boolean | void>;
+  allowExternalAssets?: boolean;
 }
 
 function pickInitialPreferredVersion(params: {
@@ -630,6 +631,7 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
   activeVersionByKey,
   tokensCss,
   tweaks,
+  allowExternalAssets = false,
   agentBusy = false,
   canWriteProject = true,
   currentUserId,
@@ -4457,6 +4459,7 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
                       onSelectAfterId={setCompareRightId}
                       onSwapSides={handleSwapCompareSides}
                       onRequestViewMode={setViewMode}
+                      allowExternalAssets={allowExternalAssets}
                     />
                   )}
                 </div>

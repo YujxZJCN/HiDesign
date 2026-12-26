@@ -170,6 +170,14 @@ export function reencryptSecretPayload(
       alreadyCurrent: true,
     });
   } else {
+    const authSecret = (process.env.HIDESIGN_AUTH_SECRET || '').trim();
+    if (authSecret && authSecret !== trimmedNewKey) {
+      candidates.push({
+        key: crypto.createHash('sha256').update(authSecret).digest(),
+        usedLegacyFallback: false,
+        alreadyCurrent: false,
+      });
+    }
     candidates.push({
       key: crypto.createHash('sha256').update(DEV_FALLBACK_KEY).digest(),
       usedLegacyFallback: true,

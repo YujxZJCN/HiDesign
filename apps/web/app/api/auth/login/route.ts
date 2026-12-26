@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { checkRateLimit } from '@hidesign/agent-core';
+import { checkRateLimit, peekRateLimit } from '@hidesign/agent-core';
 import {
   AuthActionError,
   getAuthMode,
@@ -63,22 +63,23 @@ export async function POST(request: Request) {
     const isHttps = isHttpsRequest(request);
 
     if (mode === 'password') {
-      // Secondary global failed-password backoff protects single-password deployments against distributed multi-IP brute force
+      // Secondary global failed-password backoff protects single-password deployments against distributed multi-IP brute force.
+      // Check active failure lockout BEFORE evaluating unlockWithAccessPassword so locked windows never expose a 200-vs-429 oracle.
       const globalFailLimit = Math.max(limitPerMin * 4, 20);
-      const globalCheck = await checkRateLimit(
-        'auth:login:pw-global-check',
-        globalFailLimit * 4,
-        60
-      );
-      if (!globalCheck.allowed) {
-        const retryAfter = Math.max(1, globalCheck.resetAtEpochSec - Math.floor(Date.now() / 1000));
+      const [globalFailPeek, globalCheck] = await Promise.all([
+        peekRateLimit('auth:login:pw-global-fail', globalFailLimit, 60),
+        checkRateLimit('auth:login:pw-global-check', globalFailLimit * 4, 60),
+      ]);
+      if (!globalFailPeek.allowed || !globalCheck.allowed) {
+        const blocked = !globalFailPeek.allowed ? globalFailPeek : globalCheck;
+        const retryAfter = Math.max(1, blocked.resetAtEpochSec - Math.floor(Date.now() / 1000));
         return NextResponse.json(
           { error: '尝试过于频繁，请稍后再试' },
           {
             status: 429,
             headers: {
               'Retry-After': String(retryAfter),
-              'X-RateLimit-Limit': String(globalCheck.limit),
+              'X-RateLimit-Limit': String(blocked.limit),
               'X-RateLimit-Remaining': '0',
             },
           }

@@ -300,9 +300,20 @@ export function resolveServerApiBodyLimitBytes(pathname, method = 'POST') {
   return 1 * 1024 * 1024;
 }
 
-function sendPayloadTooLarge(res, reqHeaders, maxBytes) {
-  if (res.headersSent || res.writableEnded || res.destroyed) return;
+function sendPayloadTooLarge(res, reqHeaders, maxBytes, onFlushed) {
+  if (res.headersSent || res.writableEnded || res.destroyed) {
+    if (typeof onFlushed === 'function') onFlushed();
+    return;
+  }
   const isEn = resolveServerRequestLocale(reqHeaders) === 'en';
+  let flushed = false;
+  const done = () => {
+    if (flushed) return;
+    flushed = true;
+    if (typeof onFlushed === 'function') onFlushed();
+  };
+  const fallbackTimer = setTimeout(done, 120);
+  fallbackTimer.unref?.();
   res.writeHead(413, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
@@ -313,7 +324,11 @@ function sendPayloadTooLarge(res, reqHeaders, maxBytes) {
       error: isEn ? 'Request payload exceeds size limit' : '请求体超出大小限制',
       code: 'PAYLOAD_TOO_LARGE',
       maxBytes,
-    })
+    }),
+    () => {
+      clearTimeout(fallbackTimer);
+      done();
+    }
   );
 }
 
@@ -336,8 +351,10 @@ export function guardIncomingRequestBodyBytes(req, res) {
   if (rawCl !== undefined) {
     const declared = Number(rawCl);
     if (Number.isFinite(declared) && declared > maxBytes) {
-      sendPayloadTooLarge(res, req.headers, maxBytes);
-      req.resume();
+      req.pause?.();
+      sendPayloadTooLarge(res, req.headers, maxBytes, () => {
+        if (!req.destroyed) req.destroy();
+      });
       return true;
     }
   }
@@ -346,8 +363,10 @@ export function guardIncomingRequestBodyBytes(req, res) {
   let abortedForLimit = false;
   const origEmit = req.emit.bind(req);
   req.emit = function patchedEmit(event, ...args) {
+    if (abortedForLimit && (event === 'data' || event === 'readable')) {
+      return false;
+    }
     if (event === 'data' && args[0] != null) {
-      if (abortedForLimit) return false;
       const chunk = args[0];
       const len = Buffer.isBuffer(chunk)
         ? chunk.length
@@ -357,10 +376,11 @@ export function guardIncomingRequestBodyBytes(req, res) {
       receivedBytes += len;
       if (receivedBytes > maxBytes) {
         abortedForLimit = true;
-        sendPayloadTooLarge(res, req.headers, maxBytes);
-        const limitErr = new Error('Payload Too Large');
-        origEmit('error', limitErr);
-        req.destroy();
+        req.pause?.();
+        sendPayloadTooLarge(res, req.headers, maxBytes, () => {
+          if (!req.destroyed) req.destroy();
+        });
+        origEmit('end');
         return false;
       }
     }

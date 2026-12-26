@@ -372,10 +372,16 @@ export const ProjectThumbnailCover: React.FC<ProjectThumbnailCoverProps> = React
     return observeThumbnailBoxSize(el, commitSize);
   }, [isPrototypeCover, isNearViewport]);
 
+  const allowExternalAssets = Boolean(productGraph?.prototypeConfig?.allowExternalAssets);
   const safeHtml = useMemo(() => {
     if (!isPrototypeCover || !isNearViewport || tokensPending) return '';
-    return buildPrototypeThumbnailSrcDoc({ html, tokensCss, tweaks });
-  }, [isPrototypeCover, isNearViewport, tokensPending, html, tokensCss, tweaks]);
+    return buildPrototypeThumbnailSrcDoc({
+      html,
+      tokensCss,
+      tweaks,
+      allowExternalAssets,
+    });
+  }, [isPrototypeCover, isNearViewport, tokensPending, html, tokensCss, tweaks, allowExternalAssets]);
 
   // 1. Live Prototype HTML Preview (exact 100% width/height fill, warm-pooled with zero mid-scroll reload)
   if (isPrototypeCover) {

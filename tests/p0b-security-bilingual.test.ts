@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { NextRequest } from 'next/server';
 import {
   applyProjectPatch,
@@ -15,10 +18,13 @@ import {
 import {
   addWorkspaceMemberByEmail,
   createNewProject,
+  duplicateProject,
+  encryptSecret,
   getPersistentWorkspaceUsage,
   getWorkspaceByokConfig,
   readLocalMailOutbox,
   recordIncrementalWorkspaceTokens,
+  reencryptSecretPayload,
   registerUser,
   reservePersistentWorkspaceRunQuota,
   rotateAllWorkspaceVaultKeys,
@@ -27,6 +33,7 @@ import {
   sendMentionNotificationEmail,
   sendPasswordChangedEmail,
   sendPasswordResetEmail,
+  SESSION_COOKIE_NAME,
   updateProjectShareSettings,
   updateUserProfile,
 } from '../packages/db/src/index.ts';
@@ -37,6 +44,7 @@ import {
 import {
   buildClonedDesignSystemName,
   createCustomDesignSystem,
+  resetMemoryRateLimitsForTests,
   startAgentRun,
 } from '../packages/agent-core/src/index.ts';
 import { middleware as csrfMiddleware } from '../apps/web/middleware.ts';
@@ -49,6 +57,7 @@ import { POST as forgotPasswordPost } from '../apps/web/app/api/auth/forgot-pass
 import { POST as projectCommentsPost } from '../apps/web/app/api/projects/[id]/comments/route.ts';
 import { GET as projectGet, POST as projectActionPost, PUT as projectPut } from '../apps/web/app/api/projects/[id]/route.ts';
 import { GET as shareGet, POST as sharePost } from '../apps/web/app/api/share/[slug]/route.ts';
+import { DELETE as workspaceDelete } from '../apps/web/app/api/workspaces/[id]/route.ts';
 import {
   API_BODY_LIMIT_AUTH_BYTES,
   API_BODY_LIMIT_IMPORT_BYTES,
@@ -62,8 +71,16 @@ import {
   INTERNAL_SOCKET_IP_HEADER,
   INTERNAL_SOCKET_SIG_HEADER,
 } from '../apps/web/src/lib/requestClientIp.ts';
-import { SHARE_PASSCODE_HEADER_NAME } from '../apps/web/src/lib/publicShare.ts';
+import {
+  sanitizePublicProject,
+  SHARE_PASSCODE_HEADER_NAME,
+} from '../apps/web/src/lib/publicShare.ts';
 import { buildVersionPreviewSrcDoc } from '../apps/web/src/lib/versionPreviewDoc.ts';
+import { buildPrototypeThumbnailSrcDoc } from '../apps/web/src/lib/thumbnailScale.ts';
+import { buildInteractiveMultiPageBundleHtml } from '../apps/web/src/lib/exporters.ts';
+import { buildCompactProjectSyncPatch } from '../apps/web/src/lib/collabHub.ts';
+import { I18nProvider } from '../apps/web/src/lib/i18n.tsx';
+import { ShareHandoffModal } from '../apps/web/src/components/StudioModals.tsx';
 
 const ROOT = process.cwd();
 
@@ -938,6 +955,298 @@ test('P0-B7: Remaining 4 bilingual gaps — preferredLocale emails, CSRF 403 i18
         translateUiText(wsAddNtf.title, 'en'),
         `Alice added you to workspace "${trickyWsName}"`
       );
+    }
+  );
+});
+
+test('P0-B8 (Review Regressions): password-mode lockout blocks valid-password oracle, chunked >64KB guard never crashes without error listener, workspace DELETE enforces 64KB cap, 5 preview hosts enforce CSP/parentOrigin, and deleted pinnedVersionId fails closed', async () => {
+  // 1. Password-mode global failure lockout must block even the VALID password once globalFailLimit is reached (zero 200-vs-429 oracle)
+  await withIsolatedEnv(
+    {
+      HIDESIGN_AUTH_MODE: 'password',
+      HIDESIGN_ACCESS_PASSWORD: 'TopSecretStudioPassword#2026',
+      HIDESIGN_AUTH_RATE_LIMIT_PER_MIN: '5',
+    },
+    async () => {
+      resetMemoryRateLimitsForTests();
+      // globalFailLimit = Math.max(5 * 4, 20) = 20
+      for (let i = 1; i <= 20; i += 1) {
+        const req = attachVerifiedSocketIp(
+          new Request('http://localhost:3000/api/auth/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ password: `wrong-guess-${i}` }),
+          }),
+          `198.51.100.${i}`
+        );
+        const res = await authLoginPost(req);
+        assert.equal(res.status, 401);
+      }
+
+      // Attempt #21 from a brand-new IP with the ACTUAL CORRECT PASSWORD MUST return 429, NEVER 200!
+      const oracleReq = attachVerifiedSocketIp(
+        new Request('http://localhost:3000/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ password: 'TopSecretStudioPassword#2026' }),
+        }),
+        '203.0.113.250'
+      );
+      const oracleRes = await authLoginPost(oracleReq);
+      assert.equal(
+        oracleRes.status,
+        429,
+        'Locked-out password window must reject even the valid password before verification (no 200-vs-429 oracle)'
+      );
+    }
+  );
+
+  // 2. Real chunked Transfer-Encoding (>64KB, no Content-Length) against guardIncomingRequestBodyBytes with 0 error listeners returns 413 cleanly
+  const chunkServer = http.createServer((req, res) => {
+    if (guardIncomingRequestBodyBytes(req, res)) return;
+    setTimeout(() => {
+      req.on('data', () => {});
+    }, 5);
+  });
+  await new Promise<void>((resolve) => chunkServer.listen(0, '127.0.0.1', () => resolve()));
+  try {
+    const addr = chunkServer.address() as { port: number };
+    const chunkedResult = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+      const req = http.request(
+        {
+          host: '127.0.0.1',
+          port: addr.port,
+          path: '/api/auth/login',
+          method: 'POST',
+          headers: {
+            'Transfer-Encoding': 'chunked',
+            'Content-Type': 'application/json',
+            'x-hidesign-locale': 'en',
+          },
+        },
+        (res) => {
+          let acc = '';
+          res.on('data', (c) => {
+            acc += c.toString();
+          });
+          res.on('end', () => resolve({ status: res.statusCode || 0, body: acc }));
+        }
+      );
+      req.on('error', reject);
+      req.write(`{"password":"${'a'.repeat(40_000)}`);
+      setTimeout(() => {
+        req.write(`${'b'.repeat(40_000)}"}`);
+        req.end();
+      }, 15);
+    });
+    assert.equal(chunkedResult.status, 413);
+    assert.match(chunkedResult.body, /PAYLOAD_TOO_LARGE/);
+    assert.match(chunkedResult.body, /Request payload exceeds size limit/);
+  } finally {
+    await new Promise<void>((resolve) => chunkServer.close(() => resolve()));
+  }
+
+  // 3. DELETE /api/workspaces/[id] enforces 64KB streaming limit instead of unguarded request.text()
+  await withIsolatedEnv(
+    {
+      HIDESIGN_AUTH_MODE: 'accounts',
+      HIDESIGN_ALLOW_SIGNUP: 'true',
+      HIDESIGN_ENCRYPTION_KEY: 'p0b8-strong-encryption-secret-key-2026-verified',
+    },
+    async () => {
+      const reg = await registerUser({
+        email: 'ws-del-limit@example.com',
+        name: 'WS Limit Owner',
+        password: 'StrongPassword#2026',
+      });
+      let chunksPulled = 0;
+      const hugeDeleteStream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          chunksPulled += 1;
+          if (chunksPulled > 20) {
+            controller.close();
+            return;
+          }
+          controller.enqueue(new Uint8Array(16 * 1024).fill(65));
+        },
+      });
+      const delRes = await workspaceDelete(
+        new Request(`http://localhost:3000/api/workspaces/${reg.user.workspaceId}`, {
+          method: 'DELETE',
+          headers: {
+            'Content-Type': 'application/json',
+            cookie: `${SESSION_COOKIE_NAME}=${reg.token}`,
+          },
+          body: hugeDeleteStream,
+          // @ts-expect-error Node fetch duplex option for streaming body
+          duplex: 'half',
+        }),
+        { params: Promise.resolve({ id: reg.user.workspaceId }) }
+      );
+      assert.equal(delRes.status, 413);
+      assert.ok(chunksPulled <= 6, `Expected early abort <= 6 chunks, pulled ${chunksPulled}`);
+    }
+  );
+
+  // 4. All 5 preview hosts inject CSP + honor allowExternalAssets + bind explicit PARENT_ORIGIN in bridge.ts & versionPreviewDoc.ts
+  const sampleHtml = '<!doctype html><html><head></head><body><h1>Preview</h1></body></html>';
+  const strictThumb = buildPrototypeThumbnailSrcDoc({
+    html: sampleHtml,
+    allowExternalAssets: false,
+  });
+  assert.ok(strictThumb.includes('id="hidesign-sandbox-csp"'));
+  assert.ok(strictThumb.includes("connect-src 'none'"));
+  const relaxedThumb = buildPrototypeThumbnailSrcDoc({
+    html: sampleHtml,
+    allowExternalAssets: true,
+  });
+  assert.ok(relaxedThumb.includes('connect-src https:'));
+
+  const editBridgeDoc = injectHiDesignPreviewBridges(sampleHtml, {
+    editModeEnabled: true,
+    parentOrigin: 'https://studio.hidesign.example',
+  });
+  assert.ok(
+    editBridgeDoc.includes('var PARENT_ORIGIN = "https://studio.hidesign.example"'),
+    'Direct Edit bridge.ts must bind explicit PARENT_ORIGIN'
+  );
+
+  const vdiffDoc = buildVersionPreviewSrcDoc(sampleHtml, '', undefined, 'preview', {
+    parentOrigin: 'https://studio.hidesign.example',
+    allowExternalAssets: true,
+  });
+  assert.ok(vdiffDoc.includes('var PARENT_ORIGIN = "https://studio.hidesign.example"'));
+  assert.ok(vdiffDoc.includes('connect-src https:'));
+
+  // 5. Public share pinnedVersionId fails closed (410 Gone) when pinned version is deleted, duplicateProject clears shareConfig, and ShareHandoffModal SSR renders controls
+  await withIsolatedEnv({ HIDESIGN_AUTH_MODE: 'none' }, async () => {
+    const proj = await createNewProject('锁定版本删除防泄密', '验证 P0-B5 闭合失败', {
+      workspaceId: 'ws-demo',
+      stage: 'prototype',
+    });
+    const saved = await saveProject({
+      ...proj,
+      files: { 'index.html': '<!doctype html><html><body>SECRET DRAFT V2</body></html>' },
+      versions: [
+        {
+          id: 'ver-approved-v1',
+          projectId: proj.id,
+          parentVersionId: null,
+          branchName: 'main',
+          stage: 'prototype',
+          kind: 'prototype_html',
+          filePath: 'index.html',
+          label: 'Approved v1',
+          content: '<!doctype html><html><body>PUBLIC APPROVED V1</body></html>',
+          createdAt: new Date().toISOString(),
+        },
+      ],
+    });
+    const shared = await updateProjectShareSettings(saved.id, 'ws-demo', {
+      shareEnabled: true,
+      pinnedVersionId: 'ver-approved-v1',
+      passcode: 'review-2026',
+      allowComments: false,
+    });
+    assert.ok(shared);
+
+    // Interactive bundle export respects allowExternalAssets
+    const bundleHtml = buildInteractiveMultiPageBundleHtml(
+      {
+        ...shared,
+        productGraph: {
+          ...shared.productGraph,
+          prototypeConfig: { architecture: 'multi-page', allowExternalAssets: true },
+        },
+      },
+      '',
+      'en'
+    );
+    assert.ok(bundleHtml.includes('connect-src https:'));
+
+    // Duplicate project MUST strip shareConfig (no leaked passcodeHash or dangling pinnedVersionId)
+    const cloned = await duplicateProject(shared.id, 'ws-demo', { locale: 'en' });
+    assert.ok(cloned);
+    assert.equal(cloned.shareEnabled, false);
+    assert.equal(cloned.shareConfig, undefined);
+
+    // Collab compact sync patch carries shareConfig
+    const compactPatch = buildCompactProjectSyncPatch(shared, [
+      'shareEnabled',
+      'shareSlug',
+      'shareConfig',
+    ]);
+    assert.ok(compactPatch?.shareConfig);
+
+    // ShareHandoffModal SSR renders fine-grained share controls in English
+    const modalHtmlEn = renderToStaticMarkup(
+      React.createElement(
+        I18nProvider,
+        { initialLocale: 'en' },
+        React.createElement(ShareHandoffModal, {
+          open: true,
+          project: {
+            ...shared,
+            shareConfig: {
+              pinnedVersionId: 'ver-approved-v1',
+              hasPasscode: true,
+              allowComments: false,
+            },
+          },
+          designMd: '',
+          tokensCss: '',
+          canShareProject: true,
+          onClose: () => {},
+          onDigestComments: () => {},
+          onUpdateShareSettings: async () => {},
+        })
+      )
+    );
+    assert.ok(modalHtmlEn.includes('data-hidesign-share-controls="true"'));
+    assert.ok(modalHtmlEn.includes('Access &amp; Privacy Controls'));
+    assert.ok(modalHtmlEn.includes('Passcode Active'));
+
+    // Delete the pinned version -> public share MUST fail closed with 410 (NEVER leak SECRET DRAFT V2!)
+    const afterVerDeleted = await saveProject({
+      ...shared,
+      versions: [],
+    });
+    const sanitizedAfterDelete = sanitizePublicProject(afterVerDeleted);
+    assert.deepEqual(sanitizedAfterDelete.files, {});
+    assert.equal(
+      JSON.stringify(sanitizedAfterDelete).includes('SECRET DRAFT V2'),
+      false,
+      'Deleted pinnedVersionId must NEVER fall back to live draft screens'
+    );
+
+    const getDeletedPinRes = await shareGet(
+      new Request(`http://localhost:3000/api/share/${afterVerDeleted.shareSlug}`, {
+        headers: {
+          [SHARE_PASSCODE_HEADER_NAME]: 'review-2026',
+          'x-hidesign-locale': 'en',
+        },
+      }),
+      { params: Promise.resolve({ slug: afterVerDeleted.shareSlug }) }
+    );
+    assert.equal(getDeletedPinRes.status, 410);
+    const errBody = (await getDeletedPinRes.json()) as { code?: string; error?: string };
+    assert.equal(errBody.code, 'SHARE_PINNED_VERSION_MISSING');
+    assert.match(errBody.error || '', /historical version pinned/i);
+  });
+
+  // 6. Vault key rotation seamlessly upgrades secrets encrypted under HIDESIGN_AUTH_SECRET to dedicated HIDESIGN_ENCRYPTION_KEY
+  await withIsolatedEnv(
+    {
+      HIDESIGN_AUTH_MODE: 'accounts',
+      HIDESIGN_AUTH_SECRET: 'legacy-auth-secret-also-used-for-vault-key-2026',
+      HIDESIGN_ENCRYPTION_KEY: undefined,
+    },
+    async () => {
+      const cipherFromAuthSecret = encryptSecret('sk-from-auth-secret-123456');
+      const newMasterKey = 'dedicated-vault-encryption-master-key-2026-strong';
+      const rotated = reencryptSecretPayload(cipherFromAuthSecret, { newKey: newMasterKey });
+      assert.equal(rotated.usedLegacyFallback, false);
+      assert.equal(rotated.alreadyCurrent, false);
     }
   );
 });

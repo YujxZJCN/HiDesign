@@ -1,7 +1,7 @@
 export interface ManualEditInjectorHooks {
   buildManualEditKeyboardGuard: () => string;
   buildManualEditBridgeStyle: () => string;
-  buildManualEditBridge: (enabled: boolean) => string;
+  buildManualEditBridge: (enabled: boolean, parentOrigin?: string) => string;
 }
 
 let registeredHooks: ManualEditInjectorHooks | undefined;

@@ -54,9 +54,18 @@ export function sanitizeWorkspaceProjectShareSecrets(project: ProjectRecord): Pr
   return next;
 }
 
+export function isPublicSharePinnedVersionMissing(project: ProjectRecord): boolean {
+  const pinnedId = project.shareConfig?.pinnedVersionId?.trim();
+  if (!pinnedId) return false;
+  return !project.versions.some(
+    (v) => v.id === pinnedId && v.kind === 'prototype_html' && typeof v.content === 'string'
+  );
+}
+
 function resolvePublicShareFiles(project: ProjectRecord): {
   files: Record<string, string>;
   isPinnedSnapshot: boolean;
+  pinnedVersionMissing?: boolean;
 } {
   const pinnedId = project.shareConfig?.pinnedVersionId?.trim();
   if (!pinnedId) {
@@ -66,7 +75,8 @@ function resolvePublicShareFiles(project: ProjectRecord): {
     (v) => v.id === pinnedId && v.kind === 'prototype_html' && typeof v.content === 'string'
   );
   if (targetIdx < 0) {
-    return { files: project.files, isPinnedSnapshot: false };
+    // Fail closed: NEVER expose live unshared draft `project.files` if a pinned version was deleted
+    return { files: {}, isPinnedSnapshot: false, pinnedVersionMissing: true };
   }
   const targetVer = project.versions[targetIdx]!;
   const snapshotFiles: Record<string, string> = {};
@@ -100,7 +110,7 @@ function resolvePublicShareFiles(project: ProjectRecord): {
   }
 
   if (Object.keys(snapshotFiles).length === 0) {
-    return { files: project.files, isPinnedSnapshot: false };
+    return { files: {}, isPinnedSnapshot: false, pinnedVersionMissing: true };
   }
   return { files: snapshotFiles, isPinnedSnapshot: true };
 }

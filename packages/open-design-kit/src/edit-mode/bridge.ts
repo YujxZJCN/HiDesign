@@ -291,9 +291,21 @@ export function buildManualEditKeyboardGuard(): string {
 })();</script>`;
 }
 
-export function buildManualEditBridge(enabled: boolean): string {
+export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): string {
+  const safeParentOrigin =
+    typeof parentOrigin === 'string' && parentOrigin.trim() && parentOrigin.trim() !== 'null'
+      ? parentOrigin.trim()
+      : '*';
   return `<script data-od-edit-bridge>(function(){
   var enabled = ${JSON.stringify(enabled)};
+  var PARENT_ORIGIN = ${JSON.stringify(safeParentOrigin)};
+  function postToParent(payload){
+    if (!window.parent || window.parent === window || typeof window.parent.postMessage !== 'function') return;
+    if (PARENT_ORIGIN && PARENT_ORIGIN !== '*' && PARENT_ORIGIN !== 'null') {
+      try { window.parent.postMessage(payload, PARENT_ORIGIN); return; } catch (err) {}
+    }
+    try { window.parent.postMessage(payload, '*'); } catch (err) {}
+  }
   var discoverySelector = ${JSON.stringify(MANUAL_EDIT_DISCOVERY_SELECTOR)};
   var hostNodeSelector = ${JSON.stringify(MANUAL_EDIT_HOST_NODE_SELECTOR)};
   var sourcePathAttr = ${JSON.stringify(MANUAL_EDIT_SOURCE_PATH_ATTR)};
@@ -1214,7 +1226,7 @@ export function buildManualEditBridge(enabled: boolean): string {
   }
   function postTargets(){
     if (!enabled) return;
-    window.parent.postMessage({ type: 'od-edit-targets', targets: allTargets() }, '*');
+    postToParent({ type: 'od-edit-targets', targets: allTargets() });
   }
   var lastHoverId = null;
   var lastHoverEl = null;
@@ -1531,7 +1543,7 @@ export function buildManualEditBridge(enabled: boolean): string {
     lastHoverEl = el;
     var target = targetFrom(el, true);
     renderHoverRelation(target);
-    window.parent.postMessage({ type: 'od-edit-hover', target: target }, '*');
+    postToParent({ type: 'od-edit-hover', target: target });
   }
   function renderHoverRelationOnly(el){
     if (!enabled || !el) return;
@@ -1896,11 +1908,11 @@ export function buildManualEditBridge(enabled: boolean): string {
   var activeTextEdit = null;
   function postTextSession(el, active, extra){
     if (!el) return;
-    window.parent.postMessage(Object.assign({
+    postToParent(Object.assign({
       type: 'od-edit-text-session',
       id: stableId(el),
       active: !!active
-    }, extra || {}), '*');
+    }, extra || {}));
   }
   function detachActiveTextEditDom(session){
     var editEl = session.editEl || session.el;
@@ -2056,12 +2068,12 @@ export function buildManualEditBridge(enabled: boolean): string {
         value: value
       };
       if (segIndex !== undefined) commitMsg.segmentIndex = segIndex;
-      window.parent.postMessage(commitMsg, '*');
+      postToParent(commitMsg);
     }
     if (enabled && el.isConnected) {
       setSelectedTarget(targetId);
       renderSelectedChromeForCurrent();
-      window.parent.postMessage({ type: 'od-edit-select', target: targetFrom(el, true) }, '*');
+      postToParent({ type: 'od-edit-select', target: targetFrom(el, true) });
     }
     var sessionExtra = { committed: !!commit, changed: changed };
     if (segIndex !== undefined) sessionExtra.segmentIndex = segIndex;
@@ -2140,7 +2152,7 @@ export function buildManualEditBridge(enabled: boolean): string {
         value: liveVal
       };
       if (segmentIndex !== undefined) inputMsg.segmentIndex = segmentIndex;
-      window.parent.postMessage(inputMsg, '*');
+      postToParent(inputMsg);
     }
     function onCompStart(){
       composing = true;
@@ -2234,7 +2246,7 @@ export function buildManualEditBridge(enabled: boolean): string {
   function applyPreviewStyles(id, styles, version){
     var el = findById(id);
     if (!el) {
-      window.parent.postMessage({ type: 'od-edit-preview-style-applied', id: id || '', version: Number(version) || 0, ok: false, error: 'Target not found' }, '*');
+      postToParent({ type: 'od-edit-preview-style-applied', id: id || '', version: Number(version) || 0, ok: false, error: 'Target not found' });
       return;
     }
     var keys = Object.keys(styles || {});
@@ -2247,9 +2259,9 @@ export function buildManualEditBridge(enabled: boolean): string {
         else el.style.setProperty(cssName, value.trim());
       }
       if (selectedTargetId === id) renderSelectedChromeForCurrent();
-      window.parent.postMessage({ type: 'od-edit-preview-style-applied', id: id, version: Number(version) || 0, ok: true }, '*');
+      postToParent({ type: 'od-edit-preview-style-applied', id: id, version: Number(version) || 0, ok: true });
     } catch (e) {
-      window.parent.postMessage({ type: 'od-edit-preview-style-applied', id: id, version: Number(version) || 0, ok: false, error: e && e.message ? String(e.message) : 'Could not apply preview styles' }, '*');
+      postToParent({ type: 'od-edit-preview-style-applied', id: id, version: Number(version) || 0, ok: false, error: e && e.message ? String(e.message) : 'Could not apply preview styles' });
     }
   }
   var liveSyncedOps = [];
@@ -2537,7 +2549,7 @@ export function buildManualEditBridge(enabled: boolean): string {
       if (!selId) {
         clearGuidesLayer();
         if (ev.data.emitSelect) {
-          window.parent.postMessage({ type: 'od-edit-background' }, '*');
+          postToParent({ type: 'od-edit-background' });
         }
       } else {
         var selEl = findById(selId);
@@ -2576,11 +2588,11 @@ export function buildManualEditBridge(enabled: boolean): string {
         renderSelectedChromeForCurrent();
         if (ev.data.emitSelect) {
           if (selEl) {
-            window.parent.postMessage({ type: 'od-edit-select', target: targetFrom(selEl, true) }, '*');
+            postToParent({ type: 'od-edit-select', target: targetFrom(selEl, true) });
           } else {
             setSelectedTarget(null);
             clearGuidesLayer();
-            window.parent.postMessage({ type: 'od-edit-background' }, '*');
+            postToParent({ type: 'od-edit-background' });
           }
         }
       }
@@ -2655,7 +2667,7 @@ export function buildManualEditBridge(enabled: boolean): string {
         var refEl = findById(selectedTargetId);
         if (refEl) {
           renderSelectedChromeForCurrent();
-          window.parent.postMessage({ type: 'od-edit-select', target: targetFrom(refEl, true) }, '*');
+          postToParent({ type: 'od-edit-select', target: targetFrom(refEl, true) });
         }
       }
       return;
@@ -2720,7 +2732,7 @@ export function buildManualEditBridge(enabled: boolean): string {
       setSelectedTarget(null);
       clearGuidesLayer();
       if (enabled) {
-        window.parent.postMessage({ type: 'od-edit-background' }, '*');
+        postToParent({ type: 'od-edit-background' });
         scheduleGuideFrame(function(){ if (enabled) postTargets(); });
       }
       return;
@@ -2783,8 +2795,8 @@ export function buildManualEditBridge(enabled: boolean): string {
     var transform = drag.el.style.transform || '';
     var msg = { type: 'od-edit-drag-commit', id: drag.id, transform: transform };
     if (drag.bumpedDisplay) msg.display = 'inline-block';
-    window.parent.postMessage({ type: 'od-edit-select', target: targetFrom(drag.el, true) }, '*');
-    window.parent.postMessage(msg, '*');
+    postToParent({ type: 'od-edit-select', target: targetFrom(drag.el, true) });
+    postToParent(msg);
   }
   function applyDragFrame(){
     dragRafId = 0;
@@ -2851,7 +2863,7 @@ export function buildManualEditBridge(enabled: boolean): string {
         var childTarget = targetFrom(childEl, true);
         setSelectedTarget(childTarget.id);
         renderSelectedChromeForCurrent();
-        window.parent.postMessage({ type: 'od-edit-select', target: childTarget }, '*');
+        postToParent({ type: 'od-edit-select', target: childTarget });
         return true;
       }
     }
@@ -3008,7 +3020,7 @@ export function buildManualEditBridge(enabled: boolean): string {
       if (activeTextEdit) finishActiveTextEdit(true);
       setSelectedTarget(null);
       clearGuidesLayer();
-      window.parent.postMessage({ type: 'od-edit-background' }, '*');
+      postToParent({ type: 'od-edit-background' });
       return;
     }
     if (activeTextEdit && activeTextEdit.el === el) {
@@ -3018,7 +3030,7 @@ export function buildManualEditBridge(enabled: boolean): string {
     var selectedTarget = targetFrom(el, true);
     setSelectedTarget(selectedTarget.id);
     renderSelectedChromeForCurrent();
-    window.parent.postMessage({ type: 'od-edit-select', target: selectedTarget }, '*');
+    postToParent({ type: 'od-edit-select', target: selectedTarget });
   }, true);
   document.addEventListener('dblclick', function(ev){
     if (!enabled) return;
@@ -3060,7 +3072,7 @@ export function buildManualEditBridge(enabled: boolean): string {
       if (typeof ev.preventDefault === 'function') ev.preventDefault();
       if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
       else if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
-      window.parent.postMessage({ type: 'od-edit-history-hotkey', action: isRedo ? 'redo' : 'undo' }, '*');
+      postToParent({ type: 'od-edit-history-hotkey', action: isRedo ? 'redo' : 'undo' });
       return;
     }
     if (activeTextEdit) return;
@@ -3070,7 +3082,7 @@ export function buildManualEditBridge(enabled: boolean): string {
     if ((key === 'Delete' || key === 'Backspace') && selectedTargetId && !ev.metaKey && !ev.ctrlKey && !ev.altKey) {
       if (typeof ev.preventDefault === 'function') ev.preventDefault();
       if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
-      window.parent.postMessage({ type: 'od-edit-delete-hotkey', id: selectedTargetId }, '*');
+      postToParent({ type: 'od-edit-delete-hotkey', id: selectedTargetId });
       return;
     }
     if (key === 'Enter' && selectedTargetId && !ev.metaKey && !ev.ctrlKey && !ev.altKey) {
@@ -3086,7 +3098,7 @@ export function buildManualEditBridge(enabled: boolean): string {
             var pTarget = targetFrom(parentEl, true);
             setSelectedTarget(pTarget.id);
             renderSelectedChromeForCurrent();
-            window.parent.postMessage({ type: 'od-edit-select', target: pTarget }, '*');
+            postToParent({ type: 'od-edit-select', target: pTarget });
           }
         }
         return;
@@ -3107,7 +3119,7 @@ export function buildManualEditBridge(enabled: boolean): string {
           var kTarget = targetFrom(firstKidEl, true);
           setSelectedTarget(kTarget.id);
           renderSelectedChromeForCurrent();
-          window.parent.postMessage({ type: 'od-edit-select', target: kTarget }, '*');
+          postToParent({ type: 'od-edit-select', target: kTarget });
         }
       }
     }
@@ -3186,7 +3198,7 @@ export function buildManualEditBridge(enabled: boolean): string {
         // selection chrome follow the element being moved.
         if (selectedTargetId !== dragPending.id) {
           setSelectedTarget(dragPending.id);
-          window.parent.postMessage({ type: 'od-edit-select', target: targetFrom(dragPending.el, true) }, '*');
+          postToParent({ type: 'od-edit-select', target: targetFrom(dragPending.el, true) });
         }
       }
       if (dragPending.started) {

@@ -385,6 +385,8 @@ interface TweaksInspectorDrawerProps {
   onCommitTweaks: (patch: Partial<DesignTweaks>, targetProjectId?: string) => void;
   onChangeThemePolarity: (polarity: ThemePolarity) => void;
   onResetTweaks: () => void;
+  allowExternalAssets?: boolean;
+  onToggleAllowExternalAssets?: (next: boolean) => void;
   onClose: () => void;
   bottomSplitBelowLg?: boolean;
   onRegisterFlush?: (fn: (() => void) | null) => void;
@@ -420,6 +422,8 @@ const TweaksInspectorDrawer: React.FC<TweaksInspectorDrawerProps> = React.memo(
     onCommitTweaks,
     onChangeThemePolarity,
     onResetTweaks,
+    allowExternalAssets = false,
+    onToggleAllowExternalAssets,
     onClose,
     bottomSplitBelowLg = false,
     onRegisterFlush,
@@ -779,6 +783,33 @@ const TweaksInspectorDrawer: React.FC<TweaksInspectorDrawerProps> = React.memo(
               ))}
             </div>
           </div>
+
+          {onToggleAllowExternalAssets && (
+            <div className="rounded-[6px] border border-black/[0.08] bg-[#fafaf9] px-2.5 py-2">
+              <label className="flex cursor-pointer items-start justify-between gap-2">
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[11px] font-medium text-[#141413]">
+                    {isEn ? 'Allow External CDN & Image Assets' : '允许外部 CDN 与图片资源'}
+                  </span>
+                  <span className="mt-0.5 block text-[10px] leading-snug text-[#8e8d87]">
+                    {isEn
+                      ? 'Off by default (strict 4-CDN font sandbox). Enable only if this prototype loads external HTTPS images or scripts.'
+                      : '默认关闭（严格沙箱仅放行 4 大字体源）；若原型引用外部 HTTPS 图片或脚本可按需开启。'}
+                  </span>
+                </span>
+                <input
+                  type="checkbox"
+                  data-hidesign-allow-external-assets="true"
+                  checked={allowExternalAssets}
+                  onChange={(e) => {
+                    flushDraft();
+                    onToggleAllowExternalAssets(e.target.checked);
+                  }}
+                  className="mt-0.5 h-3.5 w-3.5 shrink-0 cursor-pointer accent-[#141413]"
+                />
+              </label>
+            </div>
+          )}
 
           <button
             type="button"
@@ -9274,6 +9305,12 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                 onCommitTweaks={onUpdateTweaks}
                 onChangeThemePolarity={handleChangeThemePolarity}
                 onResetTweaks={handleResetTweaks}
+                allowExternalAssets={allowExternalPrototypeAssets}
+                onToggleAllowExternalAssets={
+                  onUpdatePrototypeConfig
+                    ? (next) => onUpdatePrototypeConfig({ allowExternalAssets: next })
+                    : undefined
+                }
                 bottomSplitBelowLg={!chatCollapsed}
                 onClose={handleCloseTweaks}
                 onRegisterFlush={onRegisterTweaksFlush}

@@ -16,6 +16,10 @@ interface MemoryBucket {
 const memoryBuckets = new Map<string, MemoryBucket>();
 const memoryUsage = new Map<string, { runs: number; tokens: number }>();
 
+export function resetMemoryRateLimitsForTests(): void {
+  memoryBuckets.clear();
+}
+
 function getUpstashConfig(): { url: string; token: string } | null {
   const url = process.env.UPSTASH_REDIS_REST_URL?.trim();
   const token = process.env.UPSTASH_REDIS_REST_TOKEN?.trim();
@@ -44,6 +48,64 @@ async function upstashIncrWithExpire(key: string, windowSec: number): Promise<nu
   } catch {
     return null;
   }
+}
+
+async function upstashGetCount(key: string): Promise<number | null> {
+  const cfg = getUpstashConfig();
+  if (!cfg) return null;
+  try {
+    const res = await defaultResilientOutboundFetch(`${cfg.url}/pipeline`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${cfg.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify([['GET', key]]),
+    });
+    if (!res.ok) return null;
+    const json = (await res.json()) as Array<{ result?: string | number | null }>;
+    const raw = json?.[0]?.result;
+    if (raw === null || raw === undefined) return 0;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Non-mutating rate-limit probe: checks whether `identifier` still has remaining quota in the
+ * current window WITHOUT incrementing the counter (used to gate auth endpoints on prior failed
+ * attempts before invoking password verification so failed-attempt limits never leak an oracle).
+ */
+export async function peekRateLimit(
+  identifier: string,
+  limit = Number(process.env.HIDESIGN_RATE_LIMIT_PER_MIN || 30),
+  windowSec = 60
+): Promise<RateLimitDecision> {
+  const now = Date.now();
+  const windowIndex = Math.floor(now / (windowSec * 1000));
+  const resetAtEpochSec = (windowIndex + 1) * windowSec;
+  const key = `hidesign:rl:${identifier}:${windowIndex}`;
+
+  const redisCount = await upstashGetCount(key);
+  if (redisCount !== null) {
+    return {
+      allowed: redisCount < limit,
+      limit,
+      remaining: Math.max(0, limit - redisCount),
+      resetAtEpochSec,
+    };
+  }
+
+  const existing = memoryBuckets.get(key);
+  const count = !existing || existing.resetAt <= now ? 0 : existing.count;
+  return {
+    allowed: count < limit,
+    limit,
+    remaining: Math.max(0, limit - count),
+    resetAtEpochSec,
+  };
 }
 
 /**
