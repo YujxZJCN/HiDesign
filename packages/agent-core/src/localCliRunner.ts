@@ -490,15 +490,31 @@ async function destroyWarmCodexSession(
     warmPoolState.evictedCount += 1;
   }
   session.activeTurn = null;
-  await new Promise<void>((resolve) => {
+  // When an explicit caller awaits session teardown ('dispose' / 'evict'), hold an active
+  // event-loop ref until proxyServer.close() + child exit settle so Linux epoll never drains
+  // mid-await on previously unref'd idle handles.
+  const keepAlive = reason !== 'idle' ? setInterval(() => {}, 30_000) : null;
+  if (reason !== 'idle') {
+    setSessionHandlesReferenced(session, true);
+  }
+  try {
     try {
-      session.proxyServer.close(() => resolve());
+      session.child.stdin?.end();
     } catch {
-      resolve();
+      // ignore
     }
-  });
-  await killChildGracefully(session.child);
-  await fs.rm(session.workDir, { recursive: true, force: true }).catch(() => {});
+    await new Promise<void>((resolve) => {
+      try {
+        session.proxyServer.close(() => resolve());
+      } catch {
+        resolve();
+      }
+    });
+    await killChildGracefully(session.child);
+    await fs.rm(session.workDir, { recursive: true, force: true }).catch(() => {});
+  } finally {
+    if (keepAlive) clearInterval(keepAlive);
+  }
 }
 
 export async function disposeLocalCliWarmPool(): Promise<void> {
