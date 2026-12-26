@@ -265,9 +265,12 @@ export function buildVaultStatusFromEntry(entry: StoredVaultEntry): ByokVaultSta
     matchesProfileEndpoint(p, entry.provider, entry.model, entry.baseUrl)
   );
   const activeModelId = activeProfile?.id || `${entry.provider}::${entry.model.trim()}`;
-  const fastProfile = profiles.find((p) => p.routingRole === 'fast');
-  const flagshipProfile = profiles.find((p) => p.routingRole === 'flagship');
-  const failoverCandidates = profiles.filter((p) => !p.failoverDisabled);
+  const fastProfile = profiles.find((p) => p.routingRole === 'fast' || p.routingRole === 'both');
+  const flagshipProfile = profiles.find(
+    (p) => p.routingRole === 'flagship' || p.routingRole === 'both'
+  );
+  const workspaceFailoverDisabled =
+    profiles.length > 0 && profiles.every((p) => Boolean(p.failoverDisabled));
   return {
     configured: true,
     provider: entry.provider,
@@ -280,7 +283,7 @@ export function buildVaultStatusFromEntry(entry: StoredVaultEntry): ByokVaultSta
     activeModelId,
     ...(fastProfile ? { fastModelId: fastProfile.id } : {}),
     ...(flagshipProfile ? { flagshipModelId: flagshipProfile.id } : {}),
-    autoFailoverEnabled: profiles.length >= 2 ? failoverCandidates.length >= 2 : true,
+    autoFailoverEnabled: !workspaceFailoverDisabled,
     savedModels: profiles.map(toPublicSavedModel),
   };
 }
@@ -386,6 +389,11 @@ export function computeNextVaultEntryOnSave(
     keyPreview = key ? maskApiKey(key) : fallbackSource!.keyPreview;
   }
 
+  const inheritWorkspaceFailoverDisabled =
+    !exactEndpointMatch &&
+    existingProfiles.length > 0 &&
+    existingProfiles.every((p) => Boolean(p.failoverDisabled));
+
   const nextProfile: StoredModelProfile = {
     id: targetId,
     provider: cfg.provider,
@@ -397,7 +405,9 @@ export function computeNextVaultEntryOnSave(
     ...(exactEndpointMatch?.routingRole ? { routingRole: exactEndpointMatch.routingRole } : {}),
     ...(typeof exactEndpointMatch?.failoverDisabled === 'boolean'
       ? { failoverDisabled: exactEndpointMatch.failoverDisabled }
-      : {}),
+      : inheritWorkspaceFailoverDisabled
+        ? { failoverDisabled: true }
+        : {}),
     updatedAt: nowIso,
   };
 
@@ -862,21 +872,22 @@ export function computeNextVaultEntryOnUpdateRouting(
   }
 
   const nextProfiles = profiles.map((p) => {
-    let nextRole = p.routingRole;
+    let hasFast = p.routingRole === 'fast' || p.routingRole === 'both';
+    let hasFlagship = p.routingRole === 'flagship' || p.routingRole === 'both';
     if (patch.fastModelId !== undefined) {
-      if (fastTarget && p.id === fastTarget.id) {
-        nextRole = 'fast';
-      } else if (nextRole === 'fast') {
-        nextRole = undefined;
-      }
+      hasFast = Boolean(fastTarget && p.id === fastTarget.id);
     }
     if (patch.flagshipModelId !== undefined) {
-      if (flagshipTarget && p.id === flagshipTarget.id) {
-        nextRole = 'flagship';
-      } else if (nextRole === 'flagship') {
-        nextRole = undefined;
-      }
+      hasFlagship = Boolean(flagshipTarget && p.id === flagshipTarget.id);
     }
+    const nextRole: ModelRoutingRole | undefined =
+      hasFast && hasFlagship
+        ? 'both'
+        : hasFast
+          ? 'fast'
+          : hasFlagship
+            ? 'flagship'
+            : undefined;
     let nextFailoverDisabled = p.failoverDisabled;
     if (typeof patch.autoFailoverEnabled === 'boolean') {
       nextFailoverDisabled = patch.autoFailoverEnabled ? undefined : true;
@@ -1006,15 +1017,17 @@ export function resolveByokRoutingChainFromEntry(
 
   let primaryProfile = activeProfile;
   if (opts?.taskTier === 'fast') {
-    const fast = profiles.find((p) => p.routingRole === 'fast');
+    const fast = profiles.find((p) => p.routingRole === 'fast' || p.routingRole === 'both');
     if (fast) primaryProfile = fast;
   } else if (opts?.taskTier === 'flagship') {
-    const flagship = profiles.find((p) => p.routingRole === 'flagship');
+    const flagship = profiles.find(
+      (p) => p.routingRole === 'flagship' || p.routingRole === 'both'
+    );
     if (flagship) primaryProfile = flagship;
   }
 
   const orderedProfiles: StoredModelProfile[] = [primaryProfile];
-  const autoFailoverActive = profiles.some((p) => !p.failoverDisabled);
+  const autoFailoverActive = !profiles.every((p) => Boolean(p.failoverDisabled));
   if (autoFailoverActive) {
     // Active profile is the highest-priority backup if primary was routed to a fast/flagship profile
     if (activeProfile.id !== primaryProfile.id && !activeProfile.failoverDisabled) {

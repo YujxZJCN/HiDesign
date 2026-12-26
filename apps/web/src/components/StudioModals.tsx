@@ -3581,7 +3581,7 @@ export const CritiqueDrawer: React.FC<{
                   <span className="truncate">
                     <RawText>{c.personaName}</RawText> · <RawText>{t(c.personaRole)}</RawText>
                   </span>
-                  {c.filePath && (
+                  {c.filePath ? (
                     <button
                       type="button"
                       onClick={() => onSelectScreenFile?.(c.filePath!)}
@@ -3590,7 +3590,11 @@ export const CritiqueDrawer: React.FC<{
                     >
                       <RawText>{titleByPath.get(c.filePath) || c.filePath}</RawText>
                     </button>
-                  )}
+                  ) : c.targetRef ? (
+                    <span className="shrink-0 rounded bg-black/[0.05] px-1.5 py-0.5 font-mono text-[9.5px] text-[#57554e]">
+                      <RawText>{c.targetRef}</RawText>
+                    </span>
+                  ) : null}
                 </div>
                 <span
                   className={`shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 text-[9.5px] font-medium ${

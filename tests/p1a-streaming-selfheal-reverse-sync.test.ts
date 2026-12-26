@@ -17,6 +17,7 @@ import {
   evaluateStageWorkflow,
   extractPrototypeStructureDigest,
   markPrototypeSynced,
+  markReverseSyncedFromPrototype,
   markSketchSyncedWithIdea,
   mergeAgentResultIntoLatestProject,
   mergeSketchSceneJsonCrdt,
@@ -2413,4 +2414,905 @@ test(
     }
   }
 );
+
+test('P1-A Review Regressions: surrogate-escape stream tail, unclosed <head> shell isolation, hydrated bound-text patch sync, stage-scoped resolveAll, order-independent reverse sync, dark blueprint freedraw + 4-stroke box + single-stroke arrow, vault failover persistence & live warm Codex CWD/Mcp-Session-Id', async () => {
+  // 1. High surrogate followed by escaped quote/newline near EOF must close JSON string cleanly
+  const ext = createWriteHtmlStreamExtractor('index.html');
+  const surrogateSnap = ext.push('{"html":"<h1>Hi</h1>\\uD83D\\""}');
+  assert.equal(surrogateSnap.htmlComplete, true, 'High surrogate followed by \\" at EOF must close');
+  assert.equal(surrogateSnap.html.endsWith('"'), true);
+
+  // 2. Unclosed <head> in initial streaming delta must NEVER leak <title>/<style>/<link> into <body>
+  const earlyHeadDelta =
+    '<!doctype html><html lang="en"><head><meta charset="utf-8"><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600"><title>Early Stream</title><style>body{background:#101012;color:#fafafa}';
+  const earlyShell = buildStreamingPreviewShellHtml(earlyHeadDelta, {
+    designTokensCss: ':root { --accent: #2563eb; }',
+  });
+  const bodyInnerMatch = earlyShell.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
+  assert.equal(
+    (bodyInnerMatch?.[1] || '').trim(),
+    '',
+    `Unclosed <head> must not leak into <body>, got: ${bodyInnerMatch?.[1]}`
+  );
+  assert.ok(
+    earlyShell.includes('data-hidesign-stream-font="https://fonts.googleapis.com/css2?family=Inter:wght@400;600"'),
+    'Allowed initial font <link> must be hoisted into <head>'
+  );
+
+  // 3. Single-theme injected HTML must NOT trip hasDualThemeRulesInDocument via internal [data-od-sandbox-shim] CSS
+  const injectedSingleTheme = injectHiDesignPreviewBridges(
+    '<!doctype html><html><head><style>body { color: #111827; }</style></head><body><p>Single theme</p></body></html>',
+    { filePath: 'index.html' }
+  );
+  assert.ok(
+    injectedSingleTheme.includes("owner.hasAttribute('data-od-sandbox-shim')") &&
+      injectedSingleTheme.includes("owner.id !== 'hidesign-design-tokens'"),
+    'hasDualThemeRulesInDocument must ignore internal sandbox shim stylesheets'
+  );
+
+  // 4. applyPatchSketchElements must keep hydrated bound text child coordinates & width synced when container moves/resizes
+  const hydratedScene = JSON.stringify({
+    type: 'excalidraw',
+    version: 2,
+    elements: [
+      {
+        id: 'cta-box',
+        type: 'rectangle',
+        x: 80,
+        y: 120,
+        width: 120,
+        height: 44,
+        strokeColor: '#1e1e1e',
+        backgroundColor: '#181715',
+        fillStyle: 'solid',
+        version: 2,
+        versionNonce: 111,
+        isDeleted: false,
+        boundElements: [{ id: 'cta-box__label', type: 'text' }],
+      },
+      {
+        id: 'cta-box__label',
+        type: 'text',
+        containerId: 'cta-box',
+        x: 118,
+        y: 132,
+        width: 44,
+        height: 20,
+        text: 'Save',
+        originalText: 'Save',
+        fontSize: 16,
+        textAlign: 'center',
+        verticalAlign: 'middle',
+        strokeColor: '#ffffff',
+        version: 2,
+        versionNonce: 222,
+        isDeleted: false,
+      },
+    ],
+    appState: { viewBackgroundColor: '#ffffff' },
+    files: {},
+  });
+  const movedPatch = applyPatchSketchElements({
+    existingSceneJson: hydratedScene,
+    update: [{ id: 'cta-box', x: 420, y: 540, width: 240, height: 60 }],
+  });
+  assert.equal(movedPatch.ok, true);
+  const movedParsed = JSON.parse(movedPatch.sceneJson) as {
+    elements: Array<Record<string, unknown>>;
+  };
+  const movedBox = movedParsed.elements.find((e) => e.id === 'cta-box')!;
+  const movedLabel = movedParsed.elements.find((e) => e.id === 'cta-box__label')!;
+  assert.equal(movedBox.x, 420);
+  assert.equal(movedBox.y, 540);
+  assert.ok(
+    Number(movedLabel.x) >= 420 &&
+      Number(movedLabel.x) + Number(movedLabel.width) <= 420 + 240 &&
+      Number(movedLabel.y) >= 540 &&
+      Number(movedLabel.y) + Number(movedLabel.height) <= 540 + 60,
+    `Bound text child must move inside (420, 540, 240x60), got (${movedLabel.x}, ${movedLabel.y}) ${movedLabel.width}x${movedLabel.height}`
+  );
+  assert.equal(Number(movedLabel.version), 3, 'Moved bound text child must bump CvRDT version');
+
+  // 5. resolve_critiques(resolveAll=true) must ONLY resolve open critiques of the active stage (never clobbering other stages), and CritiqueDrawer renders targetRef
+  const multiCritProj = makeSampleProject('idea');
+  multiCritProj.critiques = [
+    {
+      id: 'crit-idea-1',
+      stage: 'idea',
+      targetRef: 'scope-offline-sync',
+      personaName: 'PM Lead',
+      personaRole: 'Product Strategy',
+      severity: 'warning',
+      title: 'Clarify offline sync conflict rule',
+      comment: 'Need explicit LWW vs manual merge scope.',
+      fixPrompt: 'Add offline conflict scope option.',
+      resolved: false,
+    },
+    {
+      id: 'crit-proto-1',
+      stage: 'prototype',
+      filePath: 'index.html',
+      personaName: 'Design Lead',
+      personaRole: 'Visual Craft',
+      severity: 'warning',
+      title: 'Fix dark header contrast',
+      comment: 'Muted text fails AA on dark header.',
+      fixPrompt: 'Increase contrast on header subtitle.',
+      resolved: false,
+    },
+  ];
+  const drawerHtml = renderToStaticMarkup(
+    React.createElement(
+      I18nProvider,
+      { initialLocale: 'en' },
+      React.createElement(CritiqueDrawer, {
+        open: true,
+        critiques: multiCritProj.critiques,
+        activeStage: 'idea',
+        hasIdeaReady: true,
+        hasSketchElements: true,
+        hasPrototypeFiles: true,
+        canWriteProject: true,
+        isLiveModel: true,
+        agentBusy: false,
+        onClose: () => {},
+        onFixCritique: () => {},
+      })
+    )
+  );
+  assert.ok(drawerHtml.includes('scope-offline-sync'), 'CritiqueDrawer must render stage targetRef badge');
+
+  let resolveStepIdx = 0;
+  const resolveMockModel = new MockLanguageModelV1({
+    doStream: async () => {
+      resolveStepIdx += 1;
+      if (resolveStepIdx === 1) {
+        return {
+          stream: simulateReadableStream({
+            chunks: [
+              {
+                type: 'tool-call',
+                toolCallType: 'function',
+                toolCallId: 'tc-res-idea',
+                toolName: 'resolve_critiques',
+                args: JSON.stringify({ resolveAll: true }),
+              },
+              {
+                type: 'finish',
+                finishReason: 'tool-calls',
+                usage: { promptTokens: 20, completionTokens: 10 },
+              },
+            ],
+          }),
+          rawCall: { rawPrompt: null, rawSettings: {} },
+        };
+      }
+      return {
+        stream: simulateReadableStream({
+          chunks: [
+            { type: 'text-delta', textDelta: 'Resolved Stage 1 critiques.' },
+            {
+              type: 'finish',
+              finishReason: 'stop',
+              usage: { promptTokens: 20, completionTokens: 10 },
+            },
+          ],
+        }),
+        rawCall: { rawPrompt: null, rawSettings: {} },
+      };
+    },
+  });
+  const afterIdeaResolve = await streamCloudDesignAgent(
+    multiCritProj,
+    {
+      projectId: multiCritProj.id,
+      stage: 'idea',
+      prompt: 'Resolve Stage 1 critiques',
+      locale: 'en',
+    },
+    () => {},
+    undefined,
+    { provider: 'openai', modelId: 'gpt-4o', model: resolveMockModel }
+  );
+  assert.equal(
+    afterIdeaResolve.project.critiques.find((c) => c.id === 'crit-idea-1')?.resolved,
+    true,
+    'Stage 1 critique must be resolved'
+  );
+  assert.equal(
+    afterIdeaResolve.project.critiques.find((c) => c.id === 'crit-proto-1')?.resolved,
+    false,
+    'Stage 3 open critique must NOT be clobbered by Stage 1 resolveAll=true'
+  );
+
+  // 6. Reverse Sync order-independence (Idea -> Sketch AND Sketch -> Idea both converge with zero ping-pong drift)
+  const makeIteratedThreeStageProject = (): ProjectRecord => {
+    const p = makeSampleProject('prototype');
+    p.sketchSceneJson = JSON.stringify({
+      elements: [{ id: 's1', type: 'rectangle', x: 40, y: 40, width: 320, height: 200, version: 1, versionNonce: 11 }],
+      appState: { viewBackgroundColor: '#ffffff' },
+      files: {},
+    });
+    p.stageSync = markSketchSyncedWithIdea(p);
+    p.files = { 'index.html': '<!doctype html><html><body><h1>V1</h1></body></html>' };
+    p.stageSync = markPrototypeSynced(p);
+    // Simulate Prototype iterating ahead (and Sketch even stale in one branch)
+    p.stageSync = prepareStageSyncBeforePrototypeMutation(p);
+    p.files['index.html'] = '<!doctype html><html><body><h1>V2 Iterated</h1></body></html>';
+    p.files['settings.html'] = '<!doctype html><html><body><h1>Settings</h1></body></html>';
+    return p;
+  };
+
+  // Order A: Reverse-sync Idea first, then Sketch second
+  const projOrderA = makeIteratedThreeStageProject();
+  projOrderA.productGraph.brief += ' + Settings workflow';
+  projOrderA.stageSync = markReverseSyncedFromPrototype(projOrderA, 'idea');
+  projOrderA.sketchSceneJson = JSON.stringify({
+    elements: [
+      { id: 's1', type: 'rectangle', x: 40, y: 40, width: 320, height: 200, version: 2, versionNonce: 12 },
+      { id: 's2', type: 'rectangle', x: 420, y: 40, width: 320, height: 200, version: 1, versionNonce: 13 },
+    ],
+    appState: { viewBackgroundColor: '#ffffff' },
+    files: {},
+  });
+  projOrderA.stageSync = markReverseSyncedFromPrototype(projOrderA, 'sketch');
+  const wfA = evaluateStageWorkflow(projOrderA);
+  assert.equal(wfA.ideaBehindPrototype, false);
+  assert.equal(wfA.sketchBehindPrototype, false);
+  assert.equal(wfA.showSketchSyncBanner, false, 'Order A (Idea then Sketch) must not trigger false Sketch forward-drift banner');
+  assert.equal(wfA.showPrototypeSyncBanner, false);
+
+  // Order B: Reverse-sync Sketch first, then Idea second
+  const projOrderB = makeIteratedThreeStageProject();
+  projOrderB.sketchSceneJson = projOrderA.sketchSceneJson;
+  projOrderB.stageSync = markReverseSyncedFromPrototype(projOrderB, 'sketch');
+  projOrderB.productGraph.brief += ' + Settings workflow';
+  projOrderB.stageSync = markReverseSyncedFromPrototype(projOrderB, 'idea');
+  const wfB = evaluateStageWorkflow(projOrderB);
+  assert.equal(wfB.ideaBehindPrototype, false);
+  assert.equal(wfB.sketchBehindPrototype, false);
+  assert.equal(wfB.showSketchSyncBanner, false, 'Order B (Sketch then Idea) must not trigger false Sketch forward-drift banner');
+  assert.equal(wfB.showPrototypeSyncBanner, false);
+
+  // Also verify Stage 1 reverse-sync banner is NOT suppressed when Stage 2 Sketch was skipped/stale
+  const projSkippedSketch = makeIteratedThreeStageProject();
+  projSkippedSketch.stageSync = {
+    ...projSkippedSketch.stageSync,
+    sketchSyncedIdeaRev: 'older-idea-rev',
+  };
+  const wfSkipped = evaluateStageWorkflow(projSkippedSketch);
+  assert.equal(wfSkipped.showSketchSyncBanner, true);
+  assert.equal(
+    wfSkipped.showIdeaReverseSyncBanner,
+    true,
+    'Stage 1 reverse-sync banner must remain visible even when Stage 2 Sketch is stale'
+  );
+
+  // 7. Dark Blueprint canvas contrast preservation + 4-stroke disconnected box + single-stroke continuous arrow
+  const darkBlueprintScene = JSON.stringify({
+    type: 'excalidraw',
+    version: 2,
+    appState: { viewBackgroundColor: '#0f172a' },
+    elements: [
+      {
+        id: 'white-title',
+        type: 'text',
+        x: 90,
+        y: 90,
+        width: 140,
+        height: 24,
+        strokeColor: '#f8fafc',
+        text: 'Blueprint Screen',
+        version: 1,
+        versionNonce: 10,
+      },
+      // Large closed-loop frame drawn AFTER white text on dark Blueprint canvas
+      {
+        id: 'dark-frame-loop',
+        type: 'freedraw',
+        x: 48,
+        y: 48,
+        width: 300,
+        height: 200,
+        strokeColor: '#e2e8f0',
+        backgroundColor: 'transparent',
+        version: 1,
+        versionNonce: 11,
+        points: [
+          [0, 0],
+          [300, 2],
+          [299, 200],
+          [1, 198],
+          [0, 2],
+        ],
+      },
+      // 4-stroke disconnected rectangle (top, bottom, left, right)
+      {
+        id: 'quad-top',
+        type: 'freedraw',
+        x: 420,
+        y: 64,
+        width: 160,
+        height: 2,
+        strokeColor: '#e2e8f0',
+        version: 1,
+        versionNonce: 21,
+        points: [[0, 0], [80, 1], [160, 0]],
+      },
+      {
+        id: 'quad-bottom',
+        type: 'freedraw',
+        x: 421,
+        y: 160,
+        width: 159,
+        height: 2,
+        strokeColor: '#e2e8f0',
+        version: 1,
+        versionNonce: 22,
+        points: [[0, 0], [80, -1], [159, 1]],
+      },
+      {
+        id: 'quad-left',
+        type: 'freedraw',
+        x: 420,
+        y: 64,
+        width: 2,
+        height: 96,
+        strokeColor: '#e2e8f0',
+        version: 1,
+        versionNonce: 23,
+        points: [[0, 0], [1, 48], [0, 96]],
+      },
+      {
+        id: 'quad-right',
+        type: 'freedraw',
+        x: 580,
+        y: 65,
+        width: 2,
+        height: 95,
+        strokeColor: '#e2e8f0',
+        version: 1,
+        versionNonce: 24,
+        points: [[0, 0], [-1, 47], [0, 95]],
+      },
+      // Single-stroke continuous arrow (shaft + sharp backward barb drawn without lifting stylus)
+      {
+        id: 'continuous-arrow',
+        type: 'freedraw',
+        x: 350,
+        y: 112,
+        width: 68,
+        height: 16,
+        strokeColor: '#e2e8f0',
+        version: 1,
+        versionNonce: 31,
+        points: [
+          [0, 0],
+          [24, 0],
+          [48, 1],
+          [68, 0],
+          [54, -10],
+          [67, 0],
+          [54, 11],
+        ],
+      },
+    ],
+    files: {},
+  });
+  const normBlueprint = normalizeFreedrawSketchScene(darkBlueprintScene);
+  assert.equal(normBlueprint.changed, true);
+  assert.equal(normBlueprint.recognizedCounts.rectangle, 2, 'Expected loop frame + 4-stroke merged box');
+  assert.equal(normBlueprint.recognizedCounts.arrow, 1, 'Expected single-stroke continuous arrow recognized');
+  const bpDoc = JSON.parse(normBlueprint.sceneJson) as {
+    elements: Array<Record<string, unknown>>;
+  };
+  const hoistedFrameIdx = bpDoc.elements.findIndex((e) => e.id === 'dark-frame-loop');
+  const whiteTitleIdx = bpDoc.elements.findIndex((e) => e.id === 'white-title');
+  assert.ok(hoistedFrameIdx >= 0 && hoistedFrameIdx < whiteTitleIdx, 'Large frame must still hoist behind inner text');
+  assert.equal(
+    bpDoc.elements[hoistedFrameIdx]?.backgroundColor,
+    'transparent',
+    'Dark Blueprint large container must stay transparent so light #f8fafc text remains readable'
+  );
+  // Merged 3 sides of 4-stroke box must be tombstoned (isDeleted: true, version: 2)
+  for (const mergedSideId of ['quad-bottom', 'quad-left', 'quad-right']) {
+    const tomb = bpDoc.elements.find((e) => e.id === mergedSideId);
+    assert.equal(tomb?.isDeleted, true, `${mergedSideId} must be CvRDT tombstoned`);
+    assert.equal(tomb?.version, 2);
+  }
+
+  // 8. Vault autoFailoverEnabled: false persists with 1 profile AND across saving new profiles + orthogonal fast/flagship on same profile
+  const tmpVaultDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hidesign-p1a-vault-reg-'));
+  const prevDataDir = process.env.HIDESIGN_DATA_DIR;
+  const prevDbUrl = process.env.DATABASE_URL;
+  try {
+    process.env.HIDESIGN_DATA_DIR = tmpVaultDir;
+    delete process.env.DATABASE_URL;
+    const wsId = 'ws-vault-reg';
+    await saveWorkspaceByokSecret(wsId, {
+      provider: 'anthropic',
+      model: 'claude-sonnet-4-5',
+      apiKey: 'sk-ant-1111111111',
+    });
+    const disabledSingle = await updateWorkspaceModelRouting(wsId, { autoFailoverEnabled: false });
+    assert.equal(disabledSingle?.autoFailoverEnabled, false, 'Disabling failover with 1 profile must stick');
+
+    // Add 2nd and 3rd profiles — workspace failover disabled setting must NOT silently re-enable
+    await saveWorkspaceByokSecret(wsId, {
+      provider: 'openai',
+      model: 'gpt-4o-mini',
+      apiKey: 'sk-oai-2222222222',
+    });
+    await saveWorkspaceByokSecret(wsId, {
+      provider: 'google',
+      model: 'gemini-2.5-pro',
+      apiKey: 'AIzaSyTest3333333333',
+    });
+    const statusAfterAdds = await getWorkspaceByokStatus(wsId);
+    assert.equal(
+      statusAfterAdds.autoFailoverEnabled,
+      false,
+      'Adding new profiles must preserve disabled autoFailoverEnabled'
+    );
+    const chainWhenDisabled = await getWorkspaceByokRoutingChain(wsId, { taskTier: 'flagship' });
+    assert.equal(chainWhenDisabled.length, 1, 'Disabled failover must return only primary profile (no backups)');
+
+    // Assigning same profile to both fastModelId and flagshipModelId must keep both fields intact
+    const sharedModelId = statusAfterAdds.savedModels![0]!.id;
+    const sameBoth = await updateWorkspaceModelRouting(wsId, {
+      fastModelId: sharedModelId,
+      flagshipModelId: sharedModelId,
+    });
+    assert.equal(sameBoth?.fastModelId, sharedModelId);
+    assert.equal(sameBoth?.flagshipModelId, sharedModelId);
+  } finally {
+    if (prevDataDir === undefined) delete process.env.HIDESIGN_DATA_DIR;
+    else process.env.HIDESIGN_DATA_DIR = prevDataDir;
+    if (prevDbUrl !== undefined) process.env.DATABASE_URL = prevDbUrl;
+    await fs.rm(tmpVaultDir, { recursive: true, force: true }).catch(() => {});
+  }
+
+  // 9. Warm Codex session forwards Mcp-Session-Id headers, passes fresh existing per-turn cwd on thread/start, and returns 200 on post-turn DELETE /mcp
+  const tmpPoolDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hidesign-p1a-cwd-pool-'));
+  const prevCodex = process.env.HIDESIGN_CODEX_BIN;
+  const prevAuth = process.env.HIDESIGN_REQUIRE_AUTH;
+  try {
+    delete process.env.HIDESIGN_REQUIRE_AUTH;
+    await disposeLocalCliWarmPool();
+    configureLocalCliWarmPool({ enabled: true, idleTtlMs: 5_000, maxWarmProcesses: 2 });
+    const deleteStatusesPath = path.join(tmpPoolDir, 'delete-statuses.json');
+    const cwdCodexBin = await writeExecutableNodeShim(
+      tmpPoolDir,
+      'codex-cwd-session-shim',
+      `
+const fs = require('fs');
+const args = process.argv.slice(2);
+const mcpUrlArg = args.find(a => a.startsWith('mcp_servers.hidesign.url='));
+const mcpUrl = mcpUrlArg ? JSON.parse(mcpUrlArg.split('=').slice(1).join('=')) : '';
+const mcpToken = process.env.HIDESIGN_LOCAL_MCP_TOKEN || '';
+let buf = '';
+let lastTurnCwdOk = false;
+const send = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
+process.stdin.on('data', async (chunk) => {
+  buf += chunk.toString('utf8');
+  let nl;
+  while ((nl = buf.indexOf('\\n')) !== -1) {
+    const line = buf.slice(0, nl).trim();
+    buf = buf.slice(nl + 1);
+    if (!line) continue;
+    const msg = JSON.parse(line);
+    if (msg.method === 'initialize') {
+      send({ jsonrpc: '2.0', id: msg.id, result: { userAgent: 'codex-cwd-test' } });
+    } else if (msg.method === 'thread/start') {
+      lastTurnCwdOk = Boolean(msg.params?.cwd && fs.existsSync(msg.params.cwd));
+      const initRes = await fetch(mcpUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + mcpToken },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26' } }),
+      });
+      const mcpSess = initRes.headers.get('mcp-session-id') || '';
+      send({ jsonrpc: '2.0', id: msg.id, result: { thread: { id: 'th-' + Date.now() }, model: 'gpt-5.4', mcpSess } });
+      if (!mcpSess) {
+        send({ jsonrpc: '2.0', method: 'error', params: { error: { message: 'Missing Mcp-Session-Id header from warm proxy' }, willRetry: false } });
+      }
+    } else if (msg.method === 'turn/start') {
+      send({ jsonrpc: '2.0', id: msg.id, result: { turn: { id: 'tu-1' } } });
+      send({ jsonrpc: '2.0', method: 'item/completed', params: { item: { id: 'm1', type: 'agentMessage', text: 'CWD_OK:' + lastTurnCwdOk } } });
+      send({ jsonrpc: '2.0', method: 'turn/completed', params: { turn: { status: 'completed' } } });
+      // Post-turn DELETE /mcp (as real rmcp sends asynchronously) must return 200, never 503
+      setTimeout(async () => {
+        try {
+          const delRes = await fetch(mcpUrl, { method: 'DELETE', headers: { Authorization: 'Bearer ' + mcpToken } });
+          fs.writeFileSync(${JSON.stringify(deleteStatusesPath)}, String(delRes.status));
+        } catch {}
+      }, 25);
+    }
+  }
+});
+`
+    );
+    process.env.HIDESIGN_CODEX_BIN = cwdCodexBin;
+    const p = makeSampleProject('idea');
+    const r1 = await streamCloudDesignAgent(
+      p,
+      { projectId: p.id, stage: 'idea', prompt: 'Turn 1?', byok: { provider: 'local-codex', model: 'cli-default', apiKey: '' } },
+      () => {}
+    );
+    assert.match(r1.reply, /CWD_OK:true/);
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal((await fs.readFile(deleteStatusesPath, 'utf8')).trim(), '200', 'Post-turn DELETE /mcp must return 200 OK instead of 503');
+    const r2 = await streamCloudDesignAgent(
+      p,
+      { projectId: p.id, stage: 'idea', prompt: 'Turn 2?', byok: { provider: 'local-codex', model: 'cli-default', apiKey: '' } },
+      () => {}
+    );
+    assert.match(r2.reply, /CWD_OK:true/, 'Warm Turn 2 must receive valid per-turn thread/start cwd and Mcp-Session-Id');
+    await disposeLocalCliWarmPool();
+  } finally {
+    await disposeLocalCliWarmPool();
+    if (prevCodex === undefined) delete process.env.HIDESIGN_CODEX_BIN;
+    else process.env.HIDESIGN_CODEX_BIN = prevCodex;
+    if (prevAuth === undefined) delete process.env.HIDESIGN_REQUIRE_AUTH;
+    else process.env.HIDESIGN_REQUIRE_AUTH = prevAuth;
+    await fs.rm(tmpPoolDir, { recursive: true, force: true }).catch(() => {});
+  }
+});
+
+test(
+  'Real Headless Chrome Live SSE Closed-Loop Auto-Heal & Rapid Screen-Switch Guard (RUN_CHROME_E2E=1): desktop 1440px workspace detects 390px @media overflow via offscreen mobile probe, runs exactly 1 bounded isAutoHealPass turn, and cancels stale audit on rapid screen switch',
+  { skip: process.env.RUN_CHROME_E2E !== '1' },
+  async () => {
+    const chromeBin = findChromeBinary();
+    assert.ok(chromeBin, 'Expected Google Chrome / Chromium binary when RUN_CHROME_E2E=1');
+    assert.ok(
+      fsSync.existsSync(path.join(process.cwd(), 'apps/web/.next/BUILD_ID')),
+      'Expected apps/web/.next/BUILD_ID'
+    );
+
+    const userProjectsPath = path.join(process.cwd(), '.hidesign-data/projects.json');
+    const userProjectsMtimeBefore = fsSync.existsSync(userProjectsPath)
+      ? fsSync.statSync(userProjectsPath).mtimeMs
+      : null;
+
+    const tmpDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hd-p1a-liveheal-data-'));
+    const profileDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hd-p1a-liveheal-chrome-'));
+    const shimDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hd-p1a-liveheal-shim-'));
+    const nextPort = await getFreePort();
+    const cdpPort = await getFreePort();
+    let nextProc: ReturnType<typeof spawn> | null = null;
+    let chromeProc: ReturnType<typeof spawn> | null = null;
+    let cdp: SimpleCdpClient | null = null;
+
+    try {
+      const turnLogPath = path.join(shimDir, 'turns.jsonl');
+      const fakeClaudeBin = await writeExecutableNodeShim(
+        shimDir,
+        'claude-live-autoheal-shim',
+        `
+const fs = require('fs');
+const args = process.argv.slice(2);
+if (args.includes('--version')) { console.log('2.1.76 (Claude Code)'); process.exit(0); }
+const mcpIdx = args.indexOf('--mcp-config');
+const mcpCfg = mcpIdx >= 0 ? JSON.parse(fs.readFileSync(args[mcpIdx + 1], 'utf8')) : null;
+const mcp = mcpCfg?.mcpServers?.hidesign;
+
+let stdin = '';
+process.stdin.on('data', d => stdin += d);
+process.stdin.on('end', async () => {
+  const userMsg = JSON.parse(stdin.trim());
+  const promptText = (userMsg?.message?.content || []).map(c => c.text || '').join('\\n');
+  fs.appendFileSync(${JSON.stringify(turnLogPath)}, JSON.stringify({ ts: Date.now(), promptText }) + '\\n');
+
+  const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
+  out({ type: 'system', subtype: 'init', model: 'claude-sonnet-4-5', mcp_servers: [{ name: 'hidesign', status: 'connected' }] });
+
+  const isHealTurn = /390px|Mobile Horizontal Overflow|横向溢出/i.test(promptText);
+  const isCheckoutTurn = /BUILD_CHECKOUT_OVERFLOW/i.test(promptText);
+
+  if (isCheckoutTurn) {
+    // Write checkout.html with a 390px mobile overflow so we can test rapid screen-switch cancellation!
+    const badCheckoutHtml = '<!doctype html><html lang="en"><head><meta charset="utf-8"/><title>Checkout</title><style>body{margin:0;background:#ffffff;color:#111827;font-family:system-ui,sans-serif;}@media (max-width:480px){.checkout-wide{width:620px;height:40px;}}</style></head><body><main><h1>Checkout</h1><div class="checkout-wide">Wide table</div></main></body></html>';
+    await fetch(mcp.url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...mcp.headers },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: {
+          name: 'write_html',
+          arguments: { filePath: 'checkout.html', title: 'Checkout', label: 'Draft checkout', html: badCheckoutHtml },
+        },
+      }),
+    });
+    out({ type: 'result', subtype: 'success', is_error: false, result: 'Built checkout.html.' });
+    process.exit(0);
+    return;
+  }
+
+  if (!isHealTurn) {
+    // Turn 1: Stream write_html chunks (exercising live html_preview_delta!) with a 390px-ONLY @media overflow
+    const badIndexHtml = '<!doctype html><html lang="en"><head><meta charset="utf-8"/><title>Index</title><style>body{margin:0;padding:24px;background:#ffffff;color:#111827;font-family:system-ui,sans-serif;}.bleed-row{width:100%;height:36px;background:#e2e8f0;color:#111827;}@media (max-width:480px){.bleed-row{width:590px;}}</style></head><body><main><h1>Turn 1 Draft</h1><div class="bleed-row">Responsive table</div></main></body></html>';
+    const fullArgsJson = JSON.stringify({ filePath: 'index.html', title: 'Home', label: 'Initial draft', html: badIndexHtml });
+    out({ type: 'stream_event', event: { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'tc-live-1', name: 'mcp__hidesign__write_html' } } });
+    const mid = Math.floor(fullArgsJson.length / 2);
+    out({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: fullArgsJson.slice(0, mid) } } });
+    await new Promise(r => setTimeout(r, 140));
+    out({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: fullArgsJson.slice(mid) } } });
+    out({ type: 'stream_event', event: { type: 'content_block_stop', index: 0 } });
+    await fetch(mcp.url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...mcp.headers },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: {
+          name: 'write_html',
+          arguments: { filePath: 'index.html', title: 'Home', label: 'Initial draft', html: badIndexHtml },
+        },
+      }),
+    });
+    out({ type: 'result', subtype: 'success', is_error: false, result: 'Generated Turn 1 draft.' });
+    process.exit(0);
+    return;
+  }
+
+  // Turn 2 (automatic zero-click self-heal!): fix the 390px overflow, while leaving an unlabeled button
+  // to prove the 1-round bound strictly prevents an infinite Turn 3 loop!
+  const healedIndexHtml = '<!doctype html><html lang="en"><head><meta charset="utf-8"/><title>Index</title><style>body{margin:0;padding:24px;background:#ffffff;color:#111827;font-family:system-ui,sans-serif;}.bleed-row{width:100%;max-width:100%;box-sizing:border-box;height:36px;background:#e2e8f0;color:#111827;}</style></head><body><main><h1>Healed Turn 2</h1><div class="bleed-row">Responsive fixed</div><button id="residual-unlabeled" type="button"><svg width="14" height="14"><circle cx="7" cy="7" r="5"/></svg></button></main></body></html>';
+  await fetch(mcp.url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...mcp.headers },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: {
+        name: 'write_html',
+        arguments: { filePath: 'index.html', title: 'Home', label: 'Auto-heal 390px overflow', html: healedIndexHtml },
+      },
+    }),
+  });
+  out({ type: 'result', subtype: 'success', is_error: false, result: 'Auto-healed 390px mobile overflow.' });
+  process.exit(0);
+});
+`
+      );
+
+      const projId = 'proj-p1a-live-autoheal';
+      const seeded: ProjectRecord = {
+        ...makeSampleProject('prototype'),
+        id: projId,
+        workspaceId: 'ws-demo',
+        activeStage: 'prototype',
+        activeScreenFilePath: 'index.html',
+        files: {
+          'index.html': '<!doctype html><html><head><meta charset="utf-8"/><title>Home</title></head><body><h1>Seed</h1></body></html>',
+          'checkout.html': '<!doctype html><html><head><meta charset="utf-8"/><title>Checkout</title></head><body><h1>Checkout Seed</h1></body></html>',
+        },
+      };
+      seeded.productGraph.screens = [
+        { id: 'scr-1', code: '01', title: 'Home', route: '/index', filePath: 'index.html', purpose: 'Home' },
+        { id: 'scr-2', code: '02', title: 'Checkout', route: '/checkout', filePath: 'checkout.html', purpose: 'Checkout' },
+      ];
+      await fs.writeFile(
+        path.join(tmpDataDir, 'projects.json'),
+        JSON.stringify({ projects: [seeded] }, null, 2)
+      );
+
+      nextProc = spawn(
+        process.execPath,
+        ['server.mjs', '--prod', '--port', String(nextPort)],
+        {
+          cwd: path.join(process.cwd(), 'apps/web'),
+          env: {
+            ...process.env,
+            NODE_ENV: 'production',
+            NODE_OPTIONS: '--no-experimental-webstorage',
+            HIDESIGN_DATA_DIR: tmpDataDir,
+            HIDESIGN_AUTH_MODE: 'none',
+            HIDESIGN_ENABLE_LOCAL_CLI: 'true',
+            HIDESIGN_CLAUDE_BIN: fakeClaudeBin,
+          },
+          stdio: 'ignore',
+        }
+      );
+
+      let ready = false;
+      for (let i = 0; i < 80; i += 1) {
+        try {
+          const r = await fetch(`http://127.0.0.1:${nextPort}/api/health`);
+          if (r.ok) {
+            ready = true;
+            break;
+          }
+        } catch {
+          // retry
+        }
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      assert.ok(ready, 'Live auto-heal Next.js server failed to start');
+
+      // Configure workspace vault to use local-claude (backed by our deterministic MCP shim)
+      const saveVaultRes = await fetch(`http://127.0.0.1:${nextPort}/api/settings/byok`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ provider: 'local-claude', model: 'cli-default', apiKey: '' }),
+      });
+      assert.equal(saveVaultRes.status, 200);
+
+      chromeProc = spawn(
+        chromeBin,
+        [
+          '--headless=new',
+          '--no-sandbox',
+          '--disable-dev-shm-usage',
+          '--disable-gpu',
+          '--no-first-run',
+          '--no-default-browser-check',
+          '--no-proxy-server',
+          '--window-size=1440,900',
+          `--remote-debugging-port=${cdpPort}`,
+          `--user-data-dir=${profileDir}`,
+          `http://127.0.0.1:${nextPort}/p/${projId}`,
+        ],
+        { stdio: 'ignore' }
+      );
+
+      let wsUrl = '';
+      for (let i = 0; i < 60; i += 1) {
+        try {
+          const listRes = await fetch(`http://127.0.0.1:${cdpPort}/json/list`);
+          if (listRes.ok) {
+            const targets = (await listRes.json()) as Array<{
+              type?: string;
+              url?: string;
+              webSocketDebuggerUrl?: string;
+            }>;
+            const pageTarget = targets.find(
+              (t) => t.type === 'page' && t.url?.includes(`/p/${projId}`) && t.webSocketDebuggerUrl
+            );
+            if (pageTarget?.webSocketDebuggerUrl) {
+              wsUrl = pageTarget.webSocketDebuggerUrl;
+              break;
+            }
+          }
+        } catch {
+          // retry
+        }
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      assert.ok(wsUrl, 'Failed to attach CDP WebSocket');
+      cdp = await SimpleCdpClient.connect(wsUrl);
+      await cdp.send('Emulation.setDeviceMetricsOverride', {
+        width: 1440,
+        height: 900,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+
+      const waitForChatReady = async () => {
+        const deadline = Date.now() + 12_000;
+        while (Date.now() < deadline) {
+          const ok = await cdp!.evalJson<boolean>(`(() => {
+            const ta = document.querySelector('textarea:not([disabled])');
+            const modelBtn = document.querySelector('[data-hidesign-model-settings-trigger="true"]');
+            if (!ta || !modelBtn) return false;
+            const hasReactProps = Object.keys(ta).some((k) => k.startsWith('__reactProps$'));
+            const title = modelBtn.getAttribute('title') || '';
+            const modelLoaded = title.length > 0 && !title.includes('尚未配置') && !title.includes('No model');
+            return hasReactProps && modelLoaded;
+          })()`);
+          if (ok) return;
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        throw new Error('Timed out waiting for hydrated chat textarea & loaded vaultStatus');
+      };
+      await waitForChatReady();
+
+      const submitChatPromptInBrowser = async (text: string) => {
+        await cdp!.evalJson(`(async () => {
+          const ta = document.querySelector('textarea:not([disabled])');
+          if (!ta) throw new Error('Missing chat textarea');
+          ta.focus();
+          const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
+          setter.call(ta, ${JSON.stringify(text)});
+          ta.dispatchEvent(new Event('input', { bubbles: true }));
+          await new Promise((r) => setTimeout(r, 45));
+          ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
+        })()`);
+      };
+
+      // Part A: Submit Turn 1 in desktop 1440x900 Chrome -> Turn 1 writes 390px-only @media overflow ->
+      // hidden 390x844 mobileProbeIframeRef catches overflow -> OpenDesignApp automatically fires Turn 2 ->
+      // Turn 2 heals index.html -> strictly stops at 2 turns (no infinite Turn 3 despite residual unlabeled button!)
+      await submitChatPromptInBrowser('Build responsive home screen');
+
+      const healDeadline = Date.now() + 18_000;
+      let healedHtml = '';
+      while (Date.now() < healDeadline) {
+        const r = await fetch(`http://127.0.0.1:${nextPort}/api/projects/${projId}`);
+        const j = (await r.json()) as { project: ProjectRecord };
+        if (j.project.files['index.html']?.includes('Healed Turn 2')) {
+          healedHtml = j.project.files['index.html'];
+          break;
+        }
+        await new Promise((res) => setTimeout(res, 150));
+      }
+      assert.ok(
+        healedHtml.includes('Healed Turn 2') && healedHtml.includes('max-width:100%'),
+        `Expected zero-click Turn 2 auto-heal to patch 390px mobile overflow on desktop workspace, got: ${healedHtml.slice(0, 240)}`
+      );
+
+      // Wait 1.6s beyond Turn 2 settle window to prove Turn 3 NEVER triggers (strict 1-round bound!)
+      await new Promise((r) => setTimeout(r, 1600));
+      const turnLinesAfterHeal = (await fs.readFile(turnLogPath, 'utf8'))
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .map((l) => JSON.parse(l) as { promptText: string });
+      assert.equal(
+        turnLinesAfterHeal.length,
+        2,
+        `Expected strictly 2 turns (1 user turn + 1 bounded auto-heal pass), got ${turnLinesAfterHeal.length}`
+      );
+      assert.match(turnLinesAfterHeal[1]!.promptText, /390px/);
+
+      // Part B: Switch to checkout.html, generate an overflowing checkout.html, and IMMEDIATELY switch
+      // back to index.html within 60ms of generation completion -> stale checkout.html telemetry must cancel!
+      await cdp.evalJson(`(() => {
+        const tabs = Array.from(document.querySelectorAll('button'));
+        const checkoutTab = tabs.find(b => (b.textContent || '').includes('Checkout'));
+        if (!checkoutTab) throw new Error('Missing Checkout screen tab');
+        checkoutTab.click();
+      })()`);
+      await new Promise((r) => setTimeout(r, 150));
+
+      await submitChatPromptInBrowser('BUILD_CHECKOUT_OVERFLOW');
+
+      // Wait until checkout.html updates on server, then immediately click Home tab inside the 200ms audit window
+      const checkoutWriteDeadline = Date.now() + 12_000;
+      while (Date.now() < checkoutWriteDeadline) {
+        const r = await fetch(`http://127.0.0.1:${nextPort}/api/projects/${projId}`);
+        const j = (await r.json()) as { project: ProjectRecord };
+        if (j.project.files['checkout.html']?.includes('checkout-wide')) {
+          break;
+        }
+        await new Promise((res) => setTimeout(res, 30));
+      }
+      await cdp.evalJson(`(() => {
+        const tabs = Array.from(document.querySelectorAll('button'));
+        const homeTab = tabs.find(b => (b.textContent || '').includes('Home'));
+        if (homeTab) homeTab.click();
+      })()`);
+
+      await new Promise((r) => setTimeout(r, 1500));
+      const turnLinesFinal = (await fs.readFile(turnLogPath, 'utf8'))
+        .trim()
+        .split('\n')
+        .filter(Boolean);
+      assert.equal(
+        turnLinesFinal.length,
+        3,
+        `Rapid screen switch during post-generation audit window must cancel stale auto-heal (expected 3 total turns, got ${turnLinesFinal.length})`
+      );
+
+      assert.deepEqual(cdp.pageErrors, []);
+    } finally {
+      cdp?.close();
+      if (chromeProc && !chromeProc.killed) chromeProc.kill('SIGKILL');
+      if (nextProc && !nextProc.killed) nextProc.kill('SIGTERM');
+      await fs.rm(tmpDataDir, { recursive: true, force: true }).catch(() => {});
+      await fs.rm(profileDir, { recursive: true, force: true }).catch(() => {});
+      await fs.rm(shimDir, { recursive: true, force: true }).catch(() => {});
+
+      const userProjectsMtimeAfter = fsSync.existsSync(userProjectsPath)
+        ? fsSync.statSync(userProjectsPath).mtimeMs
+        : null;
+      assert.equal(userProjectsMtimeAfter, userProjectsMtimeBefore);
+    }
+  }
+);
+
 

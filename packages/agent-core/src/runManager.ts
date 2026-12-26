@@ -478,6 +478,7 @@ export function startAgentRun(options: StartAgentRunOptions): {
       entry.updatedAt = entry.completedAt;
       finalizeInFlightToolSteps();
       entry.status = 'error';
+      entry.streamingHtmlPreview = undefined;
       entry.error = timeoutMsg;
       entry.errorCode = 'MODEL_ERROR';
       entry.unacknowledged = entry.subscribers.size === 0;

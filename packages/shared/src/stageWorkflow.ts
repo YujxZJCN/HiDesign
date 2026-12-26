@@ -832,8 +832,7 @@ export function evaluateStageWorkflow(project: ProjectRecord): StageWorkflowSumm
     (ideaBehindPrototype || sketchBehindPrototype) &&
     Boolean(currentPrototypeRev) &&
     sync?.dismissedReverseProtoRev === currentPrototypeRev;
-  const showIdeaReverseSyncBanner =
-    ideaBehindPrototype && !reverseDriftDismissed && !showSketchSyncBanner;
+  const showIdeaReverseSyncBanner = ideaBehindPrototype && !reverseDriftDismissed;
   const showSketchReverseSyncBanner =
     sketchBehindPrototype && !reverseDriftDismissed && !showSketchSyncBanner;
   const showPrototypeReverseSyncBadge =
@@ -1133,7 +1132,11 @@ export function markReverseSyncedFromPrototype(
     }
     next.prototypeSyncedIdeaRev = currentIdeaRev;
     next.prototypeBaseline = currentSnapshot;
-    if (target === 'both') {
+    const sketchAlignedWithPrototype =
+      (!next.prototypeSyncedSketchRev || next.prototypeSyncedSketchRev === currentSketchRev) &&
+      (!currentProtoRev ||
+        (next.sketchReverseSyncedProtoRev ?? next.prototypeSyncedProtoRev) === currentProtoRev);
+    if (target === 'both' || sketchAlignedWithPrototype) {
       next.sketchSyncedIdeaRev = currentIdeaRev;
       next.sketchBaseline = currentSnapshot;
       next.dismissedSketchIdeaRev = undefined;
@@ -1144,10 +1147,15 @@ export function markReverseSyncedFromPrototype(
       next.sketchReverseSyncedProtoRev = currentProtoRev;
     }
     next.prototypeSyncedSketchRev = currentSketchRev;
-    if (!next.sketchSyncedIdeaRev || target === 'both') {
+    const ideaAlignedWithPrototype =
+      (!next.prototypeSyncedIdeaRev || next.prototypeSyncedIdeaRev === currentIdeaRev) &&
+      (!currentProtoRev ||
+        (next.ideaReverseSyncedProtoRev ?? next.prototypeSyncedProtoRev) === currentProtoRev);
+    if (!next.sketchSyncedIdeaRev || target === 'both' || ideaAlignedWithPrototype) {
       next.sketchSyncedIdeaRev = currentIdeaRev;
       next.sketchBaseline = currentSnapshot;
       next.sketchSyncedAt = next.sketchSyncedAt || nowIso;
+      next.dismissedSketchIdeaRev = undefined;
     }
   }
   return next;
@@ -3127,6 +3135,14 @@ function mergeStageSyncStates(
       if (fromRun.prototypeSyncedIdeaRev) {
         base.prototypeSyncedIdeaRev = fromRun.prototypeSyncedIdeaRev;
         base.prototypeBaseline = fromRun.prototypeBaseline;
+      }
+      if (
+        fromRun.sketchSyncedIdeaRev &&
+        fromRun.sketchSyncedIdeaRev !== baseFromRun?.sketchSyncedIdeaRev
+      ) {
+        base.sketchSyncedIdeaRev = fromRun.sketchSyncedIdeaRev;
+        base.sketchBaseline = fromRun.sketchBaseline;
+        base.dismissedSketchIdeaRev = fromRun.dismissedSketchIdeaRev;
       }
       base.reverseSyncedAt = fromRun.reverseSyncedAt;
       base.dismissedReverseProtoRev = fromRun.dismissedReverseProtoRev;

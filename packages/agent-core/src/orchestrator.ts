@@ -3368,6 +3368,62 @@ export function applyPatchSketchElements(opts: {
       }
     }
 
+    const syncHydratedBoundTextLayout = (
+      container: Record<string, unknown>,
+      boundChild: Record<string, unknown>
+    ) => {
+      const cx = Number(container.x) || 0;
+      const cy = Number(container.y) || 0;
+      const cw = Math.max(16, Number(container.width) || 120);
+      const ch = Math.max(16, Number(container.height) || 44);
+      const txt = String(boundChild.originalText ?? boundChild.text ?? '');
+      const fontSize = Math.max(10, Number(boundChild.fontSize) || 16);
+      const lineHeight =
+        typeof boundChild.lineHeight === 'number' && boundChild.lineHeight > 0
+          ? boundChild.lineHeight
+          : 1.25;
+      const pad = 5;
+      const maxInnerW = Math.max(12, cw - pad * 2);
+      const rawLines = (txt || ' ').split('\n');
+      let maxLinePx = 12;
+      let totalWrappedLines = 0;
+      for (const rawLine of rawLines) {
+        let linePx = 0;
+        for (let ci = 0; ci < rawLine.length; ci += 1) {
+          linePx += rawLine.charCodeAt(ci) > 0x02ff ? fontSize * 1.0 : fontSize * 0.58;
+        }
+        linePx = Math.max(12, linePx);
+        if (linePx > maxLinePx) maxLinePx = linePx;
+        totalWrappedLines += Math.max(1, Math.ceil(linePx / maxInnerW));
+      }
+      const estW = Math.min(maxInnerW, Math.max(12, Math.ceil(maxLinePx)));
+      const estH = Math.max(
+        Math.round(fontSize * lineHeight),
+        Math.round(totalWrappedLines * fontSize * lineHeight)
+      );
+      const hAlign = String(boundChild.textAlign || 'center').toLowerCase();
+      const vAlign = String(boundChild.verticalAlign || 'middle').toLowerCase();
+      boundChild.x =
+        hAlign === 'left'
+          ? cx + pad
+          : hAlign === 'right'
+            ? cx + cw - pad - estW
+            : cx + Math.round((cw - estW) / 2);
+      boundChild.y =
+        vAlign === 'top'
+          ? cy + pad
+          : vAlign === 'bottom'
+            ? cy + ch - pad - estH
+            : cy + Math.round((ch - estH) / 2);
+      boundChild.width = estW;
+      boundChild.height = estH;
+      bumpElement(boundChild);
+    };
+
+    const containerGeometryChanged =
+      nx !== null || ny !== null || (nw !== null && nw > 0) || (nh !== null && nh > 0);
+    let boundChildLayoutNeedsSync = false;
+
     const incomingRawText =
       patch.label !== undefined && patch.label !== null
         ? patch.label
@@ -3418,7 +3474,7 @@ export function applyPatchSketchElements(opts: {
             if (ta !== undefined) boundChild.textAlign = ta;
             const va = normalizeSketchVerticalAlign(patch.verticalAlign);
             if (va !== undefined) boundChild.verticalAlign = va;
-            bumpElement(boundChild);
+            boundChildLayoutNeedsSync = true;
           }
           touched = true;
         } else if (cleanLabel) {
@@ -3442,6 +3498,64 @@ export function applyPatchSketchElements(opts: {
           touched = true;
         }
       }
+    } else if (String(target.type || '').toLowerCase() === 'text') {
+      if (patch.textColor?.trim()) {
+        target.strokeColor = patch.textColor.trim();
+        touched = true;
+      }
+      const fs = toFiniteNumber(patch.fontSize);
+      if (fs !== null && fs >= 10 && fs <= 64) {
+        target.fontSize = Math.round(fs);
+        touched = true;
+      }
+      const ff = normalizeSketchFontFamily(patch.fontFamily);
+      if (ff !== undefined) {
+        target.fontFamily = ff;
+        touched = true;
+      }
+      const ta = normalizeSketchTextAlign(patch.textAlign);
+      if (ta !== undefined) {
+        target.textAlign = ta;
+        touched = true;
+      }
+    } else {
+      const boundChild = boundTextChildByContainer.get(targetId);
+      if (boundChild) {
+        if (patch.textColor?.trim()) {
+          boundChild.strokeColor = patch.textColor.trim();
+          boundChildLayoutNeedsSync = true;
+          touched = true;
+        }
+        const fs = toFiniteNumber(patch.fontSize);
+        if (fs !== null && fs >= 10 && fs <= 64) {
+          boundChild.fontSize = Math.round(fs);
+          boundChildLayoutNeedsSync = true;
+          touched = true;
+        }
+        const ff = normalizeSketchFontFamily(patch.fontFamily);
+        if (ff !== undefined) {
+          boundChild.fontFamily = ff;
+          boundChildLayoutNeedsSync = true;
+          touched = true;
+        }
+        const ta = normalizeSketchTextAlign(patch.textAlign);
+        if (ta !== undefined) {
+          boundChild.textAlign = ta;
+          boundChildLayoutNeedsSync = true;
+          touched = true;
+        }
+        const va = normalizeSketchVerticalAlign(patch.verticalAlign);
+        if (va !== undefined) {
+          boundChild.verticalAlign = va;
+          boundChildLayoutNeedsSync = true;
+          touched = true;
+        }
+      }
+    }
+
+    const activeBoundAfter = boundTextChildByContainer.get(targetId);
+    if (activeBoundAfter && (containerGeometryChanged || boundChildLayoutNeedsSync)) {
+      syncHydratedBoundTextLayout(target, activeBoundAfter);
     }
 
     if (touched) {
@@ -4816,10 +4930,7 @@ export async function streamCloudDesignAgent(
                     request.syncSource === 'prototype-to-idea' ||
                     request.syncSource === 'prototype-to-idea-and-sketch'
                   ) {
-                    next.stageSync = markReverseSyncedFromPrototype(
-                      next,
-                      request.syncSource === 'prototype-to-idea-and-sketch' ? 'both' : 'idea'
-                    );
+                    next.stageSync = markReverseSyncedFromPrototype(next, 'idea');
                   }
                   actionsTaken.push(
                     changedParts.length > 0
@@ -5078,10 +5189,7 @@ export async function streamCloudDesignAgent(
                     request.syncSource === 'prototype-to-sketch' ||
                     request.syncSource === 'prototype-to-idea-and-sketch'
                   ) {
-                    next.stageSync = markReverseSyncedFromPrototype(
-                      next,
-                      request.syncSource === 'prototype-to-idea-and-sketch' ? 'both' : 'sketch'
-                    );
+                    next.stageSync = markReverseSyncedFromPrototype(next, 'sketch');
                   } else if (
                     request.syncSource === 'idea' ||
                     request.syncSource === 'initial' ||
@@ -5206,10 +5314,7 @@ export async function streamCloudDesignAgent(
                     request.syncSource === 'prototype-to-sketch' ||
                     request.syncSource === 'prototype-to-idea-and-sketch'
                   ) {
-                    next.stageSync = markReverseSyncedFromPrototype(
-                      next,
-                      request.syncSource === 'prototype-to-idea-and-sketch' ? 'both' : 'sketch'
-                    );
+                    next.stageSync = markReverseSyncedFromPrototype(next, 'sketch');
                   } else if (
                     request.syncSource === 'idea' ||
                     !hadSketchBefore ||
@@ -5938,10 +6043,7 @@ export async function streamCloudDesignAgent(
                         newCard,
                         ...next.productGraph.genuiSurfaces.filter((s) => (s.stage || 'idea') !== 'idea'),
                       ];
-                      next.stageSync = markReverseSyncedFromPrototype(
-                        next,
-                        request.syncSource === 'prototype-to-idea-and-sketch' ? 'both' : 'idea'
-                      );
+                      next.stageSync = markReverseSyncedFromPrototype(next, 'idea');
                     } else {
                       next.stageSync = prepareStageSyncBeforeIdeaMutation(next);
                       next.productGraph.genuiSurfaces = [
@@ -6102,7 +6204,7 @@ export async function streamCloudDesignAgent(
           }),
           resolve_critiques: tool({
             description:
-              'Mark design review critique items as resolved after fixing them via write_html or patch_html so the top-right「审查」checklist and badge stay synchronized.',
+              'Mark design review critique items of the current stage as resolved after fixing them (via update_product_graph / emit_genui_decision in Stage 1, patch_sketch_elements / generate_wireframe_sketch in Stage 2, or write_html / patch_html in Stage 3) so the top-right「审查」checklist and badge stay synchronized.',
             parameters: z.object({
               critiqueIds: z
                 .array(z.string())
@@ -6111,7 +6213,7 @@ export async function streamCloudDesignAgent(
               resolveAll: z
                 .boolean()
                 .optional()
-                .describe('Set true when all currently open critique items have been addressed'),
+                .describe('Set true when all currently open critique items of the current stage have been addressed'),
               note: z.string().optional(),
             }),
             execute: async ({ critiqueIds, resolveAll, note }) => {
@@ -6124,7 +6226,11 @@ export async function streamCloudDesignAgent(
                   const targetSet = new Set(critiqueIds || []);
                   let resolvedCount = 0;
                   next.critiques = next.critiques.map((c) => {
-                    if (!c.resolved && (resolveAll || targetSet.has(c.id))) {
+                    const belongsToCurrentStage = !c.stage || c.stage === stage;
+                    if (
+                      !c.resolved &&
+                      (targetSet.has(c.id) || (Boolean(resolveAll) && belongsToCurrentStage))
+                    ) {
                       resolvedCount += 1;
                       return { ...c, resolved: true };
                     }

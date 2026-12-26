@@ -2977,17 +2977,39 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     primary?: PrototypeFirstFrameTelemetry;
     mobile390?: PrototypeFirstFrameTelemetry;
     settled: boolean;
+    kickTimers: Array<ReturnType<typeof setTimeout>>;
     timer: ReturnType<typeof setTimeout> | null;
   } | null>(null);
+
+  const cancelPendingAuditSession = useCallback(() => {
+    const sess = pendingAuditSessionRef.current;
+    if (!sess) return;
+    sess.settled = true;
+    for (const kt of sess.kickTimers) {
+      clearTimeout(kt);
+    }
+    sess.kickTimers = [];
+    if (sess.timer) {
+      clearTimeout(sess.timer);
+      sess.timer = null;
+    }
+    pendingAuditSessionRef.current = null;
+    setActiveMobileProbe(null);
+  }, []);
 
   const finalizePendingAuditSession = useCallback(() => {
     const sess = pendingAuditSessionRef.current;
     if (!sess || sess.settled) return;
     sess.settled = true;
+    for (const kt of sess.kickTimers) {
+      clearTimeout(kt);
+    }
+    sess.kickTimers = [];
     if (sess.timer) {
       clearTimeout(sess.timer);
       sess.timer = null;
     }
+    pendingAuditSessionRef.current = null;
     setActiveMobileProbe(null);
     const p = sess.primary;
     const m = sess.mobile390;
@@ -3018,22 +3040,29 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
   };
 
   useEffect(() => {
-    if (!autoAuditRequest || stage !== 'prototype' || !hasPrototypeFiles) return;
+    if (!autoAuditRequest || stage !== 'prototype' || !hasPrototypeFiles) {
+      cancelPendingAuditSession();
+      return;
+    }
     const targetFp = autoAuditRequest.filePath || activeFilePath;
+    if (activeFilePath && targetFp !== activeFilePath) {
+      // User navigated away to a different screen during the post-generation settle window
+      cancelPendingAuditSession();
+      return;
+    }
     const targetWarm = warmSrcDocs[targetFp];
     if (!targetWarm) return;
 
     const reqId = autoAuditRequest.requestId;
     if (pendingAuditSessionRef.current?.baseRequestId === reqId) return;
-    if (pendingAuditSessionRef.current?.timer) {
-      clearTimeout(pendingAuditSessionRef.current.timer);
-    }
+    cancelPendingAuditSession();
 
-    const session = {
+    const session: NonNullable<typeof pendingAuditSessionRef.current> = {
       baseRequestId: reqId,
       filePath: targetFp,
       settled: false,
-      timer: null as ReturnType<typeof setTimeout> | null,
+      kickTimers: [],
+      timer: null,
     };
     pendingAuditSessionRef.current = session;
 
@@ -3044,9 +3073,8 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       srcDoc: targetWarm.srcDoc,
     });
 
-    // Give live active iframe ~220ms to settle initial rAF / DOMContentLoaded scripts before sampling
-    const primaryKickTimer = setTimeout(() => {
-      if (session.settled) return;
+    const postPrimaryAuditRequest = () => {
+      if (session.settled || session.primary) return;
       const targetWin =
         iframeMapRef.current.get(targetFp)?.contentWindow || iframeRef.current?.contentWindow;
       if (targetWin) {
@@ -3064,16 +3092,32 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
           // fallback handled by session timeout
         }
       }
-    }, 220);
+    };
+
+    // Kick live active iframe at ~200ms (initial settle) and retry at ~680ms if slow font links delayed bridge attach
+    session.kickTimers.push(
+      setTimeout(postPrimaryAuditRequest, 200),
+      setTimeout(postPrimaryAuditRequest, 680)
+    );
 
     session.timer = setTimeout(() => {
       finalizePendingAuditSession();
-    }, 1350);
+    }, 1800);
+  }, [
+    autoAuditRequest,
+    stage,
+    hasPrototypeFiles,
+    activeFilePath,
+    warmSrcDocs,
+    cancelPendingAuditSession,
+    finalizePendingAuditSession,
+  ]);
 
+  useEffect(() => {
     return () => {
-      clearTimeout(primaryKickTimer);
+      cancelPendingAuditSession();
     };
-  }, [autoAuditRequest, stage, hasPrototypeFiles, activeFilePath, warmSrcDocs, finalizePendingAuditSession]);
+  }, [cancelPendingAuditSession]);
 
   const postTweaksPreviewImmediate = useCallback(
     (nextTweaks: DesignTweaks) => {
@@ -4038,8 +4082,14 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     };
 
     const onMessage = (event: MessageEvent) => {
+      const isMobileProbeWin =
+        Boolean(mobileProbeIframeRef.current?.contentWindow) &&
+        event.source === mobileProbeIframeRef.current?.contentWindow;
       const deckWin = deckIframeRef.current?.contentWindow;
-      let isKnownWarmWin = event.source === iframeRef.current?.contentWindow || event.source === deckWin;
+      let isKnownWarmWin =
+        isMobileProbeWin ||
+        event.source === iframeRef.current?.contentWindow ||
+        event.source === deckWin;
       if (!isKnownWarmWin) {
         iframeMapRef.current.forEach((el) => {
           if (el.contentWindow === event.source) isKnownWarmWin = true;
@@ -4098,6 +4148,9 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
           }
         | null;
       if (!msg || typeof msg !== 'object') return;
+      if (isMobileProbeWin && msg.type !== 'HIDESIGN_PREVIEW_FIRST_FRAME_TELEMETRY') {
+        return;
+      }
       const state = messageHandlerStateRef.current;
 
       if (msg.type === 'HIDESIGN_COLLAB_POINTER' || msg.type === 'hidesign:collab-cursor') {

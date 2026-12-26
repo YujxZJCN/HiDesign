@@ -784,10 +784,6 @@ export interface CreateCustomDesignSystemRequest {
   /** Skip secondary LLM enrichment call when the caller (e.g. Idea Agent) already authored tokens & DESIGN.md */
   skipLlmEnrichment?: boolean;
   referenceImageBase64?: string;
-  /** Active Stage 2 Excalidraw selected element IDs for localized wireframe refinement */
-  selectedSketchElementIds?: string[];
-  /** Bounded 1-round automatic first-frame self-healing pass marker */
-  isAutoHealPass?: boolean;
   byok?: ByokProviderConfig;
   /** Active UI language preference so the Agent replies and authors copy in the matching language */
   locale?: UiLocale;
@@ -823,10 +819,6 @@ export interface ExtractWebsiteDesignSystemRequest {
   previewOnly?: boolean;
   /** When true (default), enriches DESIGN.md & naming with configured workspace model if available */
   useAiEnhancement?: boolean;
-  /** Active Stage 2 Excalidraw selected element IDs for localized wireframe refinement */
-  selectedSketchElementIds?: string[];
-  /** Bounded 1-round automatic first-frame self-healing pass marker */
-  isAutoHealPass?: boolean;
   byok?: ByokProviderConfig;
   /** Active UI language preference so the Agent replies and authors copy in the matching language */
   locale?: UiLocale;
@@ -1093,7 +1085,7 @@ export function isDailyRunQuotaExceeded(
   );
 }
 
-export type ModelRoutingRole = 'fast' | 'flagship';
+export type ModelRoutingRole = 'fast' | 'flagship' | 'both';
 
 export interface SavedModelProfile {
   id: string;

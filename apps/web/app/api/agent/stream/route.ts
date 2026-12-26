@@ -114,7 +114,20 @@ export async function POST(request: Request) {
   const vaultByok = hasExplicitRequestByok
     ? body.byok
     : routingChain[0] || (await getWorkspaceByokConfig(user.workspaceId));
-  const fallbackByokConfigs = routingChain.slice(1);
+  const fallbackByokConfigs: NonNullable<AgentRunRequest['byok']>[] = [];
+  for (const candidate of routingChain.slice(1)) {
+    try {
+      if (isLocalCliProvider(candidate.provider)) {
+        if (!cliAllowed) continue;
+        normalizeExplicitCliModel(candidate.model);
+      } else if (candidate.baseUrl?.trim()) {
+        await assertSafeByokBaseUrl(candidate.baseUrl);
+      }
+      fallbackByokConfigs.push(candidate);
+    } catch {
+      // Drop any failover candidate that fails request-time DNS/SSRF or CLI validation
+    }
+  }
   const effectiveRequest: AgentRunRequest = {
     ...body,
     byok: vaultByok,

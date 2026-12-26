@@ -2100,7 +2100,17 @@ function buildHiDesignRuntimeBridgeScript(
   function hasDualThemeRulesInDocument() {
     for (var i = 0; i < document.styleSheets.length; i++) {
       try {
-        var rules = document.styleSheets[i].cssRules;
+        var sheet = document.styleSheets[i];
+        var owner = sheet && sheet.ownerNode;
+        if (
+          owner &&
+          owner.hasAttribute &&
+          owner.hasAttribute('data-od-sandbox-shim') &&
+          owner.id !== 'hidesign-design-tokens'
+        ) {
+          continue;
+        }
+        var rules = sheet.cssRules;
         if (!rules) continue;
         for (var j = 0; j < rules.length; j++) {
           var txt = rules[j].selectorText || rules[j].cssText || '';
@@ -4643,12 +4653,37 @@ export function buildStreamingPreviewShellHtml(
   const safeTweaksCss = escapeInjectCssStyleClose(explicitTweaksCss);
   const sanitizedInitial = prepareStreamingPreviewHtml(initialPartialHtml);
 
-  // Extract initial author <style> blocks and <body> content if present
+  // Extract initial author <style> blocks, allowed font <link> tags, and <body> content if present
   const authorStyles: string[] = [];
   const styleRe = /<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi;
   let sm: RegExpExecArray | null;
   while ((sm = styleRe.exec(sanitizedInitial)) !== null) {
     authorStyles.push(escapeInjectCssStyleClose(sm[1] || ''));
+  }
+
+  const initialFontLinkTags: string[] = [];
+  const seenInitialFontHrefs = new Set<string>();
+  const linkTagRe = /<link\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/gi;
+  let lm: RegExpExecArray | null;
+  while ((lm = linkTagRe.exec(sanitizedInitial)) !== null) {
+    const attrs = lm[1] || '';
+    if (!/\brel\s*=\s*(?:"stylesheet"|'stylesheet'|stylesheet\b)/i.test(attrs)) continue;
+    const hrefMatch = attrs.match(/\bhref\s*=\s*(?:"([^"]+)"|'([^']+)')/i);
+    const href = (hrefMatch?.[1] || hrefMatch?.[2] || '').trim();
+    if (
+      !href ||
+      seenInitialFontHrefs.has(href) ||
+      !/^https:\/\/(?:fonts\.googleapis\.com|fonts\.bunny\.net|use\.typekit\.net|fonts\.font\.im)\b/i.test(
+        href
+      )
+    ) {
+      continue;
+    }
+    seenInitialFontHrefs.add(href);
+    const escHref = href.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+    initialFontLinkTags.push(
+      `<link rel="stylesheet" href="${escHref}" data-hidesign-stream-font="${escHref}">`
+    );
   }
 
   const htmlOpen = findFirstTagOutsideRaw(
@@ -4675,11 +4710,17 @@ export function buildStreamingPreviewShellHtml(
     const afterBody = sanitizedInitial.slice(bodyOpen.end);
     const bodyClose = findLastTagOutsideRaw(afterBody, /<\/body\s*>/i);
     initialBodyInner = bodyClose ? afterBody.slice(0, bodyClose.start) : afterBody;
+  } else if (/<head\b/i.test(sanitizedInitial) && !/<\/head\s*>/i.test(sanitizedInitial)) {
+    // Stream is currently inside an unclosed <head> block before <body>; do not leak head tags into <body>
+    initialBodyInner = '';
   } else {
-    // Model may output raw markup or still be before <body>; strip <doctype>/<head>/<html> wrappers
+    // Model may output raw markup or have closed </head> before opening <body>; strip head/meta/style wrappers
     initialBodyInner = sanitizedInitial
       .replace(/<!doctype\b[^>]*>/gi, '')
       .replace(/<head\b[\s\S]*?<\/head\s*>/gi, '')
+      .replace(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, '')
+      .replace(/<title\b[^>]*>[\s\S]*?(?:<\/title\s*>|$)/gi, '')
+      .replace(/<(?:meta|link)\b(?:"[^"]*"|'[^']*'|[^>"'])*>/gi, '')
       .replace(/<\/?(?:html|head|body)\b(?:"[^"]*"|'[^']*'|[^>"'])*>/gi, '');
   }
 
@@ -4741,13 +4782,25 @@ export function buildStreamingPreviewShellHtml(
     }
 
     if (parsed.body && document.body) {
-      if (parsed.body.className && document.body.className !== parsed.body.className) {
-        document.body.className = parsed.body.className;
+      var nextBodyCls = parsed.body.className || '';
+      if (document.body.className !== nextBodyCls) {
+        document.body.className = nextBodyCls;
       }
       var inlineStyle = parsed.body.getAttribute('style');
       if (inlineStyle !== null) {
         if (document.body.getAttribute('style') !== inlineStyle) {
           document.body.setAttribute('style', inlineStyle);
+        }
+      } else if (document.body.hasAttribute('style')) {
+        document.body.removeAttribute('style');
+      }
+      var pBodyAttrs = parsed.body.attributes;
+      if (pBodyAttrs) {
+        for (var ba = 0; ba < pBodyAttrs.length; ba++) {
+          var attrName = pBodyAttrs[ba].name;
+          if (attrName.indexOf('data-') === 0 && document.body.getAttribute(attrName) !== pBodyAttrs[ba].value) {
+            document.body.setAttribute(attrName, pBodyAttrs[ba].value);
+          }
         }
       }
       document.body.innerHTML = parsed.body.innerHTML;
@@ -4772,6 +4825,7 @@ export function buildStreamingPreviewShellHtml(
     '<meta charset="utf-8">',
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
     cspMetaTag,
+    ...initialFontLinkTags,
     `<style data-od-sandbox-shim id="hidesign-design-tokens">\n${safeTokensCss}\n</style>`,
     HIDESIGN_TOKEN_ALIASES_STYLE,
     `<style data-od-sandbox-shim id="hidesign-stream-author-styles">\n${authorStyles.join('\n')}\n</style>`,

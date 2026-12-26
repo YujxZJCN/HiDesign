@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
@@ -542,6 +543,11 @@ function ensureWarmPoolExitHook(): void {
       } catch {
         // ignore
       }
+      try {
+        fsSync.rmSync(s.workDir, { recursive: true, force: true });
+      } catch {
+        // ignore
+      }
     }
   });
 }
@@ -580,6 +586,11 @@ async function createWarmCodexSession(params: {
     }
     const targetMcp = sessionRef?.activeTurn?.targetMcp;
     if (!targetMcp) {
+      if (req.method === 'DELETE') {
+        res.writeHead(200, { 'Cache-Control': 'no-store' });
+        res.end();
+        return;
+      }
       res.writeHead(503, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: 'No active MCP turn attached' }));
       return;
@@ -590,19 +601,28 @@ async function createWarmCodexSession(params: {
     }
     const rawBody = Buffer.concat(bodyChunks);
     try {
+      const upstreamHeaders: Record<string, string> = {
+        'Content-Type': String(req.headers['content-type'] || 'application/json'),
+        Accept: String(req.headers.accept || 'application/json'),
+        Authorization: `Bearer ${targetMcp.token}`,
+      };
+      const reqMcpSessionId = req.headers['mcp-session-id'];
+      if (typeof reqMcpSessionId === 'string' && reqMcpSessionId.trim()) {
+        upstreamHeaders['Mcp-Session-Id'] = reqMcpSessionId.trim();
+      }
       const upstreamRes = await fetch(targetMcp.url, {
         method: req.method || 'POST',
-        headers: {
-          'Content-Type': String(req.headers['content-type'] || 'application/json'),
-          Accept: String(req.headers.accept || 'application/json'),
-          Authorization: `Bearer ${targetMcp.token}`,
-        },
+        headers: upstreamHeaders,
         body: req.method === 'GET' || req.method === 'HEAD' ? undefined : rawBody,
       });
       const respBytes = Buffer.from(await upstreamRes.arrayBuffer());
       const outHeaders: Record<string, string> = {};
       const ct = upstreamRes.headers.get('content-type');
       if (ct) outHeaders['Content-Type'] = ct;
+      const respSessionId = upstreamRes.headers.get('mcp-session-id');
+      if (respSessionId) outHeaders['Mcp-Session-Id'] = respSessionId;
+      const allowHdr = upstreamRes.headers.get('allow');
+      if (allowHdr) outHeaders.Allow = allowHdr;
       res.writeHead(upstreamRes.status, outHeaders);
       res.end(respBytes);
     } catch (err) {
@@ -885,6 +905,7 @@ async function releaseCodexSessionToPool(
   }
 
   // Remove spawn scratch workDir before parking idle so zero temporary directories linger on disk
+  // (each subsequent turn passes its own isolated `cwd: tempDir` in `thread/start`).
   await fs.rm(session.workDir, { recursive: true, force: true }).catch(() => {});
 
   session.lastUsedAt = Date.now();
