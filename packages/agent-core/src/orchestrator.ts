@@ -3379,7 +3379,8 @@ export async function streamCloudDesignAgent(
   signal?: AbortSignal,
   resolvedModelOverride?: ResolvedModel,
   actor?: VersionActorInfo,
-  onActivity?: () => void
+  onActivity?: () => void,
+  onStepTokenUsage?: (stepTokens: number) => void
 ): Promise<AgentRunResponse> {
   const pingActivity = () => {
     if (!signal?.aborted) {
@@ -5525,6 +5526,7 @@ export async function streamCloudDesignAgent(
             promptTokensAcc += cliResult.tokenUsage.promptTokens;
             completionTokensAcc += cliResult.tokenUsage.completionTokens;
             totalTokensAcc += cliResult.tokenUsage.totalTokens;
+            onStepTokenUsage?.(Math.round(cliResult.tokenUsage.totalTokens));
           }
         } finally {
           await mcpServer.close();
@@ -5634,19 +5636,26 @@ export async function streamCloudDesignAgent(
               const pt = Number(part.usage.promptTokens);
               const ct = Number(part.usage.completionTokens);
               const tt = Number(part.usage.totalTokens);
+              let stepDelta = 0;
               if (Number.isFinite(pt) && pt > 0) promptTokensAcc += pt;
               if (Number.isFinite(ct) && ct > 0) completionTokensAcc += ct;
               if (Number.isFinite(tt) && tt > 0) {
+                stepDelta = Math.round(tt);
                 totalTokensAcc += tt;
                 stepUsageCaptured = true;
               } else if (
                 (Number.isFinite(pt) && pt > 0) ||
                 (Number.isFinite(ct) && ct > 0)
               ) {
-                totalTokensAcc +=
+                stepDelta = Math.round(
                   (Number.isFinite(pt) && pt > 0 ? pt : 0) +
-                  (Number.isFinite(ct) && ct > 0 ? ct : 0);
+                    (Number.isFinite(ct) && ct > 0 ? ct : 0)
+                );
+                totalTokensAcc += stepDelta;
                 stepUsageCaptured = true;
+              }
+              if (stepDelta > 0) {
+                onStepTokenUsage?.(stepDelta);
               }
             }
           } else if (part.type === 'error') {

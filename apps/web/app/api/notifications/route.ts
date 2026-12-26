@@ -9,6 +9,10 @@ import {
   resolveRequestUser,
 } from '@hidesign/db';
 import { publishRealtimeUserNotificationsSync } from '../../../src/lib/collabHub';
+import {
+  API_BODY_LIMIT_AUTH_BYTES,
+  readJsonBodyWithLimit,
+} from '../../../src/lib/requestBodyLimit';
 
 export const dynamic = 'force-dynamic';
 
@@ -38,16 +42,17 @@ export async function PATCH(request: Request) {
     return NextResponse.json({ ok: true, notifications: [], unreadCount: 0 });
   }
 
-  let body: { notificationId?: string; read?: boolean; markAllRead?: boolean; workspaceId?: string };
-  try {
-    const parsed: unknown = await request.json();
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
-    }
-    body = parsed as typeof body;
-  } catch {
-    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
-  }
+  const parsedBody = await readJsonBodyWithLimit<{
+    notificationId?: string;
+    read?: boolean;
+    markAllRead?: boolean;
+    workspaceId?: string;
+  }>(request, {
+    maxBytes: API_BODY_LIMIT_AUTH_BYTES,
+    invalidBodyError: 'Invalid JSON body',
+  });
+  if (!parsedBody.ok) return parsedBody.response;
+  const body = parsedBody.data;
 
   if (body.markAllRead) {
     await markAllNotificationsRead(user.id, body.workspaceId?.trim() || undefined);

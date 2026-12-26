@@ -11,6 +11,7 @@ import {
 } from '@hidesign/shared';
 import {
   buildOpaqueOriginBrowserApiShimsJs,
+  buildPrototypeSandboxCspMetaTag,
   rewriteHtmlScriptsForSandboxLocation,
 } from '@hidesign/open-design-kit/edit-mode';
 
@@ -22,6 +23,7 @@ export interface VersionPreviewOptions {
   hash?: string;
   initialStore?: Record<string, unknown>;
   locale?: UiLocale;
+  allowExternalAssets?: boolean;
 }
 
 function safeInlineJson(value: unknown): string {
@@ -244,9 +246,13 @@ export function buildVersionPreviewSrcDoc(
     doc = `${doc.slice(0, htmlOpenMatch.start)}<html${nextAttrs}>${doc.slice(htmlOpenMatch.end)}`;
   }
 
-  // Prepend base Design System tokens + aliases BEFORE the snapshot's own <style> so
+  // Prepend strict sandbox CSP + base Design System tokens + aliases BEFORE the snapshot's own <style> so
   // historical :root palette/theme/radius edits remain visually faithful.
-  const baseTokensBlock = `<style id="hidesign-version-tokens">
+  const cspMetaTag = buildPrototypeSandboxCspMetaTag({
+    allowExternalAssets: options?.allowExternalAssets,
+  });
+  const baseTokensBlock = `${cspMetaTag}
+<style id="hidesign-version-tokens">
 ${escapeVersionCssStyleClose(tokensCss || '')}
 :root { --ink: var(--fg, #141413); --radius: var(--radius-md, 6px); }
 </style>`;

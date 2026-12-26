@@ -19,6 +19,10 @@ import {
 } from '@hidesign/shared';
 import { resolveEffectiveByokForTest } from '../../../../../src/lib/byokTestUtils';
 import { checkWorkspacePermission } from '../../../../../src/lib/authz';
+import {
+  API_BODY_LIMIT_AUTH_BYTES,
+  readJsonBodyWithLimit,
+} from '../../../../../src/lib/requestBodyLimit';
 import { extractClientIp } from '../../../../../src/lib/requestClientIp';
 
 export const dynamic = 'force-dynamic';
@@ -66,16 +70,12 @@ export async function POST(request: Request) {
       );
     }
 
-    let rawBody: unknown;
-    try {
-      rawBody = await request.json();
-    } catch {
-      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
-    }
-    if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
-      return NextResponse.json({ error: 'Request body must be a JSON object' }, { status: 400 });
-    }
-    const rawObj = rawBody as Record<string, unknown>;
+    const parsedBody = await readJsonBodyWithLimit<Record<string, unknown>>(request, {
+      maxBytes: API_BODY_LIMIT_AUTH_BYTES,
+      invalidBodyError: 'Invalid JSON body',
+    });
+    if (!parsedBody.ok) return parsedBody.response;
+    const rawObj = parsedBody.data;
     let validatedProvider: AiProviderId | undefined;
     if (rawObj.provider !== undefined && rawObj.provider !== null && rawObj.provider !== '') {
       if (typeof rawObj.provider !== 'string' || !isAiProviderId(rawObj.provider)) {

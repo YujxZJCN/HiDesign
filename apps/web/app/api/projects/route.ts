@@ -12,6 +12,10 @@ import {
   type StageMode,
 } from '@hidesign/shared';
 import { checkWorkspacePermission } from '../../../src/lib/authz';
+import {
+  API_BODY_LIMIT_MULTIMODAL_BYTES,
+  readJsonBodyWithLimit,
+} from '../../../src/lib/requestBodyLimit';
 
 export const dynamic = 'force-dynamic';
 
@@ -48,16 +52,12 @@ export async function POST(request: Request) {
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     const denied = checkWorkspacePermission(user, 'project:write');
     if (denied) return denied;
-    let rawBody: unknown;
-    try {
-      rawBody = await request.json();
-    } catch {
-      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
-    }
-    if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
-      return NextResponse.json({ error: 'Request body must be a JSON object' }, { status: 400 });
-    }
-    const body = rawBody as Record<string, unknown>;
+    const parsedBody = await readJsonBodyWithLimit<Record<string, unknown>>(request, {
+      maxBytes: API_BODY_LIMIT_MULTIMODAL_BYTES,
+      invalidBodyError: 'Invalid JSON body',
+    });
+    if (!parsedBody.ok) return parsedBody.response;
+    const body = parsedBody.data;
     const rawBrief = typeof body.brief === 'string' ? body.brief.trim() : '';
     const rawName = typeof body.name === 'string' ? body.name.trim() : '';
     const designSystemSlug =

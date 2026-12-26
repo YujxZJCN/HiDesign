@@ -500,23 +500,61 @@ export async function sendPasswordResetEmail(
     userName: string;
     resetUrl: string;
     expiresInMinutes: number;
+    locale?: 'zh' | 'en';
   },
   env: NodeJS.ProcessEnv = process.env
 ): Promise<SendMailResult> {
+  const isEn = input.locale === 'en';
   const safeName = escapeHtml(input.userName);
   const safeUrl = escapeHtml(input.resetUrl);
-  const subject = '【HiDesign】重置你的登录密码';
-  const text = [
-    `你好，${input.userName}：`,
-    '',
-    '我们收到了重置你 HiDesign 账号密码的请求。请点击以下链接设置新密码：',
-    input.resetUrl,
-    '',
-    `该链接将在 ${input.expiresInMinutes} 分钟后失效，且仅可使用一次。`,
-    '如果这不是你的操作，请忽略此邮件，你的密码不会被更改。',
-  ].join('\n');
+  const subject = isEn
+    ? '[HiDesign] Reset your sign-in password'
+    : '【HiDesign】重置你的登录密码';
+  const text = isEn
+    ? [
+        `Hi ${input.userName},`,
+        '',
+        'We received a request to reset your HiDesign account password. Open the link below to set a new password:',
+        input.resetUrl,
+        '',
+        `This one-time link expires in ${input.expiresInMinutes} minutes.`,
+        'If you did not request a password reset, you can safely ignore this email — your password will remain unchanged.',
+      ].join('\n')
+    : [
+        `你好，${input.userName}：`,
+        '',
+        '我们收到了重置你 HiDesign 账号密码的请求。请点击以下链接设置新密码：',
+        input.resetUrl,
+        '',
+        `该链接将在 ${input.expiresInMinutes} 分钟后失效，且仅可使用一次。`,
+        '如果这不是你的操作，请忽略此邮件，你的密码不会被更改。',
+      ].join('\n');
 
-  const html = `<!doctype html>
+  const html = isEn
+    ? `<!doctype html>
+<html lang="en">
+<body style="margin:0;padding:24px;background:#f4f3ef;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#181715;">
+  <div style="max-width:520px;margin:0 auto;background:#ffffff;border:1px solid rgba(24,23,21,0.1);border-radius:10px;padding:28px;">
+    <div style="font-size:16px;font-weight:600;margin-bottom:12px;">Reset your HiDesign password</div>
+    <p style="font-size:14px;line-height:1.7;color:#57554e;margin:0 0 18px;">
+      Hi ${safeName}, we received a request to reset your sign-in password. Click the button below to choose a new password:
+    </p>
+    <p style="margin:0 0 20px;">
+      <a href="${safeUrl}" style="display:inline-block;background:#181715;color:#ffffff;text-decoration:none;font-size:13px;font-weight:500;padding:10px 20px;border-radius:7px;">
+        Reset Password
+      </a>
+    </p>
+    <p style="font-size:12px;line-height:1.6;color:#8a8880;word-break:break-all;margin:0 0 12px;">
+      If the button does not work, copy and paste this URL into your browser:<br/>
+      <a href="${safeUrl}" style="color:#181715;">${safeUrl}</a>
+    </p>
+    <p style="font-size:12px;line-height:1.6;color:#8a8880;margin:0;">
+      This link is valid for ${input.expiresInMinutes} minutes and can only be used once. If you didn&rsquo;t request this, you can safely ignore this email.
+    </p>
+  </div>
+</body>
+</html>`
+    : `<!doctype html>
 <html lang="zh-CN">
 <body style="margin:0;padding:24px;background:#f4f3ef;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans SC',sans-serif;color:#181715;">
   <div style="max-width:520px;margin:0 auto;background:#ffffff;border:1px solid rgba(24,23,21,0.1);border-radius:10px;padding:28px;">
@@ -550,6 +588,7 @@ export async function sendPasswordResetEmail(
       meta: {
         resetUrl: input.resetUrl,
         expiresInMinutes: String(input.expiresInMinutes),
+        locale: isEn ? 'en' : 'zh',
       },
     },
     env
@@ -557,18 +596,40 @@ export async function sendPasswordResetEmail(
 }
 
 export async function sendPasswordChangedEmail(
-  input: { to: string; userName: string },
+  input: { to: string; userName: string; locale?: 'zh' | 'en' },
   env: NodeJS.ProcessEnv = process.env
 ): Promise<SendMailResult> {
+  const isEn = input.locale === 'en';
   const safeName = escapeHtml(input.userName);
-  const subject = '【HiDesign】你的账号密码已成功重置';
-  const text = [
-    `你好，${input.userName}：`,
-    '',
-    '你的 HiDesign 账号密码刚刚已成功重置，所有旧设备的登录会话已自动注销。',
-    '如果这不是你的操作，请立即联系工作空间管理员并重新找回密码。',
-  ].join('\n');
-  const html = `<!doctype html>
+  const subject = isEn
+    ? '[HiDesign] Your password has been changed'
+    : '【HiDesign】你的账号密码已成功重置';
+  const text = isEn
+    ? [
+        `Hi ${input.userName},`,
+        '',
+        'Your HiDesign account password was just updated, and all previous device sessions have been signed out.',
+        'If you did not make this change, contact your workspace administrator immediately and reset your password.',
+      ].join('\n')
+    : [
+        `你好，${input.userName}：`,
+        '',
+        '你的 HiDesign 账号密码刚刚已成功重置，所有旧设备的登录会话已自动注销。',
+        '如果这不是你的操作，请立即联系工作空间管理员并重新找回密码。',
+      ].join('\n');
+  const html = isEn
+    ? `<!doctype html>
+<html lang="en">
+<body style="margin:0;padding:24px;background:#f4f3ef;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#181715;">
+  <div style="max-width:520px;margin:0 auto;background:#ffffff;border:1px solid rgba(24,23,21,0.1);border-radius:10px;padding:28px;">
+    <div style="font-size:16px;font-weight:600;margin-bottom:12px;">Password updated</div>
+    <p style="font-size:14px;line-height:1.7;color:#57554e;margin:0;">
+      Hi ${safeName}, your HiDesign account password was just updated and previous device sessions were signed out. If you didn&rsquo;t make this change, reset your password immediately and contact your workspace admin.
+    </p>
+  </div>
+</body>
+</html>`
+    : `<!doctype html>
 <html lang="zh-CN">
 <body style="margin:0;padding:24px;background:#f4f3ef;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans SC',sans-serif;color:#181715;">
   <div style="max-width:520px;margin:0 auto;background:#ffffff;border:1px solid rgba(24,23,21,0.1);border-radius:10px;padding:28px;">
@@ -587,6 +648,7 @@ export async function sendPasswordChangedEmail(
       text,
       html,
       kind: 'password_changed',
+      meta: { locale: isEn ? 'en' : 'zh' },
     },
     env
   );
@@ -601,6 +663,7 @@ export async function sendMentionNotificationEmail(
     screenFilePath?: string;
     commentBody: string;
     projectUrl?: string;
+    locale?: 'zh' | 'en';
   },
   env: NodeJS.ProcessEnv = process.env
 ): Promise<SendMailResult | null> {
@@ -611,22 +674,51 @@ export async function sendMentionNotificationEmail(
   if (explicitFlag === false) return null;
   if (!caps.configured && explicitFlag !== true) return null;
 
+  const isEn = input.locale === 'en';
   const safeRecipient = escapeHtml(input.recipientName);
   const safeActor = escapeHtml(input.actorName);
   const safeProject = escapeHtml(input.projectName);
   const safeBody = escapeHtml(input.commentBody.slice(0, 600));
   const safeUrl = input.projectUrl ? escapeHtml(input.projectUrl) : '';
 
-  const subject = `【HiDesign】${input.actorName} 在「${input.projectName}」中 @提到了你`;
-  const text = [
-    `你好，${input.recipientName}：`,
-    '',
-    `${input.actorName} 在项目「${input.projectName}」${input.screenFilePath ? `（${input.screenFilePath}）` : ''}的评审批注中 @提到了你：`,
-    `“${input.commentBody.slice(0, 600)}”`,
-    ...(input.projectUrl ? ['', `查看项目：${input.projectUrl}`] : []),
-  ].join('\n');
+  const subject = isEn
+    ? `[HiDesign] ${input.actorName} mentioned you in "${input.projectName}"`
+    : `【HiDesign】${input.actorName} 在「${input.projectName}」中 @提到了你`;
+  const text = isEn
+    ? [
+        `Hi ${input.recipientName},`,
+        '',
+        `${input.actorName} mentioned you in a review comment on "${input.projectName}"${input.screenFilePath ? ` (${input.screenFilePath})` : ''}:`,
+        `"${input.commentBody.slice(0, 600)}"`,
+        ...(input.projectUrl ? ['', `Open project: ${input.projectUrl}`] : []),
+      ].join('\n')
+    : [
+        `你好，${input.recipientName}：`,
+        '',
+        `${input.actorName} 在项目「${input.projectName}」${input.screenFilePath ? `（${input.screenFilePath}）` : ''}的评审批注中 @提到了你：`,
+        `“${input.commentBody.slice(0, 600)}”`,
+        ...(input.projectUrl ? ['', `查看项目：${input.projectUrl}`] : []),
+      ].join('\n');
 
-  const html = `<!doctype html>
+  const html = isEn
+    ? `<!doctype html>
+<html lang="en">
+<body style="margin:0;padding:24px;background:#f4f3ef;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#181715;">
+  <div style="max-width:520px;margin:0 auto;background:#ffffff;border:1px solid rgba(24,23,21,0.1);border-radius:10px;padding:28px;">
+    <div style="font-size:15px;font-weight:600;margin-bottom:10px;">${safeActor} mentioned you in &ldquo;${safeProject}&rdquo;</div>
+    <p style="font-size:13px;line-height:1.7;color:#57554e;margin:0 0 14px;">Hi ${safeRecipient},</p>
+    <blockquote style="margin:0 0 18px;padding:12px 14px;background:#faf9f6;border-left:3px solid #181715;border-radius:6px;font-size:13px;line-height:1.65;color:#181715;">
+      ${safeBody}
+    </blockquote>
+    ${
+      safeUrl
+        ? `<p style="margin:0;"><a href="${safeUrl}" style="display:inline-block;background:#181715;color:#ffffff;text-decoration:none;font-size:12.5px;font-weight:500;padding:9px 18px;border-radius:7px;">Open Project &amp; View Comment</a></p>`
+        : ''
+    }
+  </div>
+</body>
+</html>`
+    : `<!doctype html>
 <html lang="zh-CN">
 <body style="margin:0;padding:24px;background:#f4f3ef;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Noto Sans SC',sans-serif;color:#181715;">
   <div style="max-width:520px;margin:0 auto;background:#ffffff;border:1px solid rgba(24,23,21,0.1);border-radius:10px;padding:28px;">
@@ -654,6 +746,7 @@ export async function sendMentionNotificationEmail(
       meta: {
         projectName: input.projectName,
         ...(input.projectUrl ? { projectUrl: input.projectUrl } : {}),
+        locale: isEn ? 'en' : 'zh',
       },
     },
     env

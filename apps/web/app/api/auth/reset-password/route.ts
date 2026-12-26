@@ -6,8 +6,13 @@ import {
   SESSION_COOKIE_NAME,
   verifyPasswordResetToken,
 } from '@hidesign/db';
+import { resolveRequestUiLocale } from '@hidesign/shared';
 import { handleAuthRouteError, isHttpsRequest } from '../../../../src/lib/authz';
 import { revokeCollabUser } from '../../../../src/lib/collabHub';
+import {
+  API_BODY_LIMIT_AUTH_BYTES,
+  readJsonBodyWithLimit,
+} from '../../../../src/lib/requestBodyLimit';
 import { extractClientIp } from '../../../../src/lib/requestClientIp';
 
 export const dynamic = 'force-dynamic';
@@ -44,20 +49,22 @@ export async function POST(request: Request) {
       );
     }
 
-    let body: { token?: string; newPassword?: string };
-    try {
-      const parsed: unknown = await request.json();
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        return NextResponse.json({ error: '请求格式不正确' }, { status: 400 });
+    const parsedBody = await readJsonBodyWithLimit<{ token?: string; newPassword?: string }>(
+      request,
+      {
+        maxBytes: API_BODY_LIMIT_AUTH_BYTES,
+        invalidBodyError: '请求格式不正确',
       }
-      body = parsed as { token?: string; newPassword?: string };
-    } catch {
-      return NextResponse.json({ error: '请求格式不正确' }, { status: 400 });
+    );
+    if (!parsedBody.ok) {
+      return parsedBody.response;
     }
+    const body = parsedBody.data;
 
     const result = await resetPasswordWithToken({
       token: body.token || '',
       newPassword: body.newPassword || '',
+      locale: resolveRequestUiLocale(request.headers),
     });
 
     // Immediately terminate all active WS/SSE collab rooms, notification streams, and prior WS tickets

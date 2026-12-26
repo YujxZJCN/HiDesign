@@ -4,8 +4,10 @@ import path from 'node:path';
 import {
   getWorkspacePermissions,
   isEffectiveWorkspaceOwner,
+  normalizeUiLocale,
   type AuthSource,
   type AuthUser,
+  type UiLocale,
   type WorkspaceRole,
 } from '@hidesign/shared';
 import { resolveDataRoot } from './storage';
@@ -46,6 +48,7 @@ export interface LocalUserRecord {
   email: string;
   name: string;
   avatarUrl?: string;
+  preferredLocale?: UiLocale;
   passwordHash: string;
   /** Legacy primary workspace fallback preserved for backward compatibility */
   workspaceId: string;
@@ -162,6 +165,7 @@ export function buildAuthUser(input: {
   email: string;
   name: string;
   avatarUrl?: string | null;
+  preferredLocale?: string | null;
   workspaceId: string;
   workspaceName: string;
   role: WorkspaceRole;
@@ -177,6 +181,9 @@ export function buildAuthUser(input: {
     email: input.email,
     name: input.name,
     ...(input.avatarUrl ? { avatarUrl: input.avatarUrl } : {}),
+    ...(input.preferredLocale
+      ? { preferredLocale: normalizeUiLocale(input.preferredLocale) }
+      : {}),
     workspaceId: input.workspaceId,
     workspaceName: input.workspaceName,
     role: input.role,

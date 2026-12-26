@@ -2247,10 +2247,19 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
   );
 
   // Deck srcDoc initializes from live syncStateRef without reloading on state/theme/tokens switches (0ms postMessage sync)
+  const allowExternalPrototypeAssets = Boolean(
+    project.productGraph.prototypeConfig?.allowExternalAssets
+  );
   const deckSrcDoc = useMemo(() => {
     if (!deckMode) return '';
     const s = syncStateRef.current;
     const initPolarity = getTweaksThemePolarity(s.tweaks);
+    const parentOrigin =
+      typeof window !== 'undefined' &&
+      window.location?.origin &&
+      window.location.origin !== 'null'
+        ? window.location.origin
+        : '*';
     return injectHiDesignPreviewBridges(stampedHtml, {
       editModeEnabled: false,
       stateMode: s.viewState,
@@ -2262,11 +2271,13 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       initialQuery: navParamsRef.current.query,
       initialHash: navParamsRef.current.hash,
       initialStore: sharedStoreRef.current,
+      parentOrigin,
       alreadyStamped: true,
       collabPointerTracking: s.hasSamePrototypeScreenPeers,
       locale: s.locale,
+      allowExternalAssets: allowExternalPrototypeAssets,
     });
-  }, [deckMode, stampedHtml, activeFilePath, navEnvRev]);
+  }, [deckMode, stampedHtml, activeFilePath, navEnvRev, allowExternalPrototypeAssets]);
 
   const broadcastToPreviewFrames = useCallback((payload: unknown) => {
     iframeMapRef.current.forEach((el) => {
@@ -2716,6 +2727,12 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       const reloadRev = iframeReloadRevByFileRef.current.get(fp) || 0;
       const entryQuery = fp === activeFilePath ? curQuery : '';
       const entryHash = fp === activeFilePath ? curHash : '';
+      const parentOrigin =
+        typeof window !== 'undefined' &&
+        window.location?.origin &&
+        window.location.origin !== 'null'
+          ? window.location.origin
+          : '*';
       const baseDoc = injectHiDesignPreviewBridges(stamped, {
         editModeEnabled: false,
         stateMode: s.viewState,
@@ -2727,9 +2744,11 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
         initialQuery: entryQuery,
         initialHash: entryHash,
         initialStore: sharedStoreRef.current,
+        parentOrigin,
         alreadyStamped: true,
         collabPointerTracking: s.hasSamePrototypeScreenPeers,
         locale: s.locale,
+        allowExternalAssets: allowExternalPrototypeAssets,
       });
       const doc = reloadRev > 0 ? `${baseDoc}\n<!-- od-sync-rev:${reloadRev} -->` : baseDoc;
       const entry = { srcDoc: doc, hash: quickContentHash(doc), reloadRev };

@@ -21,6 +21,10 @@ import {
   stripHistoricalVersionContent,
 } from '@hidesign/shared';
 import { checkWorkspacePermission } from '../../../../../src/lib/authz';
+import {
+  API_BODY_LIMIT_PROFILE_BYTES,
+  readJsonBodyWithLimit,
+} from '../../../../../src/lib/requestBodyLimit';
 import { resolveSafeAppOrigin } from '../../../../../src/lib/requestOrigin';
 import {
   publishCollabCommentUpdate,
@@ -57,7 +61,7 @@ export async function POST(
   if (createDenied) return createDenied;
   const { id } = await context.params;
 
-  let body: {
+  const parsedBody = await readJsonBodyWithLimit<{
     filePath?: string;
     author?: string;
     role?: string;
@@ -72,16 +76,14 @@ export async function POST(
     body?: string;
     mentionedUserIds?: string[];
     collabClientId?: string;
-  };
-  try {
-    const parsed: unknown = await request.json();
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
-    }
-    body = parsed as typeof body;
-  } catch {
-    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
+  }>(request, {
+    maxBytes: API_BODY_LIMIT_PROFILE_BYTES,
+    invalidBodyError: 'Invalid JSON body',
+  });
+  if (!parsedBody.ok) {
+    return parsedBody.response;
   }
+  const body = parsedBody.data;
 
   const trimmedBody = body.body?.trim();
   if (!trimmedBody) {
@@ -146,6 +148,7 @@ export async function POST(
       anchorRect: body.anchorRect,
       anchoredVersion: body.anchoredVersion,
       body: trimmedBody.slice(0, 2000),
+      visibility: 'internal',
       ...(resolvedMentions.length > 0 ? { mentions: resolvedMentions } : {}),
     },
     user.workspaceId
@@ -186,6 +189,7 @@ export async function POST(
         projectName: updated.name,
         screenFilePath: createdComment?.filePath || body.filePath || 'index.html',
         commentId: createdComment?.id,
+        meta: { isPublicShare: false },
       }))
     ).catch(() => []);
 
@@ -205,6 +209,7 @@ export async function POST(
             screenFilePath: ntf.screenFilePath,
             commentBody: trimmedBody,
             projectUrl,
+            locale: recipient.preferredLocale === 'en' ? 'en' : 'zh',
           }).catch(() => undefined);
           if (awaitEmailDelivery) {
             await emailTask;
@@ -240,21 +245,17 @@ export async function PATCH(
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   const { id } = await context.params;
 
-  let body: {
+  const parsedBody = await readJsonBodyWithLimit<{
     commentId?: string;
     status?: 'open' | 'resolved_by_agent';
     delete?: boolean;
     collabClientId?: string;
-  };
-  try {
-    const parsed: unknown = await request.json();
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
-    }
-    body = parsed as typeof body;
-  } catch {
-    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
-  }
+  }>(request, {
+    maxBytes: API_BODY_LIMIT_PROFILE_BYTES,
+    invalidBodyError: 'Invalid JSON body',
+  });
+  if (!parsedBody.ok) return parsedBody.response;
+  const body = parsedBody.data;
 
   const commentId = typeof body.commentId === 'string' ? body.commentId.trim() : '';
   if (!commentId) {

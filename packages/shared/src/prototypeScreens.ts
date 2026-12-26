@@ -302,7 +302,12 @@ export function normalizeProjectScreens<
     if (rawConfig) {
       const normArch = normalizePrototypeArchitecture(rawConfig.architecture);
       if (rawConfig.entryFilePath !== undefined || rawConfig.architecture !== normArch) {
-        nextPrototypeConfig = { architecture: normArch };
+        nextPrototypeConfig = {
+          architecture: normArch,
+          ...(typeof rawConfig.allowExternalAssets === 'boolean'
+            ? { allowExternalAssets: rawConfig.allowExternalAssets }
+            : {}),
+        };
         configChanged = true;
         changed = true;
       }
@@ -387,6 +392,9 @@ export function normalizeProjectScreens<
           : entryPresent
             ? { entryFilePath: normEntry }
             : {}),
+        ...(typeof rawConfig.allowExternalAssets === 'boolean'
+          ? { allowExternalAssets: rawConfig.allowExternalAssets }
+          : {}),
       };
       configChanged = true;
     }

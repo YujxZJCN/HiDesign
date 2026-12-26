@@ -36,6 +36,74 @@ export interface InjectPreviewRuntimeOptions {
   collabPointerTracking?: boolean;
   /** Active UI locale for runtime fallback state overlays and sandbox toasts (defaults to 'zh') */
   locale?: 'zh' | 'en';
+  /** Project-level escape hatch relaxing sandbox CSP to allow external HTTPS images, scripts, styles, fonts, and fetch */
+  allowExternalAssets?: boolean;
+}
+
+export const ALLOWED_PROTOTYPE_FONT_STYLE_ORIGINS: readonly string[] = [
+  'https://fonts.googleapis.com',
+  'https://fonts.bunny.net',
+  'https://use.typekit.net',
+  'https://fonts.font.im',
+];
+
+export const ALLOWED_PROTOTYPE_FONT_BINARY_ORIGINS: readonly string[] = [
+  'https://fonts.googleapis.com',
+  'https://fonts.gstatic.com',
+  'https://fonts.bunny.net',
+  'https://use.typekit.net',
+  'https://p.typekit.net',
+  'https://fonts.font.im',
+  'https://fonts.gstatic.font.im',
+];
+
+/**
+ * Builds the prototype sandbox `srcdoc` Content-Security-Policy directive string:
+ * - Default strict mode blocks arbitrary network exfiltration (`connect-src 'none'`) and CSS `@font-face`
+ *   side-channel leaks by restricting `style-src` and `font-src` strictly to the 4 supported font CDNs
+ *   (and their paired static font binary hosts — never wildcard `font-src https:`).
+ * - When `allowExternalAssets` is explicitly enabled on a project (`prototypeConfig.allowExternalAssets`),
+ *   relaxes external HTTPS asset/module loading while keeping `object-src`, `base-uri`, `form-action`,
+ *   and `frame-src` locked down.
+ */
+export function buildPrototypeSandboxCspContent(opts?: {
+  allowExternalAssets?: boolean;
+}): string {
+  if (opts?.allowExternalAssets) {
+    return [
+      "default-src 'none'",
+      "script-src 'unsafe-inline' 'unsafe-eval' blob: https:",
+      "style-src 'unsafe-inline' https:",
+      'font-src data: blob: https:',
+      'img-src data: blob: https: http:',
+      'media-src data: blob: https: http:',
+      'connect-src https:',
+      "frame-src 'none'",
+      "object-src 'none'",
+      "base-uri 'none'",
+      "form-action 'none'",
+    ].join('; ');
+  }
+  return [
+    "default-src 'none'",
+    "script-src 'unsafe-inline' 'unsafe-eval' blob:",
+    `style-src 'unsafe-inline' ${ALLOWED_PROTOTYPE_FONT_STYLE_ORIGINS.join(' ')}`,
+    `font-src data: blob: ${ALLOWED_PROTOTYPE_FONT_BINARY_ORIGINS.join(' ')}`,
+    'img-src data: blob:',
+    'media-src data: blob:',
+    "connect-src 'none'",
+    "frame-src 'none'",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'",
+  ].join('; ');
+}
+
+export function buildPrototypeSandboxCspMetaTag(opts?: {
+  allowExternalAssets?: boolean;
+}): string {
+  const content = buildPrototypeSandboxCspContent(opts);
+  return `<meta data-od-sandbox-shim id="hidesign-sandbox-csp" http-equiv="Content-Security-Policy" content="${content}">`;
 }
 
 export const INJECT_MANAGED_TOKEN_KEYS: readonly string[] = [
@@ -3885,6 +3953,7 @@ export function injectHiDesignPreviewBridges(
     alreadyStamped = false,
     collabPointerTracking = true,
     locale = 'zh',
+    allowExternalAssets = false,
   } = options;
 
   // Backward compatibility: legacy `stateMode: 'dark'` maps to view state 'populated' + themePolarity 'dark'
@@ -3911,11 +3980,12 @@ export function injectHiDesignPreviewBridges(
   const origClassMatch = rawHtmlAttrs.match(/\bclass\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
   const origHasDarkClass = /\bdark\b/.test((origClassMatch?.[1] ?? origClassMatch?.[2] ?? '').trim());
 
-  // Prepend base Design System tokens + semantic aliases + pre-author runtime bootstrap BEFORE any prototype <style> or <script>
+  // Prepend strict sandbox CSP + base Design System tokens + semantic aliases + pre-author runtime bootstrap BEFORE any prototype <style> or <script>
+  const cspMetaTag = buildPrototypeSandboxCspMetaTag({ allowExternalAssets });
   const safeTokensCss = escapeInjectCssStyleClose(designTokensCss);
   const tokenTag = `<style data-od-sandbox-shim id="hidesign-design-tokens">\n${safeTokensCss}\n</style>`;
   const preAuthorScripts = `${buildHiDesignPreAuthorBootstrapScript(filePath, parentOrigin, initialQuery, initialHash, initialStore)}\n${buildManualEditKeyboardGuard()}`;
-  const baseHeadInject = `${tokenTag}\n${HIDESIGN_TOKEN_ALIASES_STYLE}\n${preAuthorScripts}`;
+  const baseHeadInject = `${cspMetaTag}\n${tokenTag}\n${HIDESIGN_TOKEN_ALIASES_STYLE}\n${preAuthorScripts}`;
 
   const safeTweaksCss = escapeInjectCssStyleClose(explicitTweaksCss);
   const tweaksTag = safeTweaksCss.trim()

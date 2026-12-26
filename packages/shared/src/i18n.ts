@@ -1,3 +1,4 @@
+import type { NotificationRecord } from './collabCrdt';
 import { ZH_TO_EN_EXACT } from './i18nCatalog';
 
 export type UiLocale = 'zh' | 'en';
@@ -479,14 +480,14 @@ const ZH_TO_EN_PATTERNS: readonly PatternRule[] = [
   [/^复制基准源码\s*\((.+)\)$/, (_m, s) => `Copy Base A source (${s})`],
   [/^复制对比源码\s*\((.+)\)$/, (_m, s) => `Copy Compare B source (${s})`],
 
-  // --- Notifications ---
-  [/^(.+?)（公开评审）在「(.+?)」中 @提到了你$/, (_m, author, proj) => `${author} (Public Review) mentioned you in "${proj}"`],
-  [/^(.+?)\s*在「(.+?)」中 @提到了你$/, (_m, author, proj) => `${author} mentioned you in "${proj}"`],
-  [/^(.+?)\s*将你加入了空间「(.+?)」$/, (_m, actor, ws) => `${actor} added you to workspace "${ws}"`],
-  [/^你在「(.+?)」的角色已调整为「(.+?)」$/, (_m, ws, role) => `Your role in "${ws}" was updated to "${trSub(role)}"`],
+  // --- Notifications (greedy outer 「...」 spans so nested 「」 inside project/workspace titles never truncate) ---
+  [/^(.+?)（公开评审）在「([\s\S]+)」中 @提到了你$/, (_m, author, proj) => `${author} (Public Review) mentioned you in "${proj}"`],
+  [/^(.+?)\s*在「([\s\S]+)」中 @提到了你$/, (_m, author, proj) => `${author} mentioned you in "${proj}"`],
+  [/^(.+?)\s*将你加入了空间「([\s\S]+)」$/, (_m, actor, ws) => `${actor} added you to workspace "${ws}"`],
+  [/^你在「([\s\S]+)」的角色已调整为「([^「」]+)」$/, (_m, ws, role) => `Your role in "${ws}" was updated to "${trSub(role)}"`],
   [/^(.+?)\s*更新了你的空间权限角色。$/, (_m, actor) => `${actor} updated your workspace role.`],
-  [/^(.+?)\s*已将空间「(.+?)」的所有权转让给你$/, (_m, actor, ws) => `${actor} transferred ownership of "${ws}" to you`],
-  [/^你的空间角色为「(.+?)」，可在右上角账户与空间管理中随时切换进入。$/, (_m, role) => `Your role is "${trSub(role)}". Switch workspaces anytime from the top-right Account menu.`],
+  [/^(.+?)\s*已将空间「([\s\S]+)」的所有权转让给你$/, (_m, actor, ws) => `${actor} transferred ownership of "${ws}" to you`],
+  [/^你的空间角色为「([^「」]+)」，可在右上角账户与空间管理中随时切换进入。$/, (_m, role) => `Your role is "${trSub(role)}". Switch workspaces anytime from the top-right Account menu.`],
 
   // --- API, Auth, Quota, Rate-Limit, CLI & SSRF Errors ---
   [/^已达到今日额度上限\s*\((\d+)\s*次\)$/, (_m, n) => `Daily run limit reached (${n} runs)`],
@@ -1280,4 +1281,81 @@ export function translateUiText(raw: string, locale: UiLocale = 'zh'): string {
   const translated = translateCore(trimmed);
   if (translated === trimmed) return raw;
   return `${leading}${translated}${trailing}`;
+}
+
+/**
+ * Formats an in-app `NotificationRecord` directly from its structured fields (`type`, `actorName`,
+ * `projectName`, `workspaceName`, `meta`) so titles/workspaces containing special quote characters
+ * (`「`, `」`, `"`, parentheses) are localized deterministically without regex splitting or truncation.
+ */
+export function formatLocalizedNotification(
+  ntf: Pick<
+    NotificationRecord,
+    'type' | 'title' | 'body' | 'actorName' | 'projectName' | 'workspaceName' | 'meta'
+  >,
+  locale: UiLocale = 'zh'
+): { title: string; body: string } {
+  const actor = (ntf.actorName || '').trim();
+  const proj = (ntf.projectName || '').trim();
+  const ws = (ntf.workspaceName || '').trim();
+  const meta = ntf.meta;
+
+  if (ntf.type === 'comment_mention' && actor && proj) {
+    const isPublic =
+      typeof meta?.isPublicShare === 'boolean'
+        ? meta.isPublicShare
+        : ntf.title.includes('（公开评审）') || ntf.title.includes('(Public Review)');
+    const title =
+      locale === 'en'
+        ? isPublic
+          ? `${actor} (Public Review) mentioned you in "${proj}"`
+          : `${actor} mentioned you in "${proj}"`
+        : isPublic
+          ? `${actor}（公开评审）在「${proj}」中 @提到了你`
+          : `${actor} 在「${proj}」中 @提到了你`;
+    return { title, body: ntf.body };
+  }
+
+  if (ntf.type === 'member_added' && actor && ws) {
+    const title =
+      locale === 'en'
+        ? `${actor} added you to workspace "${ws}"`
+        : `${actor} 将你加入了空间「${ws}」`;
+    const body =
+      meta?.roleLabel
+        ? locale === 'en'
+          ? `Your role is "${translateUiText(meta.roleLabel, 'en')}". Switch workspaces anytime from the top-right Account menu.`
+          : `你的空间角色为「${meta.roleLabel}」，可在右上角账户与空间管理中随时切换进入。`
+        : translateUiText(ntf.body, locale);
+    return { title, body };
+  }
+
+  if (ntf.type === 'role_changed' && ws) {
+    if (meta?.subtype === 'ownership_transferred' && actor) {
+      return {
+        title:
+          locale === 'en'
+            ? `${actor} transferred ownership of "${ws}" to you`
+            : `${actor} 已将空间「${ws}」的所有权转让给你`,
+        body: translateUiText(ntf.body, locale),
+      };
+    }
+    if (meta?.roleLabel) {
+      return {
+        title:
+          locale === 'en'
+            ? `Your role in "${ws}" was updated to "${translateUiText(meta.roleLabel, 'en')}"`
+            : `你在「${ws}」的角色已调整为「${meta.roleLabel}」`,
+        body:
+          actor && locale === 'en'
+            ? `${actor} updated your workspace role.`
+            : translateUiText(ntf.body, locale),
+      };
+    }
+  }
+
+  return {
+    title: translateUiText(ntf.title, locale),
+    body: ntf.type === 'comment_mention' ? ntf.body : translateUiText(ntf.body, locale),
+  };
 }

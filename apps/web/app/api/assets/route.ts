@@ -20,6 +20,7 @@ import {
   buildDesignSystemExportPackage,
   isDailyRunQuotaExceeded,
   isLocalCliProvider,
+  resolveRequestUiLocale,
   type CreateCustomDesignSystemRequest,
   type UpdateCustomDesignSystemRequest,
 } from '@hidesign/shared';
@@ -27,6 +28,10 @@ import {
   checkRequestByokPermission,
   checkWorkspacePermission,
 } from '../../../src/lib/authz';
+import {
+  API_BODY_LIMIT_ASSETS_BYTES,
+  readJsonBodyWithLimit,
+} from '../../../src/lib/requestBodyLimit';
 
 export const dynamic = 'force-dynamic';
 
@@ -153,16 +158,15 @@ export async function POST(request: Request) {
       );
     }
 
-    let body: CreateCustomDesignSystemRequest;
-    try {
-      const parsed: unknown = await request.json();
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        return NextResponse.json({ error: 'Invalid JSON request body' }, { status: 400 });
-      }
-      body = parsed as CreateCustomDesignSystemRequest;
-    } catch {
-      return NextResponse.json({ error: 'Invalid JSON request body' }, { status: 400 });
+    const parsedBody = await readJsonBodyWithLimit<CreateCustomDesignSystemRequest>(request, {
+      maxBytes: API_BODY_LIMIT_ASSETS_BYTES,
+      invalidBodyError: 'Invalid JSON request body',
+    });
+    if (!parsedBody.ok) {
+      return parsedBody.response;
     }
+    const body = parsedBody.data;
+    const reqLocale = resolveRequestUiLocale(request.headers, body.locale);
     const isClone = Boolean(body.cloneFromSlug?.trim());
     if (!isClone) {
       const byokDenied = checkRequestByokPermission(user, body.byok);
@@ -215,12 +219,14 @@ export async function POST(request: Request) {
     const created = await createCustomDesignSystem(
       {
         ...body,
+        locale: reqLocale,
         name: body.name?.trim() || undefined,
         description: isClone
           ? body.description !== undefined
             ? body.description.trim()
             : undefined
-          : body.description?.trim() || '自定义品牌设计规范',
+          : body.description?.trim() ||
+            (reqLocale === 'en' ? 'Custom Brand Design System' : '自定义品牌设计规范'),
         byok: vaultByok,
       },
       user.workspaceId,
@@ -263,16 +269,14 @@ export async function PUT(request: Request) {
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     const denied = checkWorkspacePermission(user, 'design_system:write');
     if (denied) return denied;
-    let body: UpdateCustomDesignSystemRequest;
-    try {
-      const parsed: unknown = await request.json();
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        return NextResponse.json({ error: 'Invalid JSON request body' }, { status: 400 });
-      }
-      body = parsed as UpdateCustomDesignSystemRequest;
-    } catch {
-      return NextResponse.json({ error: 'Invalid JSON request body' }, { status: 400 });
+    const parsedPut = await readJsonBodyWithLimit<UpdateCustomDesignSystemRequest>(request, {
+      maxBytes: API_BODY_LIMIT_ASSETS_BYTES,
+      invalidBodyError: 'Invalid JSON request body',
+    });
+    if (!parsedPut.ok) {
+      return parsedPut.response;
     }
+    const body = parsedPut.data;
     if (!body.slug?.trim()) {
       return NextResponse.json({ error: '缺少规范 slug' }, { status: 400 });
     }

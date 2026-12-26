@@ -202,6 +202,12 @@ export interface CommentMentionRecord {
   name: string;
 }
 
+export interface NotificationStructuredMeta {
+  isPublicShare?: boolean;
+  roleLabel?: string;
+  subtype?: 'role_changed' | 'ownership_transferred';
+}
+
 export interface NotificationRecord {
   id: string;
   userId: string;
@@ -216,6 +222,8 @@ export interface NotificationRecord {
   projectName?: string;
   screenFilePath?: string;
   commentId?: string;
+  /** Optional structured parameters so bilingual notification rendering never relies on fragile bracket parsing */
+  meta?: NotificationStructuredMeta;
   readAt: string | null;
   createdAt: string;
 }
@@ -2072,9 +2080,14 @@ export function mergeProductGraphThreeWay(
       incCfg.entryFilePath !== baseCfg?.entryFilePath
         ? incCfg.entryFilePath
         : curCfg.entryFilePath;
+    const nextAllowExt =
+      incCfg.allowExternalAssets !== baseCfg?.allowExternalAssets
+        ? incCfg.allowExternalAssets
+        : curCfg.allowExternalAssets;
     return {
       architecture: nextArch,
       ...(nextEntry ? { entryFilePath: nextEntry } : {}),
+      ...(typeof nextAllowExt === 'boolean' ? { allowExternalAssets: nextAllowExt } : {}),
     };
   })();
 

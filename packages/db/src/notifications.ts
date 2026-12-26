@@ -2,7 +2,11 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { and, desc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
-import type { NotificationRecord, NotificationType } from '@hidesign/shared';
+import type {
+  NotificationRecord,
+  NotificationStructuredMeta,
+  NotificationType,
+} from '@hidesign/shared';
 import { readLocalAuthStoreReadOnly } from './authStore';
 import { getPgDb } from './pgClient';
 import * as schema from './schema';
@@ -162,6 +166,7 @@ export interface CreateNotificationInput {
   projectName?: string;
   screenFilePath?: string;
   commentId?: string;
+  meta?: NotificationStructuredMeta;
 }
 
 export async function createNotifications(
@@ -185,6 +190,7 @@ export async function createNotifications(
     ...(item.projectName ? { projectName: item.projectName.slice(0, 120) } : {}),
     ...(item.screenFilePath ? { screenFilePath: item.screenFilePath.slice(0, 120) } : {}),
     ...(item.commentId ? { commentId: item.commentId.slice(0, 120) } : {}),
+    ...(item.meta ? { meta: item.meta } : {}),
     readAt: null,
     createdAt: nowIso,
   }));
@@ -205,6 +211,7 @@ export async function createNotifications(
         projectName: r.projectName ?? null,
         screenFilePath: r.screenFilePath ?? null,
         commentId: r.commentId ?? null,
+        metaJson: r.meta ?? null,
         readAt: null,
         createdAt: now,
       }))
@@ -306,6 +313,9 @@ export async function listUserNotifications(
       ...(r.projectName ? { projectName: r.projectName } : {}),
       ...(r.screenFilePath ? { screenFilePath: r.screenFilePath } : {}),
       ...(r.commentId ? { commentId: r.commentId } : {}),
+      ...(r.metaJson && typeof r.metaJson === 'object'
+        ? { meta: r.metaJson as NotificationStructuredMeta }
+        : {}),
       readAt: r.readAt ? r.readAt.toISOString() : null,
       createdAt: r.createdAt.toISOString(),
     }));

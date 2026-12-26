@@ -3,6 +3,10 @@ import { projectExistsInWorkspace, resolveRequestUser } from '@hidesign/db';
 import type { CollabClientMessage } from '@hidesign/shared';
 import { checkWorkspacePermission } from '../../../../../../src/lib/authz';
 import { handleCollabClientMessage, isCollabPeerJoined } from '../../../../../../src/lib/collabHub';
+import {
+  API_BODY_LIMIT_MULTIMODAL_BYTES,
+  readJsonBodyWithLimit,
+} from '../../../../../../src/lib/requestBodyLimit';
 
 export const dynamic = 'force-dynamic';
 
@@ -17,16 +21,15 @@ export async function POST(
 
   const { id } = await context.params;
 
-  let body: { clientId?: string; message?: CollabClientMessage };
-  try {
-    const parsed: unknown = await request.json();
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
-    }
-    body = parsed as { clientId?: string; message?: CollabClientMessage };
-  } catch {
-    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
-  }
+  const parsedBody = await readJsonBodyWithLimit<{
+    clientId?: string;
+    message?: CollabClientMessage;
+  }>(request, {
+    maxBytes: API_BODY_LIMIT_MULTIMODAL_BYTES,
+    invalidBodyError: 'Invalid JSON body',
+  });
+  if (!parsedBody.ok) return parsedBody.response;
+  const body = parsedBody.data;
 
   const clientId = typeof body.clientId === 'string' ? body.clientId.trim().slice(0, 80) : '';
   if (!clientId || !body.message || typeof body.message !== 'object') {

@@ -59,6 +59,12 @@ const APPROVED_EXACT_PUBLIC_HOSTS = new Set([
   'www.apache.org',
   'www.designtokens.org',
   'fonts.googleapis.com',
+  'fonts.gstatic.com',
+  'fonts.bunny.net',
+  'use.typekit.net',
+  'p.typekit.net',
+  'fonts.font.im',
+  'fonts.gstatic.font.im',
   'images.unsplash.com',
   'design.yourcompany.com',
   // Public design-system reference sites used in URL-import / catalog fixtures
@@ -202,6 +208,7 @@ test('Git and Docker ignore rules block runtime user data, accounts, API keys, .
     'docker-compose.yml',
     'packages/db/drizzle/0000_initial.sql',
     'packages/db/drizzle/0001_design_system_subscriptions.sql',
+    'packages/db/drizzle/0002_p0_locale_and_notifications_meta.sql',
   ];
 
   for (const relPath of mustStayGitTracked) {

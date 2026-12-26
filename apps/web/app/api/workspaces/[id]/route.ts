@@ -15,6 +15,10 @@ import {
 } from '@hidesign/db';
 import { handleAuthRouteError } from '../../../../src/lib/authz';
 import {
+  API_BODY_LIMIT_AUTH_BYTES,
+  readJsonBodyWithLimit,
+} from '../../../../src/lib/requestBodyLimit';
+import {
   publishRealtimeUserNotificationsSync,
   revokeCollabWorkspace,
 } from '../../../../src/lib/collabHub';
@@ -31,16 +35,12 @@ export async function PATCH(
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     const { id } = await context.params;
 
-    let body: { name?: string };
-    try {
-      const parsed: unknown = await request.json();
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        return NextResponse.json({ error: '请求格式不正确' }, { status: 400 });
-      }
-      body = parsed as { name?: string };
-    } catch {
-      return NextResponse.json({ error: '请求格式不正确' }, { status: 400 });
-    }
+    const parsedBody = await readJsonBodyWithLimit<{ name?: string }>(request, {
+      maxBytes: API_BODY_LIMIT_AUTH_BYTES,
+      invalidBodyError: '请求格式不正确',
+    });
+    if (!parsedBody.ok) return parsedBody.response;
+    const body = parsedBody.data;
 
     const workspace = await updateWorkspaceName(
       user,

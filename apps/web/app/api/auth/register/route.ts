@@ -6,7 +6,12 @@ import {
   registerUser,
   SESSION_COOKIE_NAME,
 } from '@hidesign/db';
+import { resolveRequestUiLocale } from '@hidesign/shared';
 import { isHttpsRequest } from '../../../../src/lib/authz';
+import {
+  API_BODY_LIMIT_AUTH_BYTES,
+  readJsonBodyWithLimit,
+} from '../../../../src/lib/requestBodyLimit';
 import { extractClientIp } from '../../../../src/lib/requestClientIp';
 
 export const dynamic = 'force-dynamic';
@@ -43,27 +48,27 @@ export async function POST(request: Request) {
       );
     }
 
-    let body: { name?: string; email?: string; password?: string; inviteCode?: string };
-    try {
-      const parsed: unknown = await request.json();
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        return NextResponse.json({ error: '请求格式不正确' }, { status: 400 });
-      }
-      body = parsed as {
-        name?: string;
-        email?: string;
-        password?: string;
-        inviteCode?: string;
-      };
-    } catch {
-      return NextResponse.json({ error: '请求格式不正确' }, { status: 400 });
+    const parsedBody = await readJsonBodyWithLimit<{
+      name?: string;
+      email?: string;
+      password?: string;
+      inviteCode?: string;
+      preferredLocale?: string;
+    }>(request, {
+      maxBytes: API_BODY_LIMIT_AUTH_BYTES,
+      invalidBodyError: '请求格式不正确',
+    });
+    if (!parsedBody.ok) {
+      return parsedBody.response;
     }
+    const body = parsedBody.data;
 
     const { user, token } = await registerUser({
       name: body.name,
       email: body.email || '',
       password: body.password || '',
       inviteCode: body.inviteCode,
+      preferredLocale: resolveRequestUiLocale(request.headers, body.preferredLocale),
     });
 
     const isHttps = isHttpsRequest(request);

@@ -13,7 +13,9 @@ import {
   getPersistentWorkspaceUsage,
   getProjectById,
   getWorkspaceByokConfig,
-  recordPersistentWorkspaceUsage,
+  recordIncrementalWorkspaceTokens,
+  releaseReservedWorkspaceRunQuota,
+  reservePersistentWorkspaceRunQuota,
   resolveRequestUser,
   updateProjectAtomic,
 } from '@hidesign/db';
@@ -31,6 +33,10 @@ import {
   checkWorkspacePermission,
 } from '../../../../src/lib/authz';
 import { publishCollabProjectUpdate } from '../../../../src/lib/collabHub';
+import {
+  API_BODY_LIMIT_MULTIMODAL_BYTES,
+  readJsonBodyWithLimit,
+} from '../../../../src/lib/requestBodyLimit';
 import { estimateIncrementalTurnTokens } from '../../../../src/lib/turnTokenMetering';
 
 export const dynamic = 'force-dynamic';
@@ -63,6 +69,8 @@ export async function POST(request: Request) {
     );
   }
 
+  // Fast pre-flight quota read before parsing a potentially large multimodal JSON body;
+  // final atomic run reservation occurs below right before launching `startAgentRun`.
   const currentUsage = await getPersistentWorkspaceUsage(user.workspaceId);
   if (isDailyRunQuotaExceeded(currentUsage)) {
     return new Response(
@@ -71,22 +79,14 @@ export async function POST(request: Request) {
     );
   }
 
-  let rawBody: unknown;
-  try {
-    rawBody = await request.json();
-  } catch {
-    return new Response(JSON.stringify({ error: 'Invalid JSON body' }), {
-      status: 400,
-      headers: { 'Content-Type': 'application/json' },
-    });
+  const parsedBody = await readJsonBodyWithLimit<AgentRunRequest>(request, {
+    maxBytes: API_BODY_LIMIT_MULTIMODAL_BYTES,
+    invalidBodyError: 'Invalid JSON body',
+  });
+  if (!parsedBody.ok) {
+    return parsedBody.response;
   }
-  if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
-    return new Response(JSON.stringify({ error: 'Request body must be a JSON object' }), {
-      status: 400,
-      headers: { 'Content-Type': 'application/json' },
-    });
-  }
-  const body = rawBody as AgentRunRequest;
+  const body = parsedBody.data;
   const byokDenied = checkRequestByokPermission(user, body.byok);
   if (byokDenied) return byokDenied;
 
@@ -179,6 +179,32 @@ export async function POST(request: Request) {
     );
   }
 
+  // Atomically reserve 1 daily run credit BEFORE starting the run so concurrent stream launches
+  // cannot bypass `HIDESIGN_DAILY_RUN_LIMIT` and stopped/aborted mid-stream runs are still metered.
+  const reservation = await reservePersistentWorkspaceRunQuota(user.workspaceId);
+  if (!reservation.allowed) {
+    return new Response(
+      JSON.stringify({ error: `已达到今日额度上限 (${reservation.usage.dailyRunLimit} 次)` }),
+      { status: 429, headers: { 'Content-Type': 'application/json' } }
+    );
+  }
+
+  let accountedTokensSoFar = 0;
+  let tokenFlushChain: Promise<unknown> = Promise.resolve();
+  const enqueueTokenDelta = (delta: number): Promise<void> => {
+    const clean = Number.isFinite(delta) && delta > 0 ? Math.round(delta) : 0;
+    if (clean <= 0) return Promise.resolve();
+    accountedTokensSoFar += clean;
+    const next = tokenFlushChain.then(() =>
+      recordIncrementalWorkspaceTokens(user.workspaceId, clean).catch(() => undefined)
+    );
+    tokenFlushChain = next.then(
+      () => undefined,
+      () => undefined
+    );
+    return next.then(() => undefined);
+  };
+
   const actor = buildServerVersionActor(user, getAuthMode());
   const { run, alreadyRunning } = startAgentRun({
     project,
@@ -218,17 +244,33 @@ export async function POST(request: Request) {
       }
       return merged || result.project;
     },
-    onCompleted: async (result) => {
-      const reportedTokens = result.tokenUsage?.totalTokens;
-      const meteredTokens =
-        typeof reportedTokens === 'number' && Number.isFinite(reportedTokens) && reportedTokens > 0
-          ? Math.round(reportedTokens)
-          : estimateIncrementalTurnTokens(project, result, effectiveRequest);
-      await recordPersistentWorkspaceUsage(user.workspaceId, meteredTokens).catch(() => undefined);
+    onStepTokenUsage: (stepTokens) => enqueueTokenDelta(stepTokens),
+    onSettled: async ({ status, result, thinkingChars, textChars }) => {
+      let targetTotalTokens = 0;
+      if (result) {
+        const reportedTokens = result.tokenUsage?.totalTokens;
+        targetTotalTokens =
+          typeof reportedTokens === 'number' && Number.isFinite(reportedTokens) && reportedTokens > 0
+            ? Math.round(reportedTokens)
+            : estimateIncrementalTurnTokens(project, result, effectiveRequest);
+      } else if ((status === 'aborted' || status === 'error') && accountedTokensSoFar === 0) {
+        // Fallback estimate when a run was aborted mid-step before the provider emitted step usage
+        const streamedOutputChars = Math.max(0, thinkingChars + textChars);
+        if (streamedOutputChars > 0) {
+          const promptApprox = Math.ceil((effectiveRequest.prompt || '').length / 3);
+          targetTotalTokens = Math.max(32, promptApprox + Math.ceil(streamedOutputChars / 3));
+        }
+      }
+      const remainder = Math.max(0, targetTotalTokens - accountedTokensSoFar);
+      if (remainder > 0) {
+        await enqueueTokenDelta(remainder);
+      }
+      await tokenFlushChain;
     },
   });
 
   if (alreadyRunning) {
+    await releaseReservedWorkspaceRunQuota(user.workspaceId).catch(() => undefined);
     return new Response(
       JSON.stringify({
         error: '该项目已有任务正在运行',

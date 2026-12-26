@@ -1896,7 +1896,7 @@ test('10. Hardening: WS ticket revocation, cross-user clientId guard, RFC 6455 c
   leaveAttacker();
   leaveAlice();
 
-  // 10d. Public share strips internal mentions[].userId
+  // 10d. Public share isolates internal team comments by default, and strips internal mentions[].userId when exposeInternalComments is opted in
   const baseProj = makeBaseProject({
     comments: [
       {
@@ -1914,9 +1914,18 @@ test('10. Hardening: WS ticket revocation, cross-user clientId guard, RFC 6455 c
       },
     ],
   });
-  const sanitized = sanitizePublicProject(baseProj);
-  assert.equal(sanitized.comments[0]?.mentions?.[0]?.userId, '');
-  assert.equal(sanitized.comments[0]?.mentions?.[0]?.name, 'Bob');
+  const sanitizedDefault = sanitizePublicProject(baseProj);
+  assert.equal(
+    sanitizedDefault.comments.length,
+    0,
+    'Internal workspace comments must be hidden from public share by default'
+  );
+  const sanitizedOptIn = sanitizePublicProject({
+    ...baseProj,
+    shareConfig: { exposeInternalComments: true },
+  });
+  assert.equal(sanitizedOptIn.comments[0]?.mentions?.[0]?.userId, '');
+  assert.equal(sanitizedOptIn.comments[0]?.mentions?.[0]?.name, 'Bob');
 
   // 10e. Mentions edge cases: trailing period, repeated spaced names, case-insensitive non-splitting highlight
   assert.deepEqual(extractMentionTokens('Please check @Alice.'), ['Alice']);

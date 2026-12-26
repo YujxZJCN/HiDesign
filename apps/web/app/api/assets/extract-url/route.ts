@@ -21,6 +21,10 @@ import {
   checkRequestByokPermission,
   checkWorkspacePermission,
 } from '../../../../src/lib/authz';
+import {
+  API_BODY_LIMIT_IMPORT_BYTES,
+  readJsonBodyWithLimit,
+} from '../../../../src/lib/requestBodyLimit';
 
 export const dynamic = 'force-dynamic';
 
@@ -56,16 +60,14 @@ export async function POST(request: Request) {
       );
     }
 
-    let body: ExtractWebsiteDesignSystemRequest;
-    try {
-      const parsed: unknown = await request.json();
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        return NextResponse.json({ error: 'Invalid JSON request body' }, { status: 400 });
-      }
-      body = parsed as ExtractWebsiteDesignSystemRequest;
-    } catch {
-      return NextResponse.json({ error: 'Invalid JSON request body' }, { status: 400 });
+    const parsedBody = await readJsonBodyWithLimit<ExtractWebsiteDesignSystemRequest>(request, {
+      maxBytes: API_BODY_LIMIT_IMPORT_BYTES,
+      invalidBodyError: 'Invalid JSON request body',
+    });
+    if (!parsedBody.ok) {
+      return parsedBody.response;
     }
+    const body = parsedBody.data;
 
     const byokDenied = checkRequestByokPermission(user, body.byok);
     if (byokDenied) return byokDenied;

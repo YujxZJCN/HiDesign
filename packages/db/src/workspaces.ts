@@ -216,7 +216,13 @@ export async function cascadeCleanupWorkspaceData(workspaceId: string): Promise<
  */
 export async function listWorkspaceMembersInternal(workspaceId: string): Promise<{
   workspaceName: string;
-  members: Array<{ userId: string; email: string; name: string; role: WorkspaceRole }>;
+  members: Array<{
+    userId: string;
+    email: string;
+    name: string;
+    role: WorkspaceRole;
+    preferredLocale?: 'zh' | 'en';
+  }>;
 }> {
   const wsId = (workspaceId || '').trim();
   if (!wsId) return { workspaceName: '', members: [] };
@@ -233,6 +239,7 @@ export async function listWorkspaceMembersInternal(workspaceId: string): Promise
         userId: schema.users.id,
         email: schema.users.email,
         name: schema.users.name,
+        preferredLocale: schema.users.preferredLocale,
         role: schema.workspaceMembers.role,
       })
       .from(schema.workspaceMembers)
@@ -245,6 +252,7 @@ export async function listWorkspaceMembersInternal(workspaceId: string): Promise
         email: r.email,
         name: r.name,
         role: normalizeRole(r.role),
+        preferredLocale: r.preferredLocale === 'en' ? 'en' : 'zh',
       })),
     };
   }
@@ -252,7 +260,13 @@ export async function listWorkspaceMembersInternal(workspaceId: string): Promise
   const { indexes } = await readLocalAuthStoreReadOnly();
   const ws = indexes.workspacesById.get(wsId);
   const wsMembers = indexes.membershipsByWorkspaceId.get(wsId) || [];
-  const members: Array<{ userId: string; email: string; name: string; role: WorkspaceRole }> = [];
+  const members: Array<{
+    userId: string;
+    email: string;
+    name: string;
+    role: WorkspaceRole;
+    preferredLocale?: 'zh' | 'en';
+  }> = [];
   for (let i = 0; i < wsMembers.length; i += 1) {
     const m = wsMembers[i];
     const u = indexes.usersById.get(m.userId);
@@ -262,6 +276,7 @@ export async function listWorkspaceMembersInternal(workspaceId: string): Promise
       email: u.email,
       name: u.name,
       role: normalizeRole(m.role),
+      preferredLocale: u.preferredLocale === 'en' ? 'en' : 'zh',
     });
   }
   return {
@@ -2549,7 +2564,7 @@ export async function joinWorkspaceByInviteCode(
 
 export async function updateUserProfile(
   user: AuthUser,
-  input: { name?: string; avatarUrl?: string | null },
+  input: { name?: string; avatarUrl?: string | null; preferredLocale?: 'zh' | 'en' | null },
   env: NodeJS.ProcessEnv = process.env
 ): Promise<AuthUser> {
   assertAccountSessionActor(user, env, '修改个人资料');
@@ -2568,6 +2583,11 @@ export async function updateUserProfile(
     nextAvatarUrl = validateAvatarUrl(input.avatarUrl);
   }
 
+  let nextPreferredLocale: 'zh' | 'en' | undefined = user.preferredLocale;
+  if (input.preferredLocale !== undefined && input.preferredLocale !== null) {
+    nextPreferredLocale = input.preferredLocale === 'en' ? 'en' : 'zh';
+  }
+
   const now = new Date();
   const pgDb = getPgDb();
   if (pgDb) {
@@ -2576,6 +2596,7 @@ export async function updateUserProfile(
       .set({
         name: nextName,
         avatarUrl: nextAvatarUrl ?? null,
+        ...(nextPreferredLocale ? { preferredLocale: nextPreferredLocale } : {}),
         updatedAt: now,
       })
       .where(eq(schema.users.id, user.id));
@@ -2585,6 +2606,7 @@ export async function updateUserProfile(
       email: user.email,
       name: nextName,
       avatarUrl: nextAvatarUrl,
+      preferredLocale: nextPreferredLocale,
       workspaceId: user.workspaceId,
       workspaceName: user.workspaceName,
       role: user.role,
@@ -2606,6 +2628,9 @@ export async function updateUserProfile(
     } else {
       delete rec.avatarUrl;
     }
+    if (nextPreferredLocale) {
+      rec.preferredLocale = nextPreferredLocale;
+    }
     rec.updatedAt = now.toISOString();
     await writeLocalAuthStore(store);
 
@@ -2614,6 +2639,7 @@ export async function updateUserProfile(
       email: user.email,
       name: nextName,
       avatarUrl: nextAvatarUrl,
+      preferredLocale: rec.preferredLocale,
       workspaceId: user.workspaceId,
       workspaceName: user.workspaceName,
       role: user.role,

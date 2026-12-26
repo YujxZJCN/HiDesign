@@ -1,7 +1,12 @@
 import { NextResponse } from 'next/server';
 import { resolveRequestUser, updateUserProfile } from '@hidesign/db';
+import { normalizeUiLocale } from '@hidesign/shared';
 import { handleAuthRouteError } from '../../../../src/lib/authz';
 import { updateCollabUserPresenceProfile } from '../../../../src/lib/collabHub';
+import {
+  API_BODY_LIMIT_PROFILE_BYTES,
+  readJsonBodyWithLimit,
+} from '../../../../src/lib/requestBodyLimit';
 
 export const dynamic = 'force-dynamic';
 
@@ -10,20 +15,28 @@ export async function PATCH(request: Request) {
     const user = await resolveRequestUser(request);
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
-    let body: { name?: string; avatarUrl?: string | null };
-    try {
-      const parsed: unknown = await request.json();
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        return NextResponse.json({ error: '请求格式不正确' }, { status: 400 });
-      }
-      body = parsed as { name?: string; avatarUrl?: string | null };
-    } catch {
-      return NextResponse.json({ error: '请求格式不正确' }, { status: 400 });
+    const parsedBody = await readJsonBodyWithLimit<{
+      name?: string;
+      avatarUrl?: string | null;
+      preferredLocale?: string | null;
+    }>(request, {
+      maxBytes: API_BODY_LIMIT_PROFILE_BYTES,
+      invalidBodyError: '请求格式不正确',
+    });
+    if (!parsedBody.ok) {
+      return parsedBody.response;
     }
+    const body = parsedBody.data;
 
     const updated = await updateUserProfile(user, {
       name: body.name,
       avatarUrl: body.avatarUrl,
+      ...(body.preferredLocale !== undefined
+        ? {
+            preferredLocale:
+              body.preferredLocale === null ? null : normalizeUiLocale(body.preferredLocale),
+          }
+        : {}),
     });
     updateCollabUserPresenceProfile(updated.id, {
       userName: updated.name,

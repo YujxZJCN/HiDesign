@@ -115,6 +115,12 @@ export default function PublicSharePage() {
   const [missingNotice, setMissingNotice] = useState<string | null>(null);
   const [tokensCss, setTokensCss] = useState('');
   const [designSystemLabel, setDesignSystemLabel] = useState('');
+  const [allowGuestComments, setAllowGuestComments] = useState(true);
+  const [isPinnedSnapshot, setIsPinnedSnapshot] = useState(false);
+  const [requiresPasscode, setRequiresPasscode] = useState(false);
+  const [passcodeInput, setPasscodeInput] = useState('');
+  const [passcodeError, setPasscodeError] = useState<string | null>(null);
+  const [unlockingPasscode, setUnlockingPasscode] = useState(false);
   const [activeFile, setActiveFile] = useState('index.html');
   const [viewState, setViewState] = useState<PrototypeViewState>('populated');
   const [themePolarity, setThemePolarity] = useState<ThemePolarity>('auto');
@@ -229,18 +235,102 @@ export default function PublicSharePage() {
     []
   );
 
+  const hydrateSharePayload = useCallback(
+    (json: {
+      project: PublicProjectRecord;
+      tokensCss?: string;
+      designSystemLabel?: string;
+      shareMeta?: { allowComments?: boolean; isPinnedSnapshot?: boolean };
+    }) => {
+      const normalized = normalizeProjectScreens(json.project);
+      setProject(normalized);
+      setTokensCss(json.tokensCss || '');
+      setDesignSystemLabel(json.designSystemLabel || '');
+      setAllowGuestComments(
+        json.shareMeta?.allowComments !== undefined
+          ? Boolean(json.shareMeta.allowComments)
+          : normalized.shareConfig?.allowComments !== false
+      );
+      setIsPinnedSnapshot(
+        Boolean(json.shareMeta?.isPinnedSnapshot || normalized.shareConfig?.pinnedVersionId)
+      );
+      setRequiresPasscode(false);
+      setPasscodeError(null);
+
+      // Respect project target device for initial viewport
+      const initialVp = resolveInitialPrototypeViewport(
+        normalized.productGraph.wireframeTemplateSlug,
+        normalized.productGraph.wireframeConfig
+      );
+      setViewport(initialVp);
+
+      // Read optional URL query params (?screen=...&state=...&theme=...)
+      const entryFp = resolveEntryScreenFilePath(normalized);
+      let initialScreen = entryFp;
+      let initialState: PrototypeViewState = 'populated';
+      const defaultTheme: ThemePolarity = getTweaksThemePolarity(normalized.productGraph.tweaks);
+      projectDefaultThemeRef.current = defaultTheme;
+      let initialTheme: ThemePolarity = defaultTheme;
+
+      if (typeof window !== 'undefined') {
+        const sp = new URLSearchParams(window.location.search);
+        const qScreen = sp.get('screen') || sp.get('file');
+        if (qScreen) {
+          const normScreen = normalizeScreenFilePath(qScreen) || qScreen;
+          if (normScreen in normalized.files) {
+            initialScreen = normScreen;
+          } else {
+            setMissingNotice(`链接指定的页面「${qScreen}」不存在，已自动打开入口页。`);
+          }
+        }
+        const qState = sp.get('state');
+        if (qState) initialState = normalizePrototypeViewState(qState);
+        const qTheme = sp.get('theme');
+        if (qTheme) {
+          initialTheme = normalizeThemePolarity(qTheme, normalized.productGraph.tweaks.darkMode);
+        }
+      }
+
+      setActiveFile(initialScreen);
+      setViewState(initialState);
+      setThemePolarity(initialTheme);
+      setNavHistoryState({
+        entries: [{ filePath: initialScreen, query: '', hash: '' }],
+        index: 0,
+      });
+    },
+    []
+  );
+
   useEffect(() => {
     if (!slug) return;
     setLoadError(null);
     setMissingNotice(null);
+    setRequiresPasscode(false);
     (async () => {
       try {
         const res = await fetch(`/api/share/${encodeURIComponent(slug)}`);
         if (!res.ok) {
+          const errJson = (await res.json().catch(() => ({}))) as {
+            error?: string;
+            code?: string;
+            requiresPasscode?: boolean;
+          };
+          if (
+            res.status === 401 &&
+            (errJson.requiresPasscode || errJson.code === 'SHARE_PASSCODE_REQUIRED')
+          ) {
+            setRequiresPasscode(true);
+            return;
+          }
+          if (res.status === 410 || errJson.code === 'SHARE_EXPIRED') {
+            setLoadError('该分享链接已过期');
+            return;
+          }
           setLoadError(
             res.status === 404
               ? '分享链接不存在、未开启或项目已被删除'
-              : `加载失败 (${res.status})`
+              : errJson.error || `加载失败 (${res.status})`
           );
           return;
         }
@@ -248,53 +338,9 @@ export default function PublicSharePage() {
           project: PublicProjectRecord;
           tokensCss?: string;
           designSystemLabel?: string;
+          shareMeta?: { allowComments?: boolean; isPinnedSnapshot?: boolean };
         };
-        const normalized = normalizeProjectScreens(json.project);
-        setProject(normalized);
-        setTokensCss(json.tokensCss || '');
-        setDesignSystemLabel(json.designSystemLabel || '');
-
-        // Respect project target device for initial viewport
-        const initialVp = resolveInitialPrototypeViewport(
-          normalized.productGraph.wireframeTemplateSlug,
-          normalized.productGraph.wireframeConfig
-        );
-        setViewport(initialVp);
-
-        // Read optional URL query params (?screen=...&state=...&theme=...)
-        const entryFp = resolveEntryScreenFilePath(normalized);
-        let initialScreen = entryFp;
-        let initialState: PrototypeViewState = 'populated';
-        const defaultTheme: ThemePolarity = getTweaksThemePolarity(normalized.productGraph.tweaks);
-        projectDefaultThemeRef.current = defaultTheme;
-        let initialTheme: ThemePolarity = defaultTheme;
-
-        if (typeof window !== 'undefined') {
-          const sp = new URLSearchParams(window.location.search);
-          const qScreen = sp.get('screen') || sp.get('file');
-          if (qScreen) {
-            const normScreen = normalizeScreenFilePath(qScreen) || qScreen;
-            if (normScreen in normalized.files) {
-              initialScreen = normScreen;
-            } else {
-              setMissingNotice(`链接指定的页面「${qScreen}」不存在，已自动打开入口页。`);
-            }
-          }
-          const qState = sp.get('state');
-          if (qState) initialState = normalizePrototypeViewState(qState);
-          const qTheme = sp.get('theme');
-          if (qTheme) {
-            initialTheme = normalizeThemePolarity(qTheme, normalized.productGraph.tweaks.darkMode);
-          }
-        }
-
-        setActiveFile(initialScreen);
-        setViewState(initialState);
-        setThemePolarity(initialTheme);
-        setNavHistoryState({
-          entries: [{ filePath: initialScreen, query: '', hash: '' }],
-          index: 0,
-        });
+        hydrateSharePayload(json);
       } catch {
         setLoadError('网络连接失败，请稍后刷新重试');
       }
@@ -598,6 +644,12 @@ export default function PublicSharePage() {
       initTheme
     ).effectivePolarity;
     const explicitCss = buildExplicitTweaksCss(project.productGraph.tweaks, tokensCss, initTheme);
+    const parentOrigin =
+      typeof window !== 'undefined' &&
+      window.location?.origin &&
+      window.location.origin !== 'null'
+        ? window.location.origin
+        : '*';
     return injectHiDesignPreviewBridges(stampSourceIds(rawHtml), {
       editModeEnabled: false,
       stateMode: viewStateRef.current,
@@ -609,8 +661,10 @@ export default function PublicSharePage() {
       initialQuery: navParamsRef.current.query,
       initialHash: navParamsRef.current.hash,
       initialStore: sharedStoreRef.current,
+      parentOrigin,
       alreadyStamped: true,
       locale: localeRef.current,
+      allowExternalAssets: Boolean(project.productGraph.prototypeConfig?.allowExternalAssets),
     });
   }, [project, rawHtml, tokensCss, activeFile, shareEnvRev]);
 
@@ -700,6 +754,82 @@ export default function PublicSharePage() {
             <ArrowLeft className="h-3.5 w-3.5" /> 返回首页
           </Link>
         </div>
+      </div>
+    );
+  }
+
+  const handleUnlockPasscode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!slug || !passcodeInput.trim()) return;
+    setUnlockingPasscode(true);
+    setPasscodeError(null);
+    try {
+      const res = await fetch(`/api/share/${encodeURIComponent(slug)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'unlock', passcode: passcodeInput.trim() }),
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        project?: PublicProjectRecord;
+        tokensCss?: string;
+        designSystemLabel?: string;
+        shareMeta?: { allowComments?: boolean; isPinnedSnapshot?: boolean };
+      };
+      if (!res.ok || !json.project) {
+        setPasscodeError(json.error || '访问口令不正确');
+        return;
+      }
+      hydrateSharePayload({
+        project: json.project,
+        tokensCss: json.tokensCss,
+        designSystemLabel: json.designSystemLabel,
+        shareMeta: json.shareMeta,
+      });
+    } catch {
+      setPasscodeError('认证失败');
+    } finally {
+      setUnlockingPasscode(false);
+    }
+  };
+
+  if (requiresPasscode) {
+    return (
+      <div className="grid min-h-screen place-items-center bg-[#fcfbf9] p-6">
+        <form
+          onSubmit={(e) => void handleUnlockPasscode(e)}
+          className="w-full max-w-sm rounded-[12px] border border-black/[0.08] bg-white p-6"
+        >
+          <div className="mb-3 flex items-center justify-between">
+            <span className="text-[12.5px] font-semibold tracking-[-0.01em] text-[#181715]">
+              HiDesign
+            </span>
+            <LanguageSwitcher variant="surface" />
+          </div>
+          <div className="text-[15px] font-medium text-[#181715]">{t('该分享链接受访问口令保护')}</div>
+          <p className="mt-1 text-[12px] text-[#68665f]">{t('请输入访问口令查看此原型')}</p>
+          <input
+            type="password"
+            value={passcodeInput}
+            onChange={(e) => setPasscodeInput(e.target.value)}
+            placeholder={t('访问口令')}
+            autoFocus
+            className="mt-3.5 w-full rounded-[7px] border border-black/[0.12] bg-[#faf9f6] px-3 py-2 text-[12.5px] outline-none focus:border-black/[0.3] focus:bg-white"
+          />
+          {passcodeError && (
+            <div className="mt-2 rounded-[6px] border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] text-red-700">
+              {t(passcodeError)}
+            </div>
+          )}
+          <button
+            type="submit"
+            disabled={unlockingPasscode || !passcodeInput.trim()}
+            className="mt-3.5 inline-flex w-full items-center justify-center rounded-[7px] bg-[#181715] py-2 text-[12px] font-medium text-white transition hover:bg-[#2e2c29] disabled:opacity-40"
+          >
+            {unlockingPasscode ? t('验证中...') : t('解锁原型')}
+          </button>
+        </form>
       </div>
     );
   }
@@ -1420,39 +1550,51 @@ export default function PublicSharePage() {
               )}
             </div>
 
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                void postComment({ text: commentText });
-              }}
-              className="space-y-2 border-t border-black/[0.06] pt-3"
-            >
-              <input
-                value={author}
-                onChange={(e) => setAuthor(e.target.value)}
-                placeholder="你的称呼"
-                className="w-full rounded-[7px] border border-black/[0.1] bg-[#faf9f6] px-3 py-1.5 text-[12px] outline-none focus:border-black/[0.28] focus:bg-white"
-              />
-              <textarea
-                rows={3}
-                value={commentText}
-                onChange={(e) => setCommentText(e.target.value)}
-                placeholder="写下针对当前页面的修改意见..."
-                className="w-full resize-none rounded-[7px] border border-black/[0.1] bg-[#faf9f6] px-3 py-2 text-[12px] outline-none focus:border-black/[0.28] focus:bg-white"
-              />
-              {submitError && (
-                <div className="rounded-[6px] border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] text-red-700">
-                  {t(submitError)}
-                </div>
-              )}
-              <button
-                type="submit"
-                disabled={submitting || !commentText.trim()}
-                className="inline-flex w-full items-center justify-center gap-1.5 rounded-[7px] bg-[#181715] py-2 text-[12px] font-medium text-white transition hover:bg-[#2e2c29] disabled:opacity-40"
+            {isPinnedSnapshot && (
+              <div className="mb-2 rounded-[6px] border border-black/[0.08] bg-[#faf9f6] px-2.5 py-1 text-[10.5px] text-[#57554e]">
+                {t('当前展示为锁定历史版本快照')}
+              </div>
+            )}
+
+            {allowGuestComments ? (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void postComment({ text: commentText });
+                }}
+                className="space-y-2 border-t border-black/[0.06] pt-3"
               >
-                <Send className="h-3.5 w-3.5" /> {submitting ? '提交中...' : '提交评审批注'}
-              </button>
-            </form>
+                <input
+                  value={author}
+                  onChange={(e) => setAuthor(e.target.value)}
+                  placeholder="你的称呼"
+                  className="w-full rounded-[7px] border border-black/[0.1] bg-[#faf9f6] px-3 py-1.5 text-[12px] outline-none focus:border-black/[0.28] focus:bg-white"
+                />
+                <textarea
+                  rows={3}
+                  value={commentText}
+                  onChange={(e) => setCommentText(e.target.value)}
+                  placeholder="写下针对当前页面的修改意见..."
+                  className="w-full resize-none rounded-[7px] border border-black/[0.1] bg-[#faf9f6] px-3 py-2 text-[12px] outline-none focus:border-black/[0.28] focus:bg-white"
+                />
+                {submitError && (
+                  <div className="rounded-[6px] border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] text-red-700">
+                    {t(submitError)}
+                  </div>
+                )}
+                <button
+                  type="submit"
+                  disabled={submitting || !commentText.trim()}
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-[7px] bg-[#181715] py-2 text-[12px] font-medium text-white transition hover:bg-[#2e2c29] disabled:opacity-40"
+                >
+                  <Send className="h-3.5 w-3.5" /> {submitting ? '提交中...' : '提交评审批注'}
+                </button>
+              </form>
+            ) : (
+              <div className="border-t border-black/[0.06] pt-3 text-center text-[11.5px] text-[#8a8880]">
+                {t('该分享链接已关闭访客批注')}
+              </div>
+            )}
           </aside>
         </div>
       </div>

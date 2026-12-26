@@ -22,6 +22,10 @@ import {
   type ByokVaultStatus,
 } from '@hidesign/shared';
 import { checkWorkspacePermission } from '../../../../src/lib/authz';
+import {
+  API_BODY_LIMIT_AUTH_BYTES,
+  readJsonBodyWithLimit,
+} from '../../../../src/lib/requestBodyLimit';
 
 export const dynamic = 'force-dynamic';
 
@@ -50,16 +54,12 @@ export async function POST(request: Request) {
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     const denied = checkWorkspacePermission(user, 'vault:manage');
     if (denied) return denied;
-    let rawBody: unknown;
-    try {
-      rawBody = await request.json();
-    } catch {
-      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
-    }
-    if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
-      return NextResponse.json({ error: 'Request body must be a JSON object' }, { status: 400 });
-    }
-    const body = rawBody as Record<string, unknown>;
+    const parsedBody = await readJsonBodyWithLimit<Record<string, unknown>>(request, {
+      maxBytes: API_BODY_LIMIT_AUTH_BYTES,
+      invalidBodyError: 'Invalid JSON body',
+    });
+    if (!parsedBody.ok) return parsedBody.response;
+    const body = parsedBody.data;
     const rawProvider = body.provider;
     let provider: AiProviderId = 'openrouter';
     if (rawProvider !== undefined && rawProvider !== null && rawProvider !== '') {
@@ -134,16 +134,12 @@ export async function PATCH(request: Request) {
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     const denied = checkWorkspacePermission(user, 'vault:manage');
     if (denied) return denied;
-    let rawBody: unknown;
-    try {
-      rawBody = await request.json();
-    } catch {
-      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
-    }
-    if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
-      return NextResponse.json({ error: 'Request body must be a JSON object' }, { status: 400 });
-    }
-    const body = rawBody as { modelId?: unknown };
+    const parsedBody = await readJsonBodyWithLimit<{ modelId?: unknown }>(request, {
+      maxBytes: API_BODY_LIMIT_AUTH_BYTES,
+      invalidBodyError: 'Invalid JSON body',
+    });
+    if (!parsedBody.ok) return parsedBody.response;
+    const body = parsedBody.data;
     const modelId = typeof body.modelId === 'string' ? body.modelId.trim() : '';
     if (!modelId) {
       return NextResponse.json({ error: '缺少目标模型 ID' }, { status: 400 });

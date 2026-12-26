@@ -50,7 +50,7 @@ export interface RequestPasswordResetResult {
  * to prevent account enumeration attacks. Raw reset tokens are NEVER returned in HTTP payloads.
  */
 export async function requestPasswordReset(
-  input: { email: string; appOrigin?: string },
+  input: { email: string; appOrigin?: string; locale?: 'zh' | 'en' },
   env: NodeJS.ProcessEnv = process.env
 ): Promise<RequestPasswordResetResult> {
   if (resolveAuthMode(env) !== 'accounts') {
@@ -78,12 +78,22 @@ export async function requestPasswordReset(
   const origin = resolveAppOrigin(input.appOrigin, env);
   const resetUrl = `${origin}/reset-password?token=${encodeURIComponent(rawToken)}`;
 
-  let matchedUser: { id: string; email: string; name: string } | null = null;
+  let matchedUser: {
+    id: string;
+    email: string;
+    name: string;
+    preferredLocale?: string | null;
+  } | null = null;
 
   const pgDb = getPgDb();
   if (pgDb) {
     const [found] = await pgDb
-      .select({ id: schema.users.id, email: schema.users.email, name: schema.users.name })
+      .select({
+        id: schema.users.id,
+        email: schema.users.email,
+        name: schema.users.name,
+        preferredLocale: schema.users.preferredLocale,
+      })
       .from(schema.users)
       .where(eq(schema.users.email, email))
       .limit(1);
@@ -126,16 +136,30 @@ export async function requestPasswordReset(
       });
       store.passwordResetTokens = existingTokens;
       await writeLocalAuthStore(store);
-      return { id: found.id, email: found.email, name: found.name };
+      return {
+        id: found.id,
+        email: found.email,
+        name: found.name,
+        preferredLocale: found.preferredLocale,
+      };
     });
   }
 
   if (matchedUser) {
+    const effectiveLocale: 'zh' | 'en' =
+      matchedUser.preferredLocale === 'en'
+        ? 'en'
+        : matchedUser.preferredLocale === 'zh'
+          ? 'zh'
+          : input.locale === 'en'
+            ? 'en'
+            : 'zh';
     const mailPayload = {
       to: matchedUser.email,
       userName: matchedUser.name,
       resetUrl,
       expiresInMinutes: PASSWORD_RESET_TTL_MINUTES,
+      locale: effectiveLocale,
     };
     if (caps.mode === 'local-outbox') {
       // Local disk outbox (<1ms) is awaited so local/dev inspection is immediate,
@@ -235,7 +259,7 @@ export async function verifyPasswordResetToken(
  * scrypt password hash, revokes ALL active login sessions for that user, and sends a confirmation email.
  */
 export async function resetPasswordWithToken(
-  input: { token: string; newPassword: string },
+  input: { token: string; newPassword: string; locale?: 'zh' | 'en' },
   env: NodeJS.ProcessEnv = process.env
 ): Promise<{ ok: true; revokedSessions: number; userId: string }> {
   if (resolveAuthMode(env) !== 'accounts') {
@@ -260,7 +284,12 @@ export async function resetPasswordWithToken(
   const nowMs = now.getTime();
   const nowIso = now.toISOString();
 
-  let affectedUser: { id: string; email: string; name: string } | null = null;
+  let affectedUser: {
+    id: string;
+    email: string;
+    name: string;
+    preferredLocale?: string | null;
+  } | null = null;
   let revokedSessions = 0;
 
   const pgDb = getPgDb();
@@ -283,7 +312,12 @@ export async function resetPasswordWithToken(
       }
 
       const [userRow] = await tx
-        .select({ id: schema.users.id, email: schema.users.email, name: schema.users.name })
+        .select({
+          id: schema.users.id,
+          email: schema.users.email,
+          name: schema.users.name,
+          preferredLocale: schema.users.preferredLocale,
+        })
         .from(schema.users)
         .where(eq(schema.users.id, rec.userId))
         .limit(1);
@@ -345,7 +379,12 @@ export async function resetPasswordWithToken(
       store.passwordResetTokens = tokens;
       await writeLocalAuthStore(store);
       return {
-        user: { id: userRec.id, email: userRec.email, name: userRec.name },
+        user: {
+          id: userRec.id,
+          email: userRec.email,
+          name: userRec.name,
+          preferredLocale: userRec.preferredLocale,
+        },
         revoked,
       };
     });
@@ -354,8 +393,16 @@ export async function resetPasswordWithToken(
   }
 
   if (affectedUser) {
+    const effectiveLocale: 'zh' | 'en' =
+      affectedUser.preferredLocale === 'en'
+        ? 'en'
+        : affectedUser.preferredLocale === 'zh'
+          ? 'zh'
+          : input.locale === 'en'
+            ? 'en'
+            : 'zh';
     await sendPasswordChangedEmail(
-      { to: affectedUser.email, userName: affectedUser.name },
+      { to: affectedUser.email, userName: affectedUser.name, locale: effectiveLocale },
       env
     ).catch(() => undefined);
   }

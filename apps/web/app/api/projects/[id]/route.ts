@@ -32,6 +32,11 @@ import {
   publishCollabProjectUpdate,
   publishRealtimeUserNotificationsSync,
 } from '../../../../src/lib/collabHub';
+import { sanitizeWorkspaceProjectShareSecrets } from '../../../../src/lib/publicShare';
+import {
+  API_BODY_LIMIT_MULTIMODAL_BYTES,
+  readJsonBodyWithLimit,
+} from '../../../../src/lib/requestBodyLimit';
 import { resolveAuthorizedProjectForUser } from '../../../../src/lib/workspaceBootstrap';
 
 export const dynamic = 'force-dynamic';
@@ -68,8 +73,9 @@ export async function GET(
   const lite = url.searchParams.get('lite') === '1';
   const project = await getProjectById(id, user.workspaceId);
   if (project) {
+    const clean = sanitizeWorkspaceProjectShareSecrets(project);
     return NextResponse.json({
-      project: lite ? stripHistoricalVersionContent(project) : project,
+      project: lite ? stripHistoricalVersionContent(clean) : clean,
     });
   }
   if (url.searchParams.get('autoSwitch') === '1') {
@@ -82,8 +88,9 @@ export async function GET(
       skipCurrentWorkspaceCheck: true,
     });
     if (resolved.project) {
+      const clean = sanitizeWorkspaceProjectShareSecrets(resolved.project);
       return NextResponse.json({
-        project: lite ? stripHistoricalVersionContent(resolved.project) : resolved.project,
+        project: lite ? stripHistoricalVersionContent(clean) : clean,
         switchedWorkspace: resolved.switchedWorkspace,
         workspaceId: resolved.user.workspaceId,
         user: resolved.user,
@@ -103,17 +110,21 @@ export async function PUT(
     const denied = checkWorkspacePermission(user, 'project:write');
     if (denied) return denied;
     const { id } = await context.params;
-    let rawPatch: unknown;
-    try {
-      rawPatch = await request.json();
-    } catch {
-      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
+    const parsedPatch = await readJsonBodyWithLimit<
+      ProjectPatchPayload & { shareConfig?: unknown }
+    >(request, {
+      maxBytes: API_BODY_LIMIT_MULTIMODAL_BYTES,
+      invalidBodyError: 'Invalid JSON body',
+    });
+    if (!parsedPatch.ok) {
+      return parsedPatch.response;
     }
-    if (!rawPatch || typeof rawPatch !== 'object' || Array.isArray(rawPatch)) {
-      return NextResponse.json({ error: 'Request body must be a JSON object' }, { status: 400 });
-    }
-    // Share slugs are strictly server-minted via POST action="update-share"
-    const { shareSlug: _ignoreShareSlug, ...safePatch } = rawPatch as ProjectPatchPayload;
+    // Share slugs and share security controls are strictly server-managed via POST action="update-share"
+    const {
+      shareSlug: _ignoreShareSlug,
+      shareConfig: _ignoreShareConfig,
+      ...safePatch
+    } = parsedPatch.data;
     const senderClientId =
       typeof safePatch.collabClientId === 'string'
         ? safePatch.collabClientId.trim().slice(0, 80) || undefined
@@ -243,8 +254,9 @@ export async function PUT(
         updatedAt: saved.updatedAt,
       });
     }
+    const cleanSaved = sanitizeWorkspaceProjectShareSecrets(saved);
     return NextResponse.json({
-      project: lite ? stripHistoricalVersionContent(saved) : saved,
+      project: lite ? stripHistoricalVersionContent(cleanSaved) : cleanSaved,
       ...(hasMergeSummary ? { mergeSummary } : {}),
     });
   } catch (err) {
@@ -261,12 +273,25 @@ export async function POST(
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     const { id } = await context.params;
     const lite = new URL(request.url).searchParams.get('lite') === '1';
-    const body = (await request.json().catch(() => ({}))) as {
+    const parsedBody = await readJsonBodyWithLimit<{
       action?: string;
       shareEnabled?: boolean;
       rotateSlug?: boolean;
+      pinnedVersionId?: string | null;
+      passcode?: string | null;
+      expiresAt?: string | null;
+      allowComments?: boolean;
+      exposeInternalComments?: boolean;
       collabClientId?: string;
-    };
+      locale?: unknown;
+    }>(request, {
+      maxBytes: API_BODY_LIMIT_MULTIMODAL_BYTES,
+      invalidBodyError: 'Invalid JSON body',
+    });
+    if (!parsedBody.ok && parsedBody.status === 413) {
+      return parsedBody.response;
+    }
+    const body = parsedBody.ok ? parsedBody.data : {};
     const senderClientId =
       typeof body.collabClientId === 'string'
         ? body.collabClientId.trim().slice(0, 80) || undefined
@@ -274,38 +299,50 @@ export async function POST(
     if (body.action === 'duplicate') {
       const denied = checkWorkspacePermission(user, 'project:write');
       if (denied) return denied;
-      const reqLocale = resolveRequestUiLocale(
-        request.headers,
-        (body as { locale?: unknown }).locale
-      );
+      const reqLocale = resolveRequestUiLocale(request.headers, body.locale);
       const cloned = await duplicateProject(id, user.workspaceId, { locale: reqLocale });
       if (!cloned) return NextResponse.json({ error: 'Project not found' }, { status: 404 });
+      const cleanCloned = sanitizeWorkspaceProjectShareSecrets(cloned);
       return NextResponse.json(
-        { project: lite ? stripHistoricalVersionContent(cloned) : cloned },
+        { project: lite ? stripHistoricalVersionContent(cleanCloned) : cleanCloned },
         { status: 201 }
       );
     }
     if (body.action === 'update-share') {
       const denied = checkWorkspacePermission(user, 'project:share');
       if (denied) return denied;
-      const updated = await updateProjectShareSettings(id, user.workspaceId, {
-        shareEnabled:
-          typeof body.shareEnabled === 'boolean' ? body.shareEnabled : undefined,
-        rotateSlug: body.rotateSlug === true,
-      });
+      let updated;
+      try {
+        updated = await updateProjectShareSettings(id, user.workspaceId, {
+          shareEnabled:
+            typeof body.shareEnabled === 'boolean' ? body.shareEnabled : undefined,
+          rotateSlug: body.rotateSlug === true,
+          ...(body.pinnedVersionId !== undefined ? { pinnedVersionId: body.pinnedVersionId } : {}),
+          ...(body.passcode !== undefined ? { passcode: body.passcode } : {}),
+          ...(body.expiresAt !== undefined ? { expiresAt: body.expiresAt } : {}),
+          ...(typeof body.allowComments === 'boolean' ? { allowComments: body.allowComments } : {}),
+          ...(typeof body.exposeInternalComments === 'boolean'
+            ? { exposeInternalComments: body.exposeInternalComments }
+            : {}),
+        });
+      } catch (shareErr) {
+        const msg = shareErr instanceof Error ? shareErr.message : String(shareErr);
+        return NextResponse.json({ error: msg }, { status: 400 });
+      }
       if (!updated) return NextResponse.json({ error: 'Project not found' }, { status: 404 });
+      const cleanUpdated = sanitizeWorkspaceProjectShareSecrets(updated);
       publishCollabProjectUpdate({
         workspaceId: user.workspaceId,
-        projectId: updated.id,
+        projectId: cleanUpdated.id,
         senderClientId,
         senderUserId: user.id,
         senderUserName: user.name,
-        updatedAt: updated.updatedAt,
+        updatedAt: cleanUpdated.updatedAt,
         changedKeys: ['shareEnabled', 'shareSlug'],
-        project: updated,
+        project: cleanUpdated,
       });
       return NextResponse.json({
-        project: lite ? stripHistoricalVersionContent(updated) : updated,
+        project: lite ? stripHistoricalVersionContent(cleanUpdated) : cleanUpdated,
       });
     }
     return NextResponse.json({ error: 'Unsupported action' }, { status: 400 });

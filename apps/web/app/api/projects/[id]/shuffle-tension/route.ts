@@ -18,7 +18,9 @@ import {
   getPersistentWorkspaceUsage,
   getProjectById,
   getWorkspaceByokConfig,
-  recordPersistentWorkspaceUsage,
+  recordIncrementalWorkspaceTokens,
+  releaseReservedWorkspaceRunQuota,
+  reservePersistentWorkspaceRunQuota,
   resolveRequestUser,
   updateProjectAtomic,
 } from '@hidesign/db';
@@ -37,6 +39,10 @@ import {
   checkWorkspacePermission,
 } from '../../../../../src/lib/authz';
 import { publishCollabProjectUpdate } from '../../../../../src/lib/collabHub';
+import {
+  API_BODY_LIMIT_PROFILE_BYTES,
+  readJsonBodyWithLimit,
+} from '../../../../../src/lib/requestBodyLimit';
 
 export const dynamic = 'force-dynamic';
 
@@ -123,12 +129,19 @@ export async function POST(
 
     const { id } = await context.params;
     const lite = new URL(request.url).searchParams.get('lite') === '1';
-    const body = (await request.json().catch(() => ({}))) as {
+    const parsedBody = await readJsonBodyWithLimit<{
       tensionId?: string;
       previousTitles?: string[];
       byok?: Partial<ByokProviderConfig>;
       collabClientId?: string;
-    };
+      locale?: unknown;
+    }>(request, {
+      maxBytes: API_BODY_LIMIT_PROFILE_BYTES,
+    });
+    if (!parsedBody.ok && parsedBody.status === 413) {
+      return parsedBody.response;
+    }
+    const body = parsedBody.ok ? parsedBody.data : {};
     const byokDenied = checkRequestByokPermission(user, body.byok);
     if (byokDenied) return byokDenied;
     const senderClientId =
@@ -292,11 +305,19 @@ export async function POST(
       );
     }
 
+    const quotaReservation = await reservePersistentWorkspaceRunQuota(user.workspaceId);
+    if (!quotaReservation.allowed) {
+      return NextResponse.json(
+        { error: `已达到今日额度上限 (${quotaReservation.usage.dailyRunLimit} 次)` },
+        { status: 429 }
+      );
+    }
+
     const { job, alreadyRunning } = startTensionShuffleJob({
       project,
       tensionId,
       byok: effectiveByok,
-      locale: resolveRequestUiLocale(request.headers, (body as { locale?: unknown }).locale),
+      locale: resolveRequestUiLocale(request.headers, body.locale),
       previousTitles: Array.isArray(body.previousTitles)
         ? body.previousTitles.filter((t): t is string => typeof t === 'string').slice(0, 8)
         : undefined,
@@ -315,17 +336,20 @@ export async function POST(
             changedKeys: ['productGraph'],
             project: saved,
           });
-          await recordPersistentWorkspaceUsage(user.workspaceId, 350).catch(() => undefined);
+          await recordIncrementalWorkspaceTokens(user.workspaceId, 350).catch(() => undefined);
         }
         return saved;
       },
     });
 
-    if (alreadyRunning && job.tensionId !== tensionId) {
-      return NextResponse.json(
-        { error: '当前项目已有方向正在重新生成中', job },
-        { status: 409, headers: { 'Cache-Control': 'no-store' } }
-      );
+    if (alreadyRunning) {
+      await releaseReservedWorkspaceRunQuota(user.workspaceId).catch(() => undefined);
+      if (job.tensionId !== tensionId) {
+        return NextResponse.json(
+          { error: '当前项目已有方向正在重新生成中', job },
+          { status: 409, headers: { 'Cache-Control': 'no-store' } }
+        );
+      }
     }
 
     const waited = await waitForTensionShuffleJob(job.jobId, user.workspaceId, {
