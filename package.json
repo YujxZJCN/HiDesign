@@ -15,6 +15,7 @@
     "typecheck": "npm run typecheck --workspace=@hidesign/shared && npm run typecheck --workspace=@hidesign/db && npm run typecheck --workspace=@hidesign/open-design-kit && npm run typecheck --workspace=@hidesign/agent-core && npm run typecheck --workspace=@hidesign/web",
     "test": "node --import ./scripts/register-ts-loader.mjs --test tests/*.test.ts",
     "db:migrate": "node scripts/db-migrate.mjs",
+    "vault:rotate-key": "node --import ./scripts/register-ts-loader.mjs scripts/vault-rotate-key.mjs",
     "extract:assets": "node scripts/extract-open-design-assets.mjs",
     "sync:excalidraw-assets": "node scripts/sync-excalidraw-assets.mjs"
   },

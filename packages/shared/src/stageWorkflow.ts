@@ -2056,9 +2056,21 @@ export function applyProjectPatch(
         } else {
           entry = existingGraph.prototypeConfig?.entryFilePath;
         }
+        let allowExternalAssets: boolean | undefined;
+        if ('allowExternalAssets' in incProto) {
+          allowExternalAssets =
+            typeof incProto.allowExternalAssets === 'boolean'
+              ? incProto.allowExternalAssets
+              : undefined;
+        } else if (isFullProtoSnapshot) {
+          allowExternalAssets = existingGraph.prototypeConfig?.allowExternalAssets;
+        } else {
+          allowExternalAssets = existingGraph.prototypeConfig?.allowExternalAssets;
+        }
         return {
           architecture: arch,
           ...(entry ? { entryFilePath: entry } : {}),
+          ...(typeof allowExternalAssets === 'boolean' ? { allowExternalAssets } : {}),
         };
       }
       return hasBaseGraph ? undefined : existingGraph.prototypeConfig;
@@ -3348,11 +3360,23 @@ export function mergeAgentResultIntoLatestProject(
       mergedEntry = agentRenamedMap.get(mergedEntry);
     }
 
+    const baseAllowExt = baseCfg?.allowExternalAssets;
+    const runAllowExt = runCfg?.allowExternalAssets;
+    const latestAllowExt = latestCfg?.allowExternalAssets;
+    const mergedAllowExt =
+      runAllowExt !== baseAllowExt && latestAllowExt === baseAllowExt ? runAllowExt : latestAllowExt;
+
     const hasAnyConfig = Boolean(latestCfg || runCfg);
-    if (hasAnyConfig || mergedArch !== 'auto' || mergedEntry !== undefined) {
+    if (
+      hasAnyConfig ||
+      mergedArch !== 'auto' ||
+      mergedEntry !== undefined ||
+      typeof mergedAllowExt === 'boolean'
+    ) {
       mergedPrototypeConfig = {
         architecture: mergedArch,
         ...(mergedEntry ? { entryFilePath: mergedEntry } : {}),
+        ...(typeof mergedAllowExt === 'boolean' ? { allowExternalAssets: mergedAllowExt } : {}),
       };
     } else {
       mergedPrototypeConfig = undefined;

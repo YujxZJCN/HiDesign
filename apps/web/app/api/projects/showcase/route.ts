@@ -6,6 +6,10 @@ import {
 } from '@hidesign/db';
 import { resolveRequestUiLocale, stripHistoricalVersionContent } from '@hidesign/shared';
 import { checkWorkspacePermission } from '../../../../src/lib/authz';
+import {
+  API_BODY_LIMIT_AUTH_BYTES,
+  readJsonBodyWithLimit,
+} from '../../../../src/lib/requestBodyLimit';
 
 export const dynamic = 'force-dynamic';
 
@@ -25,11 +29,12 @@ export async function POST(request: Request) {
     let body: { slug?: string; locale?: string } = {};
     const contentType = request.headers.get('content-type') || '';
     if (contentType.includes('application/json')) {
-      const parsed: unknown = await request.json().catch(() => null);
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
-      }
-      body = parsed as { slug?: string; locale?: string };
+      const parsedBody = await readJsonBodyWithLimit<{ slug?: string; locale?: string }>(request, {
+        maxBytes: API_BODY_LIMIT_AUTH_BYTES,
+        invalidBodyError: 'Invalid JSON body',
+      });
+      if (!parsedBody.ok) return parsedBody.response;
+      body = parsedBody.data;
     }
 
     const locale = resolveRequestUiLocale(

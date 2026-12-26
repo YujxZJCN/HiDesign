@@ -1,7 +1,12 @@
 import { NextResponse } from 'next/server';
 import { checkRateLimit } from '@hidesign/agent-core';
 import { getAuthMode, requestPasswordReset } from '@hidesign/db';
+import { resolveRequestUiLocale } from '@hidesign/shared';
 import { handleAuthRouteError } from '../../../../src/lib/authz';
+import {
+  API_BODY_LIMIT_AUTH_BYTES,
+  readJsonBodyWithLimit,
+} from '../../../../src/lib/requestBodyLimit';
 import { extractClientIp } from '../../../../src/lib/requestClientIp';
 import { resolveSafeAppOrigin } from '../../../../src/lib/requestOrigin';
 
@@ -32,16 +37,14 @@ export async function POST(request: Request) {
       );
     }
 
-    let body: { email?: string };
-    try {
-      const parsed: unknown = await request.json();
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        return NextResponse.json({ error: '请求格式不正确' }, { status: 400 });
-      }
-      body = parsed as { email?: string };
-    } catch {
-      return NextResponse.json({ error: '请求格式不正确' }, { status: 400 });
+    const parsedBody = await readJsonBodyWithLimit<{ email?: string }>(request, {
+      maxBytes: API_BODY_LIMIT_AUTH_BYTES,
+      invalidBodyError: '请求格式不正确',
+    });
+    if (!parsedBody.ok) {
+      return parsedBody.response;
     }
+    const body = parsedBody.data;
 
     const normalizedEmail = (body.email || '').trim().toLowerCase();
     if (normalizedEmail) {
@@ -58,6 +61,7 @@ export async function POST(request: Request) {
     const result = await requestPasswordReset({
       email: body.email || '',
       appOrigin: resolveSafeAppOrigin(request),
+      locale: resolveRequestUiLocale(request.headers),
     });
 
     return NextResponse.json(result, { headers: { 'Cache-Control': 'no-store' } });

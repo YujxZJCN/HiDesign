@@ -1,6 +1,10 @@
 import { NextResponse } from 'next/server';
 import { projectExistsInWorkspace, resolveRequestUser } from '@hidesign/db';
 import { issueCollabTicket } from '../../../../src/lib/collabHub';
+import {
+  API_BODY_LIMIT_AUTH_BYTES,
+  readJsonBodyWithLimit,
+} from '../../../../src/lib/requestBodyLimit';
 
 export const dynamic = 'force-dynamic';
 
@@ -10,16 +14,12 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
-  let body: { projectId?: string };
-  try {
-    const parsed: unknown = await request.json();
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
-    }
-    body = parsed as { projectId?: string };
-  } catch {
-    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
-  }
+  const parsedBody = await readJsonBodyWithLimit<{ projectId?: string }>(request, {
+    maxBytes: API_BODY_LIMIT_AUTH_BYTES,
+    invalidBodyError: 'Invalid JSON body',
+  });
+  if (!parsedBody.ok) return parsedBody.response;
+  const body = parsedBody.data;
 
   const projectId = typeof body.projectId === 'string' ? body.projectId.trim() : '';
   if (!projectId) {

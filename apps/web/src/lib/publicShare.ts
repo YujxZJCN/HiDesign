@@ -1,30 +1,149 @@
+import crypto from 'node:crypto';
 import { loadDesignSystemBundle } from '@hidesign/agent-core';
 import {
   normalizeProjectScreens,
   type ProjectRecord,
   type PublicProjectRecord,
+  type PublicShareConfig,
 } from '@hidesign/shared';
+
+export const SHARE_UNLOCK_COOKIE_NAME = 'hidesign_share_unlock';
+export const SHARE_PASSCODE_HEADER_NAME = 'x-hidesign-share-passcode';
+
+export function isPublicShareExpired(
+  project: Pick<ProjectRecord, 'shareConfig'>,
+  nowMs = Date.now()
+): boolean {
+  const raw = project.shareConfig?.expiresAt;
+  if (!raw || typeof raw !== 'string') return false;
+  const expMs = Date.parse(raw);
+  if (!Number.isFinite(expMs)) return false;
+  return expMs <= nowMs;
+}
+
+export function sanitizeShareConfigForClient(
+  cfg?: PublicShareConfig
+): PublicShareConfig | undefined {
+  if (!cfg) return undefined;
+  const hasPasscode = Boolean(cfg.passcodeHash || cfg.hasPasscode);
+  const out: PublicShareConfig = {
+    ...(cfg.pinnedVersionId ? { pinnedVersionId: cfg.pinnedVersionId } : {}),
+    ...(hasPasscode ? { hasPasscode: true } : {}),
+    ...(cfg.expiresAt ? { expiresAt: cfg.expiresAt } : {}),
+    ...(typeof cfg.allowComments === 'boolean' ? { allowComments: cfg.allowComments } : {}),
+    ...(typeof cfg.exposeInternalComments === 'boolean'
+      ? { exposeInternalComments: cfg.exposeInternalComments }
+      : {}),
+  };
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/**
+ * Strips `shareConfig.passcodeHash` while preserving `shareConfig.hasPasscode` before returning
+ * `ProjectRecord` payloads over authenticated workspace APIs.
+ */
+export function sanitizeWorkspaceProjectShareSecrets(project: ProjectRecord): ProjectRecord {
+  if (!project.shareConfig?.passcodeHash) return project;
+  const safeCfg = sanitizeShareConfigForClient(project.shareConfig);
+  const next: ProjectRecord = { ...project };
+  if (safeCfg) {
+    next.shareConfig = safeCfg;
+  } else {
+    delete next.shareConfig;
+  }
+  return next;
+}
+
+function resolvePublicShareFiles(project: ProjectRecord): {
+  files: Record<string, string>;
+  isPinnedSnapshot: boolean;
+} {
+  const pinnedId = project.shareConfig?.pinnedVersionId?.trim();
+  if (!pinnedId) {
+    return { files: project.files, isPinnedSnapshot: false };
+  }
+  const targetIdx = project.versions.findIndex(
+    (v) => v.id === pinnedId && v.kind === 'prototype_html' && typeof v.content === 'string'
+  );
+  if (targetIdx < 0) {
+    return { files: project.files, isPinnedSnapshot: false };
+  }
+  const targetVer = project.versions[targetIdx]!;
+  const snapshotFiles: Record<string, string> = {};
+
+  // Replay historical prototype_html snapshots up to targetIdx for screens present in the project
+  for (let i = 0; i <= targetIdx; i += 1) {
+    const v = project.versions[i]!;
+    if (v.kind === 'prototype_html' && v.filePath && typeof v.content === 'string') {
+      if (v.filePath in project.files || v.filePath === targetVer.filePath) {
+        snapshotFiles[v.filePath] = v.content;
+      }
+    }
+  }
+
+  // If targetVer belongs to a coordinated multi-page groupId, apply all sibling snapshots in that group
+  if (targetVer.groupId) {
+    for (const v of project.versions) {
+      if (
+        v.groupId === targetVer.groupId &&
+        v.kind === 'prototype_html' &&
+        v.filePath &&
+        typeof v.content === 'string'
+      ) {
+        snapshotFiles[v.filePath] = v.content;
+      }
+    }
+  }
+
+  if (targetVer.filePath) {
+    snapshotFiles[targetVer.filePath] = targetVer.content;
+  }
+
+  if (Object.keys(snapshotFiles).length === 0) {
+    return { files: project.files, isPinnedSnapshot: false };
+  }
+  return { files: snapshotFiles, isPinnedSnapshot: true };
+}
 
 /**
  * Strips private workspace data (internal workspaceId, stageSync metadata, activeVersionByKey,
- * AI chat messages, attachments, internal critiques, internal user IDs/creator attribution, and
- * historical version source/labels/branches/paths/notes) before serving a project over a public share link.
+ * passcodeHash, AI chat messages, internal critiques, internal team comments & member directory
+ * by default, and historical version source/labels/branches/paths/notes) before serving a project
+ * over a public share link.
  */
 export function sanitizePublicProject(project: ProjectRecord): PublicProjectRecord {
-  const normalized = normalizeProjectScreens(project);
+  const { files: effectiveFiles } = resolvePublicShareFiles(project);
+  const normalized = normalizeProjectScreens({
+    ...project,
+    files: effectiveFiles,
+  });
+  const exposeInternalComments = project.shareConfig?.exposeInternalComments === true;
+  const visibleComments = exposeInternalComments
+    ? normalized.comments
+    : normalized.comments.filter((c) => c.visibility === 'public');
+
   const {
     workspaceId: _stripWorkspaceId,
     stageSync: _stripStageSync,
     activeVersionByKey: _stripActiveVersionByKey,
+    shareConfig: rawShareConfig,
     ...publicBase
   } = normalized;
+
+  const safeShareCfg = sanitizeShareConfigForClient(rawShareConfig);
+
   return {
     ...publicBase,
+    ...(safeShareCfg ? { shareConfig: safeShareCfg } : {}),
     sketchSceneJson: '{}',
     messages: [],
     critiques: [],
-    comments: normalized.comments.map((c) => {
+    comments: visibleComments.map((c) => {
       const { authorUserId: _stripAuthorUserId, mentions, ...publicComment } = c;
+      if (!exposeInternalComments) {
+        // Default strict isolation: never expose internal member names/mentions on public shares
+        return publicComment;
+      }
       return {
         ...publicComment,
         ...(Array.isArray(mentions) && mentions.length > 0
@@ -54,10 +173,17 @@ export function sanitizePublicProject(project: ProjectRecord): PublicProjectReco
   };
 }
 
+export interface PublicShareMeta {
+  allowComments: boolean;
+  isPinnedSnapshot: boolean;
+  expiresAt?: string;
+}
+
 export interface PublicShareResponseData {
   project: PublicProjectRecord;
   tokensCss: string;
   designSystemLabel?: string;
+  shareMeta: PublicShareMeta;
 }
 
 /**
@@ -89,9 +215,82 @@ export async function buildPublicShareResponseData(
   } catch {
     tokensCss = '';
   }
+  const { isPinnedSnapshot } = resolvePublicShareFiles(project);
   return {
     project: sanitizePublicProject(project),
     tokensCss,
     designSystemLabel: designSystemLabel || undefined,
+    shareMeta: {
+      allowComments: project.shareConfig?.allowComments !== false,
+      isPinnedSnapshot,
+      ...(project.shareConfig?.expiresAt ? { expiresAt: project.shareConfig.expiresAt } : {}),
+    },
   };
+}
+
+function getShareCookieSigningSecret(env: NodeJS.ProcessEnv = process.env): string {
+  return (
+    env.HIDESIGN_ENCRYPTION_KEY?.trim() ||
+    env.HIDESIGN_AUTH_SECRET?.trim() ||
+    env.__HIDESIGN_INTERNAL_SOCKET_SECRET?.trim() ||
+    'hidesign-share-unlock-fallback-secret'
+  );
+}
+
+export function createSharePasscodeUnlockToken(
+  slug: string,
+  passcodeHash: string,
+  ttlSeconds = 60 * 60 * 24,
+  env: NodeJS.ProcessEnv = process.env
+): string {
+  const exp = Math.floor(Date.now() / 1000) + ttlSeconds;
+  const hashTag = crypto.createHash('sha256').update(passcodeHash).digest('hex').slice(0, 16);
+  const payload = `${slug}.${hashTag}.${exp}`;
+  const sig = crypto
+    .createHmac('sha256', getShareCookieSigningSecret(env))
+    .update(payload)
+    .digest('base64url');
+  return `${Buffer.from(payload, 'utf8').toString('base64url')}.${sig}`;
+}
+
+export function verifySharePasscodeUnlockToken(
+  token: string | null | undefined,
+  slug: string,
+  passcodeHash: string,
+  env: NodeJS.ProcessEnv = process.env
+): boolean {
+  if (!token || typeof token !== 'string') return false;
+  const dotIdx = token.indexOf('.');
+  if (dotIdx <= 0) return false;
+  const encodedPayload = token.slice(0, dotIdx);
+  const providedSig = token.slice(dotIdx + 1);
+  let payload = '';
+  try {
+    payload = Buffer.from(encodedPayload, 'base64url').toString('utf8');
+  } catch {
+    return false;
+  }
+  const expectedSig = crypto
+    .createHmac('sha256', getShareCookieSigningSecret(env))
+    .update(payload)
+    .digest('base64url');
+  const a = Buffer.from(providedSig, 'utf8');
+  const b = Buffer.from(expectedSig, 'utf8');
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return false;
+  }
+  const parts = payload.split('.');
+  if (parts.length < 3) return false;
+  const exp = Number(parts[parts.length - 1]);
+  const hashTag = parts[parts.length - 2];
+  const tokenSlug = parts.slice(0, -2).join('.');
+  if (!Number.isFinite(exp) || exp < Math.floor(Date.now() / 1000)) {
+    return false;
+  }
+  const expectedHashTag = crypto
+    .createHash('sha256')
+    .update(passcodeHash)
+    .digest('hex')
+    .slice(0, 16);
+  return tokenSlug === slug && hashTag === expectedHashTag;
 }

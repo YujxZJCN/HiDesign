@@ -54,7 +54,7 @@ services:
     image: ${HIDESIGN_IMAGE:-ghcr.io/yujxzjcn/hidesign:latest}
     build: .
     ports:
-      - "3000:3000"
+      - "${HIDESIGN_BIND_ADDR:-127.0.0.1}:3000:3000"
     env_file:
       - path: ./.env
         required: false

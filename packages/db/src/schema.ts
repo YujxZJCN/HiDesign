@@ -18,6 +18,7 @@ export const users = pgTable('users', {
   name: text('name').notNull(),
   passwordHash: text('password_hash').notNull(),
   avatarUrl: text('avatar_url'),
+  preferredLocale: text('preferred_locale').notNull().default('zh'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
@@ -161,6 +162,7 @@ export const notifications = pgTable('notifications', {
   projectName: text('project_name'),
   screenFilePath: text('screen_file_path'),
   commentId: text('comment_id'),
+  metaJson: jsonb('meta_json'),
   readAt: timestamp('read_at'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });

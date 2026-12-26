@@ -14,8 +14,10 @@ import {
   type ProjectCommentRecord,
   type ProjectListSummary,
   type ProjectRecord,
+  type PublicShareConfig,
   type UiLocale,
 } from '@hidesign/shared';
+import { hashPasswordAsync } from './crypto';
 import { getPgDb } from './pgClient';
 import * as schema from './schema';
 import { createBlobStorage, inferBlobContentType, resolveDataRoot } from './storage';
@@ -1429,16 +1431,57 @@ function isWeakLegacyShareSlug(slug: string | undefined): boolean {
   return !trimmed || trimmed.length < 20 || trimmed.endsWith('-live');
 }
 
+export interface UpdateProjectShareSettingsInput {
+  shareEnabled?: boolean;
+  rotateSlug?: boolean;
+  /** Pin `/share/[slug]` to a specific historical version ID (`null` or `""` clears pin back to live files) */
+  pinnedVersionId?: string | null;
+  /** Optional plaintext passcode to protect `/share/[slug]` (`null` or `""` clears passcode) */
+  passcode?: string | null;
+  /** Optional ISO-8601 expiry timestamp (`null` or `""` clears expiry) */
+  expiresAt?: string | null;
+  /** Allow or disallow guest review comments on `/share/[slug]` */
+  allowComments?: boolean;
+  /** Expose internal workspace comments on `/share/[slug]` (defaults to false) */
+  exposeInternalComments?: boolean;
+}
+
 /**
- * Atomically updates a project's explicit public share opt-in state and/or rotates
- * its share slug to a fresh 128-bit cryptographic token (immediately revoking old URLs).
- * Also upgrades weak/predictable legacy slugs automatically when first enabling public sharing.
+ * Atomically updates a project's explicit public share opt-in state, fine-grained share security
+ * controls (`pinnedVersionId`, scrypt `passcode`, `expiresAt`, `allowComments`, `exposeInternalComments`),
+ * and/or rotates its share slug to a fresh 128-bit cryptographic token.
  */
 export async function updateProjectShareSettings(
   projectId: string,
   workspaceId: string | undefined,
-  input: { shareEnabled?: boolean; rotateSlug?: boolean }
+  input: UpdateProjectShareSettingsInput
 ): Promise<ProjectRecord | null> {
+  let prehashedPasscode: string | null | undefined = undefined;
+  if (input.passcode !== undefined) {
+    if (input.passcode === null || String(input.passcode).trim() === '') {
+      prehashedPasscode = null;
+    } else {
+      const cleanPasscode = String(input.passcode).trim();
+      if (cleanPasscode.length > 128) {
+        throw new Error('访问口令长度不能超过 128 个字符');
+      }
+      prehashedPasscode = await hashPasswordAsync(cleanPasscode);
+    }
+  }
+
+  let normalizedExpiresAt: string | null | undefined = undefined;
+  if (input.expiresAt !== undefined) {
+    if (input.expiresAt === null || String(input.expiresAt).trim() === '') {
+      normalizedExpiresAt = null;
+    } else {
+      const parsedMs = Date.parse(String(input.expiresAt).trim());
+      if (!Number.isFinite(parsedMs)) {
+        throw new Error('无效的分享过期时间格式');
+      }
+      normalizedExpiresAt = new Date(parsedMs).toISOString();
+    }
+  }
+
   return updateProjectAtomic(projectId, workspaceId, (existing) => {
     const nextEnabled =
       typeof input.shareEnabled === 'boolean' ? input.shareEnabled : Boolean(existing.shareEnabled);
@@ -1448,14 +1491,84 @@ export async function updateProjectShareSettings(
       input.rotateSlug || shouldUpgradeLegacySlug
         ? generateHighEntropyShareSlug()
         : existing.shareSlug || generateHighEntropyShareSlug();
-    if (nextEnabled === Boolean(existing.shareEnabled) && nextSlug === existing.shareSlug) {
+
+    const prevCfg = existing.shareConfig;
+    let nextCfg: PublicShareConfig | undefined = prevCfg ? { ...prevCfg } : undefined;
+    const ensureCfg = (): PublicShareConfig => {
+      if (!nextCfg) nextCfg = {};
+      return nextCfg;
+    };
+
+    if (input.pinnedVersionId !== undefined) {
+      const cleanPin =
+        input.pinnedVersionId === null ? '' : String(input.pinnedVersionId || '').trim();
+      if (!cleanPin) {
+        if (nextCfg) delete nextCfg.pinnedVersionId;
+      } else {
+        const existsVer = existing.versions.some(
+          (v) => v.id === cleanPin && v.kind === 'prototype_html'
+        );
+        if (!existsVer) {
+          throw new Error(`指定的历史版本快照不存在 (${cleanPin})`);
+        }
+        ensureCfg().pinnedVersionId = cleanPin;
+      }
+    }
+
+    if (prehashedPasscode !== undefined) {
+      if (prehashedPasscode === null) {
+        if (nextCfg) {
+          delete nextCfg.passcodeHash;
+          delete nextCfg.hasPasscode;
+        }
+      } else {
+        const cfg = ensureCfg();
+        cfg.passcodeHash = prehashedPasscode;
+        cfg.hasPasscode = true;
+      }
+    } else if (nextCfg?.passcodeHash) {
+      nextCfg.hasPasscode = true;
+    }
+
+    if (normalizedExpiresAt !== undefined) {
+      if (normalizedExpiresAt === null) {
+        if (nextCfg) delete nextCfg.expiresAt;
+      } else {
+        ensureCfg().expiresAt = normalizedExpiresAt;
+      }
+    }
+
+    if (typeof input.allowComments === 'boolean') {
+      ensureCfg().allowComments = input.allowComments;
+    }
+
+    if (typeof input.exposeInternalComments === 'boolean') {
+      ensureCfg().exposeInternalComments = input.exposeInternalComments;
+    }
+
+    if (nextCfg && Object.keys(nextCfg).length === 0) {
+      nextCfg = undefined;
+    }
+
+    const cfgUnchanged = JSON.stringify(prevCfg ?? null) === JSON.stringify(nextCfg ?? null);
+    if (
+      nextEnabled === Boolean(existing.shareEnabled) &&
+      nextSlug === existing.shareSlug &&
+      cfgUnchanged
+    ) {
       return existing;
     }
-    return {
+
+    const updated: ProjectRecord = {
       ...existing,
       shareEnabled: nextEnabled,
       shareSlug: nextSlug,
+      ...(nextCfg ? { shareConfig: nextCfg } : {}),
     };
+    if (!nextCfg) {
+      delete updated.shareConfig;
+    }
+    return updated;
   });
 }
 

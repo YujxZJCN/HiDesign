@@ -109,6 +109,118 @@ export function maskApiKey(apiKey: string): string {
   return `${trimmed.slice(0, 5)}•••${trimmed.slice(-4)}`;
 }
 
+export interface ReencryptSecretOptions {
+  /** Previous raw encryption secret; omit when upgrading from `none`-mode default dev fallback key */
+  oldKey?: string;
+  /** Target strong 32+ character encryption secret */
+  newKey: string;
+  /** Only for unit tests verifying custom key transitions with non-production test keys */
+  allowWeakNewKey?: boolean;
+}
+
+export interface ReencryptSecretResult {
+  rotated: string;
+  usedLegacyFallback: boolean;
+  alreadyCurrent: boolean;
+}
+
+/**
+ * Smoothly re-encrypts an AES-256-GCM `v1:...` vault secret from either the `none`-mode local dev
+ * fallback key (or an explicit `oldKey`) to a strong production `newKey`.
+ * Idempotent: if `encoded` is already encrypted under `newKey`, verifies decryption and re-seals
+ * cleanly without throwing on crash-recovery reruns.
+ */
+export function reencryptSecretPayload(
+  encoded: string,
+  opts: ReencryptSecretOptions
+): ReencryptSecretResult {
+  const trimmedNewKey = (opts.newKey || '').trim();
+  if (!trimmedNewKey) {
+    throw new Error('缺少新加密密钥（HIDESIGN_NEW_ENCRYPTION_KEY / HIDESIGN_ENCRYPTION_KEY）');
+  }
+  if (!opts.allowWeakNewKey && isEncryptionKeyWeakOrDefault(trimmedNewKey)) {
+    throw new Error(
+      '目标加密密钥强度不足：请提供至少 32 字符的高强度随机密钥，且不得使用默认占位值'
+    );
+  }
+
+  const parts = (encoded || '').split(':');
+  if (parts.length !== 4 || parts[0] !== 'v1') {
+    throw new Error('Unsupported encrypted payload format');
+  }
+  const [, ivHex, tagHex, dataHex] = parts;
+  const targetAesKey = crypto.createHash('sha256').update(trimmedNewKey).digest();
+  const trimmedOldKey = (opts.oldKey || '').trim();
+
+  const candidates: Array<{
+    key: Buffer;
+    usedLegacyFallback: boolean;
+    alreadyCurrent: boolean;
+  }> = [];
+
+  if (trimmedOldKey) {
+    candidates.push({
+      key: crypto.createHash('sha256').update(trimmedOldKey).digest(),
+      usedLegacyFallback: false,
+      alreadyCurrent: false,
+    });
+    candidates.push({
+      key: targetAesKey,
+      usedLegacyFallback: false,
+      alreadyCurrent: true,
+    });
+  } else {
+    candidates.push({
+      key: crypto.createHash('sha256').update(DEV_FALLBACK_KEY).digest(),
+      usedLegacyFallback: true,
+      alreadyCurrent: false,
+    });
+    candidates.push({
+      key: LEGACY_FALLBACK_AES_KEY,
+      usedLegacyFallback: true,
+      alreadyCurrent: false,
+    });
+    candidates.push({
+      key: targetAesKey,
+      usedLegacyFallback: false,
+      alreadyCurrent: true,
+    });
+  }
+
+  let plaintext: string | null = null;
+  let usedLegacyFallback = false;
+  let alreadyCurrent = false;
+  let lastErr: unknown;
+
+  for (const cand of candidates) {
+    try {
+      plaintext = decryptWithAesKey(ivHex, tagHex, dataHex, cand.key);
+      usedLegacyFallback = cand.usedLegacyFallback;
+      alreadyCurrent = cand.alreadyCurrent;
+      break;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+
+  if (plaintext === null) {
+    const detail = lastErr instanceof Error ? lastErr.message : 'decrypt failed';
+    throw new Error(
+      `无法使用旧密钥（或默认本地开发密钥）解密现有保险箱密文（${detail}）。如曾使用自定义旧密钥，请设置 HIDESIGN_OLD_ENCRYPTION_KEY。`
+    );
+  }
+
+  const rotated = encryptSecret(plaintext, trimmedNewKey);
+  if (decryptSecret(rotated, trimmedNewKey) !== plaintext) {
+    throw new Error('Rotated vault secret failed round-trip verification');
+  }
+  return {
+    rotated,
+    usedLegacyFallback,
+    alreadyCurrent,
+  };
+}
+
 function scryptAsync(password: string, salt: string, keylen: number): Promise<Buffer> {
   return new Promise<Buffer>((resolve, reject) => {
     crypto.scrypt(password, salt, keylen, (err, derivedKey) => {

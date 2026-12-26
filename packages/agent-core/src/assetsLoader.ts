@@ -258,24 +258,32 @@ async function generateUniqueCustomDsSlug(name: string, slugHint?: string): Prom
   );
 }
 
-function buildClonedDesignSystemName(sourceName: string, existingNames: Set<string>): string {
-  const base = sourceName
-    .trim()
-    .replace(/（副本(?:\s*\d+)?）$/, '')
-    .trim()
-    .slice(0, 38) || '自定义规范';
-  const firstCandidate = `${base}（副本）`.slice(0, 48);
+export function buildClonedDesignSystemName(
+  sourceName: string,
+  existingNames: Set<string>,
+  locale: 'zh' | 'en' = 'zh'
+): string {
+  const isEn = locale === 'en';
+  const base =
+    sourceName
+      .trim()
+      .replace(/（副本(?:\s*\d+)?）$/, '')
+      .replace(/\s*\(Copy(?:\s+\d+)?\)$/i, '')
+      .trim()
+      .slice(0, 38) || (isEn ? 'Custom Design System' : '自定义规范');
+  const firstSuffix = isEn ? ' (Copy)' : '（副本）';
+  const firstCandidate = `${base.slice(0, Math.max(1, 48 - firstSuffix.length))}${firstSuffix}`;
   if (!existingNames.has(firstCandidate.toLowerCase())) {
     return firstCandidate;
   }
   for (let n = 2; n <= 99; n += 1) {
-    const suffix = `（副本 ${n}）`;
+    const suffix = isEn ? ` (Copy ${n})` : `（副本 ${n}）`;
     const candidate = `${base.slice(0, Math.max(1, 48 - suffix.length))}${suffix}`;
     if (!existingNames.has(candidate.toLowerCase())) {
       return candidate;
     }
   }
-  return `${base.slice(0, 38)}（副本）`;
+  return firstCandidate;
 }
 
 function sanitizeDesignSystemTags(raw?: string[] | null): string[] | undefined {
@@ -310,18 +318,26 @@ export async function createCustomDesignSystem(
     const existingNames = new Set(
       catalog.designSystems.map((d) => d.name.trim().toLowerCase()).filter(Boolean)
     );
+    const cloneLocale: 'zh' | 'en' = input.locale === 'en' ? 'en' : 'zh';
     const sourceName = sourceItem?.name?.trim() || safeSourceSlug;
     const cleanName =
-      (input.name || '').trim().slice(0, 48) || buildClonedDesignSystemName(sourceName, existingNames);
+      (input.name || '').trim().slice(0, 48) ||
+      buildClonedDesignSystemName(sourceName, existingNames, cloneLocale);
     const cleanCategory =
       (input.category || '').trim().slice(0, 24) ||
-      (sourceItem?.isCustom ? sourceItem.category : '自定义品牌') ||
-      '自定义品牌';
+      (sourceItem?.isCustom
+        ? sourceItem.category
+        : cloneLocale === 'en'
+          ? 'Custom Brand'
+          : '自定义品牌') ||
+      (cloneLocale === 'en' ? 'Custom Brand' : '自定义品牌');
     const cleanDescription =
       input.description !== undefined
         ? input.description.trim().slice(0, 240)
         : (sourceItem?.description || '').trim().slice(0, 240) ||
-          `基于「${sourceName}」派生的自定义视觉规范`;
+          (cloneLocale === 'en'
+            ? `Custom visual design system cloned from "${sourceName}"`
+            : `基于「${sourceName}」派生的自定义视觉规范`);
 
     const slug = await generateUniqueCustomDsSlug(cleanName, input.slugHint || safeSourceSlug);
 

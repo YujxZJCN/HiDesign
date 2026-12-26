@@ -4,28 +4,38 @@ import {
   addProjectComment,
   createNotifications,
   getAuthMode,
-  getMailerCapabilities,
   getProjectByShareSlug,
   getUserUnreadNotificationCount,
   listWorkspaceMembersInternal,
-  sendMentionNotificationEmail,
+  verifyPasswordAsync,
 } from '@hidesign/db';
 import {
   normalizeScreenFilePath,
   resolveEntryScreenFilePath,
   resolveMentionedMembers,
   resolveRequestUiLocale,
+  translateUiText,
+  type ProjectRecord,
 } from '@hidesign/shared';
-import {
-  buildPublicShareResponseData,
-  sanitizePublicProject,
-} from '../../../../src/lib/publicShare';
-import { extractClientIp } from '../../../../src/lib/requestClientIp';
-import { resolveSafeAppOrigin } from '../../../../src/lib/requestOrigin';
+import { isHttpsRequest } from '../../../../src/lib/authz';
 import {
   publishCollabCommentUpdate,
   publishRealtimeUserNotification,
 } from '../../../../src/lib/collabHub';
+import {
+  buildPublicShareResponseData,
+  createSharePasscodeUnlockToken,
+  isPublicShareExpired,
+  sanitizePublicProject,
+  SHARE_PASSCODE_HEADER_NAME,
+  SHARE_UNLOCK_COOKIE_NAME,
+  verifySharePasscodeUnlockToken,
+} from '../../../../src/lib/publicShare';
+import {
+  API_BODY_LIMIT_AUTH_BYTES,
+  readJsonBodyWithLimit,
+} from '../../../../src/lib/requestBodyLimit';
+import { extractClientIp } from '../../../../src/lib/requestClientIp';
 
 export const dynamic = 'force-dynamic';
 
@@ -38,16 +48,79 @@ function getShareCommentRateLimitPerMin(): number {
   return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 15;
 }
 
+function getSharePasscodeRateLimitPerMin(): number {
+  const parsed = Number(process.env.HIDESIGN_SHARE_PASSCODE_RATE_LIMIT_PER_MIN || 8);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 8;
+}
+
+function extractCookieValue(cookieHeader: string | null, name: string): string | null {
+  if (!cookieHeader) return null;
+  for (const part of cookieHeader.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq < 0) continue;
+    if (part.slice(0, eq).trim() === name) {
+      try {
+        return decodeURIComponent(part.slice(eq + 1).trim());
+      } catch {
+        return part.slice(eq + 1).trim();
+      }
+    }
+  }
+  return null;
+}
+
+async function isRequestAuthorizedForSharePasscode(
+  request: Request,
+  slug: string,
+  project: ProjectRecord
+): Promise<boolean> {
+  const passcodeHash = project.shareConfig?.passcodeHash;
+  if (!passcodeHash) return true;
+
+  const unlockCookie = extractCookieValue(request.headers.get('cookie'), SHARE_UNLOCK_COOKIE_NAME);
+  if (verifySharePasscodeUnlockToken(unlockCookie, slug, passcodeHash)) {
+    return true;
+  }
+
+  const headerPasscode = request.headers.get(SHARE_PASSCODE_HEADER_NAME)?.trim();
+  if (headerPasscode) {
+    return verifyPasswordAsync(headerPasscode, passcodeHash).catch(() => false);
+  }
+
+  return false;
+}
+
 export async function GET(
-  _req: Request,
+  request: Request,
   context: { params: Promise<{ slug: string }> }
 ) {
   const { slug } = await context.params;
+  const reqLocale = resolveRequestUiLocale(request.headers);
   const project = await getProjectByShareSlug(slug, { requireExplicitOptIn: true });
   if (!project) {
     return NextResponse.json(
       { error: 'Share link not found or disabled' },
       { status: 404, headers: { 'Cache-Control': 'no-store' } }
+    );
+  }
+  if (isPublicShareExpired(project)) {
+    return NextResponse.json(
+      {
+        error: translateUiText('该分享链接已过期', reqLocale),
+        code: 'SHARE_EXPIRED',
+      },
+      { status: 410, headers: { 'Cache-Control': 'no-store' } }
+    );
+  }
+  const unlocked = await isRequestAuthorizedForSharePasscode(request, slug, project);
+  if (!unlocked) {
+    return NextResponse.json(
+      {
+        error: translateUiText('该分享链接受访问口令保护', reqLocale),
+        code: 'SHARE_PASSCODE_REQUIRED',
+        requiresPasscode: true,
+      },
+      { status: 401, headers: { 'Cache-Control': 'no-store' } }
     );
   }
   const payload = await buildPublicShareResponseData(project);
@@ -60,33 +133,12 @@ export async function POST(
 ) {
   try {
     const { slug } = await context.params;
+    const reqLocale = resolveRequestUiLocale(request.headers);
     const clientIp = extractClientIp(request);
-    const slugLimit = getShareCommentRateLimitPerMin();
-    const [slugRl, ipRl] = await Promise.all([
-      checkRateLimit(`share-comment:${slug}:${clientIp}`, slugLimit, 60),
-      checkRateLimit(`share-comment-ip:${clientIp}`, Math.max(slugLimit * 2, 30), 60),
-    ]);
-    if (!slugRl.allowed || !ipRl.allowed) {
-      const blocked = !slugRl.allowed ? slugRl : ipRl;
-      const retryAfter = Math.max(1, blocked.resetAtEpochSec - Math.floor(Date.now() / 1000));
-      return NextResponse.json(
-        { error: '提交批注过于频繁，请稍后再试' },
-        {
-          status: 429,
-          headers: {
-            'Retry-After': String(retryAfter),
-            'X-RateLimit-Limit': String(blocked.limit),
-            'X-RateLimit-Remaining': '0',
-          },
-        }
-      );
-    }
 
-    const project = await getProjectByShareSlug(slug, { requireExplicitOptIn: true });
-    if (!project) {
-      return NextResponse.json({ error: 'Share link not found or disabled' }, { status: 404 });
-    }
-    let body: {
+    const parsedBody = await readJsonBodyWithLimit<{
+      action?: string;
+      passcode?: string;
       author?: string;
       role?: string;
       filePath?: string;
@@ -98,27 +150,151 @@ export async function POST(
       yPct?: number;
       anchorRect?: { x: number; y: number; width: number; height: number };
       text?: string;
-    };
-    try {
-      const parsed: unknown = await request.json();
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
-      }
-      body = parsed as typeof body;
-    } catch {
-      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
+    }>(request, {
+      maxBytes: API_BODY_LIMIT_AUTH_BYTES,
+      invalidBodyError: 'Invalid JSON body',
+    });
+    if (!parsedBody.ok) {
+      return parsedBody.response;
     }
+    const body = parsedBody.data;
+
+    // Action 1: Passcode unlock (`POST /api/share/[slug]` with `{ action: 'unlock', passcode }`)
+    if (body.action === 'unlock') {
+      const unlockLimit = getSharePasscodeRateLimitPerMin();
+      const [slugUnlockRl, ipUnlockRl] = await Promise.all([
+        checkRateLimit(`share-unlock:${slug}:${clientIp}`, unlockLimit, 60),
+        checkRateLimit(`share-unlock-ip:${clientIp}`, Math.max(unlockLimit * 2, 16), 60),
+      ]);
+      if (!slugUnlockRl.allowed || !ipUnlockRl.allowed) {
+        const blocked = !slugUnlockRl.allowed ? slugUnlockRl : ipUnlockRl;
+        const retryAfter = Math.max(1, blocked.resetAtEpochSec - Math.floor(Date.now() / 1000));
+        return NextResponse.json(
+          {
+            error: translateUiText('口令验证尝试过于频繁，请稍后再试', reqLocale),
+            code: 'RATE_LIMITED',
+          },
+          {
+            status: 429,
+            headers: {
+              'Retry-After': String(retryAfter),
+              'X-RateLimit-Limit': String(blocked.limit),
+              'X-RateLimit-Remaining': '0',
+            },
+          }
+        );
+      }
+
+      const project = await getProjectByShareSlug(slug, { requireExplicitOptIn: true });
+      if (!project) {
+        return NextResponse.json({ error: 'Share link not found or disabled' }, { status: 404 });
+      }
+      if (isPublicShareExpired(project)) {
+        return NextResponse.json(
+          { error: translateUiText('该分享链接已过期', reqLocale), code: 'SHARE_EXPIRED' },
+          { status: 410 }
+        );
+      }
+      const passcodeHash = project.shareConfig?.passcodeHash;
+      if (passcodeHash) {
+        const candidate = typeof body.passcode === 'string' ? body.passcode.trim() : '';
+        const ok = candidate
+          ? await verifyPasswordAsync(candidate, passcodeHash).catch(() => false)
+          : false;
+        if (!ok) {
+          return NextResponse.json(
+            {
+              error: translateUiText('访问口令不正确', reqLocale),
+              code: 'INVALID_SHARE_PASSCODE',
+            },
+            { status: 401, headers: { 'Cache-Control': 'no-store' } }
+          );
+        }
+      }
+
+      const payload = await buildPublicShareResponseData(project);
+      const res = NextResponse.json(
+        { ok: true, ...payload },
+        { headers: { 'Cache-Control': 'no-store' } }
+      );
+      if (passcodeHash) {
+        const token = createSharePasscodeUnlockToken(slug, passcodeHash);
+        res.cookies.set(SHARE_UNLOCK_COOKIE_NAME, token, {
+          httpOnly: true,
+          sameSite: 'lax',
+          secure: isHttpsRequest(request),
+          path: '/',
+          maxAge: 60 * 60 * 24,
+        });
+      }
+      return res;
+    }
+
+    // Action 2: Submit external guest review comment
+    const slugLimit = getShareCommentRateLimitPerMin();
+    const [slugRl, ipRl] = await Promise.all([
+      checkRateLimit(`share-comment:${slug}:${clientIp}`, slugLimit, 60),
+      checkRateLimit(`share-comment-ip:${clientIp}`, Math.max(slugLimit * 2, 30), 60),
+    ]);
+    if (!slugRl.allowed || !ipRl.allowed) {
+      const blocked = !slugRl.allowed ? slugRl : ipRl;
+      const retryAfter = Math.max(1, blocked.resetAtEpochSec - Math.floor(Date.now() / 1000));
+      return NextResponse.json(
+        { error: translateUiText('提交批注过于频繁，请稍后再试', reqLocale) },
+        {
+          status: 429,
+          headers: {
+            'Retry-After': String(retryAfter),
+            'X-RateLimit-Limit': String(blocked.limit),
+            'X-RateLimit-Remaining': '0',
+          },
+        }
+      );
+    }
+
+    const rawProject = await getProjectByShareSlug(slug, { requireExplicitOptIn: true });
+    if (!rawProject) {
+      return NextResponse.json({ error: 'Share link not found or disabled' }, { status: 404 });
+    }
+    if (isPublicShareExpired(rawProject)) {
+      return NextResponse.json(
+        { error: translateUiText('该分享链接已过期', reqLocale), code: 'SHARE_EXPIRED' },
+        { status: 410 }
+      );
+    }
+    const unlocked = await isRequestAuthorizedForSharePasscode(request, slug, rawProject);
+    if (!unlocked) {
+      return NextResponse.json(
+        {
+          error: translateUiText('该分享链接受访问口令保护', reqLocale),
+          code: 'SHARE_PASSCODE_REQUIRED',
+          requiresPasscode: true,
+        },
+        { status: 401 }
+      );
+    }
+    if (rawProject.shareConfig?.allowComments === false) {
+      return NextResponse.json(
+        {
+          error: translateUiText('该分享链接已关闭访客批注', reqLocale),
+          code: 'SHARE_COMMENTS_DISABLED',
+        },
+        { status: 403 }
+      );
+    }
+
     const text = body.text?.trim();
     if (!text) {
       return NextResponse.json({ error: 'Comment text is required' }, { status: 400 });
     }
     if (text.length > MAX_COMMENT_LENGTH) {
       return NextResponse.json(
-        { error: `批注内容不能超过 ${MAX_COMMENT_LENGTH} 字` },
+        { error: translateUiText(`批注内容不能超过 ${MAX_COMMENT_LENGTH} 字`, reqLocale) },
         { status: 400 }
       );
     }
 
+    const project = sanitizePublicProject(rawProject);
     const requestedFile = body.filePath
       ? normalizeScreenFilePath(body.filePath) || body.filePath
       : '';
@@ -128,13 +304,12 @@ export async function POST(
         ? requestedFile
         : resolveEntryScreenFilePath(project);
 
-    const reqLocale = resolveRequestUiLocale(request.headers);
     const guestAuthor = (
       body.author?.trim() || (reqLocale === 'en' ? 'Guest Reviewer' : '评审访客')
     ).slice(0, MAX_AUTHOR_LENGTH);
     const isAccountsMode = getAuthMode() === 'accounts';
     const wsDirectory = isAccountsMode
-      ? await listWorkspaceMembersInternal(project.workspaceId).catch(() => ({
+      ? await listWorkspaceMembersInternal(rawProject.workspaceId).catch(() => ({
           workspaceName: '',
           members: [],
         }))
@@ -145,7 +320,7 @@ export async function POST(
       workspaceMembers: wsDirectory.members,
     });
 
-    const updated = await addProjectComment(project.id, {
+    const updated = await addProjectComment(rawProject.id, {
       filePath: resolvedFilePath,
       author: guestAuthor,
       role: (body.role?.trim() || 'Stakeholder').slice(0, MAX_ROLE_LENGTH),
@@ -160,6 +335,7 @@ export async function POST(
       anchorRect: body.anchorRect,
       anchoredVersion: project.versions.length,
       body: text,
+      visibility: 'public',
       ...(resolvedMentions.length > 0 ? { mentions: resolvedMentions } : {}),
     });
 
@@ -172,10 +348,10 @@ export async function POST(
         updatedAt: updated.updatedAt,
       });
 
+      // Anonymous public share comments create quiet in-app workspace notifications ONLY —
+      // NEVER dispatch external SMTP/Resend `@mention` emails from unauthenticated public visitors.
       if (resolvedMentions.length > 0 && isAccountsMode) {
         const createdComment = updated.comments[0];
-        const appBase = resolveSafeAppOrigin(request) || '';
-        const projectUrl = appBase ? `${appBase}/p/${encodeURIComponent(updated.id)}` : undefined;
         const createdNotifs = await createNotifications(
           resolvedMentions.map((m) => ({
             userId: m.userId,
@@ -189,32 +365,16 @@ export async function POST(
             projectName: updated.name,
             screenFilePath: resolvedFilePath,
             commentId: createdComment?.id,
+            meta: { isPublicShare: true },
           }))
         ).catch(() => []);
 
-        const memberEmailById = new Map(wsDirectory.members.map((m) => [m.userId, m]));
-        const awaitEmailDelivery = getMailerCapabilities().mode === 'local-outbox';
         await Promise.all(
           createdNotifs.map(async (ntf) => {
             const unreadCount = await getUserUnreadNotificationCount(ntf.userId).catch(
               () => undefined
             );
             publishRealtimeUserNotification(ntf.userId, ntf, unreadCount);
-            const recipient = memberEmailById.get(ntf.userId);
-            if (recipient?.email) {
-              const emailTask = sendMentionNotificationEmail({
-                to: recipient.email,
-                recipientName: recipient.name,
-                actorName: `${guestAuthor}（公开评审）`,
-                projectName: updated.name,
-                screenFilePath: resolvedFilePath,
-                commentBody: text,
-                projectUrl,
-              }).catch(() => undefined);
-              if (awaitEmailDelivery) {
-                await emailTask;
-              }
-            }
           })
         );
       }

@@ -296,6 +296,16 @@ export interface StartAgentRunOptions {
     result: AgentRunResponse
   ) => Promise<ProjectRecord>;
   onCompleted?: (result: AgentRunResponse, saved: ProjectRecord) => Promise<void> | void;
+  /** Invoked immediately as each streaming step finishes so consumed tokens persist even if the run is later stopped */
+  onStepTokenUsage?: (stepTokens: number) => Promise<void> | void;
+  /** Invoked on every terminal outcome (completed, aborted, error, or watchdog timeout) for final token settlement */
+  onSettled?: (outcome: {
+    status: 'completed' | 'aborted' | 'error';
+    stepTokensReported: number;
+    thinkingChars: number;
+    textChars: number;
+    result?: AgentRunResponse;
+  }) => Promise<void> | void;
   /** Optional override for deterministic testing */
   executeRun?: typeof streamCloudDesignAgent;
   /** Optional override for isolated test journal directory */
@@ -407,6 +417,34 @@ export function startAgentRun(options: StartAgentRunOptions): {
   const idleTimeoutMs = resolveAgentStreamIdleTimeoutMs(options.idleTimeoutMs);
   let watchdogTimer: ReturnType<typeof setTimeout> | undefined;
   let timedOutByWatchdog = false;
+  let stepTokensReported = 0;
+  let settledCalled = false;
+
+  const notifySettledOnce = async (
+    status: 'completed' | 'aborted' | 'error',
+    result?: AgentRunResponse
+  ) => {
+    if (settledCalled) return;
+    settledCalled = true;
+    try {
+      await options.onSettled?.({
+        status,
+        stepTokensReported,
+        thinkingChars: entry.thinking.length,
+        textChars: entry.text.length,
+        ...(result ? { result } : {}),
+      });
+    } catch {
+      // Never block run cleanup on metering callback errors
+    }
+  };
+
+  const handleStepTokenUsage = (delta: number) => {
+    if (!Number.isFinite(delta) || delta <= 0) return;
+    const rounded = Math.round(delta);
+    stepTokensReported += rounded;
+    void Promise.resolve(options.onStepTokenUsage?.(rounded)).catch(() => undefined);
+  };
 
   const clearWatchdog = () => {
     if (watchdogTimer) {
@@ -446,6 +484,7 @@ export function startAgentRun(options: StartAgentRunOptions): {
         // ignore abort error
       }
       void persistJournalFromMemory(options.journalDataRoot);
+      void notifySettledOnce('error');
       broadcast(entry, {
         type: 'error',
         code: 'MODEL_ERROR',
@@ -512,7 +551,8 @@ export function startAgentRun(options: StartAgentRunOptions): {
         entry.abortController.signal,
         undefined,
         options.actor,
-        onActivity
+        onActivity,
+        handleStepTokenUsage
       );
 
       clearWatchdog();
@@ -525,6 +565,7 @@ export function startAgentRun(options: StartAgentRunOptions): {
         entry.completedAt = Date.now();
         entry.updatedAt = entry.completedAt;
         await persistJournalFromMemory(options.journalDataRoot);
+        await notifySettledOnce('aborted', result);
         broadcast(entry, { type: 'aborted', runId });
         entry.subscribers.clear();
         return;
@@ -532,6 +573,7 @@ export function startAgentRun(options: StartAgentRunOptions): {
 
       const saved = await options.persistProject(projectBeforeRun, result);
       await options.onCompleted?.(result, saved);
+      await notifySettledOnce('completed', result);
 
       const finalResponse: AgentRunResponse = {
         ...result,
@@ -561,6 +603,7 @@ export function startAgentRun(options: StartAgentRunOptions): {
       if (entry.abortController.signal.aborted) {
         entry.status = 'aborted';
         await persistJournalFromMemory(options.journalDataRoot);
+        await notifySettledOnce('aborted');
         broadcast(entry, { type: 'aborted', runId });
         entry.subscribers.clear();
         return;
@@ -579,6 +622,7 @@ export function startAgentRun(options: StartAgentRunOptions): {
       entry.errorCode = errorCode;
       entry.unacknowledged = entry.subscribers.size === 0;
       await persistJournalFromMemory(options.journalDataRoot);
+      await notifySettledOnce('error');
 
       broadcast(entry, {
         type: 'error',

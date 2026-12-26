@@ -476,9 +476,35 @@ test('End-to-end API version attribution, anti-spoofing, immutability, RBAC, wor
         assert.equal('note' in pv, false);
         assert.equal('groupLabel' in pv, false);
       }
-      assert.equal(pubProject.comments.length, 1);
-      assert.equal(pubProject.comments[0].author, 'Alice Owner');
-      assert.equal('authorUserId' in pubProject.comments[0], false);
+      assert.equal(
+        pubProject.comments.length,
+        0,
+        'internal team comments are isolated from public share by default'
+      );
+
+      const exposeShareRes = await projectActionPost(
+        new Request(`http://localhost:3000/api/projects/${baseProj.id}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', cookie: owner.cookie },
+          body: JSON.stringify({
+            action: 'update-share',
+            shareEnabled: true,
+            exposeInternalComments: true,
+          }),
+        }),
+        { params: Promise.resolve({ id: baseProj.id }) }
+      );
+      assert.equal(exposeShareRes.status, 200);
+      const pubExposedRes = await shareGet(
+        new Request(`http://localhost:3000/api/share/${sharedProj.shareSlug}`),
+        { params: Promise.resolve({ slug: sharedProj.shareSlug }) }
+      );
+      assert.equal(pubExposedRes.status, 200);
+      const pubExposedProject = ((await pubExposedRes.json()) as { project: ProjectRecord })
+        .project;
+      assert.equal(pubExposedProject.comments.length, 1);
+      assert.equal(pubExposedProject.comments[0].author, 'Alice Owner');
+      assert.equal('authorUserId' in pubExposedProject.comments[0], false);
     }
   );
 

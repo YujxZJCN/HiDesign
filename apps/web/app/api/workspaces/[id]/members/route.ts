@@ -10,6 +10,10 @@ import {
 import { getWorkspaceRoleLabel, type WorkspaceRole } from '@hidesign/shared';
 import { handleAuthRouteError } from '../../../../../src/lib/authz';
 import { publishRealtimeUserNotification } from '../../../../../src/lib/collabHub';
+import {
+  API_BODY_LIMIT_AUTH_BYTES,
+  readJsonBodyWithLimit,
+} from '../../../../../src/lib/requestBodyLimit';
 
 export const dynamic = 'force-dynamic';
 
@@ -37,16 +41,17 @@ export async function POST(
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     const { id } = await context.params;
 
-    let body: { email?: string; role?: WorkspaceRole };
-    try {
-      const parsed: unknown = await request.json();
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        return NextResponse.json({ error: '请求格式不正确' }, { status: 400 });
+    const parsedBody = await readJsonBodyWithLimit<{ email?: string; role?: WorkspaceRole }>(
+      request,
+      {
+        maxBytes: API_BODY_LIMIT_AUTH_BYTES,
+        invalidBodyError: '请求格式不正确',
       }
-      body = parsed as { email?: string; role?: WorkspaceRole };
-    } catch {
-      return NextResponse.json({ error: '请求格式不正确' }, { status: 400 });
+    );
+    if (!parsedBody.ok) {
+      return parsedBody.response;
     }
+    const body = parsedBody.data;
 
     const member = await addWorkspaceMemberByEmail(user, id, {
       email: typeof body.email === 'string' ? body.email : '',
@@ -57,6 +62,7 @@ export async function POST(
       listWorkspaceMembersInternal(id).catch(() => ({ workspaceName: user.workspaceName, members: [] })),
     ]);
     const wsName = wsDir.workspaceName || user.workspaceName;
+    const roleLabel = getWorkspaceRoleLabel(member.role);
     if (member.userId !== user.id) {
       const created = await createNotifications([
         {
@@ -65,9 +71,10 @@ export async function POST(
           workspaceName: wsName,
           type: 'member_added',
           title: `${user.name} 将你加入了空间「${wsName}」`,
-          body: `你的空间角色为「${getWorkspaceRoleLabel(member.role)}」，可在右上角账户与空间管理中随时切换进入。`,
+          body: `你的空间角色为「${roleLabel}」，可在右上角账户与空间管理中随时切换进入。`,
           actorUserId: user.id,
           actorName: user.name,
+          meta: { roleLabel },
         },
       ]).catch(() => []);
       if (created[0]) {

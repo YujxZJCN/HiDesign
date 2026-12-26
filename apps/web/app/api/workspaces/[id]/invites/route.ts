@@ -7,6 +7,10 @@ import {
 } from '@hidesign/db';
 import type { WorkspaceRole } from '@hidesign/shared';
 import { handleAuthRouteError } from '../../../../../src/lib/authz';
+import {
+  API_BODY_LIMIT_AUTH_BYTES,
+  readJsonBodyWithLimit,
+} from '../../../../../src/lib/requestBodyLimit';
 
 export const dynamic = 'force-dynamic';
 
@@ -34,24 +38,16 @@ export async function POST(
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     const { id } = await context.params;
 
-    let body: {
+    const parsedBody = await readJsonBodyWithLimit<{
       role?: WorkspaceRole;
       maxUses?: number | null;
       expiresInHours?: number | null;
-    };
-    try {
-      const parsed: unknown = await request.json();
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        return NextResponse.json({ error: '请求格式不正确' }, { status: 400 });
-      }
-      body = parsed as {
-        role?: WorkspaceRole;
-        maxUses?: number | null;
-        expiresInHours?: number | null;
-      };
-    } catch {
-      return NextResponse.json({ error: '请求格式不正确' }, { status: 400 });
-    }
+    }>(request, {
+      maxBytes: API_BODY_LIMIT_AUTH_BYTES,
+      invalidBodyError: '请求格式不正确',
+    });
+    if (!parsedBody.ok) return parsedBody.response;
+    const body = parsedBody.data;
 
     const invite = await createWorkspaceInvite(user, id, body);
     const invites = await listWorkspaceInvites(user, id);

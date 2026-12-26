@@ -11,6 +11,10 @@ import {
 } from '@hidesign/db';
 import { handleAuthRouteError, isHttpsRequest } from '../../../../src/lib/authz';
 import { revokeCollabUser, revokeCollabWorkspace } from '../../../../src/lib/collabHub';
+import {
+  API_BODY_LIMIT_AUTH_BYTES,
+  readJsonBodyWithLimit,
+} from '../../../../src/lib/requestBodyLimit';
 
 export const dynamic = 'force-dynamic';
 
@@ -28,16 +32,12 @@ export async function DELETE(request: Request) {
       );
     }
 
-    let body: { password?: string };
-    try {
-      const parsed: unknown = await request.json();
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        return NextResponse.json({ error: '请求格式不正确' }, { status: 400 });
-      }
-      body = parsed as { password?: string };
-    } catch {
-      return NextResponse.json({ error: '请求格式不正确' }, { status: 400 });
-    }
+    const parsedBody = await readJsonBodyWithLimit<{ password?: string }>(request, {
+      maxBytes: API_BODY_LIMIT_AUTH_BYTES,
+      invalidBodyError: '请求格式不正确',
+    });
+    if (!parsedBody.ok) return parsedBody.response;
+    const body = parsedBody.data;
 
     const { deletedWorkspaceIds } = await deleteUserAccount(user, {
       password: typeof body.password === 'string' ? body.password : '',

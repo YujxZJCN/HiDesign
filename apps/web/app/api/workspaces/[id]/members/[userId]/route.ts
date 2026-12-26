@@ -24,6 +24,10 @@ import {
   revokeCollabWorkspaceUser,
 } from '../../../../../../src/lib/collabHub';
 import { enrichVaultStatus } from '../../../../../../src/lib/workspaceBootstrap';
+import {
+  API_BODY_LIMIT_AUTH_BYTES,
+  readJsonBodyWithLimit,
+} from '../../../../../../src/lib/requestBodyLimit';
 
 export const dynamic = 'force-dynamic';
 
@@ -36,16 +40,17 @@ export async function PATCH(
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     const { id, userId } = await context.params;
 
-    let body: { role?: WorkspaceRole; action?: string };
-    try {
-      const parsed: unknown = await request.json();
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        return NextResponse.json({ error: '请求格式不正确' }, { status: 400 });
+    const parsedBody = await readJsonBodyWithLimit<{ role?: WorkspaceRole; action?: string }>(
+      request,
+      {
+        maxBytes: API_BODY_LIMIT_AUTH_BYTES,
+        invalidBodyError: '请求格式不正确',
       }
-      body = parsed as { role?: WorkspaceRole; action?: string };
-    } catch {
-      return NextResponse.json({ error: '请求格式不正确' }, { status: 400 });
+    );
+    if (!parsedBody.ok) {
+      return parsedBody.response;
     }
+    const body = parsedBody.data;
 
     if (body.action === 'transfer-ownership') {
       const { nextUser } = await transferWorkspaceOwnership(user, id, userId);
@@ -79,6 +84,7 @@ export async function PATCH(
             body: '你现在是该工作空间的所有者，拥有完整的成员、密钥与空间管理权限。',
             actorUserId: user.id,
             actorName: user.name,
+            meta: { subtype: 'ownership_transferred' },
           },
         ]).catch(() => []);
         if (created[0]) {
@@ -112,6 +118,7 @@ export async function PATCH(
       listWorkspaceMembersInternal(id).catch(() => ({ workspaceName: user.workspaceName, members: [] })),
     ]);
     const wsName = wsDir.workspaceName || user.workspaceName;
+    const roleLabel = getWorkspaceRoleLabel(member.role);
     if (member.userId !== user.id) {
       const created = await createNotifications([
         {
@@ -119,10 +126,11 @@ export async function PATCH(
           workspaceId: id,
           workspaceName: wsName,
           type: 'role_changed',
-          title: `你在「${wsName}」的角色已调整为「${getWorkspaceRoleLabel(member.role)}」`,
+          title: `你在「${wsName}」的角色已调整为「${roleLabel}」`,
           body: `${user.name} 更新了你的空间权限角色。`,
           actorUserId: user.id,
           actorName: user.name,
+          meta: { subtype: 'role_changed', roleLabel },
         },
       ]).catch(() => []);
       if (created[0]) {

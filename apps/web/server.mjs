@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
@@ -189,6 +190,184 @@ export function parseCliArgs(argv, env = process.env) {
 }
 
 const WRITE_HTTP_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+const INTERNAL_SOCKET_IP_HEADER = 'x-hidesign-socket-ip';
+const INTERNAL_SOCKET_SIG_HEADER = 'x-hidesign-socket-sig';
+
+function getInternalSocketSecret(env = process.env) {
+  if (!env.__HIDESIGN_INTERNAL_SOCKET_SECRET) {
+    env.__HIDESIGN_INTERNAL_SOCKET_SECRET = crypto.randomBytes(32).toString('hex');
+  }
+  return env.__HIDESIGN_INTERNAL_SOCKET_SECRET;
+}
+
+export function normalizeIncomingSocketIp(raw) {
+  if (!raw || typeof raw !== 'string') return '';
+  let token = raw.trim();
+  if (!token) return '';
+  if (token.startsWith('[')) {
+    const endIdx = token.indexOf(']');
+    if (endIdx > 1) token = token.slice(1, endIdx);
+  } else if (/^\d{1,3}(?:\.\d{1,3}){3}:\d+$/.test(token)) {
+    token = token.split(':')[0];
+  }
+  if (/^::ffff:/i.test(token)) {
+    token = token.slice(7);
+  }
+  return token.trim().slice(0, 64);
+}
+
+export function stampVerifiedSocketIpHeader(req, env = process.env) {
+  // Always strip any externally supplied internal socket headers to prevent forgery
+  delete req.headers[INTERNAL_SOCKET_IP_HEADER];
+  delete req.headers[INTERNAL_SOCKET_SIG_HEADER];
+
+  const trustProxy = Boolean(
+    (env.HIDESIGN_TRUST_PROXY_USER_HEADER || '').trim() ||
+      /^(1|true|yes|on)$/i.test((env.HIDESIGN_TRUST_PROXY || '').trim())
+  );
+  if (!trustProxy) {
+    delete req.headers['x-forwarded-for'];
+    delete req.headers['x-real-ip'];
+  }
+
+  const sockIp = normalizeIncomingSocketIp(req.socket?.remoteAddress);
+  if (sockIp) {
+    const secret = getInternalSocketSecret(env);
+    req.headers[INTERNAL_SOCKET_IP_HEADER] = sockIp;
+    req.headers[INTERNAL_SOCKET_SIG_HEADER] = crypto
+      .createHmac('sha256', secret)
+      .update(sockIp)
+      .digest('hex');
+  }
+}
+
+export function resolveServerRequestLocale(headers = {}) {
+  const explicitHeader = String(headers['x-hidesign-locale'] || '').trim().toLowerCase();
+  if (explicitHeader.startsWith('en')) return 'en';
+  if (explicitHeader.startsWith('zh')) return 'zh';
+
+  const cookieStr = String(headers.cookie || '');
+  const cookieMatch = cookieStr.match(/(?:^|;\s*)hidesign_locale=([^;]+)/);
+  if (cookieMatch) {
+    try {
+      const val = decodeURIComponent(cookieMatch[1].trim()).toLowerCase();
+      if (val.startsWith('en')) return 'en';
+      if (val.startsWith('zh')) return 'zh';
+    } catch {
+      // ignore malformed cookie
+    }
+  }
+
+  const acceptLang = String(headers['accept-language'] || '').trim().toLowerCase();
+  if (acceptLang.startsWith('en')) return 'en';
+  return 'zh';
+}
+
+export function resolveServerApiBodyLimitBytes(pathname, method = 'POST') {
+  const upperMethod = String(method || 'GET').toUpperCase();
+  if (!WRITE_HTTP_METHODS.has(upperMethod)) return null;
+  if (pathname !== '/api' && !pathname.startsWith('/api/')) return null;
+
+  if (pathname === '/api/auth/profile') return 512 * 1024;
+  if (
+    pathname.startsWith('/api/auth/') ||
+    pathname.startsWith('/api/share/') ||
+    pathname.startsWith('/api/workspaces') ||
+    pathname.startsWith('/api/settings/') ||
+    pathname.startsWith('/api/notifications') ||
+    pathname === '/api/collab/ticket' ||
+    pathname === '/api/assets/subscriptions'
+  ) {
+    return 64 * 1024;
+  }
+  if (pathname === '/api/assets/import' || pathname === '/api/assets/extract-url') {
+    return 5 * 1024 * 1024;
+  }
+  if (pathname === '/api/assets') {
+    return 8 * 1024 * 1024;
+  }
+  if (/^\/api\/projects\/[^/]+\/(?:comments|shuffle-tension)$/.test(pathname)) {
+    return 512 * 1024;
+  }
+  if (
+    pathname.startsWith('/api/agent/') ||
+    pathname === '/api/projects' ||
+    pathname.startsWith('/api/projects/') ||
+    pathname.startsWith('/api/collab/projects/')
+  ) {
+    return 20 * 1024 * 1024;
+  }
+  return 1 * 1024 * 1024;
+}
+
+function sendPayloadTooLarge(res, reqHeaders, maxBytes) {
+  if (res.headersSent || res.writableEnded || res.destroyed) return;
+  const isEn = resolveServerRequestLocale(reqHeaders) === 'en';
+  res.writeHead(413, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    Connection: 'close',
+  });
+  res.end(
+    JSON.stringify({
+      error: isEn ? 'Request payload exceeds size limit' : '请求体超出大小限制',
+      code: 'PAYLOAD_TOO_LARGE',
+      maxBytes,
+    })
+  );
+}
+
+/**
+ * Enforces tiered streaming request-body byte ceilings on Node `IncomingMessage` without
+ * prematurely switching `req` into flowing mode before Next.js attaches its reader.
+ * Returns `true` when immediately rejected via `Content-Length` (`413` already sent).
+ */
+export function guardIncomingRequestBodyBytes(req, res) {
+  let pathname = '/';
+  try {
+    pathname = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`).pathname;
+  } catch {
+    return false;
+  }
+  const maxBytes = resolveServerApiBodyLimitBytes(pathname, req.method);
+  if (maxBytes === null) return false;
+
+  const rawCl = req.headers['content-length'];
+  if (rawCl !== undefined) {
+    const declared = Number(rawCl);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      sendPayloadTooLarge(res, req.headers, maxBytes);
+      req.resume();
+      return true;
+    }
+  }
+
+  let receivedBytes = 0;
+  let abortedForLimit = false;
+  const origEmit = req.emit.bind(req);
+  req.emit = function patchedEmit(event, ...args) {
+    if (event === 'data' && args[0] != null) {
+      if (abortedForLimit) return false;
+      const chunk = args[0];
+      const len = Buffer.isBuffer(chunk)
+        ? chunk.length
+        : typeof chunk === 'string'
+          ? Buffer.byteLength(chunk)
+          : Number(chunk?.byteLength || 0);
+      receivedBytes += len;
+      if (receivedBytes > maxBytes) {
+        abortedForLimit = true;
+        sendPayloadTooLarge(res, req.headers, maxBytes);
+        const limitErr = new Error('Payload Too Large');
+        origEmit('error', limitErr);
+        req.destroy();
+        return false;
+      }
+    }
+    return origEmit(event, ...args);
+  };
+  return false;
+}
 
 function extractAllowedHostsForHttp(req, env = process.env) {
   const trustProxy = Boolean(
@@ -311,17 +490,24 @@ async function main() {
   }
 
   const server = http.createServer((req, res) => {
+    stampVerifiedSocketIpHeader(req);
     if (!isSameOriginHttpWriteAllowed(req)) {
+      const isEn = resolveServerRequestLocale(req.headers) === 'en';
       res.writeHead(403, {
         'Content-Type': 'application/json; charset=utf-8',
         'Cache-Control': 'no-store',
       });
       res.end(
         JSON.stringify({
-          error: '跨站请求已被安全策略拦截（Origin/Host 不同源）',
+          error: isEn
+            ? 'Cross-origin request blocked by security policy (Origin/Host mismatch)'
+            : '跨站请求已被安全策略拦截（Origin/Host 不同源）',
           code: 'CSRF_ORIGIN_MISMATCH',
         })
       );
+      return;
+    }
+    if (guardIncomingRequestBodyBytes(req, res)) {
       return;
     }
     void handle(req, res);

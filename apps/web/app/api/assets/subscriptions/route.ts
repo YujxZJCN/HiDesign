@@ -16,6 +16,10 @@ import type {
   UpdateDesignSystemSubscriptionRequest,
 } from '@hidesign/shared';
 import { checkWorkspacePermission } from '../../../../src/lib/authz';
+import {
+  API_BODY_LIMIT_AUTH_BYTES,
+  readJsonBodyWithLimit,
+} from '../../../../src/lib/requestBodyLimit';
 
 export const dynamic = 'force-dynamic';
 
@@ -98,16 +102,12 @@ export async function POST(request: Request) {
       );
     }
 
-    let body: Record<string, unknown>;
-    try {
-      const parsed: unknown = await request.json();
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        return NextResponse.json({ error: 'Invalid JSON request body' }, { status: 400 });
-      }
-      body = parsed as Record<string, unknown>;
-    } catch {
-      return NextResponse.json({ error: 'Invalid JSON request body' }, { status: 400 });
-    }
+    const parsedBody = await readJsonBodyWithLimit<Record<string, unknown>>(request, {
+      maxBytes: API_BODY_LIMIT_AUTH_BYTES,
+      invalidBodyError: 'Invalid JSON request body',
+    });
+    if (!parsedBody.ok) return parsedBody.response;
+    const body = parsedBody.data;
 
     if (body.action === 'sync') {
       const id = typeof body.id === 'string' ? body.id.trim() : '';
@@ -165,16 +165,12 @@ export async function PUT(request: Request) {
     const denied = checkWorkspacePermission(user, 'design_system:write');
     if (denied) return denied;
 
-    let body: UpdateDesignSystemSubscriptionRequest;
-    try {
-      const parsed: unknown = await request.json();
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        return NextResponse.json({ error: 'Invalid JSON request body' }, { status: 400 });
-      }
-      body = parsed as UpdateDesignSystemSubscriptionRequest;
-    } catch {
-      return NextResponse.json({ error: 'Invalid JSON request body' }, { status: 400 });
-    }
+    const parsedBody = await readJsonBodyWithLimit<UpdateDesignSystemSubscriptionRequest>(request, {
+      maxBytes: API_BODY_LIMIT_AUTH_BYTES,
+      invalidBodyError: 'Invalid JSON request body',
+    });
+    if (!parsedBody.ok) return parsedBody.response;
+    const body = parsedBody.data;
 
     if (!body.id?.trim()) {
       return NextResponse.json({ error: '缺少订阅 ID' }, { status: 400 });

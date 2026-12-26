@@ -3,6 +3,10 @@ import { checkRateLimit } from '@hidesign/agent-core';
 import { changeUserPassword, resolveRequestUser } from '@hidesign/db';
 import { getRequestSessionToken, handleAuthRouteError } from '../../../../src/lib/authz';
 import { revokeCollabUser } from '../../../../src/lib/collabHub';
+import {
+  API_BODY_LIMIT_AUTH_BYTES,
+  readJsonBodyWithLimit,
+} from '../../../../src/lib/requestBodyLimit';
 
 export const dynamic = 'force-dynamic';
 
@@ -20,16 +24,17 @@ export async function POST(request: Request) {
       );
     }
 
-    let body: { currentPassword?: string; newPassword?: string };
-    try {
-      const parsed: unknown = await request.json();
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        return NextResponse.json({ error: '请求格式不正确' }, { status: 400 });
-      }
-      body = parsed as { currentPassword?: string; newPassword?: string };
-    } catch {
-      return NextResponse.json({ error: '请求格式不正确' }, { status: 400 });
+    const parsedBody = await readJsonBodyWithLimit<{
+      currentPassword?: string;
+      newPassword?: string;
+    }>(request, {
+      maxBytes: API_BODY_LIMIT_AUTH_BYTES,
+      invalidBodyError: '请求格式不正确',
+    });
+    if (!parsedBody.ok) {
+      return parsedBody.response;
     }
+    const body = parsedBody.data;
 
     const result = await changeUserPassword(user, {
       currentPassword: typeof body.currentPassword === 'string' ? body.currentPassword : '',

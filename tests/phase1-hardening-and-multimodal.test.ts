@@ -246,7 +246,7 @@ test('Phase 1.1a: resolveSafeAppOrigin & @mention notification emails block Orig
       );
       assert.equal(commentRes.status, 201);
 
-      // Public share guest comment @Alice with poisoned Origin header + NEXT_PUBLIC_APP_URL configured
+      // Public share guest comment @Alice with poisoned Origin header -> must NOT trigger external @mention email (P0-B anti-email-bombing)
       process.env.NEXT_PUBLIC_APP_URL = 'https://studio.example.com/';
       const shareRes = await shareCommentPost(
         new Request(`http://localhost:3000/api/share/${proj.shareSlug}`, {
@@ -266,22 +266,50 @@ test('Phase 1.1a: resolveSafeAppOrigin & @mention notification emails block Orig
       );
       assert.equal(shareRes.status, 201);
 
+      const outboxAfterGuest = await readLocalMailOutbox();
+      assert.equal(
+        outboxAfterGuest.filter((m) => m.kind === 'comment_mention').length,
+        1,
+        'Anonymous public share guest comments must not trigger external @mention emails'
+      );
+
+      // Authenticated internal comment with NEXT_PUBLIC_APP_URL configured + poisoned Origin header
+      const secondInternalRes = await commentsPost(
+        new Request(`http://localhost:3000/api/projects/${proj.id}/comments`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            host: 'localhost:3000',
+            origin: 'https://evil-share-phish.attacker.com',
+            cookie: ownerCookie,
+          },
+          body: JSON.stringify({
+            filePath: 'index.html',
+            body: '内部同步请 @Bob 跟进文案',
+          }),
+        }),
+        { params: Promise.resolve({ id: proj.id }) }
+      );
+      assert.equal(secondInternalRes.status, 201);
+
       const outbox = await readLocalMailOutbox();
       const mentionMails = outbox.filter((m) => m.kind === 'comment_mention');
       assert.equal(mentionMails.length, 2);
 
-      const bobMail = mentionMails.find((m) => m.to === bobReg.user.email);
-      assert.ok(bobMail);
-      assert.equal((bobMail.html || '').includes('evil-phishing.attacker.com'), false);
+      const firstBobMail = mentionMails.find((m) => (m.html || '').includes('顶部按钮'));
+      assert.ok(firstBobMail);
+      assert.equal(firstBobMail.to, bobReg.user.email);
+      assert.equal((firstBobMail.html || '').includes('evil-phishing.attacker.com'), false);
       assert.ok(
-        (bobMail.html || '').includes(`http://localhost:3000/p/${encodeURIComponent(proj.id)}`)
+        (firstBobMail.html || '').includes(`http://localhost:3000/p/${encodeURIComponent(proj.id)}`)
       );
 
-      const aliceMail = mentionMails.find((m) => m.to === ownerReg.user.email);
-      assert.ok(aliceMail);
-      assert.equal((aliceMail.html || '').includes('evil-share-phish.attacker.com'), false);
+      const secondBobMail = mentionMails.find((m) => (m.html || '').includes('跟进文案'));
+      assert.ok(secondBobMail);
+      assert.equal(secondBobMail.to, bobReg.user.email);
+      assert.equal((secondBobMail.html || '').includes('evil-share-phish.attacker.com'), false);
       assert.ok(
-        (aliceMail.html || '').includes(
+        (secondBobMail.html || '').includes(
           `https://studio.example.com/p/${encodeURIComponent(proj.id)}`
         )
       );

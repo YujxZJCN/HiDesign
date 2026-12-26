@@ -9,6 +9,10 @@ import {
   unlockWithAccessPassword,
 } from '@hidesign/db';
 import { isHttpsRequest } from '../../../../src/lib/authz';
+import {
+  API_BODY_LIMIT_AUTH_BYTES,
+  readJsonBodyWithLimit,
+} from '../../../../src/lib/requestBodyLimit';
 import { extractClientIp } from '../../../../src/lib/requestClientIp';
 
 export const dynamic = 'force-dynamic';
@@ -47,30 +51,76 @@ export async function POST(request: Request) {
       );
     }
 
-    let body: { email?: string; password?: string };
-    try {
-      const parsed: unknown = await request.json();
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        return NextResponse.json({ error: '请求格式不正确' }, { status: 400 });
-      }
-      body = parsed as { email?: string; password?: string };
-    } catch {
-      return NextResponse.json({ error: '请求格式不正确' }, { status: 400 });
+    const parsedBody = await readJsonBodyWithLimit<{ email?: string; password?: string }>(request, {
+      maxBytes: API_BODY_LIMIT_AUTH_BYTES,
+      invalidBodyError: '请求格式不正确',
+    });
+    if (!parsedBody.ok) {
+      return parsedBody.response;
     }
+    const body = parsedBody.data;
 
     const isHttps = isHttpsRequest(request);
 
     if (mode === 'password') {
-      const { user, token } = unlockWithAccessPassword(body.password || '');
-      const res = NextResponse.json({ user, authMode: 'password', authRequired: true });
-      res.cookies.set(SESSION_COOKIE_NAME, token, {
-        httpOnly: true,
-        sameSite: 'lax',
-        secure: isHttps,
-        path: '/',
-        maxAge: 60 * 60 * 24 * 14,
-      });
-      return res;
+      // Secondary global failed-password backoff protects single-password deployments against distributed multi-IP brute force
+      const globalFailLimit = Math.max(limitPerMin * 4, 20);
+      const globalCheck = await checkRateLimit(
+        'auth:login:pw-global-check',
+        globalFailLimit * 4,
+        60
+      );
+      if (!globalCheck.allowed) {
+        const retryAfter = Math.max(1, globalCheck.resetAtEpochSec - Math.floor(Date.now() / 1000));
+        return NextResponse.json(
+          { error: '尝试过于频繁，请稍后再试' },
+          {
+            status: 429,
+            headers: {
+              'Retry-After': String(retryAfter),
+              'X-RateLimit-Limit': String(globalCheck.limit),
+              'X-RateLimit-Remaining': '0',
+            },
+          }
+        );
+      }
+
+      try {
+        const { user, token } = unlockWithAccessPassword(body.password || '');
+        const res = NextResponse.json({ user, authMode: 'password', authRequired: true });
+        res.cookies.set(SESSION_COOKIE_NAME, token, {
+          httpOnly: true,
+          sameSite: 'lax',
+          secure: isHttps,
+          path: '/',
+          maxAge: 60 * 60 * 24 * 14,
+        });
+        return res;
+      } catch (pwErr) {
+        const globalFailRl = await checkRateLimit(
+          'auth:login:pw-global-fail',
+          globalFailLimit,
+          60
+        );
+        if (!globalFailRl.allowed) {
+          const retryAfter = Math.max(
+            1,
+            globalFailRl.resetAtEpochSec - Math.floor(Date.now() / 1000)
+          );
+          return NextResponse.json(
+            { error: '尝试过于频繁，请稍后再试' },
+            {
+              status: 429,
+              headers: {
+                'Retry-After': String(retryAfter),
+                'X-RateLimit-Limit': String(globalFailRl.limit),
+                'X-RateLimit-Remaining': '0',
+              },
+            }
+          );
+        }
+        throw pwErr;
+      }
     }
 
     // Multi-account login (`accounts` mode) with secondary per-email throttling

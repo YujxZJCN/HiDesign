@@ -31,6 +31,8 @@ export type PrototypeArchitecture = 'auto' | 'single-spa' | 'multi-page';
 export interface PrototypeConfig {
   architecture: PrototypeArchitecture;
   entryFilePath?: string;
+  /** Explicit project-level opt-in allowing external HTTPS images, scripts, styles, fonts, and fetch inside the prototype sandbox CSP */
+  allowExternalAssets?: boolean;
 }
 
 export interface PrototypePreviewContext {
@@ -273,6 +275,8 @@ export interface ProjectCommentRecord {
   body: string;
   /** Resolved workspace members mentioned via `@member` in this comment */
   mentions?: CommentMentionRecord[];
+  /** Visibility scope: internal team comments default to 'internal'; external guest review comments are 'public' */
+  visibility?: 'internal' | 'public';
   status: 'open' | 'resolved_by_agent';
   createdAt: string;
 }
@@ -386,6 +390,8 @@ export interface ProjectRecord {
   shareSlug: string;
   /** Explicit opt-in flag for public share links; defaults to false (private) when unset */
   shareEnabled?: boolean;
+  /** Optional fine-grained public share controls (pinned version, passcode, expiry, comment permissions & comment isolation) */
+  shareConfig?: PublicShareConfig;
   updatedAt: string;
 }
 
@@ -417,6 +423,21 @@ export interface ProjectListSummary {
 
 /** Public share view of a project with internal workspace identifiers stripped. */
 export type PublicProjectRecord = Omit<ProjectRecord, 'workspaceId'>;
+
+export interface PublicShareConfig {
+  /** Optional pinned historical version ID (or coordinated group snapshot) served on `/share/[slug]` */
+  pinnedVersionId?: string | null;
+  /** Server-only salted scrypt passcode hash protecting `/share/[slug]` (always stripped from public responses) */
+  passcodeHash?: string | null;
+  /** Safe client-visible indicator that a passcode is configured on `/share/[slug]` */
+  hasPasscode?: boolean;
+  /** Optional ISO-8601 expiration timestamp after which `/share/[slug]` returns 410 Gone */
+  expiresAt?: string | null;
+  /** Whether external guests can submit comments on `/share/[slug]` (defaults to true) */
+  allowComments?: boolean;
+  /** Whether internal workspace comments are exposed on `/share/[slug]` (defaults to false) */
+  exposeInternalComments?: boolean;
+}
 
 /**
  * Consistent case-insensitive boolean environment flag parser shared across `@hidesign/db`
@@ -932,6 +953,8 @@ export interface AuthUser {
   email: string;
   name: string;
   avatarUrl?: string;
+  /** User's preferred UI & outbound email language ('zh' | 'en') */
+  preferredLocale?: UiLocale;
   workspaceId: string;
   workspaceName: string;
   role: WorkspaceRole;

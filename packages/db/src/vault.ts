@@ -10,7 +10,14 @@ import {
   type ByokVaultStatus,
   type SavedModelProfile,
 } from '@hidesign/shared';
-import { assertEncryptionKeySecurity, decryptSecret, encryptSecret, maskApiKey } from './crypto';
+import {
+  assertEncryptionKeySecurity,
+  decryptSecret,
+  encryptSecret,
+  isEncryptionKeyWeakOrDefault,
+  maskApiKey,
+  reencryptSecretPayload,
+} from './crypto';
 import { getPgDb } from './pgClient';
 import * as schema from './schema';
 import { resolveDataRoot } from './storage';
@@ -833,5 +840,187 @@ export async function deleteWorkspaceByokSecret(workspaceId: string): Promise<vo
     const store = await readVaultStore();
     delete store.vaults[workspaceId];
     await writeVaultStore(store);
+  });
+}
+
+export interface RotateWorkspaceVaultKeysOptions {
+  /** Optional previous encryption key; omit when upgrading from `none`-mode local dev fallback key */
+  oldKey?: string;
+  /** Target strong 32+ character encryption key */
+  newKey: string;
+  /** Validate decryption & key strength without writing back to disk or PostgreSQL */
+  dryRun?: boolean;
+  /** Unit-test escape hatch for non-production test keys */
+  allowWeakNewKey?: boolean;
+}
+
+export interface VaultKeyRotationReport {
+  backend: 'postgres' | 'local';
+  dryRun: boolean;
+  workspacesScanned: number;
+  workspacesRotated: number;
+  secretsRotated: number;
+  usedLegacyFallbackCount: number;
+  alreadyCurrentCount: number;
+}
+
+function rotateStoredVaultEntrySecrets(
+  entry: StoredVaultEntry,
+  opts: RotateWorkspaceVaultKeysOptions
+): {
+  nextEntry: StoredVaultEntry;
+  secretsRotated: number;
+  usedLegacyFallbackCount: number;
+  alreadyCurrentCount: number;
+} {
+  let secretsRotated = 0;
+  let usedLegacyFallbackCount = 0;
+  let alreadyCurrentCount = 0;
+  const nowIso = new Date().toISOString();
+
+  let nextActiveEncryptedKey = entry.encryptedApiKey;
+  if (!isKeylessStoredSecret(entry.provider, entry.encryptedApiKey)) {
+    const res = reencryptSecretPayload(entry.encryptedApiKey, {
+      oldKey: opts.oldKey,
+      newKey: opts.newKey,
+      allowWeakNewKey: opts.allowWeakNewKey,
+    });
+    nextActiveEncryptedKey = res.rotated;
+    secretsRotated += 1;
+    if (res.usedLegacyFallback) usedLegacyFallbackCount += 1;
+    if (res.alreadyCurrent) alreadyCurrentCount += 1;
+  }
+
+  let nextProfiles: StoredModelProfile[] | undefined;
+  if (Array.isArray(entry.profiles)) {
+    nextProfiles = entry.profiles.map((p) => {
+      if (isKeylessStoredSecret(p.provider, p.encryptedApiKey)) {
+        return { ...p };
+      }
+      const res = reencryptSecretPayload(p.encryptedApiKey, {
+        oldKey: opts.oldKey,
+        newKey: opts.newKey,
+        allowWeakNewKey: opts.allowWeakNewKey,
+      });
+      secretsRotated += 1;
+      if (res.usedLegacyFallback) usedLegacyFallbackCount += 1;
+      if (res.alreadyCurrent) alreadyCurrentCount += 1;
+      return {
+        ...p,
+        encryptedApiKey: res.rotated,
+        updatedAt: nowIso,
+      };
+    });
+  }
+
+  return {
+    nextEntry: {
+      ...entry,
+      encryptedApiKey: nextActiveEncryptedKey,
+      ...(nextProfiles ? { profiles: nextProfiles } : {}),
+      updatedAt: secretsRotated > 0 ? nowIso : entry.updatedAt,
+    },
+    secretsRotated,
+    usedLegacyFallbackCount,
+    alreadyCurrentCount,
+  };
+}
+
+/**
+ * Atomically rotates all BYOK vault ciphertexts (active workspace secret + every saved multi-model
+ * profile) from either the `none`-mode local dev fallback key or an explicit `oldKey` to `newKey`.
+ * Supports both PostgreSQL (`workspace_vault_secrets`) and local encrypted `vault.json`.
+ */
+export async function rotateAllWorkspaceVaultKeys(
+  opts: RotateWorkspaceVaultKeysOptions
+): Promise<VaultKeyRotationReport> {
+  const trimmedNewKey = (opts.newKey || '').trim();
+  if (!trimmedNewKey) {
+    throw new Error('缺少新加密密钥（HIDESIGN_NEW_ENCRYPTION_KEY / HIDESIGN_ENCRYPTION_KEY）');
+  }
+  if (!opts.allowWeakNewKey && isEncryptionKeyWeakOrDefault(trimmedNewKey)) {
+    throw new Error(
+      '目标加密密钥强度不足：请提供至少 32 字符的高强度随机密钥，且不得使用默认占位值'
+    );
+  }
+  const dryRun = Boolean(opts.dryRun);
+  const pgDb = getPgDb();
+
+  if (pgDb) {
+    return pgDb.transaction(async (tx) => {
+      const rows = await tx.select().from(schema.workspaceVaultSecrets).for('update');
+      let workspacesRotated = 0;
+      let secretsRotated = 0;
+      let usedLegacyFallbackCount = 0;
+      let alreadyCurrentCount = 0;
+
+      for (const row of rows) {
+        const entry = pgRowToStoredVaultEntry(row);
+        const rotated = rotateStoredVaultEntrySecrets(entry, opts);
+        if (rotated.secretsRotated > 0) {
+          workspacesRotated += 1;
+          secretsRotated += rotated.secretsRotated;
+          usedLegacyFallbackCount += rotated.usedLegacyFallbackCount;
+          alreadyCurrentCount += rotated.alreadyCurrentCount;
+          if (!dryRun) {
+            await tx
+              .update(schema.workspaceVaultSecrets)
+              .set({
+                encryptedApiKey: rotated.nextEntry.encryptedApiKey,
+                profiles: rotated.nextEntry.profiles || [],
+                updatedAt: new Date(),
+              })
+              .where(eq(schema.workspaceVaultSecrets.workspaceId, row.workspaceId));
+          }
+        }
+      }
+
+      return {
+        backend: 'postgres',
+        dryRun,
+        workspacesScanned: rows.length,
+        workspacesRotated,
+        secretsRotated,
+        usedLegacyFallbackCount,
+        alreadyCurrentCount,
+      };
+    });
+  }
+
+  return withVaultLock(async () => {
+    const store = await readVaultStore();
+    const wsIds = Object.keys(store.vaults);
+    const nextVaults: Record<string, StoredVaultEntry> = {};
+    let workspacesRotated = 0;
+    let secretsRotated = 0;
+    let usedLegacyFallbackCount = 0;
+    let alreadyCurrentCount = 0;
+
+    for (const wsId of wsIds) {
+      const entry = store.vaults[wsId];
+      if (!entry) continue;
+      const rotated = rotateStoredVaultEntrySecrets(entry, opts);
+      nextVaults[wsId] = rotated.nextEntry;
+      if (rotated.secretsRotated > 0) {
+        workspacesRotated += 1;
+        secretsRotated += rotated.secretsRotated;
+        usedLegacyFallbackCount += rotated.usedLegacyFallbackCount;
+        alreadyCurrentCount += rotated.alreadyCurrentCount;
+      }
+    }
+
+    if (!dryRun && secretsRotated > 0) {
+      await writeVaultStore({ version: 1, vaults: nextVaults });
+    }
+
+    return {
+      backend: 'local',
+      dryRun,
+      workspacesScanned: wsIds.length,
+      workspacesRotated,
+      secretsRotated,
+      usedLegacyFallbackCount,
+      alreadyCurrentCount,
+    };
   });
 }

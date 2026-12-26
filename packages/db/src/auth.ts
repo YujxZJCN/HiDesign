@@ -395,6 +395,7 @@ export async function registerUser(
     password: string;
     name?: string;
     inviteCode?: string;
+    preferredLocale?: 'zh' | 'en';
   },
   env: NodeJS.ProcessEnv = process.env
 ): Promise<{ user: AuthUser; token: string }> {
@@ -497,11 +498,13 @@ export async function registerUser(
         throw new AuthActionError('当前实例已关闭公开注册，请联系管理员', 403, 'SIGNUP_DISABLED');
       }
 
+      const preferredLocale: 'zh' | 'en' = input.preferredLocale === 'en' ? 'en' : 'zh';
       await tx.insert(schema.users).values({
         id: userId,
         email,
         name: displayName,
         passwordHash,
+        preferredLocale,
         createdAt: now,
         updatedAt: now,
       });
@@ -622,6 +625,7 @@ export async function registerUser(
         id: userId,
         email,
         name: displayName,
+        preferredLocale,
         workspaceId,
         workspaceName,
         role,
@@ -725,10 +729,12 @@ export async function registerUser(
       }
     }
 
+    const preferredLocale: 'zh' | 'en' = input.preferredLocale === 'en' ? 'en' : 'zh';
     store.users.push({
       id: userId,
       email,
       name: displayName,
+      preferredLocale,
       passwordHash,
       workspaceId,
       role,
@@ -759,6 +765,7 @@ export async function registerUser(
         id: userId,
         email,
         name: displayName,
+        preferredLocale,
         workspaceId,
         workspaceName,
         role,
@@ -985,6 +992,7 @@ export async function loginUser(
         email: foundUser.email,
         name: foundUser.name,
         avatarUrl: foundUser.avatarUrl,
+        preferredLocale: foundUser.preferredLocale,
         workspaceId,
         workspaceName,
         role,
@@ -1098,6 +1106,7 @@ export async function loginUser(
         email: latestUser.email,
         name: latestUser.name,
         avatarUrl: latestUser.avatarUrl,
+        preferredLocale: latestUser.preferredLocale,
         workspaceId,
         workspaceName,
         role,
@@ -1132,6 +1141,7 @@ async function getAccountSessionUserByToken(
         email: schema.users.email,
         name: schema.users.name,
         avatarUrl: schema.users.avatarUrl,
+        preferredLocale: schema.users.preferredLocale,
         memberRole: schema.workspaceMembers.role,
         memberWorkspaceId: schema.workspaceMembers.workspaceId,
         wsId: schema.workspaces.id,
@@ -1202,6 +1212,7 @@ async function getAccountSessionUserByToken(
       email: row.email,
       name: row.name,
       avatarUrl: row.avatarUrl,
+      preferredLocale: row.preferredLocale,
       workspaceId,
       workspaceName: resolvedWsName,
       role: normalizeRole(roleStr),
@@ -1267,6 +1278,7 @@ async function getAccountSessionUserByToken(
     email: foundUser.email,
     name: foundUser.name,
     avatarUrl: foundUser.avatarUrl,
+    preferredLocale: foundUser.preferredLocale,
     workspaceId,
     workspaceName,
     role: normalizeRole(activeMembership.role),

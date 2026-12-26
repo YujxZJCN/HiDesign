@@ -10,7 +10,11 @@ import {
   UserPlus,
   X,
 } from 'lucide-react';
-import type { NotificationRecord, UiLocale } from '@hidesign/shared';
+import {
+  formatLocalizedNotification,
+  type NotificationRecord,
+  type UiLocale,
+} from '@hidesign/shared';
 import { subscribeSharedNotificationStream } from '../../lib/notificationStreamCoordinator';
 import { RawText, useI18n } from '../../lib/i18n';
 
@@ -413,6 +417,7 @@ export const NotificationBell: React.NamedExoticComponent<NotificationBellProps>
             ) : (
               notifications.map((ntf) => {
                 const isUnread = !ntf.readAt;
+                const localizedNtf = formatLocalizedNotification(ntf, locale);
                 const isOtherWs = Boolean(
                   currentWorkspaceId && ntf.workspaceId && ntf.workspaceId !== currentWorkspaceId
                 );
@@ -457,7 +462,7 @@ export const NotificationBell: React.NamedExoticComponent<NotificationBellProps>
                           {isUnread && (
                             <span className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-[#b84a27] align-middle" />
                           )}
-                          <RawText>{t(ntf.title)}</RawText>
+                          <RawText>{localizedNtf.title}</RawText>
                         </div>
                         <button
                           type="button"
@@ -470,7 +475,7 @@ export const NotificationBell: React.NamedExoticComponent<NotificationBellProps>
                         </button>
                       </div>
                       <p className="mt-0.5 line-clamp-2 text-[11.5px] leading-relaxed text-[#68665f]">
-                        <RawText>{ntf.type === 'comment_mention' ? ntf.body : t(ntf.body)}</RawText>
+                        <RawText>{localizedNtf.body}</RawText>
                       </p>
                       <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10.5px] text-[#8a8880]">
                         <span>{formatRelativeTime(ntf.createdAt, locale)}</span>

@@ -3,6 +3,10 @@ import { checkRateLimit, importDesignSystems } from '@hidesign/agent-core';
 import { resolveRequestUser } from '@hidesign/db';
 import type { ImportDesignSystemRequest } from '@hidesign/shared';
 import { checkWorkspacePermission } from '../../../../src/lib/authz';
+import {
+  API_BODY_LIMIT_IMPORT_BYTES,
+  readJsonBodyWithLimit,
+} from '../../../../src/lib/requestBodyLimit';
 
 export const dynamic = 'force-dynamic';
 
@@ -38,16 +42,14 @@ export async function POST(request: Request) {
       );
     }
 
-    let body: ImportDesignSystemRequest;
-    try {
-      const parsed: unknown = await request.json();
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        return NextResponse.json({ error: 'Invalid JSON request body' }, { status: 400 });
-      }
-      body = parsed as ImportDesignSystemRequest;
-    } catch {
-      return NextResponse.json({ error: 'Invalid JSON request body' }, { status: 400 });
+    const parsedBody = await readJsonBodyWithLimit<ImportDesignSystemRequest>(request, {
+      maxBytes: API_BODY_LIMIT_IMPORT_BYTES,
+      invalidBodyError: 'Invalid JSON request body',
+    });
+    if (!parsedBody.ok) {
+      return parsedBody.response;
     }
+    const body = parsedBody.data;
 
     const hasInput =
       Boolean(body.content?.trim()) ||

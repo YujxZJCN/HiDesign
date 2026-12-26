@@ -8,6 +8,10 @@ import {
   resolveRequestUser,
 } from '@hidesign/db';
 import { getRequestSessionToken, handleAuthRouteError } from '../../../src/lib/authz';
+import {
+  API_BODY_LIMIT_AUTH_BYTES,
+  readJsonBodyWithLimit,
+} from '../../../src/lib/requestBodyLimit';
 import { enrichVaultStatus } from '../../../src/lib/workspaceBootstrap';
 
 export const dynamic = 'force-dynamic';
@@ -37,16 +41,15 @@ export async function POST(request: Request) {
       );
     }
 
-    let body: { name?: string; switchToNew?: boolean };
-    try {
-      const parsed: unknown = await request.json();
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        return NextResponse.json({ error: '请求格式不正确' }, { status: 400 });
-      }
-      body = parsed as { name?: string; switchToNew?: boolean };
-    } catch {
-      return NextResponse.json({ error: '请求格式不正确' }, { status: 400 });
-    }
+    const parsedBody = await readJsonBodyWithLimit<{
+      name?: string;
+      switchToNew?: boolean;
+    }>(request, {
+      maxBytes: API_BODY_LIMIT_AUTH_BYTES,
+      invalidBodyError: '请求格式不正确',
+    });
+    if (!parsedBody.ok) return parsedBody.response;
+    const body = parsedBody.data;
 
     const sessionToken = body.switchToNew === false ? undefined : getRequestSessionToken(request);
     const { workspace, user: nextUser } = await createWorkspaceForUser(user, {
