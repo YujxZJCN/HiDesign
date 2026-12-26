@@ -2669,4 +2669,23 @@ export const ZH_TO_EN_EXACT: Readonly<Record<string, string>> = {
   '重连流意外断开': 'Reconnected stream closed unexpectedly',
   '已保留当前进度，请刷新页面或点击重试。':
     'Current progress has been preserved. Reload the page or click Retry.',
+  '该分享链接锁定的历史版本已被删除':
+    'The historical version pinned to this share link has been deleted',
+  '已更新公开分享访问与隐私设置': 'Updated public share access & privacy settings',
+  '分享访问与隐私管控': 'Access & Privacy Controls',
+  '分享版本内容': 'Shared Version Snapshot',
+  '跟随实时最新画布（默认）': 'Live Latest Canvas (Default)',
+  '访问口令保护': 'Passcode Protection',
+  '已启用口令': 'Passcode Active',
+  '未设口令': 'No Passcode',
+  '输入新访问口令': 'Enter new passcode',
+  '设置新口令以替换现有口令': 'Enter new passcode to replace current',
+  '保存口令': 'Save Passcode',
+  '清除口令': 'Remove',
+  '链接有效期': 'Link Expiration',
+  '24 小时后过期': '24 Hours',
+  '7 天后过期': '7 Days',
+  '30 天后过期': '30 Days',
+  '允许外部访客留评批注': 'Allow guest review comments',
+  '在公开分享页展示团队内部批注': 'Expose internal workspace comments on public share',
 };

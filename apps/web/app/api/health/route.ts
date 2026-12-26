@@ -5,9 +5,19 @@ import { createBlobStorage, getAuthMode, pingPgDb, resolveDataRoot } from '@hide
 
 export const dynamic = 'force-dynamic';
 
+function sanitizeHealthStorageError(
+  driver: 'postgres' | 'local-fs',
+  rawError?: string
+): string | undefined {
+  if (!rawError) return undefined;
+  if (/timed?\s*out/i.test(rawError)) {
+    return driver === 'postgres' ? 'database_timeout' : 'storage_timeout';
+  }
+  return driver === 'postgres' ? 'database_unreachable' : 'storage_unavailable';
+}
+
 async function checkLocalDataDirectoryReadiness(): Promise<{
   ok: boolean;
-  path?: string;
   error?: string;
 }> {
   const dataRoot = resolveDataRoot();
@@ -16,21 +26,30 @@ async function checkLocalDataDirectoryReadiness(): Promise<{
     await fs.access(dataRoot, fsSync.constants.R_OK | fsSync.constants.W_OK);
     return { ok: true };
   } catch (err) {
+    console.warn(
+      '[health] Local data directory readiness check failed:',
+      err instanceof Error ? err.message : err
+    );
     return {
       ok: false,
-      error: err instanceof Error ? err.message : String(err),
+      error: 'storage_unavailable',
     };
   }
 }
 
 export async function GET() {
   const pgStatus = await pingPgDb(3_000);
+  if (pgStatus.configured && !pgStatus.ok && pgStatus.error) {
+    console.warn('[health] PostgreSQL readiness check failed:', pgStatus.error);
+  }
   const localStatus = pgStatus.configured
     ? { ok: true }
     : await checkLocalDataDirectoryReadiness();
   const blobAdapter = createBlobStorage();
 
   const primaryHealthy = pgStatus.configured ? pgStatus.ok : localStatus.ok;
+  const safePgError = sanitizeHealthStorageError('postgres', pgStatus.error);
+  const safeLocalError = sanitizeHealthStorageError('local-fs', localStatus.error);
 
   return NextResponse.json(
     {
@@ -44,12 +63,12 @@ export async function GET() {
               driver: 'postgres' as const,
               ok: pgStatus.ok,
               ...(typeof pgStatus.latencyMs === 'number' ? { latencyMs: pgStatus.latencyMs } : {}),
-              ...(pgStatus.error ? { error: pgStatus.error } : {}),
+              ...(safePgError ? { error: safePgError } : {}),
             }
           : {
               driver: 'local-fs' as const,
               ok: localStatus.ok,
-              ...(localStatus.error ? { error: localStatus.error } : {}),
+              ...(safeLocalError ? { error: safeLocalError } : {}),
             },
         blobMirror: {
           driver: blobAdapter.kind,

@@ -110,6 +110,7 @@ const COMPACT_SYNC_ALLOWED_KEYS = new Set([
   'name',
   'shareEnabled',
   'shareSlug',
+  'shareConfig',
   'activeStage',
   'activeScreenFilePath',
   'sketchSceneJson',
@@ -144,10 +145,13 @@ export function buildCompactProjectSyncPatch(
     const key = changedKeys[i];
     if (key === 'name') {
       patch.name = project.name;
-    } else if (key === 'shareEnabled' || key === 'shareSlug') {
+    } else if (key === 'shareEnabled' || key === 'shareSlug' || key === 'shareConfig') {
       patch.shareEnabled = Boolean(project.shareEnabled);
       if (project.shareSlug !== undefined) {
         patch.shareSlug = project.shareSlug;
+      }
+      if (project.shareConfig !== undefined) {
+        patch.shareConfig = project.shareConfig;
       }
     } else if (
       key === 'sketchSceneJson' ||

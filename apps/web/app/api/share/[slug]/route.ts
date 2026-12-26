@@ -26,6 +26,7 @@ import {
   buildPublicShareResponseData,
   createSharePasscodeUnlockToken,
   isPublicShareExpired,
+  isPublicSharePinnedVersionMissing,
   sanitizePublicProject,
   SHARE_PASSCODE_HEADER_NAME,
   SHARE_UNLOCK_COOKIE_NAME,
@@ -108,6 +109,15 @@ export async function GET(
       {
         error: translateUiText('该分享链接已过期', reqLocale),
         code: 'SHARE_EXPIRED',
+      },
+      { status: 410, headers: { 'Cache-Control': 'no-store' } }
+    );
+  }
+  if (isPublicSharePinnedVersionMissing(project)) {
+    return NextResponse.json(
+      {
+        error: translateUiText('该分享链接锁定的历史版本已被删除', reqLocale),
+        code: 'SHARE_PINNED_VERSION_MISSING',
       },
       { status: 410, headers: { 'Cache-Control': 'no-store' } }
     );
@@ -195,6 +205,15 @@ export async function POST(
           { status: 410 }
         );
       }
+      if (isPublicSharePinnedVersionMissing(project)) {
+        return NextResponse.json(
+          {
+            error: translateUiText('该分享链接锁定的历史版本已被删除', reqLocale),
+            code: 'SHARE_PINNED_VERSION_MISSING',
+          },
+          { status: 410 }
+        );
+      }
       const passcodeHash = project.shareConfig?.passcodeHash;
       if (passcodeHash) {
         const candidate = typeof body.passcode === 'string' ? body.passcode.trim() : '';
@@ -259,6 +278,15 @@ export async function POST(
     if (isPublicShareExpired(rawProject)) {
       return NextResponse.json(
         { error: translateUiText('该分享链接已过期', reqLocale), code: 'SHARE_EXPIRED' },
+        { status: 410 }
+      );
+    }
+    if (isPublicSharePinnedVersionMissing(rawProject)) {
+      return NextResponse.json(
+        {
+          error: translateUiText('该分享链接锁定的历史版本已被删除', reqLocale),
+          code: 'SHARE_PINNED_VERSION_MISSING',
+        },
         { status: 410 }
       );
     }

@@ -1217,6 +1217,7 @@ export function buildInteractiveMultiPageBundleHtml(
       filePath: scr.filePath,
       parentOrigin: '*',
       locale,
+      allowExternalAssets: Boolean(normalized.productGraph.prototypeConfig?.allowExternalAssets),
     });
     return {
       filePath: scr.filePath,

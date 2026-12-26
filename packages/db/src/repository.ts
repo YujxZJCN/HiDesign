@@ -974,11 +974,7 @@ export async function listProjectsPage(
       .select({ stateJson: schema.projects.stateJson })
       .from(schema.projects)
       .where(cursorClause)
-      .orderBy(
-        desc(schema.projects.updatedAt),
-        desc(schema.projects.createdAt),
-        desc(schema.projects.id)
-      );
+      .orderBy(desc(schema.projects.updatedAt), desc(schema.projects.id));
     const rows = limit ? await baseQuery.limit(limit + 1) : await baseQuery;
     const hasMore = Boolean(limit && rows.length > limit);
     const pageRows = hasMore && limit ? rows.slice(0, limit) : rows;
@@ -1001,7 +997,14 @@ export async function listProjectsPage(
   const sorted = sortProjects(
     scoped.map((p) => normalizeLoadedProject(p)),
     'updated-desc'
-  );
+  ).sort((a, b) => {
+    const tsA = parseProjectUpdatedAtMs(a.updatedAt);
+    const tsB = parseProjectUpdatedAtMs(b.updatedAt);
+    if (Number.isFinite(tsA) && Number.isFinite(tsB) && tsA === tsB) {
+      return b.id > a.id ? 1 : b.id < a.id ? -1 : 0;
+    }
+    return 0;
+  });
   return sliceItemsWithCursor(sorted, options);
 }
 
@@ -1060,11 +1063,7 @@ export async function listProjectSummariesPage(
         })
         .from(schema.projects)
         .where(cursorClause)
-        .orderBy(
-          desc(schema.projects.updatedAt),
-          desc(schema.projects.createdAt),
-          desc(schema.projects.id)
-        );
+        .orderBy(desc(schema.projects.updatedAt), desc(schema.projects.id));
       const rows = limit ? await baseQuery.limit(limit + 1) : await baseQuery;
       const hasMore = Boolean(limit && rows.length > limit);
       const pageRows = hasMore && limit ? rows.slice(0, limit) : rows;
@@ -1314,37 +1313,48 @@ export async function saveProject(
       }
     }
     const nextSummary = toProjectListSummary(next);
-    await pgDb
-      .insert(schema.projects)
-      .values({
-        id: next.id,
-        workspaceId: next.workspaceId,
-        name: next.name,
-        slug: next.slug,
-        shareSlug: next.shareSlug,
-        activeStage: next.activeStage,
-        designSystemSlug: next.productGraph.designSystemSlug,
-        productGraph: next.productGraph,
-        stateJson: next,
-        summaryJson: nextSummary,
-        currentHeadVersionId: next.versions[next.versions.length - 1]?.id ?? null,
-        updatedAt: new Date(next.updatedAt),
-      })
-      .onConflictDoUpdate({
-        target: schema.projects.id,
-        set: {
-          name: next.name,
-          slug: next.slug,
-          shareSlug: next.shareSlug,
-          activeStage: next.activeStage,
-          designSystemSlug: next.productGraph.designSystemSlug,
-          productGraph: next.productGraph,
-          stateJson: next,
-          summaryJson: nextSummary,
-          currentHeadVersionId: next.versions[next.versions.length - 1]?.id ?? null,
-          updatedAt: new Date(next.updatedAt),
-        },
-      });
+    const baseRowValues = {
+      id: next.id,
+      workspaceId: next.workspaceId,
+      name: next.name,
+      slug: next.slug,
+      shareSlug: next.shareSlug,
+      activeStage: next.activeStage,
+      designSystemSlug: next.productGraph.designSystemSlug,
+      productGraph: next.productGraph,
+      stateJson: next,
+      currentHeadVersionId: next.versions[next.versions.length - 1]?.id ?? null,
+      updatedAt: new Date(next.updatedAt),
+    };
+    const baseUpdateSet = {
+      name: next.name,
+      slug: next.slug,
+      shareSlug: next.shareSlug,
+      activeStage: next.activeStage,
+      designSystemSlug: next.productGraph.designSystemSlug,
+      productGraph: next.productGraph,
+      stateJson: next,
+      currentHeadVersionId: next.versions[next.versions.length - 1]?.id ?? null,
+      updatedAt: new Date(next.updatedAt),
+    };
+    try {
+      await pgDb
+        .insert(schema.projects)
+        .values({ ...baseRowValues, summaryJson: nextSummary })
+        .onConflictDoUpdate({
+          target: schema.projects.id,
+          set: { ...baseUpdateSet, summaryJson: nextSummary },
+        });
+    } catch (pgErr) {
+      if (!isUndefinedSummaryColumnError(pgErr)) throw pgErr;
+      await pgDb
+        .insert(schema.projects)
+        .values(baseRowValues)
+        .onConflictDoUpdate({
+          target: schema.projects.id,
+          set: baseUpdateSet,
+        });
+    }
     await syncRemoteBlobsIsolated(next, previousFilePaths, previousPgFiles);
     return next;
   }
@@ -1386,56 +1396,65 @@ export async function updateProjectAtomic(
     let previousFilePaths: string[] | undefined;
     let previousPgFiles: Record<string, string> | undefined;
     let wrotePgUpdate = false;
-    const savedPg = await pgDb.transaction(async (tx) => {
-      const whereClause = workspaceId
-        ? and(eq(schema.projects.id, projectId), eq(schema.projects.workspaceId, workspaceId))
-        : eq(schema.projects.id, projectId);
-      const rows = await tx
-        .select({ stateJson: schema.projects.stateJson })
-        .from(schema.projects)
-        .where(whereClause)
-        .for('update')
-        .limit(1);
-      const foundPg = (rows[0]?.stateJson as ProjectRecord | undefined) || null;
-      if (!foundPg) return null;
-      const existing = normalizeLoadedProject(foundPg);
-      previousFilePaths = Object.keys(existing.files || {});
-      previousPgFiles = existing.files ? { ...existing.files } : undefined;
-      const rawMutated = updater(existing);
-      if (rawMutated === existing) {
-        return existing;
-      }
-      const mutated = stripTransientListSummaryFields(
-        normalizeProjectScreens(
-          normalizeProjectWireframeCompat(sanitizeProjectSketchMetadata(rawMutated))
-        )
-      );
-      const next: ProjectRecord = {
-        ...mutated,
-        id: existing.id,
-        workspaceId: existing.workspaceId || DEFAULT_WORKSPACE_ID,
-        updatedAt: resolveNextProjectUpdatedAt(existing.updatedAt, options?.preserveUpdatedAt),
-      };
-      normalizedProjectCache.set(next, next);
-      const nextSummary = toProjectListSummary(next);
-      await tx
-        .update(schema.projects)
-        .set({
-          name: next.name,
-          slug: next.slug,
-          shareSlug: next.shareSlug,
-          activeStage: next.activeStage,
-          designSystemSlug: next.productGraph.designSystemSlug,
-          productGraph: next.productGraph,
-          stateJson: next,
-          summaryJson: nextSummary,
-          currentHeadVersionId: next.versions[next.versions.length - 1]?.id ?? null,
-          updatedAt: new Date(next.updatedAt),
-        })
-        .where(eq(schema.projects.id, next.id));
-      wrotePgUpdate = true;
-      return next;
-    });
+    const runPgAtomicTx = async (includeSummaryColumn: boolean) =>
+      pgDb.transaction(async (tx) => {
+        const whereClause = workspaceId
+          ? and(eq(schema.projects.id, projectId), eq(schema.projects.workspaceId, workspaceId))
+          : eq(schema.projects.id, projectId);
+        const rows = await tx
+          .select({ stateJson: schema.projects.stateJson })
+          .from(schema.projects)
+          .where(whereClause)
+          .for('update')
+          .limit(1);
+        const foundPg = (rows[0]?.stateJson as ProjectRecord | undefined) || null;
+        if (!foundPg) return null;
+        const existing = normalizeLoadedProject(foundPg);
+        previousFilePaths = Object.keys(existing.files || {});
+        previousPgFiles = existing.files ? { ...existing.files } : undefined;
+        const rawMutated = updater(existing);
+        if (rawMutated === existing) {
+          return existing;
+        }
+        const mutated = stripTransientListSummaryFields(
+          normalizeProjectScreens(
+            normalizeProjectWireframeCompat(sanitizeProjectSketchMetadata(rawMutated))
+          )
+        );
+        const next: ProjectRecord = {
+          ...mutated,
+          id: existing.id,
+          workspaceId: existing.workspaceId || DEFAULT_WORKSPACE_ID,
+          updatedAt: resolveNextProjectUpdatedAt(existing.updatedAt, options?.preserveUpdatedAt),
+        };
+        normalizedProjectCache.set(next, next);
+        const nextSummary = includeSummaryColumn ? toProjectListSummary(next) : undefined;
+        await tx
+          .update(schema.projects)
+          .set({
+            name: next.name,
+            slug: next.slug,
+            shareSlug: next.shareSlug,
+            activeStage: next.activeStage,
+            designSystemSlug: next.productGraph.designSystemSlug,
+            productGraph: next.productGraph,
+            stateJson: next,
+            ...(includeSummaryColumn ? { summaryJson: nextSummary } : {}),
+            currentHeadVersionId: next.versions[next.versions.length - 1]?.id ?? null,
+            updatedAt: new Date(next.updatedAt),
+          })
+          .where(eq(schema.projects.id, next.id));
+        wrotePgUpdate = true;
+        return next;
+      });
+    let savedPg: ProjectRecord | null;
+    try {
+      savedPg = await runPgAtomicTx(true);
+    } catch (pgErr) {
+      if (!isUndefinedSummaryColumnError(pgErr)) throw pgErr;
+      wrotePgUpdate = false;
+      savedPg = await runPgAtomicTx(false);
+    }
     if (savedPg && wrotePgUpdate) {
       await syncRemoteBlobsIsolated(savedPg, previousFilePaths, previousPgFiles);
     }
@@ -1719,6 +1738,7 @@ export async function duplicateProject(
   clone.slug = `${source.slug}-copy-${suffix}`;
   clone.shareSlug = generateHighEntropyShareSlug();
   clone.shareEnabled = false;
+  delete clone.shareConfig;
   clone.updatedAt = new Date().toISOString();
   clone.versions = clone.versions.map((v) => ({ ...v, projectId: clone.id }));
   clone.comments = clone.comments.map((c) => ({ ...c, projectId: clone.id }));

@@ -338,7 +338,7 @@ export async function POST(
         senderUserId: user.id,
         senderUserName: user.name,
         updatedAt: cleanUpdated.updatedAt,
-        changedKeys: ['shareEnabled', 'shareSlug'],
+        changedKeys: ['shareEnabled', 'shareSlug', 'shareConfig'],
         project: cleanUpdated,
       });
       return NextResponse.json({

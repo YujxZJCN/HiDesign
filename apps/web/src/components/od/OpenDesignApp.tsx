@@ -190,7 +190,7 @@ import {
   mergeSettledDesignTokens,
   selectMissingTokenSlugs,
 } from '../../lib/thumbnailScale';
-import { RawText, useI18n } from '../../lib/i18n';
+import { LOCALE_CHANGE_EVENT, RawText, useI18n } from '../../lib/i18n';
 
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
@@ -3091,7 +3091,15 @@ export const OpenDesignApp: React.FC<{
   const handleUpdateShareSettings = useCallback(
     async (
       projectId: string,
-      input: { shareEnabled?: boolean; rotateSlug?: boolean }
+      input: {
+        shareEnabled?: boolean;
+        rotateSlug?: boolean;
+        pinnedVersionId?: string | null;
+        passcode?: string | null;
+        expiresAt?: string | null;
+        allowComments?: boolean;
+        exposeInternalComments?: boolean;
+      }
     ) => {
       if (!canShareProject) {
         notify('当前角色为只读权限（查看者），无权管理公开分享链接');
@@ -3118,16 +3126,20 @@ export const OpenDesignApp: React.FC<{
         if (res.ok && json.project) {
           const nextProj = json.project;
           updateProjectsState((prev) =>
-            prev.map((p) =>
-              p.id === nextProj.id
-                ? {
-                    ...p,
-                    shareEnabled: nextProj.shareEnabled,
-                    shareSlug: nextProj.shareSlug,
-                    updatedAt: nextProj.updatedAt,
-                  }
-                : p
-            )
+            prev.map((p) => {
+              if (p.id !== nextProj.id) return p;
+              const merged: ProjectRecord = {
+                ...p,
+                shareEnabled: nextProj.shareEnabled,
+                shareSlug: nextProj.shareSlug,
+                ...(nextProj.shareConfig ? { shareConfig: nextProj.shareConfig } : {}),
+                updatedAt: nextProj.updatedAt,
+              };
+              if (!nextProj.shareConfig) {
+                delete merged.shareConfig;
+              }
+              return merged;
+            })
           );
           if (input.rotateSlug) {
             notify('已重置公开评审链接，旧链接已立即失效');
@@ -3135,6 +3147,8 @@ export const OpenDesignApp: React.FC<{
             notify('已开启公开评审链接');
           } else if (input.shareEnabled === false) {
             notify('已关闭公开评审链接');
+          } else {
+            notify('已更新公开分享访问与隐私设置');
           }
         } else {
           notify(json.error || '更新公开分享设置失败');
@@ -3145,6 +3159,34 @@ export const OpenDesignApp: React.FC<{
     },
     [canShareProject, handleUnauthorized, notify, updateProjectsState]
   );
+
+  // Sync user's preferredLocale to `/api/auth/profile` in `accounts` mode so transactional emails match UI language
+  useEffect(() => {
+    if (typeof window === 'undefined' || authMode !== 'accounts' || !user?.id) return;
+    const syncPreferredLocale = (targetLocale: 'zh' | 'en') => {
+      void fetch('/api/auth/profile', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ preferredLocale: targetLocale }),
+      })
+        .then(async (res) => {
+          if (!res.ok) return;
+          setUser((prev) => (prev ? { ...prev, preferredLocale: targetLocale } : prev));
+        })
+        .catch(() => undefined);
+    };
+    if (locale === 'en' && user.preferredLocale !== 'en') {
+      syncPreferredLocale('en');
+    }
+    const onLocaleChanged = (e: Event) => {
+      const detail = (e as CustomEvent<'zh' | 'en'>).detail;
+      if ((detail === 'en' || detail === 'zh') && detail !== user.preferredLocale) {
+        syncPreferredLocale(detail);
+      }
+    };
+    window.addEventListener(LOCALE_CHANGE_EVENT, onLocaleChanged);
+    return () => window.removeEventListener(LOCALE_CHANGE_EVENT, onLocaleChanged);
+  }, [authMode, locale, user?.id, user?.preferredLocale]);
 
   const handleDeleteProject = useCallback(
     async (projectId: string) => {
@@ -6203,6 +6245,13 @@ export const OpenDesignApp: React.FC<{
                 if (projectPatch && stageSyncTouched && !('stageSync' in projectPatch)) {
                   delete patched.stageSync;
                 }
+                if (
+                  projectPatch &&
+                  changedKeys?.includes('shareConfig') &&
+                  !('shareConfig' in projectPatch)
+                ) {
+                  delete patched.shareConfig;
+                }
                 return patched;
               })();
           const keepScreen =
@@ -8649,6 +8698,9 @@ export const OpenDesignApp: React.FC<{
                 activeVersionByKey={activeProject.activeVersionByKey}
                 tokensCss={designBundle.tokensCss}
                 tweaks={activeProject.productGraph.tweaks}
+                allowExternalAssets={Boolean(
+                  activeProject.productGraph.prototypeConfig?.allowExternalAssets
+                )}
                 agentBusy={streaming.active}
                 canWriteProject={canWriteProject}
                 currentUserId={user?.id}

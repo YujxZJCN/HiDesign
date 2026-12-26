@@ -7,6 +7,7 @@ import React, {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 import Link from 'next/link';
@@ -37,7 +38,7 @@ export {
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
 const CJK_CHECK_RE = /[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]/;
-const LOCALE_CHANGE_EVENT = 'hidesign:locale-change';
+export const LOCALE_CHANGE_EVENT = 'hidesign:locale-change';
 
 let currentClientLocale: UiLocale = DEFAULT_UI_LOCALE;
 let fetchPatched = false;
@@ -389,6 +390,7 @@ export const I18nProvider: React.FC<I18nProviderProps> = ({
   children,
 }) => {
   const [catalogRevision, setCatalogRevision] = useState(0);
+  const switchSeqRef = useRef(0);
   const [locale, setLocaleState] = useState<UiLocale>(() => {
     const resolved = initialLocale
       ? normalizeUiLocale(initialLocale)
@@ -404,13 +406,17 @@ export const I18nProvider: React.FC<I18nProviderProps> = ({
   // Sync controlled initialLocale changes if provided
   useEffect(() => {
     if (initialLocale) {
+      const seq = ++switchSeqRef.current;
       const norm = normalizeUiLocale(initialLocale);
       if (norm === 'en' && typeof window !== 'undefined' && !isEnglishExactCatalogLoaded()) {
-        void ensureEnglishExactCatalogLoaded().then(() => {
-          setLocaleState('en');
-          currentClientLocale = 'en';
-          setCatalogRevision((r) => r + 1);
-        });
+        void ensureEnglishExactCatalogLoaded()
+          .then(() => {
+            if (switchSeqRef.current !== seq) return;
+            setLocaleState('en');
+            currentClientLocale = 'en';
+            setCatalogRevision((r) => r + 1);
+          })
+          .catch(() => undefined);
         return;
       }
       setLocaleState(norm);
@@ -421,24 +427,39 @@ export const I18nProvider: React.FC<I18nProviderProps> = ({
   // Hydrate persisted locale before first browser paint without causing React SSR hydration mismatch
   useIsomorphicLayoutEffect(() => {
     ensureApiFetchLocaleHeader();
+    const seq = ++switchSeqRef.current;
     if (initialLocale) {
       const norm = normalizeUiLocale(initialLocale);
-      persistBrowserLocale(norm);
       if (norm === 'en' && typeof window !== 'undefined' && !isEnglishExactCatalogLoaded()) {
-        void ensureEnglishExactCatalogLoaded().then(() => setCatalogRevision((r) => r + 1));
+        void ensureEnglishExactCatalogLoaded()
+          .then(() => {
+            if (switchSeqRef.current !== seq) return;
+            persistBrowserLocale('en');
+            setCatalogRevision((r) => r + 1);
+          })
+          .catch(() => undefined);
+        return;
       }
+      persistBrowserLocale(norm);
       return;
     }
     const persisted = readPersistedBrowserLocale();
     const target = persisted && persisted !== locale ? persisted : locale;
-    persistBrowserLocale(target);
     if (target === 'en' && typeof window !== 'undefined' && !isEnglishExactCatalogLoaded()) {
-      void ensureEnglishExactCatalogLoaded().then(() => {
-        setLocaleState('en');
-        setCatalogRevision((r) => r + 1);
-      });
+      void ensureEnglishExactCatalogLoaded()
+        .then(() => {
+          if (switchSeqRef.current !== seq) return;
+          persistBrowserLocale('en');
+          setLocaleState('en');
+          setCatalogRevision((r) => r + 1);
+        })
+        .catch(() => {
+          if (switchSeqRef.current !== seq) return;
+          persistBrowserLocale(locale);
+        });
       return;
     }
+    persistBrowserLocale(target);
     if (persisted && persisted !== locale) {
       setLocaleState(persisted);
     }
@@ -446,21 +467,25 @@ export const I18nProvider: React.FC<I18nProviderProps> = ({
 
   const setLocale = useCallback((nextRaw: UiLocale) => {
     const next = normalizeUiLocale(nextRaw);
-    persistBrowserLocale(next);
-    const applySwitch = () => {
+    const seq = ++switchSeqRef.current;
+    const commitSwitch = () => {
+      persistBrowserLocale(next);
       setLocaleState(next);
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent<UiLocale>(LOCALE_CHANGE_EVENT, { detail: next }));
       }
     };
     if (next === 'en' && typeof window !== 'undefined' && !isEnglishExactCatalogLoaded()) {
-      void ensureEnglishExactCatalogLoaded().then(() => {
-        setCatalogRevision((r) => r + 1);
-        applySwitch();
-      });
+      void ensureEnglishExactCatalogLoaded()
+        .then(() => {
+          if (switchSeqRef.current !== seq) return;
+          setCatalogRevision((r) => r + 1);
+          commitSwitch();
+        })
+        .catch(() => undefined);
       return;
     }
-    applySwitch();
+    commitSwitch();
   }, []);
 
   const toggleLocale = useCallback(() => {
@@ -470,37 +495,50 @@ export const I18nProvider: React.FC<I18nProviderProps> = ({
   // Keep multiple tabs and sibling portals in sync
   useEffect(() => {
     if (typeof window === 'undefined') return;
+    const applySyncedLocaleDom = (next: UiLocale) => {
+      currentClientLocale = next;
+      try {
+        document.documentElement.lang = next === 'en' ? 'en' : 'zh-CN';
+        document.documentElement.setAttribute('data-locale', next);
+      } catch {
+        // ignore
+      }
+    };
     const onStorage = (e: StorageEvent) => {
       if (e.key === UI_LOCALE_STORAGE_KEY && e.newValue) {
         const next = normalizeUiLocale(e.newValue);
-        currentClientLocale = next;
-        try {
-          document.documentElement.lang = next === 'en' ? 'en' : 'zh-CN';
-          document.documentElement.setAttribute('data-locale', next);
-        } catch {
-          // ignore
-        }
+        const seq = ++switchSeqRef.current;
         if (next === 'en' && !isEnglishExactCatalogLoaded()) {
-          void ensureEnglishExactCatalogLoaded().then(() => {
-            setCatalogRevision((r) => r + 1);
-            setLocaleState('en');
-          });
+          void ensureEnglishExactCatalogLoaded()
+            .then(() => {
+              if (switchSeqRef.current !== seq) return;
+              applySyncedLocaleDom('en');
+              setCatalogRevision((r) => r + 1);
+              setLocaleState('en');
+            })
+            .catch(() => undefined);
           return;
         }
+        applySyncedLocaleDom(next);
         setLocaleState(next);
       }
     };
     const onCustom = (e: Event) => {
       const detail = (e as CustomEvent<UiLocale>).detail;
       if (detail === 'en' || detail === 'zh') {
-        currentClientLocale = detail;
+        const seq = ++switchSeqRef.current;
         if (detail === 'en' && !isEnglishExactCatalogLoaded()) {
-          void ensureEnglishExactCatalogLoaded().then(() => {
-            setCatalogRevision((r) => r + 1);
-            setLocaleState('en');
-          });
+          void ensureEnglishExactCatalogLoaded()
+            .then(() => {
+              if (switchSeqRef.current !== seq) return;
+              applySyncedLocaleDom('en');
+              setCatalogRevision((r) => r + 1);
+              setLocaleState('en');
+            })
+            .catch(() => undefined);
           return;
         }
+        applySyncedLocaleDom(detail);
         setLocaleState(detail);
       }
     };

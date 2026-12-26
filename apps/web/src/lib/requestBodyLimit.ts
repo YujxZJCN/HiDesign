@@ -104,6 +104,7 @@ export async function readJsonBodyWithLimit<T = Record<string, unknown>>(
   options?: {
     maxBytes?: number;
     requireObject?: boolean;
+    allowEmptyBody?: boolean;
     invalidBodyError?: string;
   }
 ): Promise<ReadJsonBodyResult<T>> {
@@ -171,6 +172,10 @@ export async function readJsonBodyWithLimit<T = Record<string, unknown>>(
       offset += c.byteLength;
     }
     rawText = new TextDecoder('utf-8').decode(merged);
+  }
+
+  if (options?.allowEmptyBody && rawText.trim() === '') {
+    return { ok: true, data: {} as T };
   }
 
   let parsed: unknown;

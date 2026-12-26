@@ -17,6 +17,7 @@ import {
 import { makeExternalFontLinksNonBlocking } from './versionPreviewDoc';
 import {
   buildOpaqueOriginBrowserApiShimsJs,
+  buildPrototypeSandboxCspMetaTag,
   rewriteHtmlScriptsForSandboxLocation,
 } from '@hidesign/open-design-kit/preview-runtime';
 
@@ -731,6 +732,7 @@ const MAX_VARIANTS_PER_PROTO_HTML = 4;
 interface CachedProtoSrcDocVariant {
   tokensCss: string;
   tweaksKey: string;
+  allowExternalAssets: boolean;
   srcDoc: string;
 }
 
@@ -768,19 +770,25 @@ export function buildPrototypeThumbnailSrcDoc(opts: {
   html: string;
   tokensCss?: string;
   tweaks?: DesignTweaks;
+  allowExternalAssets?: boolean;
 }): string {
   const source = opts.html || '';
   if (!source.trim()) return '';
 
   const normTokens = opts.tokensCss || '';
   const tweaksKey = serializeThumbnailTweaksKey(opts.tweaks);
+  const allowExternalAssets = Boolean(opts.allowExternalAssets);
   const existingVariants = protoSrcDocCache.get(source);
   if (existingVariants) {
     protoSrcDocCache.delete(source);
     protoSrcDocCache.set(source, existingVariants);
     for (let i = 0; i < existingVariants.length; i += 1) {
       const entry = existingVariants[i];
-      if (entry.tokensCss === normTokens && entry.tweaksKey === tweaksKey) {
+      if (
+        entry.tokensCss === normTokens &&
+        entry.tweaksKey === tweaksKey &&
+        entry.allowExternalAssets === allowExternalAssets
+      ) {
         return entry.srcDoc;
       }
     }
@@ -792,8 +800,9 @@ export function buildPrototypeThumbnailSrcDoc(opts: {
   const themeAttrs = getHtmlThemeAttributes(opts.tweaks, opts.tokensCss);
   doc = syncThumbnailHtmlTagTheme(doc, themeAttrs);
 
+  const cspMetaTag = buildPrototypeSandboxCspMetaTag({ allowExternalAssets });
   const safeTokensCss = escapeCssStyleClose(normTokens);
-  const baseTokenBlock = `<style id="hidesign-design-tokens">${safeTokensCss}\n${BASE_TOKEN_ALIASES_CSS}\nhtml{height:100%;}body{min-height:100%;}</style>\n${THUMBNAIL_READONLY_SHIM_SCRIPT}`;
+  const baseTokenBlock = `${cspMetaTag}\n<style id="hidesign-design-tokens">${safeTokensCss}\n${BASE_TOKEN_ALIASES_CSS}\nhtml{height:100%;}body{min-height:100%;}</style>\n${THUMBNAIL_READONLY_SHIM_SCRIPT}`;
   const explicitTweaks = opts.tweaks
     ? escapeCssStyleClose(buildExplicitTweaksCss(opts.tweaks, opts.tokensCss))
     : '';
@@ -842,13 +851,15 @@ export function buildPrototypeThumbnailSrcDoc(opts: {
     if (existingVariants.length >= MAX_VARIANTS_PER_PROTO_HTML) {
       existingVariants.shift();
     }
-    existingVariants.push({ tokensCss: normTokens, tweaksKey, srcDoc: built });
+    existingVariants.push({ tokensCss: normTokens, tweaksKey, allowExternalAssets, srcDoc: built });
   } else {
     if (protoSrcDocCache.size >= PROTO_SRCDOC_CACHE_LIMIT) {
       const oldestKey = protoSrcDocCache.keys().next().value;
       if (oldestKey !== undefined) protoSrcDocCache.delete(oldestKey);
     }
-    protoSrcDocCache.set(source, [{ tokensCss: normTokens, tweaksKey, srcDoc: built }]);
+    protoSrcDocCache.set(source, [
+      { tokensCss: normTokens, tweaksKey, allowExternalAssets, srcDoc: built },
+    ]);
   }
 
   return built;

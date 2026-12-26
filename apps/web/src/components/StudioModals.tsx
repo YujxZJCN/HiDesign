@@ -1874,7 +1874,15 @@ export const ShareHandoffModal: React.FC<{
   currentUserId?: string;
   onClose: () => void;
   onDigestComments: () => void;
-  onUpdateShareSettings?: (input: { shareEnabled?: boolean; rotateSlug?: boolean }) => Promise<void>;
+  onUpdateShareSettings?: (input: {
+    shareEnabled?: boolean;
+    rotateSlug?: boolean;
+    pinnedVersionId?: string | null;
+    passcode?: string | null;
+    expiresAt?: string | null;
+    allowComments?: boolean;
+    exposeInternalComments?: boolean;
+  }) => Promise<void>;
   onResolveComment?: (commentId: string, resolved: boolean) => void;
   onDeleteComment?: (commentId: string) => void;
   onSelectScreenFile?: (filePath: string) => void;
@@ -1905,6 +1913,7 @@ export const ShareHandoffModal: React.FC<{
   const [copied, setCopied] = useState<string | null>(null);
   const [shareBusy, setShareBusy] = useState(false);
   const [confirmRotate, setConfirmRotate] = useState(false);
+  const [passcodeDraft, setPasscodeDraft] = useState('');
   const [selectedFilePath, setSelectedFilePath] = useState<string>(
     project.activeScreenFilePath || resolveEntryScreenFilePath(project)
   );
@@ -1926,6 +1935,7 @@ export const ShareHandoffModal: React.FC<{
       userPickedFileRef.current = false;
       setTab('share');
       setConfirmRotate(false);
+      setPasscodeDraft('');
     }
     if (justOpened || projectChanged || (finishedHydrating && !userPickedFileRef.current)) {
       setSelectedFilePath(
@@ -2352,28 +2362,259 @@ export const ShareHandoffModal: React.FC<{
                 </div>
 
                 {project.shareEnabled === true ? (
-                  <div className="mt-2.5 flex flex-wrap gap-2">
-                    <input
-                      readOnly
-                      value={fullShareUrl}
-                      className="min-w-[240px] flex-1 rounded-[7px] border border-black/[0.1] bg-white px-3 py-1.5 font-mono text-[11.5px] text-[#3d3c37]"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => copy('share', fullShareUrl)}
-                      className="inline-flex items-center gap-1.5 rounded-[7px] bg-[#181715] px-3 py-1.5 text-[12px] font-medium text-white hover:bg-[#2e2c29]"
-                    >
-                      {copied === 'share' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                      {copied === 'share' ? '已复制' : '复制'}
-                    </button>
-                    <a
-                      href={sharePath}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1.5 rounded-[7px] border border-black/[0.12] bg-white px-3 py-1.5 text-[12px] font-medium text-[#181715] hover:bg-[#f4f3ef]"
-                    >
-                      打开 <ExternalLink className="h-3.5 w-3.5" />
-                    </a>
+                  <div className="mt-2.5 space-y-3">
+                    <div className="flex flex-wrap gap-2">
+                      <input
+                        readOnly
+                        value={fullShareUrl}
+                        className="min-w-[240px] flex-1 rounded-[7px] border border-black/[0.1] bg-white px-3 py-1.5 font-mono text-[11.5px] text-[#3d3c37]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => copy('share', fullShareUrl)}
+                        className="inline-flex items-center gap-1.5 rounded-[7px] bg-[#181715] px-3 py-1.5 text-[12px] font-medium text-white hover:bg-[#2e2c29]"
+                      >
+                        {copied === 'share' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                        {copied === 'share' ? '已复制' : '复制'}
+                      </button>
+                      <a
+                        href={sharePath}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1.5 rounded-[7px] border border-black/[0.12] bg-white px-3 py-1.5 text-[12px] font-medium text-[#181715] hover:bg-[#f4f3ef]"
+                      >
+                        打开 <ExternalLink className="h-3.5 w-3.5" />
+                      </a>
+                    </div>
+
+                    {canShareProject && onUpdateShareSettings && (
+                      <div
+                        data-hidesign-share-controls="true"
+                        className="rounded-[8px] border border-black/[0.08] bg-white p-3 text-[11.5px]"
+                      >
+                        <div className="mb-2.5 text-[11.5px] font-medium text-[#181715]">
+                          分享访问与隐私管控
+                        </div>
+                        <div className="grid gap-2.5 sm:grid-cols-2">
+                          <div>
+                            <label className="mb-1 block text-[11px] text-[#68665f]">
+                              分享版本内容
+                            </label>
+                            {(() => {
+                              const protoVersions = project.versions
+                                .filter((v) => v.kind === 'prototype_html')
+                                .slice()
+                                .reverse();
+                              const activePin = project.shareConfig?.pinnedVersionId || '';
+                              const pinnedVer = activePin
+                                ? protoVersions.find((v) => v.id === activePin)
+                                : undefined;
+                              return (
+                                <div className="relative flex items-center justify-between gap-1.5 rounded-[6px] border border-black/[0.1] bg-[#faf9f6] px-2.5 py-1.5 text-[11.5px] text-[#181715] hover:border-black/[0.22]">
+                                  <span className="truncate">
+                                    {pinnedVer ? (
+                                      <RawText>{`${pinnedVer.label || pinnedVer.id} (${pinnedVer.filePath || 'index.html'})`}</RawText>
+                                    ) : (
+                                      '跟随实时最新画布（默认）'
+                                    )}
+                                  </span>
+                                  <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#8a8880]" />
+                                  <select
+                                    aria-label="分享版本内容"
+                                    disabled={shareBusy}
+                                    value={activePin}
+                                    onChange={async (e) => {
+                                      const nextPin = e.target.value || null;
+                                      setShareBusy(true);
+                                      try {
+                                        await onUpdateShareSettings({ pinnedVersionId: nextPin });
+                                      } finally {
+                                        setShareBusy(false);
+                                      }
+                                    }}
+                                    className="absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-not-allowed"
+                                  >
+                                    <option value="">跟随实时最新画布（默认）</option>
+                                    {protoVersions.map((v) => (
+                                      <option key={v.id} value={v.id} data-i18n-raw="true">
+                                        {`${v.label || v.id} (${v.filePath || 'index.html'})`}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                              );
+                            })()}
+                          </div>
+
+                          <div>
+                            <label className="mb-1 block text-[11px] text-[#68665f]">
+                              链接有效期
+                              {project.shareConfig?.expiresAt && (
+                                <span className="ml-1.5 font-mono text-[10px] text-[#8a8880]">
+                                  <RawText>
+                                    {`(${new Date(project.shareConfig.expiresAt).toLocaleDateString(
+                                      isEn ? 'en-US' : 'zh-CN'
+                                    )})`}
+                                  </RawText>
+                                </span>
+                              )}
+                            </label>
+                            <div className="relative flex items-center justify-between gap-1.5 rounded-[6px] border border-black/[0.1] bg-[#faf9f6] px-2.5 py-1.5 text-[11.5px] text-[#181715] hover:border-black/[0.22]">
+                              <span className="truncate">
+                                {project.shareConfig?.expiresAt ? (
+                                  <RawText>
+                                    {isEn
+                                      ? `Expires ${new Date(project.shareConfig.expiresAt).toLocaleString('en-US')}`
+                                      : `到期：${new Date(project.shareConfig.expiresAt).toLocaleString('zh-CN')}`}
+                                  </RawText>
+                                ) : (
+                                  '永久有效'
+                                )}
+                              </span>
+                              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#8a8880]" />
+                              <select
+                                aria-label="链接有效期"
+                                disabled={shareBusy}
+                                value={project.shareConfig?.expiresAt ? 'custom' : 'never'}
+                                onChange={async (e) => {
+                                  const val = e.target.value;
+                                  if (val === 'custom') return;
+                                  const hours =
+                                    val === '24h' ? 24 : val === '7d' ? 24 * 7 : val === '30d' ? 24 * 30 : 0;
+                                  const nextExpires =
+                                    hours > 0
+                                      ? new Date(Date.now() + hours * 3600 * 1000).toISOString()
+                                      : null;
+                                  setShareBusy(true);
+                                  try {
+                                    await onUpdateShareSettings({ expiresAt: nextExpires });
+                                  } finally {
+                                    setShareBusy(false);
+                                  }
+                                }}
+                                className="absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-not-allowed"
+                              >
+                                <option value="never">永久有效</option>
+                                <option value="24h">24 小时后过期</option>
+                                <option value="7d">7 天后过期</option>
+                                <option value="30d">30 天后过期</option>
+                                {project.shareConfig?.expiresAt && (
+                                  <option value="custom" data-i18n-raw="true">
+                                    {isEn
+                                      ? `Expires ${new Date(project.shareConfig.expiresAt).toLocaleString('en-US')}`
+                                      : `到期：${new Date(project.shareConfig.expiresAt).toLocaleString('zh-CN')}`}
+                                  </option>
+                                )}
+                              </select>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="mt-2.5">
+                          <div className="mb-1 flex items-center justify-between text-[11px] text-[#68665f]">
+                            <span>访问口令保护</span>
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] ${
+                                project.shareConfig?.hasPasscode
+                                  ? 'bg-emerald-50 text-emerald-800'
+                                  : 'bg-[#f4f3ef] text-[#68665f]'
+                              }`}
+                            >
+                              {project.shareConfig?.hasPasscode ? '已启用口令' : '未设口令'}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            <input
+                              type="password"
+                              value={passcodeDraft}
+                              onChange={(e) => setPasscodeDraft(e.target.value)}
+                              placeholder={
+                                project.shareConfig?.hasPasscode
+                                  ? '设置新口令以替换现有口令'
+                                  : '输入新访问口令'
+                              }
+                              className="min-w-[180px] flex-1 rounded-[6px] border border-black/[0.1] bg-[#faf9f6] px-2.5 py-1 text-[11.5px] text-[#181715]"
+                            />
+                            <button
+                              type="button"
+                              disabled={shareBusy || !passcodeDraft.trim()}
+                              onClick={async () => {
+                                const code = passcodeDraft.trim();
+                                if (!code) return;
+                                setShareBusy(true);
+                                try {
+                                  await onUpdateShareSettings({ passcode: code });
+                                  setPasscodeDraft('');
+                                } finally {
+                                  setShareBusy(false);
+                                }
+                              }}
+                              className="rounded-[6px] bg-[#181715] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#2e2c29] disabled:opacity-40"
+                            >
+                              保存口令
+                            </button>
+                            {project.shareConfig?.hasPasscode && (
+                              <button
+                                type="button"
+                                disabled={shareBusy}
+                                onClick={async () => {
+                                  setShareBusy(true);
+                                  try {
+                                    await onUpdateShareSettings({ passcode: null });
+                                    setPasscodeDraft('');
+                                  } finally {
+                                    setShareBusy(false);
+                                  }
+                                }}
+                                className="rounded-[6px] border border-black/[0.12] bg-white px-2.5 py-1 text-[11px] text-[#57554e] hover:bg-[#f4f3ef] disabled:opacity-40"
+                              >
+                                清除口令
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="mt-2.5 flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-black/[0.06] pt-2.5">
+                          <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-[#3d3c37]">
+                            <input
+                              type="checkbox"
+                              disabled={shareBusy}
+                              checked={project.shareConfig?.allowComments !== false}
+                              onChange={async (e) => {
+                                const nextVal = e.target.checked;
+                                setShareBusy(true);
+                                try {
+                                  await onUpdateShareSettings({ allowComments: nextVal });
+                                } finally {
+                                  setShareBusy(false);
+                                }
+                              }}
+                              className="h-3.5 w-3.5 accent-[#181715]"
+                            />
+                            <span>允许外部访客留评批注</span>
+                          </label>
+
+                          <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-[#3d3c37]">
+                            <input
+                              type="checkbox"
+                              disabled={shareBusy}
+                              checked={project.shareConfig?.exposeInternalComments === true}
+                              onChange={async (e) => {
+                                const nextVal = e.target.checked;
+                                setShareBusy(true);
+                                try {
+                                  await onUpdateShareSettings({ exposeInternalComments: nextVal });
+                                } finally {
+                                  setShareBusy(false);
+                                }
+                              }}
+                              className="h-3.5 w-3.5 accent-[#181715]"
+                            />
+                            <span>在公开分享页展示团队内部批注</span>
+                          </label>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 ) : (
                   <p className="mt-2 text-[11.5px] leading-relaxed text-[#68665f]">

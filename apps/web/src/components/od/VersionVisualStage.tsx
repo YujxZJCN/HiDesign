@@ -5368,6 +5368,7 @@ export interface VersionVisualStageProps {
   onSelectAfterId?: (id: string) => void;
   onSwapSides?: () => void;
   onRequestViewMode?: (mode: VersionStageViewMode) => void;
+  allowExternalAssets?: boolean;
 }
 
 export const VersionVisualStage: React.FC<VersionVisualStageProps> = React.memo(({
@@ -5407,6 +5408,7 @@ export const VersionVisualStage: React.FC<VersionVisualStageProps> = React.memo(
   onSelectAfterId,
   onSwapSides,
   onRequestViewMode,
+  allowExternalAssets = false,
 }) => {
   const { locale, isEn, t, tx, localizeNode } = useI18n();
   const sketchSplitLeftRef = useRef<HTMLDivElement | null>(null);
@@ -5645,6 +5647,13 @@ export const VersionVisualStage: React.FC<VersionVisualStageProps> = React.memo(
     [syncSketchSplitScroll]
   );
 
+  const resolveStageParentOrigin = () =>
+    typeof window !== 'undefined' &&
+    window.location?.origin &&
+    window.location.origin !== 'null'
+      ? window.location.origin
+      : '*';
+
   // Keep beforeSrcDoc / afterSrcDoc referentially identical across Split <-> Slider & live state/theme toggles
   const beforeSrcDoc = useMemo(
     () =>
@@ -5654,22 +5663,26 @@ export const VersionVisualStage: React.FC<VersionVisualStageProps> = React.memo(
             themePolarity: latestPreviewEnvRef.current.themePolarity,
             filePath: beforeFilePath,
             locale: latestPreviewEnvRef.current.locale,
+            allowExternalAssets,
+            parentOrigin: resolveStageParentOrigin(),
           })
         : '',
-    [isProtoCompareMode, beforeContent, safeTokensCss, safeTweaks, beforeFilePath]
+    [isProtoCompareMode, beforeContent, safeTokensCss, safeTweaks, beforeFilePath, allowExternalAssets]
   );
 
   const afterSrcDoc = useMemo(
     () =>
       isProtoCompareMode
         ? buildVersionPreviewSrcDoc(afterContent, safeTokensCss, safeTweaks, 'after', {
-            viewState: latestPreviewEnvRef.current.viewState,
+            viewState: latestPreviewEnvRef.current.themePolarity ? latestPreviewEnvRef.current.viewState : latestPreviewEnvRef.current.viewState,
             themePolarity: latestPreviewEnvRef.current.themePolarity,
             filePath: afterFilePath,
             locale: latestPreviewEnvRef.current.locale,
+            allowExternalAssets,
+            parentOrigin: resolveStageParentOrigin(),
           })
         : '',
-    [isProtoCompareMode, afterContent, safeTokensCss, safeTweaks, afterFilePath]
+    [isProtoCompareMode, afterContent, safeTokensCss, safeTweaks, afterFilePath, allowExternalAssets]
   );
 
   const previewSrcDoc = useMemo(() => {
@@ -5682,6 +5695,8 @@ export const VersionVisualStage: React.FC<VersionVisualStageProps> = React.memo(
       hash: inspectedHash,
       initialStore: previewSharedStoreRef.current,
       locale: latestPreviewEnvRef.current.locale,
+      allowExternalAssets,
+      parentOrigin: resolveStageParentOrigin(),
     });
     return base && previewReloadRev > 0 ? `${base}\n<!-- vdiff-reload:${previewReloadRev} -->` : base;
   }, [
@@ -5695,6 +5710,7 @@ export const VersionVisualStage: React.FC<VersionVisualStageProps> = React.memo(
     inspectedHash,
     previewSessionKey,
     previewReloadRev,
+    allowExternalAssets,
   ]);
 
   // Synchronous declarative state coverage inspection for A / B / Preview

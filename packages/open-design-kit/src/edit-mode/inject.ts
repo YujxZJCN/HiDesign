@@ -4019,7 +4019,7 @@ export function injectPreviewBridgesWithHooks(
     origHasDarkClass
   );
   const bodyInject = manualEditHooks
-    ? `${manualEditHooks.buildManualEditBridge(editModeEnabled)}\n${runtimeBridgeScript}`
+    ? `${manualEditHooks.buildManualEditBridge(editModeEnabled, parentOrigin)}\n${runtimeBridgeScript}`
     : runtimeBridgeScript;
 
   if (htmlOpenMatch) {

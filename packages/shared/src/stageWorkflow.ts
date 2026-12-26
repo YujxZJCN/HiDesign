@@ -3768,6 +3768,7 @@ const stripHistoricalVersionCache = new WeakMap<
     updatedAt: string;
     shareEnabled: boolean | undefined;
     shareSlug: string;
+    shareConfig: ProjectRecord['shareConfig'];
     activeStage: StageMode;
     activeScreenFilePath: string;
     files: Record<string, string>;
@@ -3797,6 +3798,7 @@ export function stripHistoricalVersionContent(project: ProjectRecord): ProjectRe
     cached.updatedAt === project.updatedAt &&
     cached.shareEnabled === project.shareEnabled &&
     cached.shareSlug === project.shareSlug &&
+    cached.shareConfig === project.shareConfig &&
     cached.activeStage === project.activeStage &&
     cached.activeScreenFilePath === project.activeScreenFilePath &&
     cached.files === project.files &&
@@ -3872,6 +3874,7 @@ export function stripHistoricalVersionContent(project: ProjectRecord): ProjectRe
     updatedAt: project.updatedAt,
     shareEnabled: project.shareEnabled,
     shareSlug: project.shareSlug,
+    shareConfig: project.shareConfig,
     activeStage: project.activeStage,
     activeScreenFilePath: project.activeScreenFilePath,
     files: project.files,
