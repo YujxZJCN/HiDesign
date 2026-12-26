@@ -9,6 +9,7 @@ import {
   getPersistentWorkspaceUsage,
   getProjectById,
   getWorkspaceByokStatus,
+  listProjectsForCards,
   listUserWorkspaces,
   resolveUserFromHeadersAndToken,
   SESSION_COOKIE_NAME,
@@ -134,6 +135,58 @@ export async function resolveAuthorizedProjectForUser(params: {
     project: null,
     switchedWorkspace: false,
     workspaces,
+  };
+}
+
+export async function loadHomePageBootstrap(): Promise<ProjectWorkspaceBootstrap> {
+  const [cookieStore, requestHeaders, authCapabilities] = await Promise.all([
+    cookies(),
+    headers(),
+    getAuthCapabilities(),
+  ]);
+  const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
+  const user = await resolveUserFromHeadersAndToken(requestHeaders, token);
+
+  if (!user) {
+    return {
+      hydrated: true,
+      user: null,
+      workspaces: [],
+      authMode: authCapabilities.mode,
+      authRequired: authCapabilities.authRequired,
+      authCapabilities,
+      vaultStatus: { configured: false },
+      usage: null,
+      catalog: null,
+      activeProject: null,
+      initialProjects: [],
+      designBundle: null,
+      projectNotFound: false,
+    };
+  }
+
+  const [initialProjects, rawVault, usage, catalog, workspaces] = await Promise.all([
+    listProjectsForCards(user.workspaceId).catch(() => []),
+    getWorkspaceByokStatus(user.workspaceId),
+    getPersistentWorkspaceUsage(user.workspaceId),
+    loadAssetCatalog(user.workspaceId).catch(() => null),
+    listUserWorkspaces(user).catch(() => []),
+  ]);
+
+  return {
+    hydrated: true,
+    user,
+    workspaces,
+    authMode: authCapabilities.mode,
+    authRequired: authCapabilities.authRequired,
+    authCapabilities,
+    vaultStatus: enrichVaultStatus(rawVault),
+    usage,
+    catalog,
+    activeProject: null,
+    initialProjects,
+    designBundle: null,
+    projectNotFound: false,
   };
 }
 

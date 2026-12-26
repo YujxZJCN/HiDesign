@@ -1,7 +1,7 @@
 import React from 'react';
 import type { ContextChipRef, StageMode, StageSyncSource } from '@hidesign/shared';
 import { buildSketchThumbnailPreview } from './thumbnailScale';
-import { renderSketchShapeSvg, SketchSvgPatternDefs } from '../components/od/VersionVisualStage';
+import { renderSketchShapeSvg, SketchSvgPatternDefs } from '../components/od/SketchShapeSvg';
 
 const SVG_ATTR_NAME_MAP: Record<string, string> = {
   className: 'class',

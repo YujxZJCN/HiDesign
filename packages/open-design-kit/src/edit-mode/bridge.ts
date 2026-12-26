@@ -3361,3 +3361,10 @@ html[data-od-edit-mode] [data-od-editing="true"] {
 }
 </style>`;
 }
+
+import { registerManualEditInjectorHooks } from './manualEditHooks';
+registerManualEditInjectorHooks({
+  buildManualEditKeyboardGuard,
+  buildManualEditBridgeStyle,
+  buildManualEditBridge,
+});

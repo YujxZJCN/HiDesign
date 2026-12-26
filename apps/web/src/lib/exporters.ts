@@ -12,8 +12,8 @@ import {
 import {
   buildOpaqueOriginBrowserApiShimsJs,
   HIDESIGN_DECLARATIVE_STATE_CORE_CSS,
-  injectHiDesignPreviewBridges,
-} from '@hidesign/open-design-kit/edit-mode';
+  injectReadOnlyPreviewBridges as injectHiDesignPreviewBridges,
+} from '@hidesign/open-design-kit/preview-runtime';
 
 /**
  * Minimal, zero-dependency CRC32 + STORE ZIP archive builder for cloud SaaS project exports.

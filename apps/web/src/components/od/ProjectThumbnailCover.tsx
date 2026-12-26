@@ -14,7 +14,7 @@ import {
   type ThumbnailWarmPool,
 } from '../../lib/thumbnailScale';
 import { useI18n } from '../../lib/i18n';
-import { renderSketchShapeSvg, SketchSvgPatternDefs } from './VersionVisualStage';
+import { renderSketchShapeSvg, SketchSvgPatternDefs } from './SketchShapeSvg';
 
 interface ProjectThumbnailCoverProps {
   activeStage?: StageMode;

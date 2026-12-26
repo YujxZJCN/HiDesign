@@ -7,6 +7,11 @@
   "exports": {
     ".": "./src/index.ts",
     "./edit-mode": "./src/edit-mode/index.ts",
+    "./preview-runtime": "./src/edit-mode/previewRuntime.ts",
+    "./manual-edit-preload": {
+      "browser": "./src/edit-mode/manualEditPreloadBrowser.ts",
+      "default": "./src/edit-mode/manualEditPreloadNode.ts"
+    },
     "./sketch": "./src/sketch/index.ts",
     "./sketch-model": "./src/sketch/sketch-model.ts",
     "./sketch-canvas": "./src/sketch/HiDesignSketchCanvas.tsx",

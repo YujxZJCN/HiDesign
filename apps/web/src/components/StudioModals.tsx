@@ -3275,5 +3275,4 @@ export const CritiqueDrawer: React.FC<{
   );
 };
 
-export { VersionTreeModal } from './od/VersionTreeModal';
 export { Trash2 };

@@ -6,9 +6,10 @@ import {
   normalizeUiLocale,
   UI_LOCALE_COOKIE_NAME,
   type UiLocale,
-} from '@hidesign/shared';
+} from '@hidesign/shared/i18n';
 import './globals.css';
 import { I18nProvider } from '../src/lib/i18n';
+import { EnglishI18nProvider } from '../src/lib/i18nEnProvider';
 
 export const metadata: Metadata = {
   title: 'HiDesign',
@@ -59,31 +60,39 @@ export function renderRootLayoutDocument(
           type="font/woff2"
           crossOrigin="anonymous"
         />
-        <link
-          rel="preload"
-          href="/fonts/misans/MiSansVF.16240990c6f7f7dd.0.woff2"
-          as="font"
-          type="font/woff2"
-          crossOrigin="anonymous"
-        />
-        <link
-          rel="preload"
-          href="/fonts/misans/MiSansVF.1fa3a293a561985c.1.woff2"
-          as="font"
-          type="font/woff2"
-          crossOrigin="anonymous"
-        />
-        <link
-          rel="preload"
-          href="/fonts/misans/MiSansVF.235af3ebfd0343d5.2.woff2"
-          as="font"
-          type="font/woff2"
-          crossOrigin="anonymous"
-        />
+        {ssrLocale !== 'en' && (
+          <>
+            <link
+              rel="preload"
+              href="/fonts/misans/MiSansVF.16240990c6f7f7dd.0.woff2"
+              as="font"
+              type="font/woff2"
+              crossOrigin="anonymous"
+            />
+            <link
+              rel="preload"
+              href="/fonts/misans/MiSansVF.1fa3a293a561985c.1.woff2"
+              as="font"
+              type="font/woff2"
+              crossOrigin="anonymous"
+            />
+            <link
+              rel="preload"
+              href="/fonts/misans/MiSansVF.235af3ebfd0343d5.2.woff2"
+              as="font"
+              type="font/woff2"
+              crossOrigin="anonymous"
+            />
+          </>
+        )}
         <link href="/fonts/misans/misans-vf.css" rel="stylesheet" />
       </head>
       <body className="od-viewport-shell h-screen overflow-hidden bg-[#fcfbf9] text-[#3a3935] antialiased">
-        <I18nProvider serverLocale={ssrLocale}>{children}</I18nProvider>
+        {ssrLocale === 'en' ? (
+          <EnglishI18nProvider serverLocale={ssrLocale}>{children}</EnglishI18nProvider>
+        ) : (
+          <I18nProvider serverLocale={ssrLocale}>{children}</I18nProvider>
+        )}
       </body>
     </html>
   );

@@ -4,7 +4,12 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": {
+      "browser": "./src/indexBrowser.ts",
+      "default": "./src/index.ts"
+    },
+    "./i18n": "./src/i18nRuntime.ts",
+    "./i18n-catalog": "./src/i18nCatalog.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"

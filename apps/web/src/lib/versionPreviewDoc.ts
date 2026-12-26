@@ -13,7 +13,7 @@ import {
   buildOpaqueOriginBrowserApiShimsJs,
   buildPrototypeSandboxCspMetaTag,
   rewriteHtmlScriptsForSandboxLocation,
-} from '@hidesign/open-design-kit/edit-mode';
+} from '@hidesign/open-design-kit/preview-runtime';
 
 export interface VersionPreviewOptions {
   viewState?: PrototypeViewState;

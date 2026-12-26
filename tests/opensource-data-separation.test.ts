@@ -209,6 +209,7 @@ test('Git and Docker ignore rules block runtime user data, accounts, API keys, .
     'packages/db/drizzle/0000_initial.sql',
     'packages/db/drizzle/0001_design_system_subscriptions.sql',
     'packages/db/drizzle/0002_p0_locale_and_notifications_meta.sql',
+    'packages/db/drizzle/0003_projects_summary_json.sql',
   ];
 
   for (const relPath of mustStayGitTracked) {

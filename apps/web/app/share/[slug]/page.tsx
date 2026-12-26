@@ -23,9 +23,9 @@ import {
   X,
 } from 'lucide-react';
 import {
-  injectHiDesignPreviewBridges,
+  injectReadOnlyPreviewBridges,
   stampSourceIds,
-} from '@hidesign/open-design-kit/edit-mode';
+} from '@hidesign/open-design-kit/preview-runtime';
 import {
   resolveCommentAnchor,
   type PreviewCommentSnapshot,
@@ -650,7 +650,7 @@ export default function PublicSharePage() {
       window.location.origin !== 'null'
         ? window.location.origin
         : '*';
-    return injectHiDesignPreviewBridges(stampSourceIds(rawHtml), {
+    return injectReadOnlyPreviewBridges(stampSourceIds(rawHtml), {
       editModeEnabled: false,
       stateMode: viewStateRef.current,
       themePolarity: initTheme,

@@ -18,7 +18,7 @@ import { makeExternalFontLinksNonBlocking } from './versionPreviewDoc';
 import {
   buildOpaqueOriginBrowserApiShimsJs,
   rewriteHtmlScriptsForSandboxLocation,
-} from '@hidesign/open-design-kit/edit-mode';
+} from '@hidesign/open-design-kit/preview-runtime';
 
 export const THUMBNAIL_VIRTUAL_WIDTH = 1280;
 export const THUMBNAIL_MIN_VIRTUAL_HEIGHT = 720;

@@ -8,6 +8,20 @@ on:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: hidesign
+          POSTGRES_PASSWORD: hidesign_ci_password
+          POSTGRES_DB: hidesign_ci
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd="pg_isready -U hidesign -d hidesign_ci"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -24,7 +38,17 @@ jobs:
       - name: Typecheck all workspaces
         run: npm run typecheck
 
-      - name: Run unit and integration tests
+      - name: Run PostgreSQL SQL migrations (dry-run + apply + idempotent re-run)
+        env:
+          DATABASE_URL: postgres://hidesign:hidesign_ci_password@127.0.0.1:5432/hidesign_ci
+        run: |
+          node scripts/db-migrate.mjs --dry-run
+          npm run db:migrate
+          npm run db:migrate
+
+      - name: Run unit and integration tests (local-fs + real PostgreSQL 16)
+        env:
+          HIDESIGN_CI_POSTGRES_URL: postgres://hidesign:hidesign_ci_password@127.0.0.1:5432/hidesign_ci
         run: npm test
 
       - name: Build Next.js production bundle

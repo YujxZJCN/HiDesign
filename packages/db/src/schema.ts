@@ -103,6 +103,8 @@ export const projects = pgTable('projects', {
   productGraph: jsonb('product_graph').notNull(),
   /** Full hydrated ProjectRecord snapshot for atomic multi-stage reads/writes */
   stateJson: jsonb('state_json').notNull(),
+  /** Precomputed ProjectListSummary avoiding full `state_json` reads on Home/workspace list queries */
+  summaryJson: jsonb('summary_json'),
   currentHeadVersionId: text('current_head_version_id'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
