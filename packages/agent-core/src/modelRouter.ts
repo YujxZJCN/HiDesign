@@ -28,6 +28,7 @@ export interface ResolvedModel {
   provider: CloudAiProviderId;
   modelId: string;
   visionSupported: boolean;
+  baseUrl?: string;
 }
 
 export type ResolvedModelTarget =
@@ -183,6 +184,283 @@ export function isImageUnsupportedError(err: unknown): boolean {
   return /(image|vision|multimodal|image_url|content.?type|unsupported.*(part|media|content)|does not support.*image|cannot.*(read|process|accept).*image|invalid.*image)/i.test(
     ctx.raw
   );
+}
+
+/**
+ * Returns an explicit model-family `maxTokens` target for agent code/prototype streaming so
+ * `@ai-sdk/anthropic` (default 4096) and DeepSeek official endpoints (default 4096) never
+ * prematurely truncate 20–45 KB Stage 3 HTML tool calls.
+ */
+export function resolveRecommendedMaxOutputTokens(
+  provider: AiProviderId | string,
+  modelId: string
+): number {
+  const m = (modelId || '').trim().toLowerCase();
+  const p = (provider || '').trim().toLowerCase();
+
+  // 1. Anthropic Claude family (direct or via OpenRouter / custom gateway)
+  if (p === 'anthropic' || m.includes('claude')) {
+    // Legacy Claude 3.0 (not 3.5 / 3.7) caps output at 4096
+    if (/claude-3-(?:opus|sonnet|haiku)(?!-5|-7)/i.test(m)) {
+      return 4096;
+    }
+    // Claude 3.5 Sonnet / Haiku standard output cap without 128k beta is 8192
+    if (/claude-3[.-]5/i.test(m)) {
+      return 8192;
+    }
+    // Claude 3.7 Sonnet
+    if (/claude-3[.-]7/i.test(m)) {
+      return 16384;
+    }
+    // Claude 4 / 4.1 / 4.5+ (Opus 4 max output is 32000; Sonnet 4 / Haiku 4.5 max output is 64000 -> 24576–32000 is safe without hitting 32768 > 32000)
+    if (/opus-4|4-opus/i.test(m)) {
+      return 24576;
+    }
+    return 32000;
+  }
+
+  // 2. DeepSeek family
+  if (p === 'deepseek' || m.includes('deepseek')) {
+    // deepseek-reasoner / R1 includes CoT tokens inside max_tokens and supports >= 32K output
+    if (/reasoner|(?:^|[/-])r1(?:$|[/-]|:)/i.test(m)) {
+      return 16384;
+    }
+    // deepseek-chat / V3 official API valid range is [1, 8192] (default 4096 if omitted)
+    return 8192;
+  }
+
+  // 3. Google Gemini family
+  if (p === 'google' || m.includes('gemini')) {
+    if (/gemini-(?:2\.5|[3-9])/i.test(m)) {
+      return 32768;
+    }
+    if (/gemini-(?:1\.5|2\.0)/i.test(m)) {
+      return 8192;
+    }
+    if (/gemini-1\.0|gemini-pro$/i.test(m)) {
+      return 4096;
+    }
+    return 16384;
+  }
+
+  // 4. OpenAI family
+  if (
+    p === 'openai' ||
+    m.includes('gpt-') ||
+    /(?:^|\/)(?:o1|o3|o4|chatgpt)/i.test(m)
+  ) {
+    if (/gpt-(?:3\.5|4-turbo|4-\d{4}|4$)/i.test(m)) {
+      return 4096;
+    }
+    if (/gpt-(?:4\.1|[5-9])|(?:^|\/)(?:o1|o3|o4)/i.test(m)) {
+      return 32768;
+    }
+    // gpt-4o / chatgpt-4o / gpt-4.5 support 16384 max output tokens
+    return 16384;
+  }
+
+  // 5. General OpenRouter / third-party models (automatic HTTP 400 halving handles lower gateway caps)
+  return 16384;
+}
+
+export function isMaxTokensInvalidError(err: unknown): boolean {
+  const ctx = extractModelErrorContext(err);
+  if (
+    ctx.statusCode !== undefined &&
+    ctx.statusCode !== 400 &&
+    ctx.statusCode !== 422
+  ) {
+    return false;
+  }
+  return /(max_tokens|max_completion_tokens|max_output_tokens|maxoutputtokens|maxtokens|maximum\s+allowed\s+number\s+of\s+output\s+tokens|maximum\s+output\s+tokens|completion\s+tokens.*(?:at\s+most|exceed|maximum|too\s+large|limit)|in\s+the\s+completion\))/i.test(
+    ctx.raw
+  );
+}
+
+export function extractSuggestedMaxTokensCap(
+  err: unknown,
+  attemptedMaxTokens: number
+): number | undefined {
+  const ctx = extractModelErrorContext(err);
+  const text = ctx.raw;
+
+  // Case 1: Context window budget exceeded: "maximum context length is 32768 tokens. However, you requested ... (15424 in the messages, 24576 in the completion)"
+  const ctxMatch = text.match(
+    /maximum\s+context\s+length\s+is\s+(\d+)\s+tokens[\s\S]*?\((\d+)\s+in\s+the\s+messages/i
+  );
+  if (ctxMatch) {
+    const ctxLimit = Number(ctxMatch[1]);
+    const msgTokens = Number(ctxMatch[2]);
+    if (Number.isFinite(ctxLimit) && Number.isFinite(msgTokens) && ctxLimit > msgTokens + 512) {
+      const budget = ctxLimit - msgTokens - 256;
+      if (budget >= 1024 && budget < attemptedMaxTokens) {
+        return budget;
+      }
+    }
+  }
+
+  // Case 2: Explicit output token cap in gateway message:
+  // e.g. "valid range of max_tokens is [1, 8192]", "Expected a value <= 8192", "32000 > 16384, which is the maximum", "at most 4096 completion tokens"
+  const explicitPatterns = [
+    /\[\s*\d+\s*,\s*(\d+)\s*\]/i,
+    /(?:<=|at\s+most|maximum(?:\s+value|\s+of)?(?:\s+is)?|less\s+than\s+or\s+equal\s+to)\s+(\d{3,6})\b/i,
+    /\b\d{3,6}\s*>\s*(\d{3,6})\b/,
+    /supports\s+at\s+most\s+(\d{3,6})\b/i,
+  ];
+  for (const re of explicitPatterns) {
+    const m = text.match(re);
+    if (m) {
+      const cap = Number(m[1]);
+      if (Number.isInteger(cap) && cap >= 512 && cap < attemptedMaxTokens) {
+        return cap;
+      }
+    }
+  }
+  return undefined;
+}
+
+const MAX_TOKENS_WRAPPED_SYM = Symbol.for('hidesign.maxTokensFallbackWrapped');
+
+/**
+ * Wraps a `LanguageModelV1` so pre-stream `HTTP 400` / `422` rejections caused by `max_tokens`
+ * exceeding a 3rd-party gateway or model ceiling automatically halve (or clamp to the gateway's
+ * reported cap) and retry cleanly without failing the user's run.
+ */
+export function wrapLanguageModelWithMaxTokensFallback(
+  baseModel: LanguageModelV1,
+  opts: { provider: AiProviderId | string; modelId: string }
+): LanguageModelV1 {
+  if ((baseModel as unknown as Record<symbol, boolean>)[MAX_TOKENS_WRAPPED_SYM]) {
+    return baseModel;
+  }
+  const isAnthropicProtocol =
+    opts.provider === 'anthropic' ||
+    String(baseModel.provider || '').toLowerCase().startsWith('anthropic');
+  let learnedCap: number | 'omit' | null = null;
+
+  const computeNextFallback = (
+    err: unknown,
+    attempted: number | undefined
+  ): number | 'omit' | null => {
+    if (attempted === undefined) return null;
+    const ctx = extractModelErrorContext(err);
+    const unsupportedParam =
+      /unsupported\s+parameter[\s\S]*max_tokens|max_tokens[\s\S]*is\s+not\s+supported/i.test(
+        ctx.raw
+      );
+    if (unsupportedParam && !isAnthropicProtocol) {
+      return 'omit';
+    }
+    const suggested = extractSuggestedMaxTokensCap(err, attempted);
+    if (suggested !== undefined && suggested < attempted) {
+      return suggested;
+    }
+    if (attempted > 16384) return 16384;
+    if (attempted > 8192) return 8192;
+    if (attempted > 4096) return 4096;
+    if (attempted > 2048 && /context\s+length|in\s+the\s+completion/i.test(ctx.raw)) {
+      return 2048;
+    }
+    if (!isAnthropicProtocol) {
+      return 'omit';
+    }
+    return null;
+  };
+
+  const runWithFallback = async <T>(
+    options: LanguageModelV1CallOptions,
+    invoke: (callOptions: LanguageModelV1CallOptions) => PromiseLike<T>
+  ): Promise<T> => {
+    let currentMaxTokens: number | undefined =
+      learnedCap === 'omit'
+        ? undefined
+        : learnedCap !== null
+          ? options.maxTokens !== undefined
+            ? Math.min(options.maxTokens, learnedCap)
+            : learnedCap
+          : options.maxTokens;
+
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      try {
+        return await invoke({
+          ...options,
+          maxTokens: currentMaxTokens,
+        });
+      } catch (err) {
+        if (options.abortSignal?.aborted || !isMaxTokensInvalidError(err)) {
+          throw err;
+        }
+        const nextCap = computeNextFallback(err, currentMaxTokens);
+        if (nextCap === null) {
+          throw err;
+        }
+        learnedCap = nextCap;
+        currentMaxTokens = nextCap === 'omit' ? undefined : nextCap;
+      }
+    }
+    return invoke({ ...options, maxTokens: currentMaxTokens });
+  };
+
+  const wrapped: LanguageModelV1 = {
+    specificationVersion: baseModel.specificationVersion,
+    provider: baseModel.provider,
+    modelId: baseModel.modelId,
+    ...(baseModel.supportsUrl
+      ? { supportsUrl: (url: URL) => baseModel.supportsUrl!(url) }
+      : {}),
+    get defaultObjectGenerationMode() {
+      return baseModel.defaultObjectGenerationMode;
+    },
+    get supportsImageUrls() {
+      return baseModel.supportsImageUrls;
+    },
+    get supportsStructuredOutputs() {
+      return baseModel.supportsStructuredOutputs;
+    },
+    doGenerate(options: LanguageModelV1CallOptions) {
+      return runWithFallback(options, (callOpts) => baseModel.doGenerate(callOpts));
+    },
+    doStream(options: LanguageModelV1CallOptions) {
+      return runWithFallback(options, (callOpts) => baseModel.doStream(callOpts));
+    },
+  };
+  Object.defineProperty(wrapped, MAX_TOKENS_WRAPPED_SYM, {
+    value: true,
+    enumerable: false,
+  });
+  return wrapped;
+}
+
+export function isOpenRouterOfficialEndpoint(baseUrl?: string): boolean {
+  const trimmed = (baseUrl || '').trim();
+  if (!trimmed) return true;
+  try {
+    const host = new URL(trimmed).hostname.toLowerCase();
+    return host === 'openrouter.ai' || host.endsWith('.openrouter.ai');
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Returns true when the target provider/model supports explicit `cacheControl: { type: 'ephemeral' }`
+ * breakpoints on segmented system prompt blocks (direct Anthropic Messages API, or official OpenRouter
+ * routing to Anthropic Claude / Google Gemini models).
+ */
+export function shouldUseExplicitPromptCacheControl(
+  provider: AiProviderId | string,
+  modelId: string,
+  baseUrl?: string
+): boolean {
+  const p = (provider || '').trim().toLowerCase();
+  const m = (modelId || '').trim().toLowerCase();
+  if (p === 'anthropic') {
+    return true;
+  }
+  if (p === 'openrouter' && isOpenRouterOfficialEndpoint(baseUrl)) {
+    return /(?:^|\/)(?:anthropic|claude|google|gemini)/i.test(m);
+  }
+  return false;
 }
 
 /**
@@ -598,6 +876,23 @@ function countActiveTurnPromptAssistants(prompt: LanguageModelV1CallOptions['pro
   return count;
 }
 
+function extractSystemPromptCacheControl(
+  providerMetadata: Record<string, Record<string, unknown>> | undefined
+): Record<string, unknown> | undefined {
+  if (!providerMetadata || typeof providerMetadata !== 'object') return undefined;
+  const openrouterMeta = providerMetadata.openrouter;
+  const anthropicMeta = providerMetadata.anthropic;
+  const raw =
+    openrouterMeta?.cacheControl ??
+    openrouterMeta?.cache_control ??
+    anthropicMeta?.cacheControl ??
+    anthropicMeta?.cache_control;
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    return raw as Record<string, unknown>;
+  }
+  return undefined;
+}
+
 export function injectOpenAiCompatibleReasoningMessages(
   rawBodyJson: string,
   prompt: LanguageModelV1CallOptions['prompt'],
@@ -605,6 +900,7 @@ export function injectOpenAiCompatibleReasoningMessages(
     provider: CloudAiProviderId;
     modelId: string;
     isNativeOpenAi: boolean;
+    isOpenRouterOfficial?: boolean;
     capturedByToolCallId?: ReadonlyMap<string, OpenAiCapturedStepReasoning>;
     capturedByStepOrdinal?: ReadonlyMap<number, OpenAiCapturedStepReasoning>;
   }
@@ -627,6 +923,49 @@ export function injectOpenAiCompatibleReasoningMessages(
   const bodyMessages = parsedBody.messages;
   if (!Array.isArray(bodyMessages) || bodyMessages.length === 0) {
     return rawBodyJson;
+  }
+
+  let systemCacheModified = false;
+  if (opts.provider === 'openrouter' && opts.isOpenRouterOfficial !== false) {
+    const leadingPromptSystems: Array<{
+      content: string;
+      cacheControl?: Record<string, unknown>;
+    }> = [];
+    for (const pm of prompt) {
+      if (pm?.role !== 'system') break;
+      leadingPromptSystems.push({
+        content: typeof pm.content === 'string' ? pm.content : String(pm.content ?? ''),
+        cacheControl: extractSystemPromptCacheControl(
+          pm.providerMetadata as Record<string, Record<string, unknown>> | undefined
+        ),
+      });
+    }
+    const hasAnyCacheControl = leadingPromptSystems.some((s) => Boolean(s.cacheControl));
+    if (hasAnyCacheControl && leadingPromptSystems.length > 0) {
+      let leadingBodySystemCount = 0;
+      while (
+        leadingBodySystemCount < bodyMessages.length &&
+        (bodyMessages[leadingBodySystemCount] as { role?: unknown } | undefined)?.role === 'system'
+      ) {
+        leadingBodySystemCount += 1;
+      }
+      if (leadingBodySystemCount === leadingPromptSystems.length) {
+        const multipartContent = leadingPromptSystems
+          .filter((s) => s.content.length > 0)
+          .map((s) => ({
+            type: 'text',
+            text: s.content,
+            ...(s.cacheControl ? { cache_control: s.cacheControl } : {}),
+          }));
+        if (multipartContent.length > 0) {
+          bodyMessages.splice(0, leadingBodySystemCount, {
+            role: 'system',
+            content: multipartContent,
+          });
+          systemCacheModified = true;
+        }
+      }
+    }
   }
 
   let lastUserPromptIdx = -1;
@@ -671,7 +1010,7 @@ export function injectOpenAiCompatibleReasoningMessages(
   }
 
   if (activeTurnPromptAssistants.length === 0) {
-    return rawBodyJson;
+    return systemCacheModified ? JSON.stringify(parsedBody) : rawBodyJson;
   }
 
   const isExplicitReasonerModel =
@@ -697,7 +1036,7 @@ export function injectOpenAiCompatibleReasoningMessages(
     activeTurnPromptAssistants.some((a) => a.hasReasoningPart && a.reasoningText.length > 0);
 
   if (!turnHasAnyReasoning) {
-    return rawBodyJson;
+    return systemCacheModified ? JSON.stringify(parsedBody) : rawBodyJson;
   }
 
   let lastUserBodyIdx = -1;
@@ -772,7 +1111,7 @@ export function injectOpenAiCompatibleReasoningMessages(
     }
   }
 
-  return modified ? JSON.stringify(parsedBody) : rawBodyJson;
+  return modified || systemCacheModified ? JSON.stringify(parsedBody) : rawBodyJson;
 }
 
 export function wrapFetchWithStreamActivity(
@@ -991,6 +1330,7 @@ function createOpenAiCompatibleFetch(
     provider: CloudAiProviderId;
     modelId: string;
     isNativeOpenAi: boolean;
+    isOpenRouterOfficial?: boolean;
   }
 ): typeof globalThis.fetch {
   if (opts.isNativeOpenAi) {
@@ -1234,7 +1574,13 @@ export function resolveCloudModel(
       ...(safeBaseUrl ? { baseURL: safeBaseUrl } : {}),
       fetch: modelFetch,
     });
-    return { model: anthropic(modelId), provider, modelId, visionSupported };
+    return {
+      model: wrapLanguageModelWithMaxTokensFallback(anthropic(modelId), { provider, modelId }),
+      provider,
+      modelId,
+      visionSupported,
+      ...(safeBaseUrl ? { baseUrl: safeBaseUrl } : {}),
+    };
   }
 
   if (provider === 'google') {
@@ -1243,24 +1589,38 @@ export function resolveCloudModel(
       ...(safeBaseUrl ? { baseURL: safeBaseUrl } : {}),
       fetch: modelFetch,
     });
-    return { model: google(modelId), provider, modelId, visionSupported };
+    return {
+      model: wrapLanguageModelWithMaxTokensFallback(google(modelId), { provider, modelId }),
+      provider,
+      modelId,
+      visionSupported,
+      ...(safeBaseUrl ? { baseUrl: safeBaseUrl } : {}),
+    };
   }
 
   if (provider === 'openrouter') {
     const effectiveBaseUrl = safeBaseUrl || 'https://openrouter.ai/api/v1';
     const isNativeOpenAi = isNativeOpenAiEndpoint(effectiveBaseUrl);
+    const isOpenRouterOfficial = isOpenRouterOfficialEndpoint(effectiveBaseUrl);
     const openrouter = createOpenAI({
       apiKey,
       baseURL: effectiveBaseUrl,
       compatibility: 'compatible',
-      fetch: createOpenAiCompatibleFetch(modelFetch, { provider, modelId, isNativeOpenAi }),
+      fetch: createOpenAiCompatibleFetch(modelFetch, {
+        provider,
+        modelId,
+        isNativeOpenAi,
+        isOpenRouterOfficial,
+      }),
     });
     const baseModel = openrouter(modelId);
+    const compatModel = isNativeOpenAi ? baseModel : wrapOpenAiCompatibleLanguageModel(baseModel);
     return {
-      model: isNativeOpenAi ? baseModel : wrapOpenAiCompatibleLanguageModel(baseModel),
+      model: wrapLanguageModelWithMaxTokensFallback(compatModel, { provider, modelId }),
       provider,
       modelId,
       visionSupported,
+      ...(safeBaseUrl ? { baseUrl: safeBaseUrl } : {}),
     };
   }
 
@@ -1274,11 +1634,13 @@ export function resolveCloudModel(
       fetch: createOpenAiCompatibleFetch(modelFetch, { provider, modelId, isNativeOpenAi }),
     });
     const baseModel = deepseek(modelId);
+    const compatModel = isNativeOpenAi ? baseModel : wrapOpenAiCompatibleLanguageModel(baseModel);
     return {
-      model: isNativeOpenAi ? baseModel : wrapOpenAiCompatibleLanguageModel(baseModel),
+      model: wrapLanguageModelWithMaxTokensFallback(compatModel, { provider, modelId }),
       provider,
       modelId,
       visionSupported,
+      ...(safeBaseUrl ? { baseUrl: safeBaseUrl } : {}),
     };
   }
 
@@ -1289,11 +1651,13 @@ export function resolveCloudModel(
     fetch: createOpenAiCompatibleFetch(modelFetch, { provider, modelId, isNativeOpenAi }),
   });
   const baseModel = openai(modelId);
+  const compatModel = isNativeOpenAi ? baseModel : wrapOpenAiCompatibleLanguageModel(baseModel);
   return {
-    model: isNativeOpenAi ? baseModel : wrapOpenAiCompatibleLanguageModel(baseModel),
+    model: wrapLanguageModelWithMaxTokensFallback(compatModel, { provider, modelId }),
     provider,
     modelId,
     visionSupported,
+    ...(safeBaseUrl ? { baseUrl: safeBaseUrl } : {}),
   };
 }
 
