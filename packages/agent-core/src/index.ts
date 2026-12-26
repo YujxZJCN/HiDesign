@@ -11,6 +11,7 @@ export {
   type ResolvedSubscriptionSource,
 } from './designSystemRemoteSource';
 export * from './designSystemSubscriptions';
+export * from './htmlPatchAndOutline';
 export * from './localCliRunner';
 export * from './localCliRuntime';
 export * from './localMcpServer';

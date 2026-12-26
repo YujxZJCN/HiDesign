@@ -88,12 +88,34 @@ import { runLocalCliAgentStream } from './localCliRunner';
 import { getLocalCliAccessPolicy } from './localCliRuntime';
 import { startLocalMcpServer, type AgentToolDefinition } from './localMcpServer';
 import {
+  applyHtmlNodePatch,
+  applyHtmlPatchOperations,
+  applySearchReplacePatch,
+  formatCurrentHtmlForPrompt,
+  readHtmlSlice,
+  summarizeHtmlStructureIndex,
+  validateModuleScriptSyntax,
+  type HtmlPatchOperationItem,
+} from './htmlPatchAndOutline';
+import {
   formatModelErrorForUser,
   isImageUnsupportedError,
   resolveModelRuntime,
+  resolveRecommendedMaxOutputTokens,
+  shouldUseExplicitPromptCacheControl,
+  wrapLanguageModelWithMaxTokensFallback,
   type ResolvedModel,
   type ResolvedModelTarget,
 } from './modelRouter';
+export {
+  applyHtmlNodePatch,
+  applyHtmlPatchOperations,
+  applySearchReplacePatch,
+  formatCurrentHtmlForPrompt,
+  readHtmlSlice,
+  summarizeHtmlStructureIndex,
+  validateModuleScriptSyntax,
+};
 import { extractDesignSystemFromWebsite } from './websiteDesignExtractor';
 
 const STAGE_PREFIX_TARGETS = [
@@ -187,17 +209,6 @@ export function extractHtmlBlock(text: string): string | null {
     return text.slice(start, end).trim();
   }
   return null;
-}
-
-export function applySearchReplacePatch(
-  source: string,
-  search: string,
-  replace: string
-): { ok: boolean; html: string } {
-  if (!search || !source.includes(search)) {
-    return { ok: false, html: source };
-  }
-  return { ok: true, html: source.replace(search, () => replace) };
 }
 
 /**
@@ -2191,8 +2202,8 @@ export function auditPrototypeHtml(
     if (norm) existingSet.add(norm);
   }
 
-  // 1. Check inline <script> syntax via Function constructor (never executes code, only parses JS)
-  const scriptRe = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
+  // 1. Check inline <script> syntax (classic via Function constructor, type="module" via ES module validator; never executes code)
+  const scriptRe = /<script\b((?:"[^"]*"|'[^']*'|[^>"'])*)>([\s\S]*?)<\/script\s*>/gi;
   let match: RegExpExecArray | null;
   let scriptIdx = 0;
   while ((match = scriptRe.exec(html)) !== null) {
@@ -2201,20 +2212,45 @@ export function auditPrototypeHtml(
     const body = (match[2] || '').trim();
     if (!body) continue;
     if (/\bsrc\s*=/i.test(attrs)) continue;
-    if (/\btype\s*=\s*["'](?:application\/(?:ld\+)?json|importmap|text\/template)["']/i.test(attrs)) {
+    const typeMatch = attrs.match(/\btype\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))/i);
+    const rawScriptType = (typeMatch?.[1] ?? typeMatch?.[2] ?? typeMatch?.[3] ?? '')
+      .trim()
+      .toLowerCase();
+    const scriptTypeEssence = rawScriptType.split(';')[0].trim();
+    const isModuleScript = scriptTypeEssence === 'module';
+    const isClassicJsScript =
+      !scriptTypeEssence ||
+      scriptTypeEssence === 'text/javascript' ||
+      scriptTypeEssence === 'application/javascript' ||
+      scriptTypeEssence === 'text/ecmascript' ||
+      scriptTypeEssence === 'application/ecmascript' ||
+      scriptTypeEssence === 'javascript';
+    if (!isModuleScript && !isClassicJsScript) {
       continue;
     }
-    try {
-      // eslint-disable-next-line @typescript-eslint/no-implied-eval
-      new Function(body);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      return {
-        syntaxError: `Inline <script> #${scriptIdx} JS syntax error: ${msg}`,
-        warnings,
-        antiSlopFindings: [],
-        sanitizedHtml: html,
-      };
+    if (isModuleScript) {
+      const moduleErr = validateModuleScriptSyntax(body);
+      if (moduleErr) {
+        return {
+          syntaxError: `Inline <script type="module"> #${scriptIdx} JS syntax error: ${moduleErr}`,
+          warnings,
+          antiSlopFindings: [],
+          sanitizedHtml: html,
+        };
+      }
+    } else {
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-implied-eval
+        new Function(body);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        return {
+          syntaxError: `Inline <script> #${scriptIdx} JS syntax error: ${msg}`,
+          warnings,
+          antiSlopFindings: [],
+          sanitizedHtml: html,
+        };
+      }
     }
 
     // Block direct top-level location navigations that hijack sandboxed srcdoc iframes into host "/"
@@ -2703,7 +2739,7 @@ export function buildPrototypeStageSystemRules(
     `- CROSS-MODULE STATE SYNC (CRITICAL):`,
     `  * Whenever the user asks in chat to adopt/fix/address design review findings (e.g. "采纳并修改所有意见", "修复审查清单里的问题", "把第1、2条建议改了"), FIRST apply the real HTML changes via \`write_html\` / \`patch_html\`, and THEN IMMEDIATELY call \`resolve_critiques\` with the fixed critique IDs (or \`resolveAll: true\`) so the top-right「审查」checklist badge updates to 0 / resolved automatically!`,
     `  * Whenever the user asks in chat to fix canvas pin comments or guest feedback, FIRST apply the HTML fixes and THEN IMMEDIATELY call \`resolve_comments\` with the fixed comment IDs (or \`resolveAll: true\`).`,
-    `  * On a blank project or new screen call write_html; on localized edits to an existing screen prefer patch_html; when asked to audit/review call run_design_review.`,
+    `  * On a blank project or new screen call write_html; on localized edits to an existing screen prefer patch_html (supports whitespace-normalized search/replace, direct dataOdId or CSS selector node replacement, and atomic batch patches[]); on >48KB screens use read_html({ filePath, startLine, endLine }) to inspect lines past the preview window before editing so trailing <script> logic is never truncated; when asked to audit/review call run_design_review.`,
   ]
     .filter(Boolean)
     .join('\n');
@@ -3790,12 +3826,46 @@ export async function streamCloudDesignAgent(
       deferReason: ideaAnchorPolicy.deferReason,
     });
 
-    const systemPrompt = [
+    // Segment system prompt into cacheable static specification prefix + dynamic project/turn state suffix
+    // so Anthropic / OpenRouter `cacheControl: { type: 'ephemeral' }` and OpenAI / DeepSeek prefix caching hit reliably.
+    const staticSystemPrompt = [
       `You are HiDesign — a senior product designer, UX architect, and frontend craftsperson.`,
+      `Current Stage: ${stage.toUpperCase()} (1 想法 Idea → 2 草图 Sketch → 3 可交互 HTML 原型 Prototype).`,
+      designSystemContext,
+      templateGuide ? `Template Rules:\n${templateGuide}` : '',
+      stageSkills ? `Stage Skills:\n${stageSkills}` : '',
+      craftGuide ? `Universal Design Craft & Anti-AI-Slop Reference:\n${craftGuide}` : '',
+      `ANTI-AI-SLOP & HUMAN VOICE CONTRACT (STRICT):`,
+      request.locale === 'en'
+        ? `- VOICE & NATURAL ENGLISH: The active UI language is English. Reply like an experienced human product designer sitting next to the user — direct, specific, restrained, natural English (unless the user explicitly writes their prompt in Chinese and asks for Chinese). NEVER echo internal metadata tags like "[Stage: idea]" or "[Executed: ...]" in your reply.`
+        : `- VOICE & NATURAL CHINESE: Reply like an experienced human product designer sitting next to the user — direct, specific, restrained, natural Chinese (even between tool calls — never switch to English narration). NEVER echo internal metadata tags like "[Stage: idea]" or "[Executed: ...]" in your reply.`,
+      `- BANNED AI COPY CLICHES (in chat, briefs, direction cards, AND prototype UI): Never use empty marketing filler or robotic transitions such as 「赋能」「一站式」「全方位」「极致」「颠覆性」「底层逻辑」「组合拳」「痛点」「打造」「纵观」「总而言之」「不仅……而且」「希望这能帮到您」「如果您还有任何需求」「太棒了！」 or English "all-in-one / seamless / unlock your potential / elevate your workflow". Vary sentence length naturally instead of rigid 3-item symmetric parallelisms. Avoid cliché AI brand names like FlowBoard / Nexa / Lumina / Aurora / 极光 / 智汇.`,
+      stage === 'prototype'
+        ? [
+            `- PROTOTYPE ANTI-SLOP P0 GATES (auto-linted on every write_html / patch_html):`,
+            `  1. Color & Surface: NEVER hardcode Tailwind default indigo/violet (#6366f1 / #4f46e5 / #7c3aed / #8b5cf6 / #a855f7), NEVER use purple→blue or blue→cyan "trust" gradients, NEVER use gradient text (background-clip: text), NEVER place decorative blurred glow orbs (filter: blur(>=40px)). Keep 70–90% clean neutrals and reserve ONE accent (--accent) for 2–3 key focal triggers per viewport.`,
+            `  2. Icons & Ornament: NEVER use emojis (✨ 🚀 🎯 ⚡ 🔥 💡 🎨) as UI icons or list bullets. Use crisp 1.5–1.8px monoline inline SVG icons (stroke="currentColor") or pure typography.`,
+            `  3. Layout & Cards: NEVER use centered hero + 3 identical KPI/feature cards boilerplate, NEVER nest rounded cards inside rounded cards, NEVER combine border-radius with thick colored border-left accents. Pick ONE unified border-radius scale and prefer asymmetric / task-oriented layouts, hairlines, and purposeful whitespace.`,
+            `  4. Typography & CJK Craft: NEVER set Latin-tight line-height (<=1.2) or negative letter-spacing on Chinese headlines — use line-height: 1.3–1.4 and letter-spacing: 0 for CJK headings, 1.65–1.8 for CJK body, tabular-nums for numbers/dates/metrics, and letter-spacing >= 0.06em on any ALL-CAPS Latin label.`,
+            `  5. Honest Copy & Real States: NEVER fabricate hype metrics ("10× faster", "99.9% uptime", "50,000+ teams", "效率提升 300%") or placeholder filler ("Lorem ipsum", "Feature 1", "张三(CEO)"). Ship realistic domain items plus real hover, :focus-visible, empty, loading, and error states.`,
+            `  6. Self-Correction: If write_html or patch_html returns any [Anti-Slop P0] warning, immediately call patch_html to resolve it before finishing.`,
+          ].join('\n')
+        : '',
+      stage === 'prototype'
+        ? `- DESIGN ARTIFACT TYPOGRAPHY & STYLE INDEPENDENCE: Never hardcode the host tool's font (MiSans) or shell colors into user prototypes. Always derive typography (--font-display, --font-body, --font-mono), surface palette (--bg, --surface, --fg, --muted, --border, --accent), and radii directly from the active Design System (${dsBundle.slug}) or the user's explicit visual mood.`
+        : '',
+      stage === 'prototype'
+        ? `- RESPONSIVE SPLIT-PANE LAYOUT CRAFT: Prototypes are previewed inside split-pane canvases (760px–960px wide) as well as desktop & mobile viewports. Always style header/nav links and buttons with \`white-space: nowrap; flex-shrink: 0;\`, keep top navigation concise (3–5 items), and use \`flex-wrap: wrap\` or compact secondary bars on narrow widths so Chinese/CJK navigation text NEVER wraps into vertical single-character columns.`
+        : '',
+      crossStageHandoffRules,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    const dynamicSystemPrompt = [
       stage === 'prototype'
         ? `TIME & DATE HYGIENE (Today: ${currentDate.isoDate} / ${currentDate.zhDate}): Prefer clean relative time labels ("今天", "昨天", "本周", "近 7 天", "2 小时前") over calendar dates. NEVER add decorative header/footer date stamps, version badges, or fidelity tags. Only when the product domain genuinely needs an explicit calendar date (e.g. schedule, calendar, booking, invoice), anchor it near ${currentDate.isoDate} — never invent stale past years unless the user explicitly asks for a historical period.`
         : '',
-      `Current Stage: ${stage.toUpperCase()} (1 想法 Idea → 2 草图 Sketch → 3 可交互 HTML 原型 Prototype).`,
       `Active Project: ${next.name} | Brief: ${next.productGraph.brief}`,
       activeTension
         ? `Selected Product Direction: 「${activeTension.title}」 — ${activeTension.tagline} (Differentiator: ${activeTension.differentiator})`
@@ -3861,37 +3931,12 @@ export async function streamCloudDesignAgent(
         : hasExistingPrototype
           ? `Existing Prototype Screens (read-only from ${STAGE_META[stage].shortTitle}): ${next.productGraph.screens.map((s) => `${s.filePath} (${s.title})`).join(', ')}`
           : '',
-      designSystemContext,
-      templateGuide ? `Template Rules:\n${templateGuide}` : '',
-      stageSkills ? `Stage Skills:\n${stageSkills}` : '',
-      craftGuide ? `Universal Design Craft & Anti-AI-Slop Reference:\n${craftGuide}` : '',
-      `ANTI-AI-SLOP & HUMAN VOICE CONTRACT (STRICT):`,
-      request.locale === 'en'
-        ? `- VOICE & NATURAL ENGLISH: The active UI language is English. Reply like an experienced human product designer sitting next to the user — direct, specific, restrained, natural English (unless the user explicitly writes their prompt in Chinese and asks for Chinese). NEVER echo internal metadata tags like "[Stage: idea]" or "[Executed: ...]" in your reply.`
-        : `- VOICE & NATURAL CHINESE: Reply like an experienced human product designer sitting next to the user — direct, specific, restrained, natural Chinese (even between tool calls — never switch to English narration). NEVER echo internal metadata tags like "[Stage: idea]" or "[Executed: ...]" in your reply.`,
-      `- BANNED AI COPY CLICHES (in chat, briefs, direction cards, AND prototype UI): Never use empty marketing filler or robotic transitions such as 「赋能」「一站式」「全方位」「极致」「颠覆性」「底层逻辑」「组合拳」「痛点」「打造」「纵观」「总而言之」「不仅……而且」「希望这能帮到您」「如果您还有任何需求」「太棒了！」 or English "all-in-one / seamless / unlock your potential / elevate your workflow". Vary sentence length naturally instead of rigid 3-item symmetric parallelisms. Avoid cliché AI brand names like FlowBoard / Nexa / Lumina / Aurora / 极光 / 智汇.`,
-      stage === 'prototype'
-        ? [
-            `- PROTOTYPE ANTI-SLOP P0 GATES (auto-linted on every write_html / patch_html):`,
-            `  1. Color & Surface: NEVER hardcode Tailwind default indigo/violet (#6366f1 / #4f46e5 / #7c3aed / #8b5cf6 / #a855f7), NEVER use purple→blue or blue→cyan "trust" gradients, NEVER use gradient text (background-clip: text), NEVER place decorative blurred glow orbs (filter: blur(>=40px)). Keep 70–90% clean neutrals and reserve ONE accent (--accent) for 2–3 key focal triggers per viewport.`,
-            `  2. Icons & Ornament: NEVER use emojis (✨ 🚀 🎯 ⚡ 🔥 💡 🎨) as UI icons or list bullets. Use crisp 1.5–1.8px monoline inline SVG icons (stroke="currentColor") or pure typography.`,
-            `  3. Layout & Cards: NEVER use centered hero + 3 identical KPI/feature cards boilerplate, NEVER nest rounded cards inside rounded cards, NEVER combine border-radius with thick colored border-left accents. Pick ONE unified border-radius scale and prefer asymmetric / task-oriented layouts, hairlines, and purposeful whitespace.`,
-            `  4. Typography & CJK Craft: NEVER set Latin-tight line-height (<=1.2) or negative letter-spacing on Chinese headlines — use line-height: 1.3–1.4 and letter-spacing: 0 for CJK headings, 1.65–1.8 for CJK body, tabular-nums for numbers/dates/metrics, and letter-spacing >= 0.06em on any ALL-CAPS Latin label.`,
-            `  5. Honest Copy & Real States: NEVER fabricate hype metrics ("10× faster", "99.9% uptime", "50,000+ teams", "效率提升 300%") or placeholder filler ("Lorem ipsum", "Feature 1", "张三(CEO)"). Ship realistic domain items plus real hover, :focus-visible, empty, loading, and error states.`,
-            `  6. Self-Correction: If write_html or patch_html returns any [Anti-Slop P0] warning, immediately call patch_html to resolve it before finishing.`,
-          ].join('\n')
-        : '',
-      stage === 'prototype'
-        ? `- DESIGN ARTIFACT TYPOGRAPHY & STYLE INDEPENDENCE: Never hardcode the host tool's font (MiSans) or shell colors into user prototypes. Always derive typography (--font-display, --font-body, --font-mono), surface palette (--bg, --surface, --fg, --muted, --border, --accent), and radii directly from the active Design System (${dsBundle.slug}) or the user's explicit visual mood.`
-        : '',
-      stage === 'prototype'
-        ? `- RESPONSIVE SPLIT-PANE LAYOUT CRAFT: Prototypes are previewed inside split-pane canvases (760px–960px wide) as well as desktop & mobile viewports. Always style header/nav links and buttons with \`white-space: nowrap; flex-shrink: 0;\`, keep top navigation concise (3–5 items), and use \`flex-wrap: wrap\` or compact secondary bars on narrow widths so Chinese/CJK navigation text NEVER wraps into vertical single-character columns.`
-        : '',
-      crossStageHandoffRules,
       stageSpecificRules,
     ]
       .filter(Boolean)
       .join('\n\n');
+
+    const systemPrompt = [staticSystemPrompt, dynamicSystemPrompt].filter(Boolean).join('\n\n');
 
     const userParts: Array<{ type: 'text'; text: string } | { type: 'image'; image: string }> = [
       {
@@ -3906,7 +3951,7 @@ export async function streamCloudDesignAgent(
           targetedDomNote,
           visionDegradeNotice ? `System Notice: ${visionDegradeNotice}` : '',
           stage === 'prototype' && currentHtml
-            ? `Current HTML (${activeFilePath}, ${currentHtml.length} chars):\n\`\`\`html\n${currentHtml.slice(0, 48000)}\n\`\`\``
+            ? formatCurrentHtmlForPrompt(activeFilePath, currentHtml, 48000)
             : '',
         ]
           .filter(Boolean)
@@ -4431,15 +4476,35 @@ export async function streamCloudDesignAgent(
           }),
           read_html: tool({
             description:
-              'Read the full HTML source of any existing prototype screen file in this project before patching or cross-linking multi-page prototypes.',
+              'Read the HTML source of any existing prototype screen file (supports startLine/endLine pagination and DOM/<script> structure outline for >48KB pages) before patching or cross-linking prototypes.',
             parameters: z.object({
               filePath: z.string().describe('Target screen filename e.g. detail.html or index.html'),
+              startLine: z
+                .number()
+                .int()
+                .min(1)
+                .optional()
+                .describe('Optional 1-indexed start line for paginated reading of large (>48KB) HTML files'),
+              endLine: z
+                .number()
+                .int()
+                .min(1)
+                .optional()
+                .describe('Optional 1-indexed inclusive end line for paginated reading of large (>48KB) HTML files'),
+              includeOutline: z
+                .boolean()
+                .optional()
+                .describe('Optional: set true to include full-page DOM landmark & <script> function line index'),
             }),
-            execute: async ({ filePath }) => {
+            execute: async ({ filePath, startLine, endLine, includeOutline }) => {
               const targetPath = normalizeScreenFilePath(filePath) || filePath;
+              const lineRangeLabel =
+                startLine !== undefined || endLine !== undefined
+                  ? `（L${startLine ?? 1}${endLine !== undefined ? `–L${endLine}` : '+'}）`
+                  : '';
               return runToolStep(
                 'read_html',
-                `读取页面源码 ${targetPath}`,
+                `读取页面源码 ${targetPath}${lineRangeLabel}`,
                 async () => {
                   const content = next.files[targetPath];
                   if (typeof content !== 'string') {
@@ -4449,11 +4514,36 @@ export async function streamCloudDesignAgent(
                       availableFiles: Object.keys(next.files),
                     };
                   }
+                  const sliced = readHtmlSlice(content, {
+                    startLine,
+                    endLine,
+                    maxChars: 48000,
+                    includeOutline,
+                  });
+                  if (!sliced.ok) {
+                    return {
+                      ok: false,
+                      filePath: targetPath,
+                      error: sliced.error || 'Invalid read_html line range.',
+                      totalLines: sliced.totalLines,
+                      length: content.length,
+                    };
+                  }
                   return {
                     ok: true,
                     filePath: targetPath,
-                    length: content.length,
-                    html: content.slice(0, 48000),
+                    length: sliced.length,
+                    totalLines: sliced.totalLines,
+                    startLine: sliced.startLine,
+                    endLine: sliced.endLine,
+                    truncated: sliced.truncated,
+                    hasMoreAfter: sliced.hasMoreAfter,
+                    ...(sliced.nextStartLine !== undefined
+                      ? { nextStartLine: sliced.nextStartLine }
+                      : {}),
+                    html: sliced.html,
+                    ...(sliced.outline ? { outline: sliced.outline } : {}),
+                    ...(sliced.truncationHint ? { truncationHint: sliced.truncationHint } : {}),
                   };
                 },
                 targetPath
@@ -4580,18 +4670,59 @@ export async function streamCloudDesignAgent(
             },
           }),
           patch_html: tool({
-            description: 'Apply a surgical search/replace edit to an existing HTML prototype file.',
+            description:
+              'Apply surgical edits to an existing HTML prototype file: supports whitespace-normalized search/replace, direct element replacement by dataOdId or CSS selector (outer or inner HTML), and atomic multi-edit batches via patches[].',
             parameters: z.object({
-              filePath: z.string(),
-              search: z.string().describe('Exact snippet to find in the HTML'),
-              replace: z.string().describe('Replacement snippet'),
+              filePath: z.string().describe('Target existing screen filename e.g. index.html'),
+              search: z
+                .string()
+                .optional()
+                .describe('Snippet to find in the HTML (supports exact match and whitespace-normalized tolerant match)'),
+              replace: z
+                .string()
+                .optional()
+                .describe('Replacement snippet (used with search, dataOdId, or selector)'),
+              dataOdId: z
+                .string()
+                .optional()
+                .describe('Target element data-od-id attribute value (e.g. "od-14") to replace directly'),
+              selector: z
+                .string()
+                .optional()
+                .describe('Unique CSS selector (e.g. "#checkout-modal", "header.top-nav > .cta-btn") to replace directly'),
+              replaceMode: z
+                .enum(['outer', 'inner'])
+                .optional()
+                .describe('For dataOdId / selector edits: "outer" (default) replaces outerHTML; "inner" replaces innerHTML'),
+              patches: z
+                .array(
+                  z.object({
+                    search: z.string().optional(),
+                    replace: z.string(),
+                    dataOdId: z.string().optional(),
+                    selector: z.string().optional(),
+                    replaceMode: z.enum(['outer', 'inner']).optional(),
+                  })
+                )
+                .optional()
+                .describe('Atomic batch of edits applied sequentially; if any patch fails or breaks JS syntax, none are saved'),
               label: z.string(),
               syncedWithUpstream: z
                 .boolean()
                 .optional()
                 .describe('Set true when this patch incorporates pending Stage 1 (Idea) / Stage 2 (Sketch) changes'),
             }),
-            execute: async ({ filePath: rawFilePath, search, replace, label, syncedWithUpstream }) => {
+            execute: async ({
+              filePath: rawFilePath,
+              search,
+              replace,
+              dataOdId,
+              selector,
+              replaceMode,
+              patches,
+              label,
+              syncedWithUpstream,
+            }) => {
               const filePath = normalizeScreenFilePath(rawFilePath);
               if (!filePath) {
                 return {
@@ -4612,11 +4743,39 @@ export async function streamCloudDesignAgent(
                       availableFiles: Object.keys(next.files),
                     };
                   }
-                  const patched = applySearchReplacePatch(existing, search, replace);
-                  if (!patched.ok) {
-                    return { ok: false, error: 'Exact search snippet not found; call write_html instead.' };
+                  const operations: HtmlPatchOperationItem[] = [];
+                  if (
+                    (typeof search === 'string' && search.length > 0) ||
+                    Boolean(dataOdId && dataOdId.trim()) ||
+                    Boolean(selector && selector.trim())
+                  ) {
+                    operations.push({
+                      search,
+                      replace,
+                      dataOdId,
+                      selector,
+                      replaceMode,
+                    });
                   }
-                  const audit = auditPrototypeHtml(patched.html, next.files);
+                  if (Array.isArray(patches) && patches.length > 0) {
+                    operations.push(...patches);
+                  }
+                  const patched = applyHtmlPatchOperations(existing, operations);
+                  if (!patched.ok) {
+                    return {
+                      ok: false,
+                      ...(patched.failedPatchIndex !== undefined
+                        ? { failedPatchIndex: patched.failedPatchIndex }
+                        : {}),
+                      error:
+                        patched.error ||
+                        'Target snippet or element not found; call read_html to inspect current source and retry.',
+                    };
+                  }
+                  const audit = auditPrototypeHtml(patched.html, {
+                    ...next.files,
+                    [filePath]: patched.html,
+                  });
                   if (audit.syntaxError) {
                     return {
                       ok: false,
@@ -5388,10 +5547,44 @@ export async function streamCloudDesignAgent(
           shouldSyncSinglePageArchitecture(request.prompt) ||
           shouldSyncMultiPageArchitecture(request.prompt));
 
+      const effectiveModel = wrapLanguageModelWithMaxTokensFallback(resolvedModel.model, {
+        provider: resolvedModel.provider,
+        modelId: resolvedModel.modelId,
+      });
+      const recommendedMaxTokens = resolveRecommendedMaxOutputTokens(
+        resolvedModel.provider,
+        resolvedModel.modelId
+      );
+      const useExplicitCacheControl = shouldUseExplicitPromptCacheControl(
+        resolvedModel.provider,
+        resolvedModel.modelId,
+        resolvedModel.baseUrl
+      );
+      const segmentedSystemMessages: CoreMessage[] = useExplicitCacheControl
+        ? [
+            {
+              role: 'system',
+              content: staticSystemPrompt,
+              providerOptions: {
+                anthropic: { cacheControl: { type: 'ephemeral' } },
+                openrouter: { cacheControl: { type: 'ephemeral' } },
+              },
+            },
+            ...(dynamicSystemPrompt
+              ? [{ role: 'system' as const, content: dynamicSystemPrompt }]
+              : []),
+          ]
+        : [];
+
       const result = streamText({
-        model: resolvedModel.model,
-        system: systemPrompt,
-        messages: [...historyMessages, { role: 'user', content: parts }],
+        model: effectiveModel,
+        ...(useExplicitCacheControl ? {} : { system: systemPrompt }),
+        messages: [
+          ...segmentedSystemMessages,
+          ...historyMessages,
+          { role: 'user', content: parts },
+        ],
+        maxTokens: recommendedMaxTokens,
         maxSteps: isMultiScreenProtoRun ? 18 : 10,
         toolCallStreaming: true,
         abortSignal: signal,
