@@ -9,6 +9,11 @@ import {
 } from '@hidesign/open-design-kit/sketch-model';
 import type { DrawAnnotationSubmission } from '@hidesign/open-design-kit/draw-overlay';
 import {
+  formatSelfHealPromptFromTelemetry,
+  hasActionableFirstFrameTelemetry,
+  type PrototypeFirstFrameTelemetry,
+} from '@hidesign/open-design-kit/preview-runtime';
+import {
   addScopeOptionToProject,
   applyDesignTweaksPatch,
   applySketchElementPatchesCrdt,
@@ -16,14 +21,18 @@ import {
   applyTensionCardUpdate,
   areSketchScenesEquivalent,
   buildCompactSketchKeepaliveDelta,
+  buildReverseSyncToIdeaPrompt,
+  buildReverseSyncToSketchPrompt,
   coalesceProjectPatchPayloads,
   collapseProjectToSingleScreen,
   computeProjectPatch,
+  computePrototypeContentRev,
   computeSketchContentRev,
   countSemanticSketchElementsFromArray,
   countSketchScreenFrames,
   deleteScreenFromProject,
   dismissPrototypeDrift,
+  dismissReversePrototypeDrift,
   dismissSketchDrift,
   ensureSnapshotBeforeOverwrite,
   evaluateStageWorkflow,
@@ -47,10 +56,12 @@ import {
   mergeRefreshedProjectSummaries,
   mergeSketchElementsCrdt,
   mergeSketchSceneJsonCrdt,
+  normalizeFreedrawSketchScene,
   normalizeProjectRename,
   parseProjectUpdatedAtMs,
   prepareStageSyncBeforeDesignSystemMutation,
   prepareStageSyncBeforeIdeaMutation,
+  prepareStageSyncBeforePrototypeMutation,
   buildWireframePromptDirective,
   formatWireframeConfigLabel,
   formatWireframeDeviceLabel,
@@ -110,6 +121,7 @@ import {
   type StageActionProposal,
   type StageMode,
   type StageSyncSource,
+  type StreamingHtmlPreviewFrame,
   type TensionCard,
   type TensionShuffleJobSnapshot,
   type ThemePolarity,
@@ -862,6 +874,24 @@ export const OpenDesignApp: React.FC<{
   );
   const collabClientIdRef = useRef<string>('');
   const pendingNotificationNavRef = useRef<NotificationRecord | null>(null);
+  const [streamingHtmlPreview, setStreamingHtmlPreview] = useState<{
+    projectId: string;
+    frame: StreamingHtmlPreviewFrame;
+  } | null>(null);
+  const [autoAuditRequest, setAutoAuditRequest] = useState<{
+    projectId: string;
+    requestId: string;
+    filePath: string;
+  } | null>(null);
+  const autoHealedRequestIdsRef = useRef<Set<string>>(new Set());
+  const [selectedSketchElementIds, setSelectedSketchElementIds] = useState<string[]>([]);
+  const sketchSelectionReaderRef = useRef<(() => string[]) | null>(null);
+  const handleRegisterSketchSelectionReader = useCallback(
+    (reader: (() => string[]) | null) => {
+      sketchSelectionReaderRef.current = reader;
+    },
+    []
+  );
   const handleFocusCommentConsumed = useCallback(() => {
     setFocusCommentId(null);
   }, []);
@@ -3416,6 +3446,16 @@ export const OpenDesignApp: React.FC<{
               startedAt: snap.startedAt,
               pendingUser: snap.pendingUser,
             });
+            if (snap.streamingHtmlPreview && snap.status === 'running') {
+              setStreamingHtmlPreview({
+                projectId: snap.projectId,
+                frame: snap.streamingHtmlPreview,
+              });
+            } else {
+              setStreamingHtmlPreview((curr) =>
+                curr?.projectId === snap.projectId ? null : curr
+              );
+            }
             if (snap.latestCatalog) {
               setCatalog(snap.latestCatalog);
             }
@@ -3475,6 +3515,21 @@ export const OpenDesignApp: React.FC<{
               ...prev,
               toolSteps: upsertStreamingToolStep(prev.toolSteps, ev.step),
             }));
+            if (ev.step.name === 'write_html') {
+              setStreamingHtmlPreview((curr) =>
+                curr?.projectId === ctx.projectId ? null : curr
+              );
+            }
+          } else if (ev.type === 'html_preview_delta') {
+            setStreamingHtmlPreview({
+              projectId: ctx.projectId,
+              frame: {
+                toolCallId: ev.toolCallId,
+                filePath: ev.filePath,
+                html: ev.html,
+                ...(ev.done ? { done: true } : {}),
+              },
+            });
           } else if (ev.type === 'text_delta') {
             if (ev.delta) {
               streamingTextStoreRef.current?.appendText(ev.delta);
@@ -3490,6 +3545,9 @@ export const OpenDesignApp: React.FC<{
               void fetchDesignSystemBundle(updatedDs.slug);
             }
           } else if (ev.type === 'project_update') {
+            setStreamingHtmlPreview((curr) =>
+              curr?.projectId === ev.project.id ? null : curr
+            );
             // Advance stepBase across streamed project_update frames so multi-step Agent runs
             // (write -> patch -> rename/delete -> end-of-run groupId) compute exact incremental
             // deltas without resurrecting renamed/deleted screens or clobbering concurrent user edits.
@@ -3510,6 +3568,7 @@ export const OpenDesignApp: React.FC<{
             );
           } else if (ev.type === 'done') {
             sawTerminalEvent = true;
+            setStreamingHtmlPreview(null);
             if (ev.response.catalog) {
               setCatalog(ev.response.catalog);
             }
@@ -3549,9 +3608,11 @@ export const OpenDesignApp: React.FC<{
               .catch(() => undefined);
           } else if (ev.type === 'aborted') {
             sawTerminalEvent = true;
+            setStreamingHtmlPreview(null);
             notify('已停止当前生成');
           } else if (ev.type === 'error') {
             sawTerminalEvent = true;
+            setStreamingHtmlPreview(null);
             streamingTextStoreRef.current?.flush();
             const accumulatedThinking = streamingTextStoreRef.current?.getSnapshot().thinking || '';
             appendErrorTurnForProject(
@@ -3795,6 +3856,7 @@ export const OpenDesignApp: React.FC<{
           userRequestedStopRef.current = false;
           liveStreamMetaRef.current = { active: false, toolSteps: [] };
           streamingTextStoreRef.current?.reset();
+          setStreamingHtmlPreview(null);
           setStreaming(EMPTY_STREAMING);
         }
       }
@@ -3936,6 +3998,8 @@ export const OpenDesignApp: React.FC<{
         contextRefs?: ContextChipRef[];
         quotedContext?: string;
         annotation?: DrawAnnotationSubmission;
+        selectedSketchElementIds?: string[];
+        isAutoHealPass?: boolean;
       }
     ): Promise<ProjectRecord | null> => {
       if (!canWriteProject) {
@@ -3966,6 +4030,12 @@ export const OpenDesignApp: React.FC<{
       }
       const baseBeforeRun: ProjectRecord = JSON.parse(JSON.stringify(freshTarget));
       const runStage: StageMode = opts.stageOverride || freshTarget.activeStage;
+      const liveSketchSelectedIds =
+        runStage === 'sketch'
+          ? opts.selectedSketchElementIds ??
+            sketchSelectionReaderRef.current?.() ??
+            selectedSketchElementIds
+          : undefined;
       let effectiveSketchPngBase64 = opts.sketchPngBase64;
       if (!effectiveSketchPngBase64) {
         const wfAtSend = evaluateStageWorkflow(freshTarget);
@@ -4039,6 +4109,11 @@ export const OpenDesignApp: React.FC<{
                   }
                 : undefined,
             sketchPngBase64: effectiveSketchPngBase64,
+            selectedSketchElementIds:
+              liveSketchSelectedIds && liveSketchSelectedIds.length > 0
+                ? liveSketchSelectedIds
+                : undefined,
+            isAutoHealPass: opts.isAutoHealPass ? true : undefined,
             referenceImages: opts.referenceImages,
             contextRefs: opts.contextRefs,
             quotedContext: opts.quotedContext,
@@ -4175,12 +4250,43 @@ export const OpenDesignApp: React.FC<{
           userRequestedStopRef.current = false;
           liveStreamMetaRef.current = { active: false, toolSteps: [] };
           streamingTextStoreRef.current?.reset();
+          setStreamingHtmlPreview(null);
           setStreaming(EMPTY_STREAMING);
         }
       }
 
       if (conflictRunToAttach) {
         return attachToAgentRun(conflictRunToAttach);
+      }
+
+      // Bounded 1-round zero-click post-generation first-frame self-healing probe
+      if (
+        completedProject &&
+        runStage === 'prototype' &&
+        !opts.isAutoHealPass &&
+        !userRequestedStopRef.current &&
+        !pageUnloadingRef.current
+      ) {
+        const beforeProtoRev = computePrototypeContentRev(
+          baseBeforeRun.files,
+          baseBeforeRun.productGraph.screens
+        );
+        const afterProtoRev = computePrototypeContentRev(
+          completedProject.files,
+          completedProject.productGraph.screens
+        );
+        if (afterProtoRev && afterProtoRev !== beforeProtoRev) {
+          const auditFp =
+            (completedProject.activeScreenFilePath &&
+              completedProject.files[completedProject.activeScreenFilePath]
+              ? completedProject.activeScreenFilePath
+              : Object.keys(completedProject.files)[0]) || 'index.html';
+          setAutoAuditRequest({
+            projectId: completedProject.id,
+            requestId: `audit-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            filePath: auditFp,
+          });
+        }
       }
       return completedProject;
     },
@@ -5151,6 +5257,39 @@ export const OpenDesignApp: React.FC<{
         }
       } catch {
         notify('切换模型失败，请检查网络连接');
+      }
+    },
+    [handleUnauthorized, notify]
+  );
+
+  const handleUpdateModelRouting = useCallback(
+    async (patch: {
+      fastModelId?: string | null;
+      flagshipModelId?: string | null;
+      autoFailoverEnabled?: boolean;
+    }) => {
+      try {
+        const res = await fetch('/api/settings/byok', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ routing: patch }),
+        });
+        if (res.status === 401) {
+          handleUnauthorized();
+          return;
+        }
+        const json = (await res.json().catch(() => ({}))) as {
+          vault?: ByokVaultStatus;
+          error?: string;
+        };
+        if (res.ok && json.vault) {
+          setVaultStatus(json.vault);
+          notify('已更新多模型智能路由与容灾策略');
+        } else {
+          notify(json.error || '更新模型路由策略失败');
+        }
+      } catch {
+        notify('更新模型路由策略失败，请检查网络连接');
       }
     },
     [handleUnauthorized, notify]
@@ -7511,6 +7650,244 @@ export const OpenDesignApp: React.FC<{
     notify('已保留当前原型');
   }, [canWriteProject, mutateAndPersistProject, notify]);
 
+  const handleDismissReverseDrift = useCallback(() => {
+    if (!canWriteProject) return;
+    const targetId = activeProjectIdRef.current;
+    if (!targetId) return;
+    void mutateAndPersistProject(targetId, (latest) => ({
+      ...latest,
+      stageSync: dismissReversePrototypeDrift(latest),
+    }));
+    notify('已保留当前上游文档');
+  }, [canWriteProject, mutateAndPersistProject, notify]);
+
+  const handleReverseSyncFromPrototype = useCallback(
+    async (target: 'idea' | 'sketch' | 'both') => {
+      if (!canWriteProject) return;
+      const proj = activeProjectRef.current;
+      if (!proj) return;
+      if (streamingActiveRef.current) {
+        notify('已有任务正在运行，请等待完成后再执行逆向同步');
+        return;
+      }
+      if (!isLiveModel) {
+        promptMissingModelConfig('从原型逆向同步');
+        return;
+      }
+      let hydrated = proj;
+      if (hydrated.listSummaryOnly) {
+        hydrated = (await hydrateSummaryProject(hydrated.id)) || hydrated;
+      }
+      if (Object.keys(hydrated.files || {}).length === 0) {
+        notify('请先在「3 原型」生成页面后再执行逆向同步');
+        return;
+      }
+      const loc = localeRef.current;
+
+      if (target === 'idea') {
+        const { ok, project: switched } = await mutateAndPersistProject(hydrated.id, (latest) => ({
+          ...latest,
+          activeStage: 'idea',
+        }));
+        if (!ok || !switched) return;
+        const built = buildReverseSyncToIdeaPrompt(switched, loc);
+        await runAgentStream(switched, {
+          stageOverride: 'idea',
+          syncSource: 'prototype-to-idea',
+          displayContent: built.displayContent,
+          prompt: built.prompt,
+        });
+        return;
+      }
+
+      if (target === 'sketch') {
+        const { ok, project: switched } = await mutateAndPersistProject(hydrated.id, (latest) => ({
+          ...latest,
+          activeStage: 'sketch',
+        }));
+        if (!ok || !switched) return;
+        const built = buildReverseSyncToSketchPrompt(switched, loc);
+        await runAgentStream(switched, {
+          stageOverride: 'sketch',
+          syncSource: 'prototype-to-sketch',
+          displayContent: built.displayContent,
+          prompt: built.prompt,
+        });
+        return;
+      }
+
+      // target === 'both': sequentially sync Stage 1 (Idea) then Stage 2 (Sketch)
+      const { ok: okIdea, project: ideaProj } = await mutateAndPersistProject(
+        hydrated.id,
+        (latest) => ({
+          ...latest,
+          activeStage: 'idea',
+        })
+      );
+      if (!okIdea || !ideaProj) return;
+      const ideaBuilt = buildReverseSyncToIdeaPrompt(ideaProj, loc);
+      const afterIdea = await runAgentStream(ideaProj, {
+        stageOverride: 'idea',
+        syncSource: 'prototype-to-idea',
+        displayContent: ideaBuilt.displayContent,
+        prompt: ideaBuilt.prompt,
+      });
+      if (!afterIdea || userRequestedStopRef.current) return;
+
+      const { ok: okSketch, project: sketchProj } = await mutateAndPersistProject(
+        afterIdea.id,
+        (latest) => ({
+          ...latest,
+          activeStage: 'sketch',
+        })
+      );
+      if (!okSketch || !sketchProj) return;
+      const sketchBuilt = buildReverseSyncToSketchPrompt(sketchProj, loc);
+      await runAgentStream(sketchProj, {
+        stageOverride: 'sketch',
+        syncSource: 'prototype-to-idea-and-sketch',
+        displayContent: sketchBuilt.displayContent,
+        prompt: sketchBuilt.prompt,
+      });
+    },
+    [
+      canWriteProject,
+      hydrateSummaryProject,
+      isLiveModel,
+      mutateAndPersistProject,
+      notify,
+      promptMissingModelConfig,
+      runAgentStream,
+    ]
+  );
+
+  const handleTidyFreedrawSketch = useCallback(
+    async (passedSelectedIds?: string[]) => {
+      if (!canWriteProject) return;
+      const proj = activeProjectRef.current;
+      if (!proj) return;
+      await flushPendingLocalChanges();
+      const latest = projectsRef.current.find((p) => p.id === proj.id) || proj;
+      const liveIds =
+        sketchSelectionReaderRef.current?.() ?? passedSelectedIds ?? selectedSketchElementIds;
+      const result = normalizeFreedrawSketchScene(latest.sketchSceneJson, {
+        selectedElementIds: liveIds,
+      });
+      if (!result.changed) {
+        notify('当前画布暂无可规整的手绘自由笔迹');
+        return;
+      }
+
+      try {
+        const parsed = JSON.parse(result.sceneJson) as { elements?: SketchCrdtElement[] };
+        if (Array.isArray(parsed?.elements)) {
+          sketchRemoteApplierRef.current?.({
+            elements: parsed.elements,
+            replaceAll: true,
+          });
+        }
+      } catch {
+        // fallback via project state update
+      }
+
+      const isEnNow = localeRef.current === 'en';
+      const snapLabel = isEnNow
+        ? `Tidied ${result.normalizedStrokeCount} freehand ${result.normalizedStrokeCount === 1 ? 'stroke' : 'strokes'}`
+        : `规整手绘线框（${result.normalizedStrokeCount} 处笔迹）`;
+
+      canvasAuthoredSketchJsonByProjectRef.current.set(latest.id, result.sceneJson);
+      const { ok } = await mutateAndPersistProject(
+        latest.id,
+        (curr) => {
+          const newVerId = `ver-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+          const prevVerLen = curr.versions.length;
+          const parentBeforeBackup = resolveParentVersionId(
+            curr,
+            'excalidraw_scene',
+            'sketch.excalidraw.json'
+          );
+          const branchName = resolveActiveBranchName(
+            curr,
+            'excalidraw_scene',
+            'sketch.excalidraw.json',
+            'sketch'
+          );
+          const backedUp = ensureSnapshotBeforeOverwrite(
+            curr,
+            { kind: 'excalidraw_scene' },
+            undefined,
+            optimisticVersionActorRef.current
+          );
+          const parentVersionId =
+            backedUp.length > prevVerLen
+              ? backedUp[backedUp.length - 1]?.id ?? parentBeforeBackup
+              : parentBeforeBackup;
+          return {
+            ...curr,
+            stageSync: prepareStageSyncBeforeSketchMutation(curr, result.sceneJson),
+            sketchSceneJson: result.sceneJson,
+            versions: [
+              ...backedUp,
+              {
+                id: newVerId,
+                projectId: curr.id,
+                parentVersionId,
+                branchName,
+                stage: 'sketch',
+                kind: 'excalidraw_scene',
+                filePath: 'sketch.excalidraw.json',
+                label: snapLabel,
+                content: result.sceneJson,
+                createdAt: new Date().toISOString(),
+                ...optimisticVersionActorFieldsRef.current,
+              },
+            ],
+            activeVersionByKey: {
+              ...(curr.activeVersionByKey || {}),
+              [getArtifactVersionKey('excalidraw_scene', 'sketch.excalidraw.json')]: newVerId,
+            },
+          };
+        },
+        { forceKeys: ['sketchSceneJson', 'stageSync', 'versions', 'activeVersionByKey'] }
+      );
+      if (ok) {
+        notify(`已将 ${result.normalizedStrokeCount} 处手绘笔迹规整为对齐线框`);
+      }
+    },
+    [
+      canWriteProject,
+      flushPendingLocalChanges,
+      mutateAndPersistProject,
+      notify,
+      selectedSketchElementIds,
+    ]
+  );
+
+  const handleFirstFrameTelemetry = useCallback(
+    (filePath: string, telemetry: PrototypeFirstFrameTelemetry, requestId: string) => {
+      setAutoAuditRequest((curr) => (curr?.requestId === requestId ? null : curr));
+      if (!canWriteProject || !isLiveModel) return;
+      if (autoHealedRequestIdsRef.current.has(requestId)) return;
+      if (!hasActionableFirstFrameTelemetry(telemetry)) return;
+      if (streamingActiveRef.current || abortControllerRef.current) return;
+      if (queuedItems.length > 0) return;
+
+      const proj = activeProjectRef.current;
+      if (!proj || proj.activeStage !== 'prototype' || !proj.files[filePath]) return;
+
+      autoHealedRequestIdsRef.current.add(requestId);
+      const loc = localeRef.current === 'en' ? 'en' : 'zh';
+      const heal = formatSelfHealPromptFromTelemetry(filePath, telemetry, loc);
+      void runAgentStream(proj, {
+        stageOverride: 'prototype',
+        isAutoHealPass: true,
+        displayContent: heal.displayContent,
+        prompt: heal.prompt,
+      });
+    },
+    [canWriteProject, isLiveModel, queuedItems.length, runAgentStream]
+  );
+
   const handleUpdateBrief = useCallback(
     (nextBrief: string, baseBrief?: string) => {
       if (!canWriteProject) return;
@@ -7648,6 +8025,7 @@ export const OpenDesignApp: React.FC<{
           ];
           return normalizeProjectScreens({
             ...latest,
+            stageSync: prepareStageSyncBeforePrototypeMutation(latest),
             files: { ...latest.files, [filePath]: nextHtml },
             versions: nextVersions,
             activeVersionByKey: {
@@ -7958,9 +8336,26 @@ export const OpenDesignApp: React.FC<{
                   onSyncPrototypeFromSketch={handleSyncPrototypeFromSketch}
                   onDismissSketchDrift={handleDismissSketchDrift}
                   onDismissPrototypeDrift={handleDismissPrototypeDrift}
+                  onReverseSyncFromPrototype={handleReverseSyncFromPrototype}
+                  onDismissReverseDrift={handleDismissReverseDrift}
                   onUpdateBrief={handleUpdateBrief}
                   onGenerateWireframeSketch={handleGenerateWireframeSketch}
                   onFixRuntimeError={handleFixRuntimeError}
+                  streamingHtmlPreview={
+                    streamingHtmlPreview && streamingHtmlPreview.projectId === activeProject.id
+                      ? streamingHtmlPreview.frame
+                      : null
+                  }
+                  autoAuditRequest={
+                    autoAuditRequest && autoAuditRequest.projectId === activeProject.id
+                      ? autoAuditRequest
+                      : null
+                  }
+                  onFirstFrameTelemetry={handleFirstFrameTelemetry}
+                  selectedSketchElementIds={selectedSketchElementIds}
+                  onSelectedSketchElementsChange={setSelectedSketchElementIds}
+                  onRegisterSketchSelectionReader={handleRegisterSketchSelectionReader}
+                  onTidyFreedrawSketch={handleTidyFreedrawSketch}
                   onSketchSceneChange={handleSketchSceneChange}
                   onSaveSketch={handleSaveSketch}
                   onSelectScreenFile={handleSelectScreenFile}
@@ -8139,6 +8534,7 @@ export const OpenDesignApp: React.FC<{
             onSaveVault={handleSaveVault}
             onSelectSavedModel={handleSelectSavedModel}
             onDeleteSavedModel={handleDeleteSavedModel}
+            onUpdateModelRouting={handleUpdateModelRouting}
             onClearVault={handleClearVault}
             onRequireAuth={handleOpenAuth}
             onClose={() => {
@@ -8447,6 +8843,11 @@ export const OpenDesignApp: React.FC<{
                 hydrating={Boolean(activeProject.listSummaryOnly)}
                 critiques={activeProject.critiques}
                 activeStage={stage}
+                hasIdeaReady={
+                  Boolean(activeProject.productGraph.brief?.trim()) ||
+                  (activeProject.productGraph.tensionCards || []).length > 0
+                }
+                hasSketchElements={Boolean(activeWorkflow?.hasSketch)}
                 hasPrototypeFiles={
                   Object.keys(activeProject.files || {}).length > 0 ||
                   Boolean(activeProject.listSummaryOnly && (activeProject.screenCount ?? 0) > 0)
@@ -8485,38 +8886,60 @@ export const OpenDesignApp: React.FC<{
                     promptMissingModelConfig('执行设计走查');
                     return;
                   }
-                  const hasAnyPages =
-                    Object.keys(activeProject.files || {}).length > 0 ||
-                    Boolean(activeProject.listSummaryOnly && (activeProject.screenCount ?? 0) > 0);
-                  if (!hasAnyPages) {
+                  const targetStage = stage;
+                  if (targetStage === 'sketch' && !activeWorkflow?.hasSketch) {
+                    notify('请先在「2 草图」绘制或生成线框后再执行走查');
+                    return;
+                  }
+                  if (
+                    targetStage === 'prototype' &&
+                    Object.keys(activeProject.files || {}).length === 0 &&
+                    !(activeProject.listSummaryOnly && (activeProject.screenCount ?? 0) > 0)
+                  ) {
                     notify('请先在「3 原型」生成页面后再执行设计走查');
                     return;
                   }
                   void (async () => {
-                    if (activeProject.listSummaryOnly) {
-                      await hydrateSummaryProject(activeProject.id);
+                    let targetProj = activeProject;
+                    if (targetProj.listSummaryOnly) {
+                      targetProj = (await hydrateSummaryProject(targetProj.id)) || targetProj;
                     }
-                    const { ok, project: protoProj } = await mutateAndPersistProject(
-                      activeProject.id,
-                      (latest) => ({
-                        ...latest,
-                        activeStage: 'prototype',
-                      })
-                    );
-                    if (!ok || !protoProj) return;
-                    if (Object.keys(protoProj.files || {}).length === 0) {
+                    if (targetStage === 'prototype' && Object.keys(targetProj.files || {}).length === 0) {
                       notify('请先在「3 原型」生成页面后再执行设计走查');
                       return;
                     }
                     const isEnNow = localeRef.current === 'en';
-                    void runAgentStream(protoProj, {
-                      stageOverride: 'prototype',
-                      displayContent: isEnNow
-                        ? 'Run design system & craft critique'
-                        : '执行设计规范与质感走查',
-                      prompt: isEnNow
-                        ? 'Run a thorough design system compliance, visual hierarchy, craft/anti-slop, and usability critique across the prototype screens (include filePath per screen when multi-page, and submit findings via run_design_review).'
-                        : '请对当前原型项目执行全面的设计规范、信息层级、视觉质感、反模板化与可用性走查（如涉及多页请标注对应 filePath，并使用 run_design_review 工具提交审查项）。',
+                    const reviewPayload =
+                      targetStage === 'idea'
+                        ? {
+                            displayContent: isEnNow
+                              ? 'Run Stage 1 requirement & scope completeness review'
+                              : '执行「1 想法」需求与功能边界走查',
+                            prompt: isEnNow
+                              ? 'Run a thorough requirement & scope completeness review of Stage 1 (Idea): check target persona & scenario sharpness, direction differentiation & trade-offs, missing P0/P1 functional closed-loop capabilities (onboarding/auth/empty/error/permission boundaries), and visual system fit. Submit actionable findings via run_design_review.'
+                              : '请对当前「1 想法」执行全面的需求完备性与功能边界走查：检查目标人群与核心场景清晰度、三个产品方向的差异化取舍、产品功能清单的闭环完整度（是否遗漏关键异常/空态/权限或主流程缺口）以及视觉设计规范契合度，并使用 run_design_review 工具提交结构化可执行建议。',
+                          }
+                        : targetStage === 'sketch'
+                          ? {
+                              displayContent: isEnNow
+                                ? 'Run Stage 2 wireframe flow & state coverage review'
+                                : '执行「2 草图」交互流转与状态覆盖走查',
+                              prompt: isEnNow
+                                ? 'Run a thorough wireframe architecture & UX flow critique of Stage 2 (Sketch): check for navigation dead-ends (screens missing back/exit/next transitions), missing empty/loading/error states, unclear primary CTA hierarchy, and missing P0 scope coverage from Stage 1. Submit actionable findings via run_design_review.'
+                                : '请对当前「2 草图」线框执行全面的信息架构与交互流转走查：重点排查交互死胡同（无返回/退出或断链节点）、缺失的空状态/加载/错误反馈、主次行动点层级模糊以及与「1 想法」核心功能的漏项，并使用 run_design_review 工具提交结构化可执行建议。',
+                            }
+                          : {
+                              displayContent: isEnNow
+                                ? 'Run design system & craft critique'
+                                : '执行设计规范与质感走查',
+                              prompt: isEnNow
+                                ? 'Run a thorough design system compliance, visual hierarchy, craft/anti-slop, accessibility, and usability critique across the prototype screens (include filePath per screen when multi-page, and submit findings via run_design_review).'
+                                : '请对当前原型项目执行全面的设计规范、信息层级、视觉质感、无障碍对比度、反模板化与可用性走查（如涉及多页请标注对应 filePath，并使用 run_design_review 工具提交审查项）。',
+                            };
+                    void runAgentStream(targetProj, {
+                      stageOverride: targetStage,
+                      displayContent: reviewPayload.displayContent,
+                      prompt: reviewPayload.prompt,
                     });
                   })();
                 }}
@@ -8571,25 +8994,26 @@ export const OpenDesignApp: React.FC<{
                     promptMissingModelConfig('采纳修改');
                     return;
                   }
-                  if (Object.keys(activeProject.files || {}).length === 0) {
+                  const itemStage: StageMode = item.stage || 'prototype';
+                  if (itemStage === 'prototype' && Object.keys(activeProject.files || {}).length === 0) {
                     notify('暂无可修改的原型页面');
                     return;
                   }
                   const targetFile =
-                    item.filePath && activeProject.files[item.filePath]
+                    itemStage === 'prototype' && item.filePath && activeProject.files[item.filePath]
                       ? item.filePath
                       : activeProject.activeScreenFilePath;
                   void mutateAndPersistProject(activeProject.id, (latest) => ({
                     ...latest,
-                    activeStage: 'prototype',
-                    ...(targetFile && latest.files[targetFile]
+                    activeStage: itemStage,
+                    ...(itemStage === 'prototype' && targetFile && latest.files[targetFile]
                       ? { activeScreenFilePath: targetFile }
                       : {}),
-                  })).then(({ ok, project: protoProj }) => {
-                    if (!ok || !protoProj) return;
+                  })).then(({ ok, project: stageProj }) => {
+                    if (!ok || !stageProj) return;
                     const isEnNow = localeRef.current === 'en';
-                    void runAgentStream(protoProj, {
-                      stageOverride: 'prototype',
+                    void runAgentStream(stageProj, {
+                      stageOverride: itemStage,
                       displayContent: isEnNow
                         ? `Apply critique fix: ${item.title}`
                         : `采纳审查建议：${item.title}`,
@@ -8621,28 +9045,35 @@ export const OpenDesignApp: React.FC<{
                     promptMissingModelConfig('批量采纳审查意见');
                     return;
                   }
-                  if (Object.keys(activeProject.files || {}).length === 0) {
+                  const targetStage: StageMode = openItems[0]?.stage || stage;
+                  const sameStageItems = openItems.filter(
+                    (c) => (c.stage || 'prototype') === targetStage
+                  );
+                  if (
+                    targetStage === 'prototype' &&
+                    Object.keys(activeProject.files || {}).length === 0
+                  ) {
                     notify('暂无可修改的原型页面');
                     return;
                   }
-                  const openIds = new Set(openItems.map((c) => c.id));
-                  const digest = openItems
+                  const openIds = new Set(sameStageItems.map((c) => c.id));
+                  const digest = sameStageItems
                     .map((c, idx) => `${idx + 1}. [id=${c.id}] ${c.title}：${c.fixPrompt}`)
                     .join('\n');
                   void mutateAndPersistProject(activeProject.id, (latest) => ({
                     ...latest,
-                    activeStage: 'prototype',
-                  })).then(({ ok, project: protoProj }) => {
-                    if (!ok || !protoProj) return;
+                    activeStage: targetStage,
+                  })).then(({ ok, project: stageProj }) => {
+                    if (!ok || !stageProj) return;
                     const isEnNow = localeRef.current === 'en';
-                    void runAgentStream(protoProj, {
-                      stageOverride: 'prototype',
+                    void runAgentStream(stageProj, {
+                      stageOverride: targetStage,
                       displayContent: isEnNow
-                        ? `Apply & fix all ${openItems.length} design critique ${openItems.length === 1 ? 'item' : 'items'}`
-                        : `采纳并修复全部 ${openItems.length} 条设计审查意见`,
+                        ? `Apply & fix all ${sameStageItems.length} design critique ${sameStageItems.length === 1 ? 'item' : 'items'}`
+                        : `采纳并修复全部 ${sameStageItems.length} 条设计审查意见`,
                       prompt: isEnNow
-                        ? `Apply and fix all ${openItems.length} design critique items below, then immediately call resolve_critiques(resolveAll=true) once HTML updates are complete:\n${digest}`
-                        : `请采纳并修改以下全部 ${openItems.length} 条设计审查意见，完成 HTML 修复后立即调用 resolve_critiques(resolveAll=true) 同步更新审查清单状态：\n${digest}`,
+                        ? `Apply and fix all ${sameStageItems.length} critique items below, then immediately call resolve_critiques(critiqueIds=${JSON.stringify(Array.from(openIds))}) once updates are complete:\n${digest}`
+                        : `请采纳并修改以下全部 ${sameStageItems.length} 条设计审查意见，完成修复后立即调用 resolve_critiques(critiqueIds=${JSON.stringify(Array.from(openIds))}) 同步更新审查清单状态：\n${digest}`,
                     }).then((finalProj) => {
                       if (!finalProj) return;
                       const anyStillOpen = finalProj.critiques.some(

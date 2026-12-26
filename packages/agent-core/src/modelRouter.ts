@@ -12,11 +12,13 @@ import {
   getAiProviderLabel,
   isLocalCliProvider,
   LOCAL_CLI_DEFAULT_MODEL,
+  type AgentRunRequest,
   type AiProviderId,
   type ByokConnectivityTestResult,
   type ByokProviderConfig,
   type CloudAiProviderId,
   type LocalCliProviderId,
+  type SavedModelProfile,
 } from '@hidesign/shared';
 import { generateLocalCliText, normalizeExplicitCliModel } from './localCliRunner';
 import { detectSingleLocalCliRuntime, getLocalCliAccessPolicy } from './localCliRuntime';
@@ -1933,4 +1935,127 @@ export async function testModelConnectivity(
   } finally {
     clearTimeout(timeout);
   }
+}
+
+/**
+ * Returns `true` when an upstream LLM call failed due to HTTP 429 rate-limit / quota exhaustion,
+ * HTTP 5xx / 529 overloaded gateway failure, or transient network timeout/reset where failing over
+ * to another configured workspace vault profile is safe and high-value.
+ */
+export function isRetryableFailoverModelError(err: unknown): boolean {
+  if (!err) return false;
+  if (
+    typeof err === 'object' &&
+    err !== null &&
+    (err as { name?: unknown }).name === 'AbortError'
+  ) {
+    return false;
+  }
+  const ctx = extractModelErrorContext(err);
+  if (ctx.ssrfMessage) return false;
+  if (/\babort(?:ed|error)?\b|user cancelled/i.test(ctx.raw)) return false;
+
+  if (
+    ctx.statusCode === 429 ||
+    ctx.statusCode === 402 ||
+    ctx.statusCode === 408 ||
+    (typeof ctx.statusCode === 'number' && ctx.statusCode >= 500 && ctx.statusCode <= 599)
+  ) {
+    return true;
+  }
+
+  return /\b(?:429|500|502|503|504|520|522|524|529)\b|rate[\s_-]*limit|too many requests|insufficient[_\s-]*quota|quota exceeded|overloaded|capacity|service unavailable|bad gateway|gateway timeout|internal server error|upstream error|econnreset|etimedout|econnrefused|und_err_connect_timeout|socket hang up|fetch failed/i.test(
+    ctx.raw
+  );
+}
+
+export type ModelCapabilityTier = 'fast' | 'balanced' | 'flagship';
+
+/**
+ * Classifies a saved model profile into `fast`, `balanced`, or `flagship` capability tiers
+ * for multi-model smart routing recommendations (Q&A / shuffle -> fast, Prototype coding -> flagship).
+ */
+export function classifyModelCapabilityTier(
+  provider: AiProviderId | string,
+  modelId: string
+): ModelCapabilityTier {
+  const p = String(provider || '').trim().toLowerCase();
+  const m = String(modelId || '').trim().toLowerCase();
+
+  if (/(?:^|[-_/:.])(?:haiku|mini|nano|flash|lite|small|instant|8b|7b)(?:$|[-_/:.\d])/i.test(m)) {
+    return 'fast';
+  }
+  if (p === 'local-claude' || p === 'local-codex') {
+    return 'flagship';
+  }
+  if (
+    /(?:^|[-_/:.])(?:opus|sonnet|pro|reasoner|r1|gpt-5|gpt-4\.1|gpt-4o|o1|o3|o4)(?:$|[-_/:.\d])/i.test(
+      m
+    )
+  ) {
+    return 'flagship';
+  }
+  return 'balanced';
+}
+
+export function inferRecommendedRoutingRoles(
+  profiles: ReadonlyArray<Pick<SavedModelProfile, 'id' | 'provider' | 'model'>>
+): { fastModelId?: string; flagshipModelId?: string } {
+  if (profiles.length < 2) return {};
+  const scored = profiles.map((p, idx) => {
+    const tier = classifyModelCapabilityTier(p.provider, p.model);
+    const rank = tier === 'fast' ? 0 : tier === 'balanced' ? 1 : 2;
+    return { profile: p, tier, rank, idx };
+  });
+
+  const fastest = [...scored].sort((a, b) => a.rank - b.rank || a.idx - b.idx)[0];
+  const strongest = [...scored].sort((a, b) => b.rank - a.rank || a.idx - b.idx)[0];
+  if (!fastest || !strongest || fastest.profile.id === strongest.profile.id) {
+    return {};
+  }
+  return {
+    fastModelId: fastest.profile.id,
+    flagshipModelId: strongest.profile.id,
+  };
+}
+
+const PURE_QA_PROMPT_RE =
+  /^(?:为什么|为何|怎么理解|解释(?:一下)?|分析(?:一下)?|总结(?:一下)?|介绍(?:一下)?|请问|什么是|有哪些区别|对比一下|what\b|why\b|how\s+does\b|explain\b|summarize\b|tell\s+me\s+about\b)/i;
+
+const MUTATION_INTENT_IN_QA_RE =
+  /(?:修改|改成|改为|调整|生成|重写|绘制|添加|新增|删除|移除|修复|优化|同步|走查|审查|规整|替换|write_html|patch_html|patch_sketch|generate_wireframe|run_design_review|\b(?:change|update|modify|edit|create|generate|build|add|remove|delete|fix|refactor|sync|review|audit|patch)\b)/i;
+
+export function isPureConversationalQaPrompt(prompt: string): boolean {
+  const trimmed = (prompt || '').trim();
+  if (!trimmed || trimmed.length > 360) return false;
+  if (MUTATION_INTENT_IN_QA_RE.test(trimmed)) return false;
+  if (PURE_QA_PROMPT_RE.test(trimmed)) return true;
+  if ((trimmed.endsWith('?') || trimmed.endsWith('？')) && trimmed.length <= 160) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Classifies an incoming Agent turn into `'fast'`, `'flagship'`, or `'default'` routing tier.
+ */
+export function classifyAgentWorkloadTier(
+  request: Pick<
+    AgentRunRequest,
+    'stage' | 'prompt' | 'syncSource' | 'annotation' | 'isAutoHealPass'
+  >
+): 'fast' | 'flagship' | 'default' {
+  if (request.isAutoHealPass || request.syncSource || request.annotation) {
+    return 'flagship';
+  }
+  if (isPureConversationalQaPrompt(request.prompt)) {
+    return 'fast';
+  }
+  if (request.stage === 'prototype') {
+    return 'flagship';
+  }
+  if (request.stage === 'sketch') {
+    return 'flagship';
+  }
+  return 'default';
 }

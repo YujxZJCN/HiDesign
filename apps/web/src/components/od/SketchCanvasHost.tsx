@@ -59,6 +59,56 @@ export interface SketchCanvasHostProps
   deferCanvasMount?: boolean;
   /** Semantic element count fallback from summary metadata when sketchSceneJson was omitted on non-sketch summary shells */
   summaryElementCount?: number;
+  /** Fires after passive pointerup / keyup when the Excalidraw canvas selection set changes */
+  onSelectedElementIdsChange?: (selectedIds: string[]) => void;
+  /** Exposes synchronous live Excalidraw selectedElementIds reader for chat/tidy invocations */
+  onReadySelectionReader?: (reader: (() => string[]) | null) => void;
+}
+
+/**
+ * Reads live non-deleted `selectedElementIds` from a mounted Excalidraw `.excalidraw-container`
+ * without touching `HiDesignSketchCanvas.tsx` or attaching continuous gesture listeners.
+ */
+export function readLiveExcalidrawSelectedElementIds(root: HTMLElement | null): string[] {
+  if (!root) return [];
+  const container = root.querySelector('.excalidraw-container') as
+    | (HTMLElement & Record<string, unknown>)
+    | null;
+  if (!container) return [];
+  const fiberKey = Object.keys(container).find((k) => k.startsWith('__reactFiber$'));
+  if (!fiberKey) return [];
+
+  let fiber = container[fiberKey] as
+    | {
+        return?: unknown;
+        stateNode?: {
+          state?: { selectedElementIds?: Record<string, boolean> };
+          scene?: { getNonDeletedElements?: () => Array<{ id?: string; isDeleted?: boolean }> };
+        };
+      }
+    | null
+    | undefined;
+
+  for (let hop = 0; hop < 8 && fiber; hop += 1) {
+    const stateNode = fiber.stateNode;
+    const rawSel = stateNode?.state?.selectedElementIds;
+    if (rawSel && typeof rawSel === 'object') {
+      const picked = Object.keys(rawSel).filter((id) => Boolean(id && rawSel[id]));
+      if (picked.length === 0) return [];
+      const liveEls = stateNode?.scene?.getNonDeletedElements?.();
+      if (Array.isArray(liveEls)) {
+        const liveIds = new Set(
+          liveEls
+            .filter((el) => el && !el.isDeleted && typeof el.id === 'string')
+            .map((el) => String(el.id))
+        );
+        return picked.filter((id) => liveIds.has(id));
+      }
+      return picked;
+    }
+    fiber = fiber.return as typeof fiber;
+  }
+  return [];
 }
 
 function resolveSketchBgColor(appState: Record<string, unknown> | null | undefined): string {
@@ -71,6 +121,8 @@ export const SketchCanvasHost: React.FC<SketchCanvasHostProps> = React.memo(({
   previewRevision,
   deferCanvasMount = false,
   summaryElementCount,
+  onSelectedElementIdsChange,
+  onReadySelectionReader,
   scene,
   sceneRevision = '',
   onSave,
@@ -83,6 +135,10 @@ export const SketchCanvasHost: React.FC<SketchCanvasHostProps> = React.memo(({
     clientHydrated ? cachedSketchCanvas : null
   );
   const shellHostRef = useRef<HTMLDivElement | null>(null);
+  const liveCanvasWrapperRef = useRef<HTMLDivElement | null>(null);
+  const lastSelectionSigRef = useRef<string>('');
+  const onSelectedChangeRef = useRef(onSelectedElementIdsChange);
+  onSelectedChangeRef.current = onSelectedElementIdsChange;
   const mountedRef = useRef(true);
   const previewEncodeSeqRef = useRef(0);
   const effectivePreviewRev = previewRevision || sceneRevision;
@@ -191,21 +247,63 @@ export const SketchCanvasHost: React.FC<SketchCanvasHostProps> = React.memo(({
     []
   );
 
+  const readSelectionNow = useCallback((): string[] => {
+    return readLiveExcalidrawSelectedElementIds(liveCanvasWrapperRef.current);
+  }, []);
+
+  useEffect(() => {
+    if (!onReadySelectionReader) return;
+    if (CanvasComp && !deferCanvasMount) {
+      onReadySelectionReader(readSelectionNow);
+      return () => onReadySelectionReader(null);
+    }
+    onReadySelectionReader(null);
+    return undefined;
+  }, [CanvasComp, deferCanvasMount, onReadySelectionReader, readSelectionNow]);
+
+  useEffect(() => {
+    const wrapper = liveCanvasWrapperRef.current;
+    if (!wrapper || !CanvasComp || deferCanvasMount) return;
+    let rafId = 0;
+    const syncSelectionAfterCommit = () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        if (!mountedRef.current) return;
+        const ids = readLiveExcalidrawSelectedElementIds(wrapper);
+        const sig = [...ids].sort().join(',');
+        if (sig !== lastSelectionSigRef.current) {
+          lastSelectionSigRef.current = sig;
+          onSelectedChangeRef.current?.(ids);
+        }
+      });
+    };
+    wrapper.addEventListener('pointerup', syncSelectionAfterCommit, { passive: true });
+    wrapper.addEventListener('keyup', syncSelectionAfterCommit, { passive: true });
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      wrapper.removeEventListener('pointerup', syncSelectionAfterCommit);
+      wrapper.removeEventListener('keyup', syncSelectionAfterCommit);
+    };
+  }, [CanvasComp, deferCanvasMount, projectId]);
+
   if (CanvasComp && !deferCanvasMount) {
     return (
-      <CanvasComp
-        scene={scene}
-        sceneRevision={sceneRevision}
-        onSave={onSave}
-        saving={saving}
-        readOnly={readOnly}
-        backdropProjectId={projectId}
-        backdropRevision={effectivePreviewRev}
-        backdropToken={backdropToken}
-        onFittedCanvasReady={handleFittedCanvasReady}
-        onViewportReadyChange={handleViewportReadyChange}
-        {...restProps}
-      />
+      <div ref={liveCanvasWrapperRef} className="h-full w-full">
+        <CanvasComp
+          scene={scene}
+          sceneRevision={sceneRevision}
+          onSave={onSave}
+          saving={saving}
+          readOnly={readOnly}
+          backdropProjectId={projectId}
+          backdropRevision={effectivePreviewRev}
+          backdropToken={backdropToken}
+          onFittedCanvasReady={handleFittedCanvasReady}
+          onViewportReadyChange={handleViewportReadyChange}
+          {...restProps}
+        />
+      </div>
     );
   }
 

@@ -13,6 +13,8 @@ import {
   getWorkspaceByokStatus,
   resolveRequestUser,
   saveWorkspaceByokSecret,
+  updateWorkspaceModelRouting,
+  type ModelRoutingUpdatePatch,
 } from '@hidesign/db';
 import {
   isAiProviderId,
@@ -134,12 +136,38 @@ export async function PATCH(request: Request) {
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     const denied = checkWorkspacePermission(user, 'vault:manage');
     if (denied) return denied;
-    const parsedBody = await readJsonBodyWithLimit<{ modelId?: unknown }>(request, {
+    const parsedBody = await readJsonBodyWithLimit<{
+      modelId?: unknown;
+      routing?: ModelRoutingUpdatePatch;
+    }>(request, {
       maxBytes: API_BODY_LIMIT_AUTH_BYTES,
       invalidBodyError: 'Invalid JSON body',
     });
     if (!parsedBody.ok) return parsedBody.response;
     const body = parsedBody.data;
+
+    if (body.routing && typeof body.routing === 'object' && !Array.isArray(body.routing)) {
+      const patch: ModelRoutingUpdatePatch = {};
+      if ('fastModelId' in body.routing) {
+        patch.fastModelId =
+          typeof body.routing.fastModelId === 'string' ? body.routing.fastModelId.trim() || null : null;
+      }
+      if ('flagshipModelId' in body.routing) {
+        patch.flagshipModelId =
+          typeof body.routing.flagshipModelId === 'string'
+            ? body.routing.flagshipModelId.trim() || null
+            : null;
+      }
+      if (typeof body.routing.autoFailoverEnabled === 'boolean') {
+        patch.autoFailoverEnabled = body.routing.autoFailoverEnabled;
+      }
+      const updatedVault = await updateWorkspaceModelRouting(user.workspaceId, patch);
+      if (!updatedVault) {
+        return NextResponse.json({ error: '尚未保存任何模型配置' }, { status: 404 });
+      }
+      return NextResponse.json({ vault: enrichVault(updatedVault) });
+    }
+
     const modelId = typeof body.modelId === 'string' ? body.modelId.trim() : '';
     if (!modelId) {
       return NextResponse.json({ error: '缺少目标模型 ID' }, { status: 400 });

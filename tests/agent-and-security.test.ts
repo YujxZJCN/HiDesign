@@ -291,14 +291,24 @@ test('getAllowedToolsForStage strictly isolates stage write tools while allowing
     'update_product_graph',
     'create_design_system',
     'update_design_system',
+    'run_design_review',
+    'resolve_critiques',
     'emit_genui_decision',
     'propose_stage_action',
   ]);
   assert.equal(ideaTools.includes('write_html'), false);
   assert.equal(ideaTools.includes('generate_wireframe_sketch'), false);
+  assert.equal(ideaTools.includes('patch_sketch_elements'), false);
 
   const sketchTools = getAllowedToolsForStage('sketch');
-  assert.deepEqual(sketchTools, ['generate_wireframe_sketch', 'emit_genui_decision', 'propose_stage_action']);
+  assert.deepEqual(sketchTools, [
+    'generate_wireframe_sketch',
+    'patch_sketch_elements',
+    'run_design_review',
+    'resolve_critiques',
+    'emit_genui_decision',
+    'propose_stage_action',
+  ]);
   assert.equal(sketchTools.includes('write_html'), false);
   assert.equal(sketchTools.includes('create_design_system'), false);
   assert.equal(sketchTools.includes('update_design_system'), false);
@@ -310,6 +320,7 @@ test('getAllowedToolsForStage strictly isolates stage write tools while allowing
   assert.ok(protoTools.includes('run_design_review'));
   assert.ok(protoTools.includes('propose_stage_action'));
   assert.equal(protoTools.includes('generate_wireframe_sketch'), false);
+  assert.equal(protoTools.includes('patch_sketch_elements'), false);
   assert.equal(protoTools.includes('create_design_system'), false);
   assert.equal(protoTools.includes('update_design_system'), false);
 });
