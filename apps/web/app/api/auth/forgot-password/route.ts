@@ -66,6 +66,6 @@ export async function POST(request: Request) {
 
     return NextResponse.json(result, { headers: { 'Cache-Control': 'no-store' } });
   } catch (err) {
-    return handleAuthRouteError(err, '发送密码重置邮件失败');
+    return handleAuthRouteError(err, '发送密码重置邮件失败', request);
   }
 }

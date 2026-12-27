@@ -47,7 +47,7 @@ export async function POST(
 
   // Enforce RBAC explicitly on HTTP fallback publish too
   if (body.message.type === 'sketch_ops') {
-    const denied = checkWorkspacePermission(user, 'project:write');
+    const denied = checkWorkspacePermission(user, 'project:write', request);
     if (denied) return denied;
   }
 

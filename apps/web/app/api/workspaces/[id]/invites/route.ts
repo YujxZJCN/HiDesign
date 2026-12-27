@@ -25,7 +25,7 @@ export async function GET(
     const invites = await listWorkspaceInvites(user, id);
     return NextResponse.json({ invites }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (err) {
-    return handleAuthRouteError(err, '获取空间邀请码失败');
+    return handleAuthRouteError(err, '获取空间邀请码失败', request);
   }
 }
 
@@ -56,7 +56,7 @@ export async function POST(
       { status: 201, headers: { 'Cache-Control': 'no-store' } }
     );
   } catch (err) {
-    return handleAuthRouteError(err, '生成邀请码失败');
+    return handleAuthRouteError(err, '生成邀请码失败', request);
   }
 }
 
@@ -83,6 +83,6 @@ export async function DELETE(
       { headers: { 'Cache-Control': 'no-store' } }
     );
   } catch (err) {
-    return handleAuthRouteError(err, '撤销邀请码失败');
+    return handleAuthRouteError(err, '撤销邀请码失败', request);
   }
 }

@@ -64,7 +64,7 @@ export async function POST(request: Request) {
   try {
     const user = await resolveRequestUser(request);
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    const denied = checkWorkspacePermission(user, 'project:write');
+    const denied = checkWorkspacePermission(user, 'project:write', request);
     if (denied) return denied;
     const parsedBody = await readJsonBodyWithLimit<Record<string, unknown>>(request, {
       maxBytes: API_BODY_LIMIT_MULTIMODAL_BYTES,

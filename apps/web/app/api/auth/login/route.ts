@@ -8,7 +8,7 @@ import {
   SESSION_COOKIE_NAME,
   unlockWithAccessPassword,
 } from '@hidesign/db';
-import { isHttpsRequest } from '../../../../src/lib/authz';
+import { isHttpsRequest, localizeRequestError } from '../../../../src/lib/authz';
 import {
   API_BODY_LIMIT_AUTH_BYTES,
   readJsonBodyWithLimit,
@@ -39,7 +39,7 @@ export async function POST(request: Request) {
     if (!rl.allowed) {
       const retryAfter = Math.max(1, rl.resetAtEpochSec - Math.floor(Date.now() / 1000));
       return NextResponse.json(
-        { error: '尝试过于频繁，请稍后再试' },
+        { error: localizeRequestError(request, '尝试过于频繁，请稍后再试') },
         {
           status: 429,
           headers: {
@@ -74,7 +74,7 @@ export async function POST(request: Request) {
         const blocked = !globalFailPeek.allowed ? globalFailPeek : globalCheck;
         const retryAfter = Math.max(1, blocked.resetAtEpochSec - Math.floor(Date.now() / 1000));
         return NextResponse.json(
-          { error: '尝试过于频繁，请稍后再试' },
+          { error: localizeRequestError(request, '尝试过于频繁，请稍后再试') },
           {
             status: 429,
             headers: {
@@ -109,7 +109,7 @@ export async function POST(request: Request) {
             globalFailRl.resetAtEpochSec - Math.floor(Date.now() / 1000)
           );
           return NextResponse.json(
-            { error: '尝试过于频繁，请稍后再试' },
+            { error: localizeRequestError(request, '尝试过于频繁，请稍后再试') },
             {
               status: 429,
               headers: {
@@ -135,7 +135,7 @@ export async function POST(request: Request) {
       if (!emailRl.allowed) {
         const retryAfter = Math.max(1, emailRl.resetAtEpochSec - Math.floor(Date.now() / 1000));
         return NextResponse.json(
-          { error: '该账号登录尝试过于频繁，请稍后再试' },
+          { error: localizeRequestError(request, '该账号登录尝试过于频繁，请稍后再试') },
           {
             status: 429,
             headers: {
@@ -164,10 +164,13 @@ export async function POST(request: Request) {
     return res;
   } catch (err) {
     if (err instanceof AuthActionError) {
-      return NextResponse.json({ error: err.message, code: err.code }, { status: err.statusCode });
+      return NextResponse.json(
+        { error: localizeRequestError(request, err.message), code: err.code },
+        { status: err.statusCode }
+      );
     }
     const msg = err instanceof Error ? err.message : '认证失败';
     const status = msg.includes('HIDESIGN_ENCRYPTION_KEY') ? 500 : 401;
-    return NextResponse.json({ error: msg }, { status });
+    return NextResponse.json({ error: localizeRequestError(request, msg) }, { status });
   }
 }

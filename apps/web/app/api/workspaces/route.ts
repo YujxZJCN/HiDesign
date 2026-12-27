@@ -23,7 +23,7 @@ export async function GET(request: Request) {
     const workspaces = await listUserWorkspaces(user);
     return NextResponse.json({ workspaces }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (err) {
-    return handleAuthRouteError(err, '获取空间列表失败');
+    return handleAuthRouteError(err, '获取空间列表失败', request);
   }
 }
 
@@ -74,6 +74,6 @@ export async function POST(request: Request) {
       { status: 201, headers: { 'Cache-Control': 'no-store' } }
     );
   } catch (err) {
-    return handleAuthRouteError(err, '创建空间失败');
+    return handleAuthRouteError(err, '创建空间失败', request);
   }
 }

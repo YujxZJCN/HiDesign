@@ -8,6 +8,7 @@ import {
   upsertCustomDsRecord,
 } from '@hidesign/db';
 import {
+  ENGLISH_FALLBACK_DESIGN_MD_HEADER_RE,
   FALLBACK_DESIGN_MD_HEADER_RE,
   buildCustomDesignTokensCss,
   buildCustomSpecimenHtml,
@@ -414,11 +415,14 @@ export async function createCustomDesignSystem(
         radius,
         fontDisplay,
         fontBody,
+        locale: cloneLocale,
       });
     } else if (FALLBACK_DESIGN_MD_HEADER_RE.test(designMd)) {
       designMd = designMd.replace(
         FALLBACK_DESIGN_MD_HEADER_RE,
-        `# ${cleanName} — 自定义视觉设计规范\n`
+        cloneLocale === 'en'
+          ? `# ${cleanName} — Custom Visual Design System\n`
+          : `# ${cleanName} — 自定义视觉设计规范\n`
       );
     }
 
@@ -427,6 +431,7 @@ export async function createCustomDesignSystem(
       category: cleanCategory,
       description: cleanDescription,
       tokensCss,
+      locale: cloneLocale,
     });
 
     const clonedTags = sanitizeDesignSystemTags(input.tags ?? sourceItem?.tags);
@@ -460,12 +465,19 @@ export async function createCustomDesignSystem(
     return item;
   }
 
+  const createLocale: 'zh' | 'en' = input.locale === 'en' ? 'en' : 'zh';
   const cleanName = (input.name || '').trim().slice(0, 48);
   if (!cleanName) {
     throw new Error('Invalid design system name: name is required');
   }
-  const cleanDescription = (input.description || '').trim().slice(0, 240) || `${cleanName} 视觉设计规范`;
-  const cleanCategory = (input.category || '').trim().slice(0, 24) || '自定义品牌';
+  const cleanDescription =
+    (input.description || '').trim().slice(0, 240) ||
+    (createLocale === 'en'
+      ? `${cleanName} visual design system`
+      : `${cleanName} 视觉设计规范`);
+  const cleanCategory =
+    (input.category || '').trim().slice(0, 24) ||
+    (createLocale === 'en' ? 'Custom Brand' : '自定义品牌');
   const slug = await generateUniqueCustomDsSlug(cleanName, input.slugHint);
 
   const rawMood = input.styleMood || 'minimal';
@@ -499,9 +511,14 @@ export async function createCustomDesignSystem(
   if (resolved) {
     try {
       const hasRefImg = Boolean(input.referenceImageBase64 && resolved.visionSupported);
+      const docLang = createLocale === 'en' ? 'natural English' : 'natural Chinese';
+      const typeRule =
+        createLocale === 'en'
+          ? 'typography scale/leading/tracking rules'
+          : 'CJK typography leading/tracking rules';
       const enrichmentPrompt = hasRefImg
-        ? `A brand reference screenshot is attached for custom design system "${cleanName}" (Brief: ${cleanDescription}, mood=${rawMood}). Visually inspect the screenshot and extract its REAL dominant canvas background (--bg), elevated card/surface color (--surface), primary ink/text (--fg), secondary muted text (--muted), signature accent CTA/brand color (--accent), and typical border radius in pixels (radiusPx). Start your reply with a fenced \`\`\`json block containing ONLY {"bg":"#...","surface":"#...","fg":"#...","muted":"#...","accent":"#...","radiusPx":8}, followed by a concise, practical DESIGN.md specification in natural Chinese referencing those exact extracted hex tokens, typography scale, spacing discipline, and explicit anti-template constraints (no generic purple gradients, no emoji icons, restrained accent budget).`
-        : `Generate a concise, practical DESIGN.md specification in natural Chinese (with exact CSS token names --bg, --surface, --fg, --muted, --accent, --border, --radius-md) for a custom design system named "${cleanName}". Brief: ${cleanDescription}. Base colors: bg=${bg}, fg=${fg}, accent=${accent}, mood=${rawMood}. Include concrete palette usage ratio (70-90% neutrals, restrained single accent), CJK typography leading/tracking rules, border/elevation discipline, and explicit anti-cliché rules. Write cleanly without marketing buzzwords.`;
+        ? `A brand reference screenshot is attached for custom design system "${cleanName}" (Brief: ${cleanDescription}, mood=${rawMood}). Visually inspect the screenshot and extract its REAL dominant canvas background (--bg), elevated card/surface color (--surface), primary ink/text (--fg), secondary muted text (--muted), signature accent CTA/brand color (--accent), and typical border radius in pixels (radiusPx). Start your reply with a fenced \`\`\`json block containing ONLY {"bg":"#...","surface":"#...","fg":"#...","muted":"#...","accent":"#...","radiusPx":8}, followed by a concise, practical DESIGN.md specification in ${docLang} referencing those exact extracted hex tokens, typography scale, spacing discipline, and explicit anti-template constraints (no generic purple gradients, no emoji icons, restrained accent budget).`
+        : `Generate a concise, practical DESIGN.md specification in ${docLang} (with exact CSS token names --bg, --surface, --fg, --muted, --accent, --border, --radius-md) for a custom design system named "${cleanName}". Brief: ${cleanDescription}. Base colors: bg=${bg}, fg=${fg}, accent=${accent}, mood=${rawMood}. Include concrete palette usage ratio (70-90% neutrals, restrained single accent), ${typeRule}, border/elevation discipline, and explicit anti-cliché rules. Write cleanly without marketing buzzwords.`;
 
       let generatedText = '';
       let reportedTokens = 0;
@@ -611,6 +628,7 @@ export async function createCustomDesignSystem(
       radius,
       fontDisplay,
       fontBody,
+      locale: createLocale,
     });
   }
 
@@ -649,6 +667,7 @@ export async function createCustomDesignSystem(
     category: cleanCategory,
     description: cleanDescription,
     tokensCss,
+    locale: createLocale,
   });
 
   const createdTags = sanitizeDesignSystemTags(input.tags);
@@ -709,7 +728,7 @@ function rebuildFallbackDesignMdFromTokens(opts: {
   const accent = sanitizeCssColor(vars['--accent'], opts.swatch.accent || (isDark ? '#e4e4e7' : '#141413'));
   const accentOn = sanitizeCssColor(vars['--accent-on'], computeContrastOnColor(accent));
   const existingRadiusMatch = (vars['--radius-md'] || vars['--radius'] || '').match(/(\d+(?:\.\d+)?)/);
-  const existingMoodMatch = opts.existingDesignMd.match(/-\s*\*\*气质\*\*[：:]\s*([^\r\n]+)/);
+  const existingMoodMatch = opts.existingDesignMd.match(/-\s*\*\*(?:气质|Mood)\*\*[：:]\s*([^\r\n]+)/i);
   const parsedMood = existingMoodMatch?.[1]?.trim().toLowerCase() as DesignSystemStyleMood | undefined;
   const validMood: DesignSystemStyleMood =
     parsedMood &&
@@ -743,6 +762,7 @@ function rebuildFallbackDesignMdFromTokens(opts: {
     radius,
     fontDisplay: sanitizeCssFontStack(vars['--font-display'], defaultFonts.fontDisplay),
     fontBody: sanitizeCssFontStack(vars['--font-body'], defaultFonts.fontBody),
+    locale: ENGLISH_FALLBACK_DESIGN_MD_HEADER_RE.test(opts.existingDesignMd) ? 'en' : 'zh',
   });
 }
 

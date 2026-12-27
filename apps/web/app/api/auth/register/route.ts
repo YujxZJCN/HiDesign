@@ -7,7 +7,7 @@ import {
   SESSION_COOKIE_NAME,
 } from '@hidesign/db';
 import { resolveRequestUiLocale } from '@hidesign/shared';
-import { isHttpsRequest } from '../../../../src/lib/authz';
+import { isHttpsRequest, localizeRequestError } from '../../../../src/lib/authz';
 import {
   API_BODY_LIMIT_AUTH_BYTES,
   readJsonBodyWithLimit,
@@ -26,7 +26,7 @@ export async function POST(request: Request) {
     const mode = getAuthMode();
     if (mode !== 'accounts') {
       return NextResponse.json(
-        { error: '当前鉴权模式未开启多账号注册', code: 'ACCOUNTS_MODE_DISABLED' },
+        { error: localizeRequestError(request, '当前鉴权模式未开启多账号注册'), code: 'ACCOUNTS_MODE_DISABLED' },
         { status: 403 }
       );
     }
@@ -36,7 +36,7 @@ export async function POST(request: Request) {
     if (!rl.allowed) {
       const retryAfter = Math.max(1, rl.resetAtEpochSec - Math.floor(Date.now() / 1000));
       return NextResponse.json(
-        { error: '注册请求过于频繁，请稍后再试' },
+        { error: localizeRequestError(request, '注册请求过于频繁，请稍后再试') },
         {
           status: 429,
           headers: {
@@ -87,10 +87,13 @@ export async function POST(request: Request) {
     return res;
   } catch (err) {
     if (err instanceof AuthActionError) {
-      return NextResponse.json({ error: err.message, code: err.code }, { status: err.statusCode });
+      return NextResponse.json(
+        { error: localizeRequestError(request, err.message), code: err.code },
+        { status: err.statusCode }
+      );
     }
     const msg = err instanceof Error ? err.message : '注册失败';
     const status = msg.includes('HIDESIGN_ENCRYPTION_KEY') ? 500 : 400;
-    return NextResponse.json({ error: msg }, { status });
+    return NextResponse.json({ error: localizeRequestError(request, msg) }, { status });
   }
 }

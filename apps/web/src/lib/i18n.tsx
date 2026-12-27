@@ -391,6 +391,7 @@ export const I18nProvider: React.FC<I18nProviderProps> = ({
 }) => {
   const [catalogRevision, setCatalogRevision] = useState(0);
   const switchSeqRef = useRef(0);
+  const selfDispatchingRef = useRef(false);
   const [locale, setLocaleState] = useState<UiLocale>(() => {
     const resolved = initialLocale
       ? normalizeUiLocale(initialLocale)
@@ -416,7 +417,11 @@ export const I18nProvider: React.FC<I18nProviderProps> = ({
             currentClientLocale = 'en';
             setCatalogRevision((r) => r + 1);
           })
-          .catch(() => undefined);
+          .catch(() => {
+            if (switchSeqRef.current !== seq) return;
+            setLocaleState('en');
+            currentClientLocale = 'en';
+          });
         return;
       }
       setLocaleState(norm);
@@ -437,7 +442,10 @@ export const I18nProvider: React.FC<I18nProviderProps> = ({
             persistBrowserLocale('en');
             setCatalogRevision((r) => r + 1);
           })
-          .catch(() => undefined);
+          .catch(() => {
+            if (switchSeqRef.current !== seq) return;
+            persistBrowserLocale('en');
+          });
         return;
       }
       persistBrowserLocale(norm);
@@ -455,7 +463,8 @@ export const I18nProvider: React.FC<I18nProviderProps> = ({
         })
         .catch(() => {
           if (switchSeqRef.current !== seq) return;
-          persistBrowserLocale(locale);
+          persistBrowserLocale('en');
+          setLocaleState('en');
         });
       return;
     }
@@ -465,6 +474,42 @@ export const I18nProvider: React.FC<I18nProviderProps> = ({
     }
   }, []);
 
+  // Automatic catalog recovery if initial switch to 'en' occurred while offline
+  useEffect(() => {
+    if (typeof window === 'undefined' || locale !== 'en' || isEnglishExactCatalogLoaded()) {
+      return;
+    }
+    let cancelled = false;
+    const retryLoadCatalog = () => {
+      if (cancelled || isEnglishExactCatalogLoaded()) return;
+      void ensureEnglishExactCatalogLoaded()
+        .then(() => {
+          if (!cancelled) {
+            setCatalogRevision((r) => r + 1);
+          }
+        })
+        .catch(() => undefined);
+    };
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        retryLoadCatalog();
+      }
+    };
+    window.addEventListener('online', retryLoadCatalog);
+    window.addEventListener('focus', retryLoadCatalog);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibility);
+    }
+    return () => {
+      cancelled = true;
+      window.removeEventListener('online', retryLoadCatalog);
+      window.removeEventListener('focus', retryLoadCatalog);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibility);
+      }
+    };
+  }, [locale, catalogRevision]);
+
   const setLocale = useCallback((nextRaw: UiLocale) => {
     const next = normalizeUiLocale(nextRaw);
     const seq = ++switchSeqRef.current;
@@ -472,7 +517,12 @@ export const I18nProvider: React.FC<I18nProviderProps> = ({
       persistBrowserLocale(next);
       setLocaleState(next);
       if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent<UiLocale>(LOCALE_CHANGE_EVENT, { detail: next }));
+        selfDispatchingRef.current = true;
+        try {
+          window.dispatchEvent(new CustomEvent<UiLocale>(LOCALE_CHANGE_EVENT, { detail: next }));
+        } finally {
+          selfDispatchingRef.current = false;
+        }
       }
     };
     if (next === 'en' && typeof window !== 'undefined' && !isEnglishExactCatalogLoaded()) {
@@ -519,7 +569,11 @@ export const I18nProvider: React.FC<I18nProviderProps> = ({
               setCatalogRevision((r) => r + 1);
               setLocaleState('en');
             })
-            .catch(() => undefined);
+            .catch(() => {
+              if (switchSeqRef.current !== seq) return;
+              applySyncedLocaleDom('en');
+              setLocaleState('en');
+            });
           return;
         }
         applySyncedLocaleDom(next);
@@ -527,6 +581,7 @@ export const I18nProvider: React.FC<I18nProviderProps> = ({
       }
     };
     const onCustom = (e: Event) => {
+      if (selfDispatchingRef.current) return;
       const detail = (e as CustomEvent<UiLocale>).detail;
       if (detail === 'en' || detail === 'zh') {
         const seq = ++switchSeqRef.current;
@@ -538,7 +593,11 @@ export const I18nProvider: React.FC<I18nProviderProps> = ({
               setCatalogRevision((r) => r + 1);
               setLocaleState('en');
             })
-            .catch(() => undefined);
+            .catch(() => {
+              if (switchSeqRef.current !== seq) return;
+              applySyncedLocaleDom('en');
+              setLocaleState('en');
+            });
           return;
         }
         applySyncedLocaleDom(detail);

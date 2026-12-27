@@ -26,6 +26,8 @@ import {
 import {
   canAssignWorkspaceRole,
   canModifyWorkspaceMember,
+  formatCollaboratorDisplayName,
+  formatSystemWorkspaceDisplayName,
   getWorkspaceRoleDescription,
   getWorkspaceRoleLabel,
   hasWorkspacePermission,
@@ -970,14 +972,14 @@ export const AccountWorkspacePanel: React.FC<AccountWorkspacePanelProps> = ({
       <div className="mt-4 space-y-3.5 text-[12.5px]">
         <div className="rounded-[9px] border border-black/[0.08] bg-[#faf9f6] p-3.5">
           <div className="flex items-center justify-between gap-2">
-            <div className="font-medium text-[#181715]"><RawText>{user.name}</RawText></div>
+            <div className="font-medium text-[#181715]"><RawText>{formatCollaboratorDisplayName(user.name, locale)}</RawText></div>
             <span className="rounded bg-black/[0.06] px-1.5 py-0.5 text-[10.5px] font-medium whitespace-nowrap text-[#57554e]">
               {getWorkspaceRoleLabel(user.role, { isWorkspaceOwner: user.isWorkspaceOwner }, locale)}
             </span>
           </div>
           <div className="mt-0.5 text-[11.5px] text-[#68665f]"><RawText>{user.email}</RawText></div>
           <div className="mt-2 flex items-center justify-between border-t border-black/[0.06] pt-2 text-[11px] text-[#8a8880]">
-            <span>{tx('空间：', 'Workspace: ')}<RawText>{user.workspaceName}</RawText></span>
+            <span>{tx('空间：', 'Workspace: ')}<RawText>{formatSystemWorkspaceDisplayName(user.workspaceName, locale)}</RawText></span>
             <span className="font-mono uppercase tracking-[0.06em]">{user.role}</span>
           </div>
         </div>
@@ -1002,7 +1004,7 @@ export const AccountWorkspacePanel: React.FC<AccountWorkspacePanelProps> = ({
                   <div key={m.userId} className="flex items-center justify-between gap-2 py-1.5 text-[11.5px]">
                     <div className="min-w-0">
                       <div className="truncate font-medium text-[#181715]">
-                        <RawText>{m.name}</RawText>
+                        <RawText>{formatCollaboratorDisplayName(m.name, locale)}</RawText>
                         {m.isSelf && <span className="ml-1 text-[10px] font-normal text-[#8a8880]">(我)</span>}
                       </div>
                       <div className="truncate text-[10.5px] text-[#8a8880]"><RawText>{m.email}</RawText></div>
@@ -1058,12 +1060,14 @@ export const AccountWorkspacePanel: React.FC<AccountWorkspacePanelProps> = ({
             />
           ) : (
             <div className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[#181715] text-[12px] font-medium text-white">
-              {(user.name || user.email || '?').slice(0, 1).toUpperCase()}
+              {(formatCollaboratorDisplayName(user.name, locale) || user.email || '?')
+                .slice(0, 1)
+                .toUpperCase()}
             </div>
           )}
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <span className="truncate text-[13px] font-medium text-[#181715]"><RawText>{user.name}</RawText></span>
+              <span className="truncate text-[13px] font-medium text-[#181715]"><RawText>{formatCollaboratorDisplayName(user.name, locale)}</RawText></span>
               <span className="shrink-0 whitespace-nowrap rounded bg-black/[0.06] px-1.5 py-0.5 text-[10.5px] font-medium text-[#57554e]">
                 {getWorkspaceRoleLabel(user.role, { isWorkspaceOwner: user.isWorkspaceOwner }, locale)}
               </span>
@@ -1073,7 +1077,7 @@ export const AccountWorkspacePanel: React.FC<AccountWorkspacePanelProps> = ({
               <span>·</span>
               <span className="truncate">
                 {tx('当前空间：', 'Current workspace: ')}
-                <RawText>{user.workspaceName}</RawText>
+                <RawText>{formatSystemWorkspaceDisplayName(user.workspaceName, locale)}</RawText>
               </span>
             </div>
           </div>
@@ -1225,7 +1229,7 @@ export const AccountWorkspacePanel: React.FC<AccountWorkspacePanelProps> = ({
                           </div>
                         ) : (
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="truncate font-medium text-[#181715]"><RawText>{ws.name}</RawText></span>
+                            <span className="truncate font-medium text-[#181715]"><RawText>{formatSystemWorkspaceDisplayName(ws.name, locale)}</RawText></span>
                             {ws.isCurrent && (
                               <span className="rounded bg-[#181715] px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap text-white">
                                 当前
@@ -1477,7 +1481,7 @@ export const AccountWorkspacePanel: React.FC<AccountWorkspacePanelProps> = ({
                 {localWorkspaces.map((ws) => (
                   <option key={ws.id} value={ws.id}>
                     <RawText>
-                      {`${ws.name} (${getWorkspaceRoleLabel(ws.role, { isWorkspaceOwner: ws.isOwner }, locale)})`}
+                      {`${formatSystemWorkspaceDisplayName(ws.name, locale)} (${getWorkspaceRoleLabel(ws.role, { isWorkspaceOwner: ws.isOwner }, locale)})`}
                     </RawText>
                   </option>
                 ))}
@@ -1489,7 +1493,7 @@ export const AccountWorkspacePanel: React.FC<AccountWorkspacePanelProps> = ({
             <div className="rounded-[8px] border border-black/[0.07] bg-[#faf9f6] px-3 py-2 text-[11px] text-[#57554e]">
               {isEn ? (
                 <>
-                  Your role in &ldquo;<RawText>{selectedWorkspace.name}</RawText>&rdquo; is{' '}
+                  Your role in &ldquo;<RawText>{formatSystemWorkspaceDisplayName(selectedWorkspace.name, 'en')}</RawText>&rdquo; is{' '}
                   <strong className="font-medium text-[#181715]">
                     {getWorkspaceRoleLabel(
                       selectedWorkspace.role,
@@ -1548,7 +1552,7 @@ export const AccountWorkspacePanel: React.FC<AccountWorkspacePanelProps> = ({
                     <div className="flex items-center justify-between gap-2">
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5">
-                          <span className="truncate font-medium text-[#181715]"><RawText>{m.name}</RawText></span>
+                          <span className="truncate font-medium text-[#181715]"><RawText>{formatCollaboratorDisplayName(m.name, locale)}</RawText></span>
                           {m.isSelf && (
                             <span className="rounded bg-black/[0.06] px-1 py-0.5 text-[10px] text-[#57554e]">
                               我
@@ -1979,7 +1983,7 @@ export const AccountWorkspacePanel: React.FC<AccountWorkspacePanelProps> = ({
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5">
                         <span className="truncate font-medium text-[#181715]">
-                          <RawText>{s.workspaceName}</RawText>
+                          <RawText>{formatSystemWorkspaceDisplayName(s.workspaceName, locale)}</RawText>
                         </span>
                         {s.isCurrent && (
                           <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap text-emerald-800">

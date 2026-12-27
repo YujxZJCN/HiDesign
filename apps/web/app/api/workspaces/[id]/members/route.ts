@@ -28,7 +28,7 @@ export async function GET(
     const members = await listWorkspaceMembers(user, id);
     return NextResponse.json({ members }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (err) {
-    return handleAuthRouteError(err, '获取空间成员失败');
+    return handleAuthRouteError(err, '获取空间成员失败', request);
   }
 }
 
@@ -87,6 +87,6 @@ export async function POST(
       { status: 201, headers: { 'Cache-Control': 'no-store' } }
     );
   } catch (err) {
-    return handleAuthRouteError(err, '添加成员失败');
+    return handleAuthRouteError(err, '添加成员失败', request);
   }
 }

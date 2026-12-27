@@ -18,7 +18,7 @@ import {
   type UsageSummaryRecord,
 } from '@hidesign/shared';
 import { resolveEffectiveByokForTest } from '../../../../../src/lib/byokTestUtils';
-import { checkWorkspacePermission } from '../../../../../src/lib/authz';
+import { checkWorkspacePermission, localizeRequestError } from '../../../../../src/lib/authz';
 import {
   API_BODY_LIMIT_AUTH_BYTES,
   readJsonBodyWithLimit,
@@ -36,7 +36,7 @@ export async function POST(request: Request) {
   try {
     const user = await resolveRequestUser(request);
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    const denied = checkWorkspacePermission(user, 'vault:manage');
+    const denied = checkWorkspacePermission(user, 'vault:manage', request);
     if (denied) return denied;
 
     const clientIp = extractClientIp(request);
@@ -79,15 +79,15 @@ export async function POST(request: Request) {
     let validatedProvider: AiProviderId | undefined;
     if (rawObj.provider !== undefined && rawObj.provider !== null && rawObj.provider !== '') {
       if (typeof rawObj.provider !== 'string' || !isAiProviderId(rawObj.provider)) {
-        return NextResponse.json({ error: '不支持的模型供应商' }, { status: 400 });
+        return NextResponse.json({ error: localizeRequestError(request, '不支持的模型供应商') }, { status: 400 });
       }
       validatedProvider = rawObj.provider;
     }
     if (rawObj.model !== undefined && rawObj.model !== null && typeof rawObj.model !== 'string') {
-      return NextResponse.json({ error: '模型名称格式不正确' }, { status: 400 });
+      return NextResponse.json({ error: localizeRequestError(request, '模型名称格式不正确') }, { status: 400 });
     }
     if (rawObj.apiKey !== undefined && rawObj.apiKey !== null && typeof rawObj.apiKey !== 'string') {
-      return NextResponse.json({ error: 'API Key 格式不正确' }, { status: 400 });
+      return NextResponse.json({ error: localizeRequestError(request, 'API Key 格式不正确') }, { status: 400 });
     }
     if (rawObj.baseUrl !== undefined && rawObj.baseUrl !== null && typeof rawObj.baseUrl !== 'string') {
       return NextResponse.json(

@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { checkRateLimit, importDesignSystems } from '@hidesign/agent-core';
 import { resolveRequestUser } from '@hidesign/db';
 import type { ImportDesignSystemRequest } from '@hidesign/shared';
-import { checkWorkspacePermission } from '../../../../src/lib/authz';
+import { checkWorkspacePermission, localizeRequestError } from '../../../../src/lib/authz';
 import {
   API_BODY_LIMIT_IMPORT_BYTES,
   readJsonBodyWithLimit,
@@ -19,7 +19,7 @@ export async function POST(request: Request) {
   try {
     const user = await resolveRequestUser(request);
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    const denied = checkWorkspacePermission(user, 'design_system:write');
+    const denied = checkWorkspacePermission(user, 'design_system:write', request);
     if (denied) return denied;
 
     const rl = await checkRateLimit(
@@ -30,7 +30,7 @@ export async function POST(request: Request) {
     if (!rl.allowed) {
       const retryAfter = Math.max(1, rl.resetAtEpochSec - Math.floor(Date.now() / 1000));
       return NextResponse.json(
-        { error: '导入设计规范过于频繁，请稍后再试' },
+        { error: localizeRequestError(request, '导入设计规范过于频繁，请稍后再试') },
         {
           status: 429,
           headers: {
@@ -57,7 +57,7 @@ export async function POST(request: Request) {
       (Array.isArray(body.files) && body.files.length > 0);
     if (!hasInput) {
       return NextResponse.json(
-        { error: '请提供要导入的文件、粘贴内容或远程文件地址' },
+        { error: localizeRequestError(request, '请提供要导入的文件、粘贴内容或远程文件地址') },
         { status: 400 }
       );
     }
@@ -89,6 +89,6 @@ export async function POST(request: Request) {
       msg.includes('频率受限') ||
       msg.includes('fetch failed');
     const status = isClientErr ? 400 : isUpstreamErr ? 502 : 500;
-    return NextResponse.json({ error: msg }, { status });
+    return NextResponse.json({ error: localizeRequestError(request, msg) }, { status });
   }
 }

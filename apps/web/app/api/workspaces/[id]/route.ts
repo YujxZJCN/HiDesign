@@ -68,7 +68,7 @@ export async function PATCH(
       { headers: { 'Cache-Control': 'no-store' } }
     );
   } catch (err) {
-    return handleAuthRouteError(err, '更新空间失败');
+    return handleAuthRouteError(err, '更新空间失败', request);
   }
 }
 
@@ -132,6 +132,6 @@ export async function DELETE(
       { headers: { 'Cache-Control': 'no-store' } }
     );
   } catch (err) {
-    return handleAuthRouteError(err, '删除空间失败');
+    return handleAuthRouteError(err, '删除空间失败', request);
   }
 }

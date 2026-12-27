@@ -15,11 +15,13 @@ import {
 import {
   isDailyRunQuotaExceeded,
   isLocalCliProvider,
+  resolveRequestUiLocale,
   type ExtractWebsiteDesignSystemRequest,
 } from '@hidesign/shared';
 import {
   checkRequestByokPermission,
   checkWorkspacePermission,
+  localizeRequestError,
 } from '../../../../src/lib/authz';
 import {
   API_BODY_LIMIT_IMPORT_BYTES,
@@ -37,7 +39,7 @@ export async function POST(request: Request) {
   try {
     const user = await resolveRequestUser(request);
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    const denied = checkWorkspacePermission(user, 'design_system:write');
+    const denied = checkWorkspacePermission(user, 'design_system:write', request);
     if (denied) return denied;
 
     const rl = await checkRateLimit(
@@ -48,7 +50,7 @@ export async function POST(request: Request) {
     if (!rl.allowed) {
       const retryAfter = Math.max(1, rl.resetAtEpochSec - Math.floor(Date.now() / 1000));
       return NextResponse.json(
-        { error: '网址提炼请求过于频繁，请稍后再试' },
+        { error: localizeRequestError(request, '网址提炼请求过于频繁，请稍后再试') },
         {
           status: 429,
           headers: {
@@ -68,12 +70,16 @@ export async function POST(request: Request) {
       return parsedBody.response;
     }
     const body = parsedBody.data;
+    const reqLocale = resolveRequestUiLocale(request.headers, body.locale);
 
-    const byokDenied = checkRequestByokPermission(user, body.byok);
+    const byokDenied = checkRequestByokPermission(user, body.byok, request);
     if (byokDenied) return byokDenied;
 
     if (!body.url?.trim()) {
-      return NextResponse.json({ error: '请输入要提炼设计规范的网站网址' }, { status: 400 });
+      return NextResponse.json(
+        { error: localizeRequestError(request, '请输入要提炼设计规范的网站网址') },
+        { status: 400 }
+      );
     }
 
     const wantAi = body.useAiEnhancement !== false;
@@ -93,7 +99,13 @@ export async function POST(request: Request) {
         await assertSafeByokBaseUrl(vaultByok.baseUrl);
       } catch (urlErr) {
         const diag = formatModelErrorForUser(urlErr, vaultByok.provider, vaultByok.model);
-        return NextResponse.json({ error: diag.error, hint: diag.hint }, { status: 400 });
+        return NextResponse.json(
+          {
+            error: localizeRequestError(request, diag.error),
+            hint: diag.hint ? localizeRequestError(request, diag.hint) : diag.hint,
+          },
+          { status: 400 }
+        );
       }
     }
 
@@ -110,6 +122,7 @@ export async function POST(request: Request) {
     const result = await extractDesignSystemFromWebsite(
       {
         ...body,
+        locale: reqLocale,
         url: body.url.trim(),
         useAiEnhancement: effectiveUseAi,
         byok: effectiveUseAi ? vaultByok : undefined,
@@ -143,6 +156,6 @@ export async function POST(request: Request) {
       msg.startsWith('Invalid');
     const isUpstreamErr = msg.includes('超时') || msg.includes('HTTP ') || msg.includes('fetch failed');
     const status = isClientErr ? 400 : isUpstreamErr ? 502 : 500;
-    return NextResponse.json({ error: msg }, { status });
+    return NextResponse.json({ error: localizeRequestError(request, msg) }, { status });
   }
 }

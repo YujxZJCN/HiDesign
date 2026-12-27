@@ -57,7 +57,7 @@ export async function POST(
 ) {
   const user = await resolveRequestUser(request);
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  const createDenied = checkWorkspacePermission(user, 'comment:create');
+  const createDenied = checkWorkspacePermission(user, 'comment:create', request);
   if (createDenied) return createDenied;
   const { id } = await context.params;
 
@@ -270,7 +270,7 @@ export async function PATCH(
     // Non-admin ownership & existence validation executes atomically inside updateProjectAtomic below
     // (avoids redundant pre-read of the full project record and guarantees no TOCTOU drift).
   } else if (body.status === 'open' || body.status === 'resolved_by_agent') {
-    const denied = checkWorkspacePermission(user, 'comment:manage');
+    const denied = checkWorkspacePermission(user, 'comment:manage', request);
     if (denied) return denied;
   } else {
     return NextResponse.json({ error: '缺少有效的批注操作参数' }, { status: 400 });

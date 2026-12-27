@@ -13,6 +13,8 @@ import {
   X,
 } from 'lucide-react';
 import {
+  formatCollaboratorDisplayName,
+  formatSystemWorkspaceDisplayName,
   getWorkspaceRoleLabel,
   type AuthMode,
   type AuthUser,
@@ -254,14 +256,14 @@ export const WorkspaceChrome: React.FC<WorkspaceChromeProps> = React.memo(({
             className="inline-flex h-7 max-w-[220px] shrink-0 items-center gap-1.5 rounded-[6px] px-2 text-[12px] whitespace-nowrap text-[#68665f] transition hover:bg-black/[0.04] hover:text-[#181715]"
             title={
               isSignedIn && user
-                ? `${user.workspaceName} · ${user.name} (${getWorkspaceRoleLabel(user.role, { isWorkspaceOwner: user.isWorkspaceOwner }, locale)})`
+                ? `${formatSystemWorkspaceDisplayName(user.workspaceName, locale)} · ${formatCollaboratorDisplayName(user.name, locale)} (${getWorkspaceRoleLabel(user.role, { isWorkspaceOwner: user.isWorkspaceOwner }, locale)})`
                 : '登录或注册工作区账号'
             }
           >
             {isSignedIn && user?.avatarUrl ? (
               <img
                 src={user.avatarUrl}
-                alt={user.name}
+                alt={formatCollaboratorDisplayName(user.name, locale)}
                 data-i18n-raw="true"
                 className="h-4 w-4 shrink-0 rounded-full object-cover"
               />
@@ -269,7 +271,11 @@ export const WorkspaceChrome: React.FC<WorkspaceChromeProps> = React.memo(({
               <User className="h-3.5 w-3.5 shrink-0" />
             )}
             <span className="hidden truncate md:inline">
-              {isSignedIn && user ? <RawText>{`${user.workspaceName} · ${user.name}`}</RawText> : '登录'}
+              {isSignedIn && user ? (
+                <RawText>{`${formatSystemWorkspaceDisplayName(user.workspaceName, locale)} · ${formatCollaboratorDisplayName(user.name, locale)}`}</RawText>
+              ) : (
+                '登录'
+              )}
             </span>
           </button>
         )}
