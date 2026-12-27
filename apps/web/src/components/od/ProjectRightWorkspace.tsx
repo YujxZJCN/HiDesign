@@ -3737,7 +3737,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
         targetProjectId === project.id &&
         targetFp === activeFilePath &&
         stage === 'prototype' &&
-        !showCode &&
+        (!showCode || codeSplitMode) &&
         !flowCanvasMode &&
         !inspectMetaFile &&
         iframeMapRef.current.has(targetFp);

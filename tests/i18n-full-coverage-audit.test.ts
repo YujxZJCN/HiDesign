@@ -31,7 +31,12 @@ import {
   type LocalRuntimesResponse,
   type ProjectRecord,
 } from '../packages/shared/src/index';
-import { AuthActionError, createNewProject, registerUser } from '../packages/db/src/index';
+import {
+  AuthActionError,
+  createNewProject,
+  flushPendingProjectStoreWrites,
+  registerUser,
+} from '../packages/db/src/index';
 import { createCustomDesignSystem } from '../packages/agent-core/src/assetsLoader';
 import { formatModelErrorForUser } from '../packages/agent-core/src/modelRouter';
 import {
@@ -74,6 +79,7 @@ const ISOLATED_TEST_DATA_DIR = fs.mkdtempSync(
 );
 process.env.HIDESIGN_DATA_DIR = ISOLATED_TEST_DATA_DIR;
 test.after(async () => {
+  await flushPendingProjectStoreWrites(ISOLATED_TEST_DATA_DIR).catch(() => undefined);
   await fsp.rm(ISOLATED_TEST_DATA_DIR, { recursive: true, force: true }).catch(() => undefined);
 });
 

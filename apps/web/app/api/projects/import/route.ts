@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { loadAssetCatalog } from '@hidesign/agent-core';
 import {
   getCustomDsRecord,
   importProjectFromArchive,
@@ -57,16 +58,42 @@ export async function POST(request: Request) {
 
     if (parsedArchive.customDesignSystem) {
       const ds = parsedArchive.customDesignSystem;
-      const existingInWorkspace = await getCustomDsRecord(ds.slug, user.workspaceId);
-      if (!existingInWorkspace) {
+      const catalog = await loadAssetCatalog(user.workspaceId);
+      const builtinSlugs = new Set(
+        catalog.designSystems.filter((d) => !d.isCustom).map((d) => d.slug.toLowerCase())
+      );
+      const normDsSlug = ds.slug
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9-]+/g, '-')
+        .replace(/-+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 64);
+      const safeBaseSlug = !normDsSlug
+        ? `custom-imported-${Date.now().toString(36).slice(-4)}`
+        : builtinSlugs.has(normDsSlug)
+          ? `custom-${normDsSlug}`.slice(0, 64)
+          : normDsSlug;
+      const existingInWorkspace = await getCustomDsRecord(safeBaseSlug, user.workspaceId);
+      if (existingInWorkspace) {
+        if (parsedArchive.project.productGraph.designSystemSlug !== safeBaseSlug) {
+          designSystemSlugOverride = safeBaseSlug;
+        }
+      } else {
         const canWriteDs = hasWorkspacePermission(user.role, 'design_system:write', {
           isWorkspaceOwner: user.isWorkspaceOwner,
         });
         if (canWriteDs) {
-          const globalOwnerCheck = await getCustomDsRecord(ds.slug);
-          const targetSlug = globalOwnerCheck
-            ? `${ds.slug}-${Date.now().toString(36).slice(-4)}`
-            : ds.slug;
+          let targetSlug = safeBaseSlug;
+          for (let attempt = 0; attempt < 6; attempt += 1) {
+            const globalOwnerCheck =
+              builtinSlugs.has(targetSlug) || Boolean(await getCustomDsRecord(targetSlug));
+            if (!globalOwnerCheck) break;
+            const suffix = `-${Date.now().toString(36).slice(-4)}${Math.random()
+              .toString(36)
+              .slice(2, 5)}`;
+            targetSlug = `${safeBaseSlug.slice(0, Math.max(8, 64 - suffix.length))}${suffix}`;
+          }
           await upsertCustomDsRecord({
             slug: targetSlug,
             workspaceId: user.workspaceId,
@@ -81,9 +108,14 @@ export async function POST(request: Request) {
             componentsHtml: ds.componentsHtml,
           });
           importedCustomDesignSystem = targetSlug;
-          if (targetSlug !== ds.slug) {
+          if (targetSlug !== parsedArchive.project.productGraph.designSystemSlug) {
             designSystemSlugOverride = targetSlug;
           }
+        } else if (
+          parsedArchive.project.productGraph.designSystemSlug === ds.slug ||
+          parsedArchive.project.productGraph.designSystemSlug === safeBaseSlug
+        ) {
+          designSystemSlugOverride = 'claude';
         }
       }
     }

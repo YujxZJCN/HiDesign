@@ -25,6 +25,7 @@ import {
 } from '@hidesign/shared';
 import {
   checkRequestByokPermission,
+  checkWorkspacePermission,
   localizeRequestError,
 } from '../../../../../../src/lib/authz';
 import { formatDesignSystemCompactLabel } from '../../../../../../src/lib/designSystemDisplay';
@@ -46,6 +47,8 @@ export async function POST(
   try {
     const user = await resolveRequestUser(request);
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    const denied = checkWorkspacePermission(user, 'project:write', request);
+    if (denied) return denied;
     const reqLocale = resolveRequestUiLocale(request.headers);
 
     const rl = await checkRateLimit(`ai-transpile:${user.id}`, 12, 60_000);

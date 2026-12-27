@@ -119,6 +119,153 @@ function toCamelCase(raw: string, fallback = 'field'): string {
   return pascal.charAt(0).toLowerCase() + pascal.slice(1);
 }
 
+function claimUniqueIdentifier(base: string, used: Set<string>): string {
+  if (!used.has(base)) {
+    used.add(base);
+    return base;
+  }
+  let seq = 2;
+  while (used.has(`${base}${seq}`)) {
+    seq += 1;
+  }
+  const candidate = `${base}${seq}`;
+  used.add(candidate);
+  return candidate;
+}
+
+function isExternalHrefTarget(rawHref: string | undefined): boolean {
+  if (!rawHref) return false;
+  const trimmed = rawHref.trim();
+  if (!trimmed || /^https?:\/\/hidesign\.local\//i.test(trimmed)) return false;
+  return trimmed.startsWith('//') || /^[a-zA-Z][a-zA-Z0-9+.-]*:/i.test(trimmed);
+}
+
+function normalizeSvgTagName(rawTag: string, insideSvg: boolean): string {
+  if (!insideSvg) return rawTag.toLowerCase();
+  const lower = rawTag.toLowerCase();
+  if (rawTag !== lower && rawTag !== rawTag.toUpperCase()) return rawTag;
+  const compound = lower.replace(
+    /^(linear|radial|clip|text|foreign)(gradient|path|object)$/,
+    (_m, a: string, b: string) => `${a}${b.charAt(0).toUpperCase()}${b.slice(1)}`
+  );
+  if (compound !== lower) return compound;
+  if (lower.startsWith('fe') && lower.length > 2) {
+    const rest = lower.slice(2);
+    return (
+      'fe' +
+      rest
+        .charAt(0)
+        .toUpperCase() +
+      rest
+        .slice(1)
+        .replace(/(matrix|shadow|blur|node|lighting|light|map)$/, (w) =>
+          `${w.charAt(0).toUpperCase()}${w.slice(1)}`
+        )
+        .replace(/^func([rgba])$/i, (_m, c: string) => `Func${c.toUpperCase()}`)
+    );
+  }
+  return lower;
+}
+
+function normalizeSvgCamelAttr(rawAttr: string, insideSvg: boolean): string {
+  if (!insideSvg) return rawAttr;
+  const lower = rawAttr.toLowerCase();
+  if (rawAttr !== lower && rawAttr !== rawAttr.toUpperCase()) return rawAttr;
+  if (lower === 'preserveaspectratio') return 'preserveAspectRatio';
+  return lower.replace(
+    /^(view|gradient|pattern|clippath|mask|filter|primitive|std|base|num|spread|marker|start|table|kernel|surface|ref)(box|units|transform|width|height|deviation|frequency|octaves|method|offset|values|matrix|scale|x|y)$/,
+    (_m, prefix: string, suffix: string) =>
+      `${prefix === 'clippath' ? 'clipPath' : prefix}${suffix.charAt(0).toUpperCase()}${suffix.slice(1)}`
+  );
+}
+
+function toReactJsxAttrName(rawAttr: string, insideSvg: boolean): string {
+  const lower = rawAttr.toLowerCase();
+  const mapped = HTML_TO_JSX_ATTR.get(lower);
+  if (mapped) return mapped;
+  if (lower.includes(':')) {
+    return lower.replace(/:([a-z])/g, (_m, c: string) => c.toUpperCase());
+  }
+  if (insideSvg) {
+    const camel = normalizeSvgCamelAttr(rawAttr, true);
+    return camel.includes('-')
+      ? camel.replace(/-([a-z])/g, (_m, c: string) => c.toUpperCase())
+      : camel;
+  }
+  return rawAttr;
+}
+
+interface DisambiguatedScreenExportSpec {
+  filePath: string;
+  route: string;
+  screenPrefix: string;
+  nextPageComponentName: string;
+  vueViewName: string;
+}
+
+function resolveProjectScreenExportPlan(normalized: ProjectRecord): {
+  orderedFiles: string[];
+  byFile: Map<string, DisambiguatedScreenExportSpec>;
+  routeByScreenFile: Map<string, string>;
+} {
+  const entryFp = resolveEntryScreenFilePath(normalized);
+  const seenFiles = new Set<string>();
+  const orderedFiles: string[] = [];
+  for (const s of normalized.productGraph.screens) {
+    if (s.filePath in normalized.files && !seenFiles.has(s.filePath)) {
+      seenFiles.add(s.filePath);
+      orderedFiles.push(s.filePath);
+    }
+  }
+  for (const fp of Object.keys(normalized.files)) {
+    if (!seenFiles.has(fp)) {
+      seenFiles.add(fp);
+      orderedFiles.push(fp);
+    }
+  }
+
+  const usedRoutes = new Set<string>();
+  const usedPrefixes = new Set<string>();
+  const usedNextNames = new Set<string>();
+  const usedVueNames = new Set<string>();
+  const byFile = new Map<string, DisambiguatedScreenExportSpec>();
+  const routeByScreenFile = new Map<string, string>();
+
+  for (const fp of orderedFiles) {
+    const baseRoute = screenFilePathToRoute(fp, entryFp);
+    let route = baseRoute;
+    if (usedRoutes.has(route)) {
+      let seq = 2;
+      const stem = baseRoute === '/' ? '/screen' : baseRoute;
+      while (usedRoutes.has(`${stem}-${seq}`)) seq += 1;
+      route = `${stem}-${seq}`;
+    }
+    usedRoutes.add(route);
+
+    const baseName = fp.replace(/\.html?$/i, '') || 'index';
+    const screenPrefix = claimUniqueIdentifier(toPascalCase(baseName, 'Screen'), usedPrefixes);
+    const nextPageComponentName = claimUniqueIdentifier(
+      toPascalCase(`${normalized.slug}-${baseName}-Page`, 'PrototypePage'),
+      usedNextNames
+    );
+    const vueViewName = claimUniqueIdentifier(
+      toPascalCase(`${baseName}-View`, 'HomeView'),
+      usedVueNames
+    );
+
+    byFile.set(fp, {
+      filePath: fp,
+      route,
+      screenPrefix,
+      nextPageComponentName,
+      vueViewName,
+    });
+    routeByScreenFile.set(fp, route);
+  }
+
+  return { orderedFiles, byFile, routeByScreenFile };
+}
+
 export function screenFilePathToRoute(filePath: string, entryFilePath = 'index.html'): string {
   const clean = (filePath || '').trim();
   const effectiveEntry = (entryFilePath || '').trim() || 'index.html';
@@ -140,7 +287,10 @@ function resolveInternalRouteTarget(
 ): string | null {
   if (!rawTarget) return null;
   let cleaned = rawTarget.trim();
-  if (!cleaned || cleaned.startsWith('#') || /^(?:mailto:|tel:|javascript:|https?:\/\/)/i.test(cleaned)) {
+  if (!cleaned || cleaned.startsWith('#') || cleaned.startsWith('//')) {
+    return null;
+  }
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(cleaned)) {
     if (!/^https?:\/\/hidesign\.local\//i.test(cleaned)) return null;
     cleaned = cleaned.replace(/^https?:\/\/hidesign\.local\//i, '');
   }
@@ -203,19 +353,32 @@ function parseHtmlFragmentToAst(rawBodyHtml: string): HtmlAstNode[] {
       continue;
     }
     const isClosing = m[1] === '/';
-    const tagName = m[2]!.toLowerCase();
+    const rawTag = m[2]!;
+    const lowerTag = rawTag.toLowerCase();
     const rawAttrStr = m[3] || '';
-    const isSelfClosing = m[4] === '/' || VOID_TAGS.has(tagName);
+    const isSelfClosing = m[4] === '/' || VOID_TAGS.has(lowerTag);
 
     if (isClosing) {
       for (let i = stack.length - 1; i >= 1; i -= 1) {
-        if (stack[i]!.tagName === tagName) {
+        if (stack[i]!.tagName.toLowerCase() === lowerTag) {
           stack.length = i;
           break;
         }
       }
       continue;
     }
+
+    const insideSvg =
+      lowerTag === 'svg' ||
+      (() => {
+        for (let i = stack.length - 1; i >= 1; i -= 1) {
+          const st = stack[i]!.tagName.toLowerCase();
+          if (st === 'foreignobject') return false;
+          if (st === 'svg') return true;
+        }
+        return false;
+      })();
+    const tagName = normalizeSvgTagName(rawTag, insideSvg);
 
     const attrs: Record<string, string> = {};
     const booleanAttrs = new Set<string>();
@@ -345,7 +508,8 @@ function extractInteractiveMachine(
   astNodes: HtmlAstNode[],
   rawHtml: string,
   screenPrefix: string,
-  routeByScreenFile: Map<string, string>
+  routeByScreenFile: Map<string, string>,
+  usedGlobalCompNames: Set<string> = new Set()
 ): { rootNodes: HtmlAstNode[]; machine: ExtractedInteractiveMachine } {
   const viewStateSet = new Set<PrototypeViewState>();
   const tabIds: string[] = [];
@@ -457,10 +621,11 @@ function extractInteractiveMachine(
       // Navigation detection
       const navTarget = a['data-nav-target'];
       const hrefTarget = n.tagName === 'a' ? a.href : undefined;
-      if (navTarget && resolveInternalRouteTarget(navTarget, routeByScreenFile)) {
+      const hasExternalAnchorHref = n.tagName === 'a' && isExternalHrefTarget(hrefTarget);
+      if (!hasExternalAnchorHref && navTarget && resolveInternalRouteTarget(navTarget, routeByScreenFile)) {
         if (n.tagName === 'a') usesInternalLink = true;
         else usesImperativeRouter = true;
-      } else if (hrefTarget && resolveInternalRouteTarget(hrefTarget, routeByScreenFile)) {
+      } else if (!hasExternalAnchorHref && hrefTarget && resolveInternalRouteTarget(hrefTarget, routeByScreenFile)) {
         usesInternalLink = true;
       }
 
@@ -492,7 +657,10 @@ function extractInteractiveMachine(
           `modal-${modals.length + 1}`;
         if (!modalIds.has(modalId)) {
           modalIds.add(modalId);
-          const compName = toPascalCase(`${screenPrefix}-${modalId}-Modal`, 'ModalDialog');
+          const compName = claimUniqueIdentifier(
+            toPascalCase(`${screenPrefix}-${modalId}-Modal`, 'ModalDialog'),
+            usedGlobalCompNames
+          );
           modals.push({
             id: modalId,
             componentName: compName,
@@ -610,9 +778,15 @@ function extractInteractiveMachine(
             : roleKind === 'sidebar'
               ? `${screenPrefix}Sidebar`
               : `${screenPrefix}Footer`);
-        let compName = toPascalCase(rawLabel, `${screenPrefix}Section`);
-        if (usedCompNames.has(compName)) {
-          compName = `${compName}${subComponents.length + 1}`;
+        const baseCompName = toPascalCase(rawLabel, `${screenPrefix}Section`);
+        let compName = baseCompName;
+        if (usedCompNames.has(compName) || usedGlobalCompNames.has(compName)) {
+          const prefixed = customCompAttr
+            ? toPascalCase(`${screenPrefix}-${customCompAttr}`, `${screenPrefix}Section`)
+            : baseCompName;
+          compName = claimUniqueIdentifier(prefixed, usedGlobalCompNames);
+        } else {
+          usedGlobalCompNames.add(compName);
         }
         usedCompNames.add(compName);
         const placeholderId = `subcomp-${subComponents.length + 1}`;
@@ -675,10 +849,59 @@ function cssPropToJsxCamel(prop: string): string {
   return lower.replace(/-([a-z])/g, (_m, c: string) => c.toUpperCase());
 }
 
+function splitCssDeclarations(rawStyle: string): string[] {
+  const out: string[] = [];
+  let cur = '';
+  let quote: '"' | "'" | null = null;
+  let escaped = false;
+  let parenDepth = 0;
+  for (let i = 0; i < rawStyle.length; i += 1) {
+    const ch = rawStyle[i]!;
+    if (escaped) {
+      cur += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\') {
+      cur += ch;
+      escaped = true;
+      continue;
+    }
+    if (quote) {
+      cur += ch;
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      cur += ch;
+      continue;
+    }
+    if (ch === '(') {
+      parenDepth += 1;
+      cur += ch;
+      continue;
+    }
+    if (ch === ')') {
+      parenDepth = Math.max(0, parenDepth - 1);
+      cur += ch;
+      continue;
+    }
+    if (ch === ';' && parenDepth === 0) {
+      if (cur.trim()) out.push(cur);
+      cur = '';
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur.trim()) out.push(cur);
+  return out;
+}
+
 function inlineStyleToJsx(rawStyle: string): string | null {
   const entries: string[] = [];
   let hasCustomProp = false;
-  for (const decl of rawStyle.split(';')) {
+  for (const decl of splitCssDeclarations(rawStyle)) {
     const idx = decl.indexOf(':');
     if (idx <= 0) continue;
     const rawKey = decl.slice(0, idx).trim();
@@ -715,6 +938,7 @@ interface RenderJsxContext {
   machine: ExtractedInteractiveMachine;
   routeByScreenFile: Map<string, string>;
   inChildComponent?: boolean;
+  inSvg?: boolean;
   onOpenModalPropName?: string;
   onCloseModalPropName?: string;
 }
@@ -755,12 +979,15 @@ function renderAstNodesToReactJsx(
     const toggleSpec = ctx.machine.toggles.get(node.uid);
 
     let effectiveTag = node.tagName === 'dialog' ? 'div' : node.tagName;
+    const nodeInSvg = Boolean(ctx.inSvg || node.tagName.toLowerCase() === 'svg');
     const navTarget = a['data-nav-target'];
-    const resolvedNavRoute =
-      resolveInternalRouteTarget(navTarget, ctx.routeByScreenFile) ||
-      (node.tagName === 'a'
-        ? resolveInternalRouteTarget(a.href, ctx.routeByScreenFile)
-        : null);
+    const hasExternalAnchorHref = node.tagName === 'a' && isExternalHrefTarget(a.href);
+    const resolvedNavRoute = hasExternalAnchorHref
+      ? null
+      : resolveInternalRouteTarget(navTarget, ctx.routeByScreenFile) ||
+        (node.tagName === 'a'
+          ? resolveInternalRouteTarget(a.href, ctx.routeByScreenFile)
+          : null);
 
     if (node.tagName === 'a' && resolvedNavRoute) {
       effectiveTag = 'Link';
@@ -791,7 +1018,7 @@ function renderAstNodesToReactJsx(
         continue;
       }
 
-      const mapped = HTML_TO_JSX_ATTR.get(lower) || rawAttr;
+      const mapped = toReactJsxAttrName(rawAttr, nodeInSvg);
       if (NUMERIC_JSX_ATTRS.has(mapped)) {
         const n = Number(rawVal.trim());
         if (Number.isFinite(n)) jsxAttrs.push(`${mapped}={${n}}`);
@@ -843,7 +1070,11 @@ function renderAstNodesToReactJsx(
     }
 
     const attrStr = jsxAttrs.length > 0 ? ` ${jsxAttrs.join(' ')}` : '';
-    const isVoid = VOID_TAGS.has(node.tagName) && effectiveTag !== 'Link';
+    const isVoid = VOID_TAGS.has(node.tagName.toLowerCase()) && effectiveTag !== 'Link';
+    const childCtx: RenderJsxContext = {
+      ...ctx,
+      inSvg: node.tagName.toLowerCase() === 'foreignobject' ? false : nodeInSvg,
+    };
 
     let renderedEl: string;
     if (isVoid) {
@@ -851,7 +1082,7 @@ function renderAstNodesToReactJsx(
     } else if (node.tagName === 'textarea' && formField && !ctx.inChildComponent) {
       renderedEl = `${indent}<textarea${attrStr} />`;
     } else {
-      const inner = renderAstNodesToReactJsx(node.children, ctx, `${indent}  `);
+      const inner = renderAstNodesToReactJsx(node.children, childCtx, `${indent}  `);
       renderedEl = inner
         ? `${indent}<${effectiveTag}${attrStr}>\n${inner}\n${indent}</${effectiveTag}>`
         : `${indent}<${effectiveTag}${attrStr} />`;
@@ -893,13 +1124,12 @@ export function buildInteractiveNextJsScreen(opts: {
   filePath: string;
   tokensCss: string;
   designSystemLabel?: string;
+  usedChildComponentNames?: Set<string>;
 }): CompiledNextJsScreenResult {
   const normalized = normalizeProjectScreens(opts.project);
+  const plan = resolveProjectScreenExportPlan(normalized);
+  const routeByScreenFile = plan.routeByScreenFile;
   const entryFp = resolveEntryScreenFilePath(normalized);
-  const routeByScreenFile = new Map<string, string>();
-  for (const scr of normalized.productGraph.screens) {
-    routeByScreenFile.set(scr.filePath, screenFilePathToRoute(scr.filePath, entryFp));
-  }
   if (!routeByScreenFile.has(opts.filePath)) {
     routeByScreenFile.set(opts.filePath, screenFilePathToRoute(opts.filePath, entryFp));
   }
@@ -915,22 +1145,25 @@ export function buildInteractiveNextJsScreen(opts: {
   const bodyHtml = bodyMatch ? bodyMatch[2] || '' : rawHtml;
 
   const baseName = opts.filePath.replace(/\.html?$/i, '') || 'index';
-  const compName = toPascalCase(`${normalized.slug}-${baseName}-Page`, 'PrototypePage');
-  const screenPrefix = toPascalCase(baseName, 'Screen');
+  const spec = plan.byFile.get(opts.filePath);
+  const compName =
+    spec?.nextPageComponentName ||
+    toPascalCase(`${normalized.slug}-${baseName}-Page`, 'PrototypePage');
+  const screenPrefix = spec?.screenPrefix || toPascalCase(baseName, 'Screen');
 
   const ast = parseHtmlFragmentToAst(bodyHtml);
   const { rootNodes, machine } = extractInteractiveMachine(
     ast,
     rawHtml,
     screenPrefix,
-    routeByScreenFile
+    routeByScreenFile,
+    opts.usedChildComponentNames ?? new Set<string>()
   );
 
   const childComponents: Array<{ path: string; componentName: string; code: string }> = [];
 
   // Build decomposed layout child components (`components/<Name>.tsx`)
   for (const sub of machine.subComponents) {
-    const subUsesLink = JSON.stringify(sub.node).includes('href') || JSON.stringify(sub.node).includes('data-nav-target');
     const subJsx = renderAstNodesToReactJsx(
       [sub.node],
       {
@@ -942,7 +1175,7 @@ export function buildInteractiveNextJsScreen(opts: {
       '    '
     );
     const needsRouter = subJsx.includes('router.push(');
-    const needsLink = subJsx.includes('<Link ');
+    const needsLink = /<Link\b/.test(subJsx);
     const propsInterface =
       machine.modals.length > 0
         ? `\nexport interface ${sub.componentName}Props {\n  onOpenModal?: (modalId: string) => void;\n}\n`
@@ -954,7 +1187,7 @@ export function buildInteractiveNextJsScreen(opts: {
 
     const subCode = `'use client';
 
-import React from 'react';${needsLink || subUsesLink ? "\nimport Link from 'next/link';" : ''}${
+import React from 'react';${needsLink ? "\nimport Link from 'next/link';" : ''}${
       needsRouter ? "\nimport { useRouter } from 'next/navigation';" : ''
     }${propsInterface}
 ${fnSig} {${needsRouter ? '\n  const router = useRouter();' : ''}
@@ -1196,16 +1429,13 @@ export function buildInteractiveNextJsBundle(opts: {
       .replace(/[^a-z0-9-]+/g, '-')
       .replace(/(^-|-$)/g, '') || 'hidesign-nextjs';
 
-  const orderedFiles =
-    normalized.productGraph.screens.length > 0
-      ? normalized.productGraph.screens
-          .map((s) => s.filePath)
-          .filter((fp) => fp in normalized.files)
-      : Object.keys(normalized.files);
+  const plan = resolveProjectScreenExportPlan(normalized);
+  const orderedFiles = plan.orderedFiles;
 
   const entries: Array<{ name: string; content: string }> = [];
   const allScreenStyles: string[] = [];
   const seenComponentPaths = new Set<string>();
+  const usedChildComponentNames = new Set<string>();
 
   for (const fp of orderedFiles) {
     const compiled = buildInteractiveNextJsScreen({
@@ -1213,6 +1443,7 @@ export function buildInteractiveNextJsBundle(opts: {
       filePath: fp,
       tokensCss: opts.tokensCss,
       designSystemLabel: opts.designSystemLabel,
+      usedChildComponentNames,
     });
     entries.push({ name: compiled.pagePath, content: compiled.pageTsx });
     if (compiled.extractedStyleCss) {
@@ -1373,7 +1604,7 @@ import './globals.css';
 
 export const metadata: Metadata = {
   title: ${JSON.stringify(normalized.name)},
-  description: ${JSON.stringify(normalized.productGraph.brief.slice(0, 160))},
+  description: ${JSON.stringify((normalized.productGraph.brief || '').slice(0, 160))},
 };
 
 export default function RootLayout({
@@ -1422,6 +1653,7 @@ interface RenderVueContext {
   machine: ExtractedInteractiveMachine;
   routeByScreenFile: Map<string, string>;
   inChildComponent?: boolean;
+  inSvg?: boolean;
   emitOpenModal?: boolean;
   emitCloseModal?: boolean;
 }
@@ -1462,12 +1694,15 @@ function renderAstNodesToVueTemplate(
     const toggleSpec = ctx.machine.toggles.get(node.uid);
 
     let effectiveTag = node.tagName === 'dialog' ? 'div' : node.tagName;
+    const nodeInSvg = Boolean(ctx.inSvg || node.tagName.toLowerCase() === 'svg');
     const navTarget = a['data-nav-target'];
-    const resolvedNavRoute =
-      resolveInternalRouteTarget(navTarget, ctx.routeByScreenFile) ||
-      (node.tagName === 'a'
-        ? resolveInternalRouteTarget(a.href, ctx.routeByScreenFile)
-        : null);
+    const hasExternalAnchorHref = node.tagName === 'a' && isExternalHrefTarget(a.href);
+    const resolvedNavRoute = hasExternalAnchorHref
+      ? null
+      : resolveInternalRouteTarget(navTarget, ctx.routeByScreenFile) ||
+        (node.tagName === 'a'
+          ? resolveInternalRouteTarget(a.href, ctx.routeByScreenFile)
+          : null);
 
     if (node.tagName === 'a' && resolvedNavRoute) {
       effectiveTag = 'RouterLink';
@@ -1499,10 +1734,14 @@ function renderAstNodesToVueTemplate(
       if (tabTriggerId && lower === 'aria-selected') continue;
       if (effectiveTag === 'RouterLink' && lower === 'href') continue;
 
+      const outAttr =
+        lower.startsWith('data-') || lower.startsWith('aria-')
+          ? rawAttr
+          : normalizeSvgCamelAttr(rawAttr, nodeInSvg);
       if (node.booleanAttrs.has(rawAttr) && !rawVal) {
-        vueAttrs.push(rawAttr);
+        vueAttrs.push(outAttr);
       } else {
-        vueAttrs.push(`${rawAttr}="${rawVal.replace(/"/g, '&quot;')}"`);
+        vueAttrs.push(`${outAttr}="${rawVal.replace(/"/g, '&quot;')}"`);
       }
     }
 
@@ -1530,12 +1769,16 @@ function renderAstNodesToVueTemplate(
     }
 
     const attrStr = vueAttrs.length > 0 ? ` ${vueAttrs.join(' ')}` : '';
-    const isVoid = VOID_TAGS.has(node.tagName) && effectiveTag !== 'RouterLink';
+    const isVoid = VOID_TAGS.has(node.tagName.toLowerCase()) && effectiveTag !== 'RouterLink';
+    const childCtx: RenderVueContext = {
+      ...ctx,
+      inSvg: node.tagName.toLowerCase() === 'foreignobject' ? false : nodeInSvg,
+    };
 
     if (isVoid || (node.tagName === 'textarea' && formField && !ctx.inChildComponent)) {
       out.push(`${indent}<${effectiveTag}${attrStr} />`);
     } else {
-      const inner = renderAstNodesToVueTemplate(node.children, ctx, `${indent}  `);
+      const inner = renderAstNodesToVueTemplate(node.children, childCtx, `${indent}  `);
       out.push(
         inner
           ? `${indent}<${effectiveTag}${attrStr}>\n${inner}\n${indent}</${effectiveTag}>`
@@ -1560,13 +1803,12 @@ export function buildInteractiveVue3Sfc(opts: {
   tokensCss: string;
   designSystemLabel?: string;
   standaloneStyles?: boolean;
+  usedChildComponentNames?: Set<string>;
 }): CompiledVue3ScreenResult {
   const normalized = normalizeProjectScreens(opts.project);
+  const plan = resolveProjectScreenExportPlan(normalized);
+  const routeByScreenFile = plan.routeByScreenFile;
   const entryFp = resolveEntryScreenFilePath(normalized);
-  const routeByScreenFile = new Map<string, string>();
-  for (const scr of normalized.productGraph.screens) {
-    routeByScreenFile.set(scr.filePath, screenFilePathToRoute(scr.filePath, entryFp));
-  }
   if (!routeByScreenFile.has(opts.filePath)) {
     routeByScreenFile.set(opts.filePath, screenFilePathToRoute(opts.filePath, entryFp));
   }
@@ -1582,15 +1824,17 @@ export function buildInteractiveVue3Sfc(opts: {
   const bodyHtml = bodyMatch ? bodyMatch[2] || '' : rawHtml;
 
   const baseName = opts.filePath.replace(/\.html?$/i, '') || 'index';
-  const viewName = toPascalCase(`${baseName}-View`, 'HomeView');
-  const screenPrefix = toPascalCase(baseName, 'Screen');
+  const spec = plan.byFile.get(opts.filePath);
+  const viewName = spec?.vueViewName || toPascalCase(`${baseName}-View`, 'HomeView');
+  const screenPrefix = spec?.screenPrefix || toPascalCase(baseName, 'Screen');
 
   const ast = parseHtmlFragmentToAst(bodyHtml);
   const { rootNodes, machine } = extractInteractiveMachine(
     ast,
     rawHtml,
     screenPrefix,
-    routeByScreenFile
+    routeByScreenFile,
+    opts.usedChildComponentNames ?? new Set<string>()
   );
 
   const childComponents: Array<{ path: string; componentName: string; code: string }> = [];
@@ -1837,16 +2081,13 @@ export function buildInteractiveVue3Bundle(opts: {
       .replace(/[^a-z0-9-]+/g, '-')
       .replace(/(^-|-$)/g, '') || 'hidesign-vue3';
 
-  const orderedFiles =
-    normalized.productGraph.screens.length > 0
-      ? normalized.productGraph.screens
-          .map((s) => s.filePath)
-          .filter((fp) => fp in normalized.files)
-      : Object.keys(normalized.files);
+  const plan = resolveProjectScreenExportPlan(normalized);
+  const orderedFiles = plan.orderedFiles;
 
   const entries: Array<{ name: string; content: string }> = [];
   const routeDefs: Array<{ route: string; viewName: string; title: string }> = [];
   const seenCompPaths = new Set<string>();
+  const usedChildComponentNames = new Set<string>();
 
   for (const fp of orderedFiles) {
     const compiled = buildInteractiveVue3Sfc({
@@ -1855,6 +2096,7 @@ export function buildInteractiveVue3Bundle(opts: {
       tokensCss: opts.tokensCss,
       designSystemLabel: opts.designSystemLabel,
       standaloneStyles: false,
+      usedChildComponentNames,
     });
     entries.push({ name: compiled.viewPath, content: compiled.sfcCode });
     const screenSpec = normalized.productGraph.screens.find((s) => s.filePath === fp);

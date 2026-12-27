@@ -1573,9 +1573,12 @@ function replaceOuterHtml(doc: Document, el: Element, html: string): { ok: true 
   const elements = Array.from(template.content.children);
   if (elements.length !== 1) return { ok: false, error: '替换的 HTML 必须且只能包含一个根元素。' };
   const next = elements[0]!;
-  if (el.getAttribute('data-od-id') && !next.getAttribute('data-od-id')) {
-    next.setAttribute('data-od-id', el.getAttribute('data-od-id') ?? '');
+  const preservedRootId = el.getAttribute('data-od-id') || next.getAttribute('data-od-id') || undefined;
+  const usedIds = collectUsedOdIds(doc.documentElement || doc.body);
+  if (preservedRootId) {
+    usedIds.delete(preservedRootId);
   }
+  mintFreshSubtreeOdIds(next, usedIds, preservedRootId);
   if (el.getAttribute('data-od-edit') && !next.getAttribute('data-od-edit')) {
     next.setAttribute('data-od-edit', el.getAttribute('data-od-edit') ?? '');
   }
@@ -1586,10 +1589,41 @@ function replaceOuterHtml(doc: Document, el: Element, html: string): { ok: true 
   return { ok: true };
 }
 
+const STAMPABLE_SUBTREE_TAGS = new Set([
+  'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+  'p', 'span', 'strong', 'em', 'b', 'i', 'u', 's', 'small', 'mark', 'sub', 'sup',
+  'code', 'pre', 'kbd', 'time', 'cite', 'q', 'abbr', 'address', 'del', 'ins',
+  'button', 'a', 'img', 'svg', 'video', 'picture', 'canvas', 'hr',
+  'section', 'header', 'nav', 'article', 'aside', 'main', 'footer',
+  'div', 'ul', 'ol', 'li', 'dl', 'dt', 'dd',
+  'figure', 'figcaption', 'blockquote', 'details', 'summary', 'dialog',
+  'form', 'fieldset', 'legend', 'label', 'input', 'textarea', 'select', 'option',
+  'table', 'thead', 'tbody', 'tfoot', 'tr', 'td', 'th', 'caption',
+]);
+
 function collectUsedOdIds(root: Element): Set<string> {
   const used = new Set<string>();
   const visit = (node: Element) => {
     const id = node.getAttribute('data-od-id');
+    if (id) used.add(id);
+    for (const child of Array.from(node.children)) {
+      visit(child);
+    }
+    const tplContent = (node as unknown as { content?: { children?: ArrayLike<Element> } }).content;
+    if (tplContent && tplContent !== (node as unknown) && tplContent.children) {
+      for (const child of Array.from(tplContent.children)) {
+        visit(child);
+      }
+    }
+  };
+  visit(root);
+  return used;
+}
+
+function collectUsedDomIds(root: Element): Set<string> {
+  const used = new Set<string>();
+  const visit = (node: Element) => {
+    const id = node.getAttribute('id');
     if (id) used.add(id);
     for (const child of Array.from(node.children)) {
       visit(child);
@@ -1599,7 +1633,12 @@ function collectUsedOdIds(root: Element): Set<string> {
   return used;
 }
 
-function mintFreshSubtreeOdIds(rootEl: Element, usedIds: Set<string>, preferredRootId?: string): string {
+function mintFreshSubtreeOdIds(
+  rootEl: Element,
+  usedIds: Set<string>,
+  preferredRootId?: string,
+  usedDomIds?: Set<string>
+): string {
   let seq = usedIds.size + 1;
   const nextId = (preferred?: string): string => {
     if (preferred && !usedIds.has(preferred)) {
@@ -1623,15 +1662,35 @@ function mintFreshSubtreeOdIds(rootEl: Element, usedIds: Set<string>, preferredR
     node.removeAttribute('data-od-edit-selected');
     node.removeAttribute('data-od-edit-touch-draggable');
     node.removeAttribute('data-od-comment-id');
-    // Remove HTML `id` on cloned subtrees if colliding? Keep classes/styles intact, strip duplicate DOM `id` on clones only when handled by caller
-    if (!insideSvg && tag !== 'script' && tag !== 'style') {
+    if (!insideSvg && usedDomIds && node.hasAttribute('id')) {
+      const curDomId = node.getAttribute('id') || '';
+      if (!curDomId || usedDomIds.has(curDomId)) {
+        node.removeAttribute('id');
+      } else {
+        usedDomIds.add(curDomId);
+      }
+    }
+    const hadOdId = node.hasAttribute('data-od-id');
+    if (
+      tag !== 'script' &&
+      tag !== 'style' &&
+      (isRoot || hadOdId || (!insideSvg && STAMPABLE_SUBTREE_TAGS.has(tag)))
+    ) {
       const assigned = nextId(isRoot ? preferredRootId : undefined);
       node.setAttribute('data-od-id', assigned);
       if (isRoot) rootMintedId = assigned;
+    } else if (hadOdId) {
+      node.removeAttribute('data-od-id');
     }
-    const childInSvg = insideSvg || tag === 'svg';
+    const childInSvg = tag === 'foreignobject' ? false : insideSvg || tag === 'svg';
     for (const child of Array.from(node.children)) {
       visit(child, false, childInSvg);
+    }
+    const tplContent = (node as unknown as { content?: { children?: ArrayLike<Element> } }).content;
+    if (tplContent && tplContent !== (node as unknown) && tplContent.children) {
+      for (const child of Array.from(tplContent.children)) {
+        visit(child, false, false);
+      }
     }
   };
 
@@ -1704,17 +1763,24 @@ function duplicateEditableElement(
   if (!parent || el === doc.body) {
     return { ok: false, error: '无法克隆页面根容器。' };
   }
-  const tpl = doc.createElement('template');
-  tpl.innerHTML = el.outerHTML;
-  const clone = Array.from(tpl.content.children)[0];
+  let clone: Element | undefined;
+  if (typeof (el as { cloneNode?: (deep?: boolean) => Node }).cloneNode === 'function') {
+    clone = el.cloneNode(true) as Element;
+  } else {
+    const tpl = doc.createElement('template');
+    tpl.innerHTML = el.outerHTML;
+    clone = Array.from(tpl.content.children)[0];
+  }
   if (!clone) {
     return { ok: false, error: '无法克隆当前元素结构。' };
   }
+  const docRoot = doc.documentElement || doc.body;
+  const usedIds = collectUsedOdIds(docRoot);
+  const usedDomIds = collectUsedDomIds(docRoot);
   if (clone.hasAttribute('id')) {
     clone.removeAttribute('id');
   }
-  const usedIds = collectUsedOdIds(doc.documentElement || doc.body);
-  mintFreshSubtreeOdIds(clone, usedIds, preferredNewId);
+  mintFreshSubtreeOdIds(clone, usedIds, preferredNewId, usedDomIds);
   stripTranslateFromInlineStyle(clone);
 
   const allChildren = Array.from(parent.children);
@@ -1726,9 +1792,11 @@ function duplicateEditableElement(
 
 function sanitizeInsertedComponentMarkup(rawHtml: string): string {
   return String(rawHtml || '')
-    .replace(/<script\b[\s\S]*?<\/script>/gi, '')
-    .replace(/<iframe\b[\s\S]*?<\/iframe>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/<script\b[\s\S]*?<\/script\s*>/gi, '')
+    .replace(/<\/?script\b[^>]*\/?>/gi, '')
+    .replace(/<iframe\b[\s\S]*?<\/iframe\s*>/gi, '')
+    .replace(/<\/?iframe\b[^>]*\/?>/gi, '')
+    .replace(/\son[a-z0-9_-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s/>]+)/gi, '')
     .trim();
 }
 

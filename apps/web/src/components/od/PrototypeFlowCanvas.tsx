@@ -130,13 +130,26 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
     setPan({ x: nextPanX, y: nextPanY });
   }, [resolvedNodes]);
 
-  // Fit on initial mount
+  // Reset node overrides & camera fit state whenever active project changes
+  const prevProjectIdRef = useRef(project.id);
   const didInitialFitRef = useRef(false);
+  useEffect(() => {
+    if (prevProjectIdRef.current === project.id) return;
+    prevProjectIdRef.current = project.id;
+    dragStateRef.current = null;
+    setSpacePressed(false);
+    setCustomPositions({});
+    setZoom(0.72);
+    setPan({ x: 32, y: 28 });
+    didInitialFitRef.current = false;
+  }, [project.id]);
+
+  // Fit on initial mount (and after switching projects)
   useEffect(() => {
     if (didInitialFitRef.current || resolvedNodes.length === 0) return;
     didInitialFitRef.current = true;
     fitAllToViewport();
-  }, [fitAllToViewport, resolvedNodes.length]);
+  }, [fitAllToViewport, resolvedNodes.length, project.id]);
 
   // Container-scoped non-passive wheel listener: pinch/Cmd+Wheel zooms around cursor, 2-finger scroll pans
   useEffect(() => {
@@ -172,7 +185,7 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
     return () => el.removeEventListener('wheel', onWheel);
   }, []);
 
-  // Container-scoped Spacebar drag pan when canvas has focus or hover
+  // Container-scoped Spacebar drag pan when canvas has focus or hover, releasing cleanly on window blur
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.code === 'Space') {
@@ -186,11 +199,22 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
     const onKeyUp = (e: KeyboardEvent) => {
       if (e.code === 'Space') setSpacePressed(false);
     };
+    const releasePanState = () => {
+      setSpacePressed(false);
+      dragStateRef.current = null;
+    };
+    const onVisibilityChange = () => {
+      if (document.hidden) releasePanState();
+    };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', releasePanState);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', releasePanState);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, []);
 
