@@ -1,8 +1,14 @@
 import { deflateRawSync } from 'node:zlib';
 import { NextResponse } from 'next/server';
 import { loadDesignSystemBundle, renderProductSpecPdfBuffer } from '@hidesign/agent-core';
-import { getCustomDsRecord, getProjectById, resolveRequestUser } from '@hidesign/db';
 import {
+  getCustomDsRecord,
+  getProjectById,
+  listWorkspaceBrandAssets,
+  resolveRequestUser,
+} from '@hidesign/db';
+import {
+  buildBrandAssetsFontFaceCss,
   buildW3cDtcgTokensJson,
   normalizeProjectScreens,
   resolveEntryScreenFilePath,
@@ -48,10 +54,12 @@ export async function GET(
   const format = url.searchParams.get('format') || 'zip';
   const targetFile = url.searchParams.get('file') || resolveEntryScreenFilePath(project);
 
-  const dsBundle = await loadDesignSystemBundle(
-    project.productGraph.designSystemSlug,
-    project.workspaceId
-  );
+  const [dsBundle, brandAssets] = await Promise.all([
+    loadDesignSystemBundle(project.productGraph.designSystemSlug, project.workspaceId),
+    listWorkspaceBrandAssets(project.workspaceId).catch(() => []),
+  ]);
+  const brandFontCss = buildBrandAssetsFontFaceCss(brandAssets);
+  const runtimeTokensCss = [dsBundle.tokensCss, brandFontCss].filter(Boolean).join('\n');
   let dsHeaderLabel = formatDesignSystemCompactLabel(project.productGraph.designSystemSlug);
   if (dsBundle.isCustom && dsBundle.manifestJson) {
     try {
@@ -70,7 +78,7 @@ export async function GET(
     const rawHtml = project.files[targetFile] || Object.values(project.files)[0] || '';
     const standalone = buildStandaloneInlinedHtml(
       rawHtml,
-      dsBundle.tokensCss,
+      runtimeTokensCss,
       project.productGraph.tweaks
     );
     return new Response(standalone, {
@@ -87,7 +95,7 @@ export async function GET(
     const tsx = buildReactTailwindComponent({
       componentName: `${project.slug}-${screenBase}`,
       html: rawHtml,
-      tokensCss: dsBundle.tokensCss,
+      tokensCss: runtimeTokensCss,
       tweaks: project.productGraph.tweaks,
       designSystemSlug: project.productGraph.designSystemSlug,
       designSystemLabel: dsHeaderLabel,
@@ -109,7 +117,7 @@ export async function GET(
     const compiled = buildInteractiveNextJsScreen({
       project,
       filePath: targetFile,
-      tokensCss: dsBundle.tokensCss,
+      tokensCss: runtimeTokensCss,
       designSystemLabel: dsHeaderLabel,
     });
     const screenBase = targetFile.replace(/\.html$/i, '') || 'index';
@@ -129,7 +137,7 @@ export async function GET(
   if (format === 'nextjs-zip') {
     const nextEntries = buildInteractiveNextJsBundle({
       project,
-      tokensCss: dsBundle.tokensCss,
+      tokensCss: runtimeTokensCss,
       designSystemLabel: dsHeaderLabel,
     });
     const nextZip = buildZipArchive(nextEntries, {
@@ -147,7 +155,7 @@ export async function GET(
     const compiled = buildInteractiveVue3Sfc({
       project,
       filePath: targetFile,
-      tokensCss: dsBundle.tokensCss,
+      tokensCss: runtimeTokensCss,
       designSystemLabel: dsHeaderLabel,
       standaloneStyles: true,
     });
@@ -168,7 +176,7 @@ export async function GET(
   if (format === 'vue3-zip') {
     const vueEntries = buildInteractiveVue3Bundle({
       project,
-      tokensCss: dsBundle.tokensCss,
+      tokensCss: runtimeTokensCss,
       designSystemLabel: dsHeaderLabel,
     });
     const vueZip = buildZipArchive(vueEntries, {
@@ -184,7 +192,7 @@ export async function GET(
 
   if (format === 'interactive-bundle') {
     const reqLocale = resolveRequestUiLocale(request.headers, url.searchParams.get('locale'));
-    const bundleHtml = buildInteractiveMultiPageBundleHtml(project, dsBundle.tokensCss, reqLocale);
+    const bundleHtml = buildInteractiveMultiPageBundleHtml(project, runtimeTokensCss, reqLocale);
     return new Response(bundleHtml, {
       headers: {
         'Content-Type': 'text/html; charset=utf-8',
@@ -217,7 +225,7 @@ export async function GET(
   if (format === 'spec-html' || format === 'spec-pdf') {
     const reqLocale = resolveRequestUiLocale(request.headers, url.searchParams.get('locale'));
     const specDoc = buildMergedProductSpecDocument(project, {
-      tokensCss: dsBundle.tokensCss,
+      tokensCss: runtimeTokensCss,
       designMd: dsBundle.designMd,
       designSystemLabel: dsHeaderLabel,
       locale: reqLocale,
@@ -300,7 +308,7 @@ export async function GET(
     const html = project.files[filePath] || '';
     entries.push({
       name: filePath,
-      content: buildStandaloneInlinedHtml(html, dsBundle.tokensCss, project.productGraph.tweaks),
+      content: buildStandaloneInlinedHtml(html, runtimeTokensCss, project.productGraph.tweaks),
     });
     const baseName = filePath.replace(/\.html$/i, '') || 'screen';
     entries.push({
@@ -308,7 +316,7 @@ export async function GET(
       content: buildReactTailwindComponent({
         componentName: `${project.slug}-${baseName}`,
         html,
-        tokensCss: dsBundle.tokensCss,
+        tokensCss: runtimeTokensCss,
         tweaks: project.productGraph.tweaks,
         designSystemSlug: project.productGraph.designSystemSlug,
         designSystemLabel: dsHeaderLabel,
@@ -335,12 +343,12 @@ export async function GET(
       }),
       ...buildInteractiveNextJsBundle({
         project,
-        tokensCss: dsBundle.tokensCss,
+        tokensCss: runtimeTokensCss,
         designSystemLabel: dsHeaderLabel,
       }),
       ...buildInteractiveVue3Bundle({
         project,
-        tokensCss: dsBundle.tokensCss,
+        tokensCss: runtimeTokensCss,
         designSystemLabel: dsHeaderLabel,
       })
     );
@@ -357,6 +365,9 @@ export async function GET(
         tweaks: project.productGraph.tweaks,
       }),
     });
+  }
+  if (brandFontCss) {
+    entries.push({ name: 'brand-fonts.css', content: brandFontCss });
   }
   entries.push({
     name: 'sketch.excalidraw.json',

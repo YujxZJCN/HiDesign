@@ -76,9 +76,22 @@ async function writeLocalBrandAssetsStore(store: BrandAssetLocalStore): Promise<
   await fs.rename(tmpPath, filePath);
 }
 
+function decodeHtmlEntitiesForUriCheck(rawVal: string): string {
+  return rawVal
+    .replace(/&#x([0-9a-f]+);?/gi, (_m, hex: string) =>
+      String.fromCodePoint(Math.min(0x10ffff, parseInt(hex, 16) || 0))
+    )
+    .replace(/&#([0-9]+);?/g, (_m, dec: string) =>
+      String.fromCodePoint(Math.min(0x10ffff, parseInt(dec, 10) || 0))
+    )
+    .replace(/[\0-\x20]+/g, '')
+    .toLowerCase();
+}
+
 /**
  * Strictly sanitizes uploaded SVG markup so brand logos / illustrations can never carry
- * `<script>`, `<foreignObject>`, inline `on*` event handlers, `javascript:` URIs, or external beacons.
+ * `<script>`, `<foreignObject>`, inline `on*` event handlers (including zero-whitespace boundaries),
+ * entity-encoded `javascript:` / `data:text/html` URIs, or external network beacons.
  */
 export function sanitizeBrandSvgMarkup(rawSvg: string): string {
   let clean = String(rawSvg || '')
@@ -88,15 +101,35 @@ export function sanitizeBrandSvgMarkup(rawSvg: string): string {
     throw new Error('上传的 SVG 文件缺少有效的 <svg> 根节点');
   }
   clean = clean
-    .replace(/<script\b[\s\S]*?<\/script>/gi, '')
-    .replace(/<foreignObject\b[\s\S]*?<\/foreignObject>/gi, '')
-    .replace(/<iframe\b[\s\S]*?<\/iframe>/gi, '')
-    .replace(/<object\b[\s\S]*?<\/object>/gi, '')
+    .replace(/<script\b[\s\S]*?<\/script\s*>/gi, '')
+    .replace(/<\/?script\b[^>]*\/?>/gi, '')
+    .replace(/<foreignObject\b[\s\S]*?<\/foreignObject\s*>/gi, '')
+    .replace(/<\/?foreignObject\b[^>]*\/?>/gi, '')
+    .replace(/<iframe\b[\s\S]*?<\/iframe\s*>/gi, '')
+    .replace(/<\/?iframe\b[^>]*\/?>/gi, '')
+    .replace(/<object\b[\s\S]*?<\/object\s*>/gi, '')
+    .replace(/<\/?object\b[^>]*\/?>/gi, '')
     .replace(/<embed\b[^>]*\/?>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
     .replace(
-      /\b(?:href|xlink:href)\s*=\s*(?:"\s*(?:javascript|vbscript|data:text\/html|https?:)[^"]*"|'\s*(?:javascript|vbscript|data:text\/html|https?:)[^']*')/gi,
-      ''
+      /(\s+|\/|["'])on[a-z0-9_-]+\s*=\s*(?:"[^"]*"|'[^']*'|(?:[^\s/>]|\/(?!\s*>))+)/gi,
+      (_m, lead: string) => (lead === '"' || lead === "'" ? lead : ' ')
+    )
+    .replace(
+      /(\s+|\/|["'])((?:xlink:)?href|src)\s*=\s*(?:"([^"]*)"|'([^']*)'|((?:[^\s/>]|\/(?!\s*>))+))/gi,
+      (fullAttr, lead: string, _name: string, dq?: string, sq?: string, uq?: string) => {
+        const decoded = decodeHtmlEntitiesForUriCheck(dq ?? sq ?? uq ?? '');
+        if (
+          decoded.startsWith('javascript:') ||
+          decoded.startsWith('vbscript:') ||
+          decoded.startsWith('data:text/html') ||
+          decoded.startsWith('http:') ||
+          decoded.startsWith('https:') ||
+          decoded.startsWith('//')
+        ) {
+          return lead === '"' || lead === "'" ? lead : ' ';
+        }
+        return fullAttr;
+      }
     );
   return clean;
 }

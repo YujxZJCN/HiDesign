@@ -556,8 +556,8 @@ export function extractInsertableDsComponents(
       if (btnMatch) {
         extracted.push({
           id: 'ds-specimen-button',
-          label: '规范主按钮（来自 components.html）',
-          enLabel: 'Primary Button (from components.html)',
+          label: '规范样板按钮',
+          enLabel: 'Specimen Button',
           category: 'action',
           html: sanitizeComponentSnippetHtml(btnMatch[0]),
         });
@@ -654,6 +654,89 @@ export function buildBrandAssetsFontFaceCss(
   return fontRules.join('\n');
 }
 
+/**
+ * Formats workspace brand assets (custom `.woff2` fonts, logos, illustrations) into a concise,
+ * Base64-free prompt block for Stage 3 AI prototype generation & editing.
+ */
+export function formatBrandAssetsForAgentPrompt(
+  assets: readonly WorkspaceBrandAssetRecord[] | undefined
+): string {
+  if (!assets || assets.length === 0) return '';
+  const fonts = assets.filter((a) => a.kind === 'font');
+  const media = assets.filter((a) => a.kind === 'logo' || a.kind === 'image');
+  if (fonts.length === 0 && media.length === 0) return '';
+
+  const lines: string[] = [
+    'Workspace Brand Assets Library (available across preview, share & exports):',
+  ];
+  if (fonts.length > 0) {
+    lines.push(
+      '- Custom Brand Fonts (.woff2 @font-face already preloaded in tokens stylesheet — reference directly via CSS `font-family`):',
+      ...fonts.slice(0, 12).map((f) => {
+        const fam = (f.fontFamily || f.name || '').replace(/["'\\;\r\n{}]/g, '').trim();
+        const wt = (f.fontWeight || '400').trim();
+        return `  * "${fam}" (weight: ${wt}, style: ${f.fontStyle || 'normal'}) -> font-family: "${fam}", sans-serif;`;
+      })
+    );
+  }
+  if (media.length > 0) {
+    lines.push(
+      '- Brand Logos & Illustrations (use exact `brand-asset://<id>` in `<img src="brand-asset://<id>" alt="..." />`; runtime resolves it to the verified inline Data URL automatically without Base64 bloat):',
+      ...media
+        .slice(0, 20)
+        .map(
+          (m) =>
+            `  * [${m.kind.toUpperCase()}] "${m.name}" (${m.mimeType}) -> src="brand-asset://${m.id}"`
+        )
+    );
+  }
+  return lines.join('\n');
+}
+
+/**
+ * Replaces exact workspace brand media `dataUrl` substrings in HTML with compact
+ * `brand-asset://<id>` tokens before feeding HTML to the LLM prompt or `read_html`,
+ * preventing Base64 payloads from consuming context tokens or triggering 48KB truncation.
+ */
+export function dehydrateBrandAssetDataUrlsForPrompt(
+  html: string,
+  assets: readonly WorkspaceBrandAssetRecord[] | undefined
+): string {
+  if (!html || !assets || assets.length === 0) return html;
+  let out = html;
+  for (const asset of assets) {
+    if (asset.kind === 'font') continue;
+    if (!asset.id || !asset.dataUrl || asset.dataUrl.length < 48) continue;
+    if (out.includes(asset.dataUrl)) {
+      out = out.split(asset.dataUrl).join(`brand-asset://${asset.id}`);
+    }
+  }
+  return out;
+}
+
+/**
+ * Resolves virtual `brand-asset://<id>` (or `brand-asset://<slug>`) tokens emitted by the Agent
+ * back into verified workspace `dataUrl` values before persisting prototype HTML.
+ */
+export function rehydrateBrandAssetUrisInHtml(
+  html: string,
+  assets: readonly WorkspaceBrandAssetRecord[] | undefined
+): string {
+  if (!html || !assets || assets.length === 0 || !html.includes('brand-asset://')) {
+    return html;
+  }
+  const byKey = new Map<string, string>();
+  for (const asset of assets) {
+    if (asset.kind === 'font' || !asset.dataUrl) continue;
+    byKey.set(asset.id, asset.dataUrl);
+    if (asset.slug) byKey.set(asset.slug, asset.dataUrl);
+  }
+  if (byKey.size === 0) return html;
+  return html.replace(/brand-asset:\/\/([a-zA-Z0-9._-]+)/g, (full, key: string) => {
+    return byKey.get(key) ?? full;
+  });
+}
+
 // ============================================================================
 // 4. Stage 3 Multi-Page Flow Canvas Topology & Broken-Link Analyzer
 // ============================================================================
@@ -700,27 +783,37 @@ export interface PrototypeFlowGraph {
 function extractNavTriggerLabels(html: string, targetFilePath: string): string[] {
   if (!html) return [];
   const baseNoExt = targetFilePath.replace(/\.html$/i, '');
+  const matchesTarget = (raw: string): boolean => {
+    const clean = raw.trim().split('#')[0].split('?')[0].replace(/^\.?\/+/, '');
+    return clean === targetFilePath || clean === baseNoExt || `${clean}.html` === targetFilePath;
+  };
   const labels: string[] = [];
   const seen = new Set<string>();
+  const pushLabel = (innerHtml: string) => {
+    const text = (innerHtml || '')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 28);
+    if (text && !seen.has(text.toLowerCase())) {
+      seen.add(text.toLowerCase());
+      labels.push(text);
+    }
+  };
   const tagRe =
     /<(a|button|[a-z0-9-]+)\b([^>]*?(?:\bdata-nav-target|\bhref)\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*)>([\s\S]*?)<\/\1>/gi;
   let m: RegExpExecArray | null;
-  while ((m = tagRe.exec(html)) !== null) {
-    const rawTarget = (m[3] ?? m[4] ?? '').trim().split('#')[0].split('?')[0].replace(/^\.?\/+/, '');
-    if (
-      rawTarget === targetFilePath ||
-      rawTarget === baseNoExt ||
-      `${rawTarget}.html` === targetFilePath
-    ) {
-      const text = (m[5] || '')
-        .replace(/<[^>]+>/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, 28);
-      if (text && !seen.has(text.toLowerCase())) {
-        seen.add(text.toLowerCase());
-        labels.push(text);
-        if (labels.length >= 2) break;
+  while ((m = tagRe.exec(html)) !== null && labels.length < 2) {
+    if (matchesTarget(m[3] ?? m[4] ?? '')) {
+      pushLabel(m[5] || '');
+    }
+  }
+  if (labels.length < 2) {
+    const navGoTagRe =
+      /<(a|button|[a-z0-9-]+)\b([^>]*?\bonclick\s*=\s*(?:"[^"]*?HiDesignNav(?:\?\.|\.)go\(\s*'([^']*)'[^"]*"|'[^']*?HiDesignNav(?:\?\.|\.)go\(\s*"([^"]*)"[^']*')[^>]*)>([\s\S]*?)<\/\1>/gi;
+    while ((m = navGoTagRe.exec(html)) !== null && labels.length < 2) {
+      if (matchesTarget(m[3] ?? m[4] ?? '')) {
+        pushLabel(m[5] || '');
       }
     }
   }
@@ -813,6 +906,20 @@ export function analyzePrototypeFlowGraph(rawProject: ProjectRecord): PrototypeF
     });
   });
 
+  const collectEdgeSources = (
+    fromFp: string,
+    toFp: string,
+    fallback: PrototypeFlowEdge['sources'][number]
+  ): PrototypeFlowEdge['sources'] => {
+    const set = new Set<PrototypeFlowEdge['sources'][number]>();
+    for (const lnk of scan.links) {
+      if (lnk.fromFilePath === fromFp && lnk.targetFilePath === toFp) {
+        set.add(lnk.source);
+      }
+    }
+    return set.size > 0 ? Array.from(set) : [fallback];
+  };
+
   const edges: PrototypeFlowEdge[] = [];
   for (const scr of screens) {
     const fromHtml = project.files[scr.filePath] || '';
@@ -823,7 +930,7 @@ export function analyzePrototypeFlowGraph(rawProject: ProjectRecord): PrototypeF
         fromFilePath: scr.filePath,
         toFilePath: targetFp,
         broken: false,
-        sources: ['data-nav-target'],
+        sources: collectEdgeSources(scr.filePath, targetFp, 'data-nav-target'),
         triggerLabels: extractNavTriggerLabels(fromHtml, targetFp),
       });
     }
@@ -835,7 +942,7 @@ export function analyzePrototypeFlowGraph(rawProject: ProjectRecord): PrototypeF
       fromFilePath: bl.fromFilePath,
       toFilePath: bl.targetFilePath,
       broken: true,
-      sources: [bl.source],
+      sources: collectEdgeSources(bl.fromFilePath, bl.targetFilePath, bl.source),
       triggerLabels: extractNavTriggerLabels(fromHtml, bl.targetFilePath),
     });
   }
@@ -846,6 +953,9 @@ export function analyzePrototypeFlowGraph(rawProject: ProjectRecord): PrototypeF
       const brokenOutgoingCount = scan.brokenLinks.filter(
         (b) => b.fromFilePath === scr.filePath
       ).length;
+      const crossPageOutgoingCount = (scan.outgoingByFile[scr.filePath] || []).filter(
+        (fp) => fp !== scr.filePath
+      ).length;
       return {
         id: scr.filePath,
         filePath: scr.filePath,
@@ -854,7 +964,7 @@ export function analyzePrototypeFlowGraph(rawProject: ProjectRecord): PrototypeF
         route: scr.route,
         isEntry: scr.filePath === entryFp,
         isBrokenGhost: false,
-        outgoingCount: (scan.outgoingByFile[scr.filePath] || []).length,
+        outgoingCount: crossPageOutgoingCount,
         incomingCount: (scan.incomingByFile[scr.filePath] || []).length,
         brokenOutgoingCount,
         x: pos.x,

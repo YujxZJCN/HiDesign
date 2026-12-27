@@ -2241,7 +2241,7 @@ export const AccountWorkspacePanel: React.FC<AccountWorkspacePanelProps> = ({
                           onClick={() => void handleRevokePat(p.id)}
                           className="shrink-0 rounded px-2 py-0.5 text-[10.5px] text-red-600 hover:bg-red-50"
                         >
-                          撤销
+                          {isEn ? 'Revoke' : '撤销'}
                         </button>
                       </div>
                     ))}

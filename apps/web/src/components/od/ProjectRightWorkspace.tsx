@@ -3999,29 +3999,39 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       '*'
     );
   }, []);
-  const handleToggleFlowReorderMode = useCallback((nextEnabled: boolean) => {
-    setFlowReorderMode(nextEnabled);
-    iframeRef.current?.contentWindow?.postMessage(
-      { type: 'od-edit-set-flow-reorder', enabled: nextEnabled },
-      '*'
-    );
-  }, []);
+  const handleToggleFlowReorderMode = useCallback(
+    (nextEnabled: boolean) => {
+      setFlowReorderMode(nextEnabled);
+      broadcastToPreviewFrames({ type: 'od-edit-set-flow-reorder', enabled: nextEnabled });
+    },
+    [broadcastToPreviewFrames]
+  );
   const handleOpenBrandAssetsFromEdit = useCallback(() => {
     if (!onOpenBrandAssetsModal) return;
     const curTarget = selectedEditTarget;
+    const curSelectedIds = selectedEditIds;
     onOpenBrandAssetsModal({
       activeTargetTag: curTarget?.tagName?.toLowerCase(),
       onApplyAsset: (asset) => {
-        if (!curTarget) return;
         if (asset.kind === 'font') {
           const familyExpr = `"${asset.fontFamily || asset.name}", sans-serif`;
-          applyEditPatchToSource(
-            { id: curTarget.id, kind: 'set-style', styles: { fontFamily: familyExpr } },
+          const targetIds =
+            curTarget && curSelectedIds.length > 1 && curSelectedIds.includes(curTarget.id)
+              ? curSelectedIds
+              : curTarget
+                ? [curTarget.id]
+                : ['__body__'];
+          applyEditPatchesToSource(
+            targetIds.map((id) => ({
+              id,
+              kind: 'set-style' as const,
+              styles: { fontFamily: familyExpr },
+            })),
             localeRef.current === 'en'
               ? `Apply brand font (${asset.fontFamily || asset.name})`
               : `应用品牌字体 (${asset.fontFamily || asset.name})`
           );
-        } else if (curTarget.tagName.toLowerCase() === 'img') {
+        } else if (curTarget && curTarget.tagName.toLowerCase() === 'img') {
           applyEditPatchToSource(
             { id: curTarget.id, kind: 'set-image', src: asset.dataUrl, alt: asset.name },
             localeRef.current === 'en'
@@ -4035,9 +4045,9 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
           }; height: auto; display: block;" />`;
           applyEditPatchToSource(
             {
-              id: curTarget.id,
+              id: curTarget ? curTarget.id : '__body__',
               kind: 'insert-html',
-              position: curTarget.isLayoutContainer ? 'inside' : 'after',
+              position: !curTarget || curTarget.isLayoutContainer ? 'inside' : 'after',
               html: imgHtml,
             },
             localeRef.current === 'en'
@@ -4047,7 +4057,13 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
         }
       },
     });
-  }, [onOpenBrandAssetsModal, selectedEditTarget, applyEditPatchToSource]);
+  }, [
+    onOpenBrandAssetsModal,
+    selectedEditTarget,
+    selectedEditIds,
+    applyEditPatchToSource,
+    applyEditPatchesToSource,
+  ]);
   const handleQuoteManualTarget = useCallback((target: ManualEditTarget) => {
     const snippet = (target.text || target.label).slice(0, 60);
     onQuoteToChatRef.current(
@@ -4218,6 +4234,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     pendingPin,
     activePinId,
     editMode,
+    flowReorderMode,
     selectedEditTarget,
     commentMode,
     onSendCollabCursor,
@@ -4247,6 +4264,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     pendingPin,
     activePinId,
     editMode,
+    flowReorderMode,
     selectedEditTarget,
     commentMode,
     onSendCollabCursor,
@@ -4567,6 +4585,16 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       if (msg.type === 'od-edit-targets' && Array.isArray(msg.targets)) {
         for (const t of msg.targets) {
           if (t && typeof t.id === 'string') latestTargetsById.set(t.id, t);
+        }
+        if (state.flowReorderMode && event.source && 'postMessage' in event.source) {
+          try {
+            (event.source as Window).postMessage(
+              { type: 'od-edit-set-flow-reorder', enabled: true },
+              '*'
+            );
+          } catch {
+            // ignore detached frame
+          }
         }
         return;
       }

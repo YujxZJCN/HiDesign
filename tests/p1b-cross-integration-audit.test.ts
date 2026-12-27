@@ -9,7 +9,12 @@ import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
+  analyzePrototypeFlowGraph,
+  buildBrandAssetsFontFaceCss,
+  dehydrateBrandAssetDataUrlsForPrompt,
   ensureEnglishExactCatalogLoaded,
+  formatBrandAssetsForAgentPrompt,
+  rehydrateBrandAssetUrisInHtml,
   type AssetCatalog,
   type ProjectRecord,
   type WorkspaceBrandAssetRecord,
@@ -18,11 +23,13 @@ import {
   addWorkspaceMemberByEmail,
   createNewProject,
   createPersonalAccessToken,
+  createWorkspaceBrandAsset,
   flushPendingProjectStoreWrites,
   getCustomDsRecord,
   getProjectById,
   registerUser,
   restoreTrashedProject,
+  sanitizeBrandSvgMarkup,
   saveProject,
   SESSION_COOKIE_NAME,
   softDeleteProject,
@@ -39,6 +46,7 @@ import { stampSourceIds } from '../packages/open-design-kit/src/edit-mode/inject
 import { applyManualEditPatch } from '../packages/open-design-kit/src/edit-mode/source-patches';
 import type { ManualEditTarget } from '../packages/open-design-kit/src/edit-mode/types';
 import { I18nProvider } from '../apps/web/src/lib/i18n';
+import { buildPublicShareResponseData } from '../apps/web/src/lib/publicShare';
 import {
   buildInteractiveNextJsBundle,
   buildInteractiveVue3Bundle,
@@ -1541,9 +1549,42 @@ test(
       assert.equal(liveMcpBatchRes.status, 200);
       const liveMcpBatchJson = (await liveMcpBatchRes.json()) as Array<any>;
       assert.equal(liveMcpBatchJson.length, 3);
-      assert.ok(JSON.parse(liveMcpBatchJson[0].result.content[0].text).dtcgTokens);
+      const mcpTokensPayload = JSON.parse(liveMcpBatchJson[0].result.content[0].text);
+      assert.ok(mcpTokensPayload.dtcgTokens);
+      assert.ok(
+        Array.isArray(mcpTokensPayload.brandAssets) &&
+          mcpTokensPayload.brandAssets.some((a: any) => a.name === 'Aurora Mark'),
+        'MCP get_design_tokens must expose workspace brandAssets metadata'
+      );
       assert.equal(JSON.parse(liveMcpBatchJson[1].result.content[0].text).ok, true);
       assert.equal(JSON.parse(liveMcpBatchJson[2].result.content[0].text).resolvedComments, 1);
+
+      // Verify inline active PAT list rendered in ShareHandoffModal with 0 CJK leaks & revoke works in authMode=none!
+      await waitForCondition(
+        'Inline active MCP PAT list rendered inside ShareHandoffModal',
+        `Boolean(document.querySelector('[data-hidesign-mcp-pat-list="true"] [data-revoke-mcp-pat]'))`
+      );
+      assert.deepEqual(
+        await scanDomLeaks(),
+        [],
+        'Expected 0 CJK leaks in inline MCP PAT list inside ShareHandoffModal'
+      );
+      await evalInPage(
+        `document.querySelector('[data-hidesign-mcp-pat-list="true"] [data-revoke-mcp-pat]').click()`
+      );
+      await waitForCondition(
+        'Revoked PAT disappears from inline active MCP PAT list',
+        `!document.querySelector('[data-hidesign-mcp-pat-list="true"] [data-revoke-mcp-pat]')`
+      );
+      const revokedMcpCheck = await fetch(`http://127.0.0.1:${nextPort}/api/mcp`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${mintedPat}`,
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'ping' }),
+      });
+      assert.equal(revokedMcpCheck.status, 401, 'Revoked PAT from ShareHandoffModal must immediately return 401');
 
       // Verify all binary & structured exports over live HTTP
       const [nextjsZipRes, vue3ZipRes, dtcgRes, prdRes, specPdfRes, archiveRes] = await Promise.all([
@@ -2452,4 +2493,283 @@ test('Review Hardening E: built-in/CJK archive DS preservation, Spec HTML genui 
   assert.doesNotMatch(hardenedSvg, /onload|onclick|javascript|evil\.test/i);
   assert.match(hardenedSvg, /<rect \/>/);
 });
+
+test('Review Hardening F: Agent brand-asset URI round-trip, .woff2 font propagation across exports/share/MCP, Brand SVG XSS sanitizer, Flow Canvas HiDesignNav labels & Direct Edit empty-state components/token swatches', async () => {
+  await ensureEnglishExactCatalogLoaded();
+
+  const prevDataDir = process.env.HIDESIGN_DATA_DIR;
+  const prevAuthMode = process.env.HIDESIGN_AUTH_MODE;
+  const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'hd-p1b-hardening-f-'));
+  process.env.HIDESIGN_DATA_DIR = tmpDir;
+  process.env.HIDESIGN_AUTH_MODE = 'none';
+
+  try {
+    // 1. Upload a valid .woff2 font ("wOF2" magic bytes) and SVG brand logo into isolated workspace
+    const woff2Header = Buffer.concat([
+      Buffer.from('wOF2', 'ascii'),
+      Buffer.alloc(44, 0x11),
+    ]);
+    const fontAsset = await createWorkspaceBrandAsset({
+      workspaceId: 'ws-demo',
+      kind: 'font',
+      name: 'Acme Display',
+      fontFamily: 'Acme Display',
+      fontWeight: '600',
+      dataUrl: `data:font/woff2;base64,${woff2Header.toString('base64')}`,
+    });
+    const svgPayload = Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 24"><rect width="64" height="24" rx="4" fill="#181715"/></svg>',
+      'utf8'
+    ).toString('base64');
+    const logoAsset = await createWorkspaceBrandAsset({
+      workspaceId: 'ws-demo',
+      kind: 'logo',
+      name: 'Acme Wordmark',
+      dataUrl: `data:image/svg+xml;base64,${svgPayload}`,
+    });
+
+    // 2. Agent prompt formatting + Base64 dehydration / virtual URI rehydration
+    const promptBlock = formatBrandAssetsForAgentPrompt([fontAsset, logoAsset]);
+    assert.match(promptBlock, /font-family: "Acme Display", sans-serif;/);
+    assert.match(promptBlock, new RegExp(`brand-asset://${logoAsset.id}`));
+    assert.equal(
+      promptBlock.includes(svgPayload),
+      false,
+      'Agent prompt block must NEVER embed raw Base64 media payloads'
+    );
+
+    const htmlWithEmbeddedLogo = `<header><img src="${logoAsset.dataUrl}" alt="Acme" /><h1 style="font-family: 'Acme Display', sans-serif">Hello</h1></header>`;
+    const dehydrated = dehydrateBrandAssetDataUrlsForPrompt(htmlWithEmbeddedLogo, [
+      fontAsset,
+      logoAsset,
+    ]);
+    assert.ok(dehydrated.includes(`src="brand-asset://${logoAsset.id}"`));
+    assert.equal(dehydrated.includes(logoAsset.dataUrl), false);
+
+    const rehydratedById = rehydrateBrandAssetUrisInHtml(dehydrated, [fontAsset, logoAsset]);
+    assert.equal(rehydratedById, htmlWithEmbeddedLogo);
+
+    const rehydratedBySlug = rehydrateBrandAssetUrisInHtml(
+      `<img src="brand-asset://${logoAsset.slug}" alt="Slug Ref" />`,
+      [fontAsset, logoAsset]
+    );
+    assert.ok(rehydratedBySlug.includes(logoAsset.dataUrl));
+
+    // 3. End-to-end .woff2 @font-face propagation across Export formats, Public Share & /api/mcp
+    const createdProj = await createNewProject(
+      'Brand Typography App',
+      'Test end-to-end woff2 propagation',
+      'claude',
+      'ws-demo'
+    );
+    const saved = await saveProject({
+      ...createdProj,
+      shareEnabled: true,
+      files: {
+        'index.html': `<!doctype html><html><body>${htmlWithEmbeddedLogo}<button onclick="HiDesignNav.go('pricing.html')">Upgrade Plan</button><a href="index.html#top">Top</a></body></html>`,
+        'pricing.html': '<!doctype html><html><body><h1>Pricing</h1></body></html>',
+      },
+    });
+
+    for (const fmt of ['single-html', 'interactive-bundle', 'react-tailwind', 'vue3-sfc', 'spec-html']) {
+      const res = await exportProjectGet(
+        new Request(`http://localhost/api/projects/${saved.id}/export?format=${fmt}`),
+        { params: Promise.resolve({ id: saved.id }) }
+      );
+      assert.equal(res.status, 200, `Export format=${fmt} failed`);
+      const text = await res.text();
+      assert.match(
+        text,
+        /@font-face\s*\{\s*font-family:\s*(?:\\"|&quot;|")Acme Display(?:\\"|&quot;|")/,
+        `Export format=${fmt} must include workspace .woff2 @font-face`
+      );
+    }
+    const nextJsEntries = buildInteractiveNextJsBundle({
+      project: saved,
+      tokensCss: `:root { --accent: #c96442; }\n${buildBrandAssetsFontFaceCss([fontAsset])}`,
+      designSystemLabel: 'Claude',
+    });
+    const globalsEntry = nextJsEntries.find((e) => e.name.endsWith('globals.css'));
+    assert.ok(globalsEntry && /@font-face\s*\{\s*font-family:\s*"Acme Display"/.test(globalsEntry.content));
+    const fullZipRes = await exportProjectGet(
+      new Request(`http://localhost/api/projects/${saved.id}/export?format=zip`),
+      { params: Promise.resolve({ id: saved.id }) }
+    );
+    assert.equal(fullZipRes.status, 200);
+    const fullZipRaw = Buffer.from(await fullZipRes.arrayBuffer());
+    assert.equal(fullZipRaw.subarray(0, 2).toString('utf8'), 'PK');
+    assert.ok(
+      fullZipRaw.toString('latin1').includes('brand-fonts.css'),
+      'Full bundle ZIP must include standalone brand-fonts.css entry when .woff2 brand fonts exist'
+    );
+
+    // DTCG tokens export must remain clean of raw Base64 woff2 payloads
+    const dtcgRes = await exportProjectGet(
+      new Request(`http://localhost/api/projects/${saved.id}/export?format=dtcg-tokens`),
+      { params: Promise.resolve({ id: saved.id }) }
+    );
+    const dtcgText = await dtcgRes.text();
+    assert.equal(dtcgText.includes('data:font/woff2'), false);
+
+    // Public Share payload must include .woff2 @font-face in tokensCss
+    const shareData = await buildPublicShareResponseData(saved);
+    assert.match(shareData.tokensCss, /@font-face\s*\{\s*font-family:\s*"Acme Display"/);
+
+    // /api/mcp get_design_tokens must expose brandAssets metadata (including fontFamily) without raw dataUrl
+    const pat = await createPersonalAccessToken({
+      userId: 'local-owner',
+      workspaceId: 'ws-demo',
+      name: 'Brand Token Reader',
+      scopes: ['read'],
+    });
+    const mcpRes = await mcpPost(
+      new Request('http://localhost/api/mcp', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${pat.token}`,
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: { name: 'get_design_tokens', arguments: { projectId: saved.id } },
+        }),
+      })
+    );
+    const mcpJson = (await mcpRes.json()) as any;
+    const tokensData = JSON.parse(mcpJson.result.content[0].text);
+    assert.equal(tokensData.brandAssets.length, 2);
+    const fontMeta = tokensData.brandAssets.find((a: any) => a.kind === 'font');
+    assert.equal(fontMeta.fontFamily, 'Acme Display');
+    assert.equal(fontMeta.dataUrl, undefined);
+
+    // 4. Flow Canvas: HiDesignNav.go(...) trigger label, real edge sources & self-link exclusion
+    const flowGraph = analyzePrototypeFlowGraph(saved);
+    const edgeToPricing = flowGraph.edges.find(
+      (e) => e.fromFilePath === 'index.html' && e.toFilePath === 'pricing.html'
+    );
+    assert.ok(edgeToPricing);
+    assert.deepEqual(edgeToPricing.sources, ['hidesign-nav-go']);
+    assert.deepEqual(edgeToPricing.triggerLabels, ['Upgrade Plan']);
+    const indexNode = flowGraph.nodes.find((n) => n.filePath === 'index.html');
+    assert.equal(
+      indexNode?.outgoingCount,
+      1,
+      'Self-link index.html#top must not inflate cross-page outgoingCount'
+    );
+  } finally {
+    await flushPendingProjectStoreWrites(tmpDir).catch(() => undefined);
+    process.env.HIDESIGN_DATA_DIR = prevDataDir;
+    if (prevAuthMode === undefined) delete process.env.HIDESIGN_AUTH_MODE;
+    else process.env.HIDESIGN_AUTH_MODE = prevAuthMode;
+    await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+
+  // 5. sanitizeBrandSvgMarkup blocks zero-whitespace onload, </script >, entity-encoded javascript: & external beacons
+  const dirtyBrandSvg =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"/onload="alert(1)"><script >evil()</script ><a href="&#x6a;avascript:pwn()"><image xlink:href="https://beacon.invalid/track.png"/><circle cx="16" cy="16" r="10" fill="#d97757"/></a></svg>';
+  const cleanBrandSvg = sanitizeBrandSvgMarkup(dirtyBrandSvg);
+  assert.doesNotMatch(cleanBrandSvg, /onload|<script|javascript|beacon\.invalid/i);
+  assert.match(cleanBrandSvg, /<circle cx="16" cy="16" r="10" fill="#d97757"\/>/);
+
+  // 6. Direct Edit ManualEditPanel: empty-state (!target) renders draggable components.html drawer,
+  //    and selected-state resolves semantic var(--accent) to real hex on <input type="color">
+  const emptyPanelEn = renderToStaticMarkup(
+    React.createElement(
+      I18nProvider,
+      { initialLocale: 'en' },
+      React.createElement(ManualEditPanel, {
+        target: null,
+        tokensCss: ':root { --accent: #d97757; --bg: #faf9f6; }',
+        componentsHtml: '<section><h2>Primary Button</h2><button class="btn">Action</button></section>',
+        brandAssets: [],
+        onOpenBrandAssetsModal: () => {},
+        onPreviewStyles: () => {},
+        onPreviewText: () => {},
+        onApplyPatch: () => {},
+        onQuoteToChat: () => {},
+        onClose: () => {},
+      })
+    )
+  );
+  assert.match(emptyPanelEn, /data-manual-edit-components-drawer="true"/);
+  assert.match(emptyPanelEn, /draggable="true"/);
+  assertZeroCjkMarkup('ManualEditPanel (!target, en)', emptyPanelEn);
+
+  const tokenTarget: ManualEditTarget = {
+    id: 'od-btn-1',
+    tagName: 'button',
+    label: 'CTA',
+    kind: 'text',
+    text: 'Deploy',
+    rect: { x: 0, y: 0, width: 100, height: 36 },
+    styles: {
+      color: 'var(--accent)',
+      backgroundColor: 'var(--bg)',
+      borderColor: 'var(--accent)',
+    } as any,
+    fields: { text: 'Deploy' },
+    attributes: {},
+    isLayoutContainer: false,
+  };
+  const boundPanelHtml = renderToStaticMarkup(
+    React.createElement(
+      I18nProvider,
+      { initialLocale: 'en' },
+      React.createElement(ManualEditPanel, {
+        target: tokenTarget,
+        tokensCss: ':root { --accent: #d97757; --bg: #faf9f6; }',
+        onPreviewStyles: () => {},
+        onPreviewText: () => {},
+        onApplyPatch: () => {},
+        onQuoteToChat: () => {},
+        onClose: () => {},
+      })
+    )
+  );
+  assert.match(
+    boundPanelHtml,
+    /<input type="color"[^>]*value="#d97757"/,
+    'ColorSwatchInput must display resolved hex (#d97757) when bound to var(--accent)'
+  );
+  assert.match(
+    boundPanelHtml,
+    /<input type="color"[^>]*value="#faf9f6"/,
+    'ColorSwatchInput must display resolved hex (#faf9f6) when bound to var(--bg)'
+  );
+  assertZeroCjkMarkup('ManualEditPanel (var(--accent) swatch, en)', boundPanelHtml);
+
+  // 7. Trash Bin English badge renders "30 days left" (never double "30 30 days left") and PAT revoke button renders "Revoke" (never "Undo")
+  const trashBaseProj = await createNewProject('Trash Badge Check', 'Brief', 'claude', 'ws-demo');
+  const trashedRec: ProjectRecord = {
+    ...trashBaseProj,
+    deletedAt: new Date().toISOString(),
+  };
+  const trashHomeEnHtml = renderToStaticMarkup(
+    React.createElement(
+      I18nProvider,
+      { initialLocale: 'en' },
+      React.createElement(EntryHomeView, {
+        section: 'trash',
+        onChangeSection: () => {},
+        projects: [],
+        trashedProjects: [trashedRec],
+        trashedCount: 1,
+        catalog: { designSystems: [], templates: [] } as AssetCatalog,
+        tokensBySlug: {},
+        creating: false,
+        onCreateProject: () => {},
+        onOpenProject: () => {},
+        onRestoreProject: async () => {},
+        onPermanentDeleteProject: async () => {},
+        onEmptyTrash: async () => {},
+      } as any)
+    )
+  );
+  assert.match(trashHomeEnHtml, />30 days left</);
+  assert.doesNotMatch(trashHomeEnHtml, /30\s+30 days left/);
+  assertZeroCjkMarkup('EntryHomeView (trash badge, en)', trashHomeEnHtml);
+});
+
 

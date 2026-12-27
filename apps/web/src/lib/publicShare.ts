@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import { loadDesignSystemBundle } from '@hidesign/agent-core';
+import { listWorkspaceBrandAssets } from '@hidesign/db';
 import {
+  buildBrandAssetsFontFaceCss,
   normalizeProjectScreens,
   type ProjectRecord,
   type PublicProjectRecord,
@@ -207,11 +209,12 @@ export async function buildPublicShareResponseData(
   let tokensCss = '';
   let designSystemLabel = '';
   try {
-    const ds = await loadDesignSystemBundle(
-      project.productGraph.designSystemSlug,
-      project.workspaceId
-    );
-    tokensCss = ds.tokensCss;
+    const [ds, brandAssets] = await Promise.all([
+      loadDesignSystemBundle(project.productGraph.designSystemSlug, project.workspaceId),
+      listWorkspaceBrandAssets(project.workspaceId).catch(() => []),
+    ]);
+    const brandFontCss = buildBrandAssetsFontFaceCss(brandAssets);
+    tokensCss = [ds.tokensCss, brandFontCss].filter(Boolean).join('\n');
     if (ds.isCustom && ds.manifestJson) {
       try {
         const parsed = JSON.parse(ds.manifestJson) as { name?: string };

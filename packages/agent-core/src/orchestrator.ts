@@ -72,10 +72,15 @@ import {
   type SketchTextAlign,
   type SketchVerticalAlign,
   type StageActionProposal,
+  dehydrateBrandAssetDataUrlsForPrompt,
+  formatBrandAssetsForAgentPrompt,
+  rehydrateBrandAssetUrisInHtml,
   type StageMode,
   type TensionCard,
   type VersionActorInfo,
+  type WorkspaceBrandAssetRecord,
 } from '@hidesign/shared';
+import { listWorkspaceBrandAssets } from '@hidesign/db';
 export { countSketchScreenFrames, sanitizeSketchLabel };
 import {
   buildDesignSystemPromptContext,
@@ -4332,43 +4337,53 @@ export async function streamCloudDesignAgent(
   const initialDsLabel = isCustomInitialSlug
     ? '自定义规范'
     : (next.productGraph.designSystemSlug || '').trim() || '默认规范';
-  const [dsBundle, stageSkills, craftGuide, templateGuide, assetCatalog] = await runToolStep(
-    'load_context',
-    stage === 'idea'
-      ? `读取项目方案与设计规范「${initialDsLabel}」`
-      : `读取设计规范「${initialDsLabel}」与工艺细则`,
-    () =>
-      Promise.all([
-        loadDesignSystemBundle(next.productGraph.designSystemSlug, next.workspaceId).catch(() => ({
-          slug: next.productGraph.designSystemSlug,
-          designMd: '',
-          tokensCss: '',
-          componentsHtml: '',
-          manifestJson: '',
-          isCustom: false,
-        })),
-        loadStageSkillPrompt(stage, { hasExistingPrototype: !isBlankProject }),
-        loadCraftGuide(stage),
-        stage === 'idea'
-          ? Promise.resolve('')
-          : loadTemplateGuide(
-              stage === 'sketch'
-                ? resolvedSketchStyleSlug
-                : next.productGraph.prototypeTemplateSlug
-            ),
-        stage === 'idea' ? loadAssetCatalog(next.workspaceId).catch(() => null) : Promise.resolve(null),
-      ]),
-    isCustomInitialSlug || !next.productGraph.designSystemSlug
-      ? 'DESIGN.md'
-      : `${next.productGraph.designSystemSlug}/DESIGN.md`,
-    ([bundle]) => {
-      const displayName = extractManifestName(bundle.manifestJson);
-      if (!displayName || !bundle.isCustom) return undefined;
-      return stage === 'idea'
-        ? `读取项目方案与设计规范「${displayName}」`
-        : `读取设计规范「${displayName}」与工艺细则`;
-    }
-  );
+  const [dsBundle, stageSkills, craftGuide, templateGuide, assetCatalog, workspaceBrandAssets] =
+    await runToolStep(
+      'load_context',
+      stage === 'idea'
+        ? `读取项目方案与设计规范「${initialDsLabel}」`
+        : `读取设计规范「${initialDsLabel}」与工艺细则`,
+      () =>
+        Promise.all([
+          loadDesignSystemBundle(next.productGraph.designSystemSlug, next.workspaceId).catch(
+            () => ({
+              slug: next.productGraph.designSystemSlug,
+              designMd: '',
+              tokensCss: '',
+              componentsHtml: '',
+              manifestJson: '',
+              isCustom: false,
+            })
+          ),
+          loadStageSkillPrompt(stage, { hasExistingPrototype: !isBlankProject }),
+          loadCraftGuide(stage),
+          stage === 'idea'
+            ? Promise.resolve('')
+            : loadTemplateGuide(
+                stage === 'sketch'
+                  ? resolvedSketchStyleSlug
+                  : next.productGraph.prototypeTemplateSlug
+              ),
+          stage === 'idea'
+            ? loadAssetCatalog(next.workspaceId).catch(() => null)
+            : Promise.resolve(null),
+          stage === 'prototype'
+            ? listWorkspaceBrandAssets(next.workspaceId || 'ws-demo').catch(
+                () => [] as WorkspaceBrandAssetRecord[]
+              )
+            : Promise.resolve([] as WorkspaceBrandAssetRecord[]),
+        ]),
+      isCustomInitialSlug || !next.productGraph.designSystemSlug
+        ? 'DESIGN.md'
+        : `${next.productGraph.designSystemSlug}/DESIGN.md`,
+      ([bundle]) => {
+        const displayName = extractManifestName(bundle.manifestJson);
+        if (!displayName || !bundle.isCustom) return undefined;
+        return stage === 'idea'
+          ? `读取项目方案与设计规范「${displayName}」`
+          : `读取设计规范「${displayName}」与工艺细则`;
+      }
+    );
   const activeDsDisplayName =
     extractManifestName(dsBundle.manifestJson) ||
     (/^custom-/i.test((dsBundle.slug || '').trim()) ? '自定义规范' : dsBundle.slug);
@@ -4384,7 +4399,11 @@ export async function streamCloudDesignAgent(
               if (allEntries.length === 0) return `- All Screens: (none yet)`;
               const perFileCap = Math.max(2000, Math.floor(32000 / Math.max(1, allEntries.length)));
               return `- All Prototype Screens (${allEntries.length} pages):\n${allEntries
-                .map(([fp, content]) => {
+                .map(([fp, rawContent]) => {
+                  const content = dehydrateBrandAssetDataUrlsForPrompt(
+                    rawContent,
+                    workspaceBrandAssets
+                  );
                   const meta = next.productGraph.screens.find((s) => s.filePath === fp);
                   const titleTag = meta?.title ? ` 「${meta.title}」` : '';
                   const snippet = content.slice(0, perFileCap);
@@ -4394,8 +4413,12 @@ export async function streamCloudDesignAgent(
                 .join('\n')}`;
             }
             if (c.kind === 'file' && next.files[c.value]) {
-              const snippet = next.files[c.value].slice(0, 12000);
-              return `- File ${c.value} (${next.files[c.value].length} chars):\n\`\`\`html\n${snippet}\n\`\`\``;
+              const dehydratedFile = dehydrateBrandAssetDataUrlsForPrompt(
+                next.files[c.value],
+                workspaceBrandAssets
+              );
+              const snippet = dehydratedFile.slice(0, 12000);
+              return `- File ${c.value} (${dehydratedFile.length} chars):\n\`\`\`html\n${snippet}\n\`\`\``;
             }
             if (c.kind === 'sketch' && sketchSummary) {
               return `- Referenced Sketch Canvas (${c.label}):\n${sketchSummary}`;
@@ -4734,6 +4757,9 @@ export async function streamCloudDesignAgent(
         : hasExistingPrototype
           ? `Existing Prototype Screens (read-only from ${STAGE_META[stage].shortTitle}): ${next.productGraph.screens.map((s) => `${s.filePath} (${s.title})`).join(', ')}`
           : '',
+      stage === 'prototype' && workspaceBrandAssets.length > 0
+        ? formatBrandAssetsForAgentPrompt(workspaceBrandAssets)
+        : '',
       stageSpecificRules,
     ]
       .filter(Boolean)
@@ -4754,7 +4780,11 @@ export async function streamCloudDesignAgent(
           targetedDomNote,
           visionDegradeNotice ? `System Notice: ${visionDegradeNotice}` : '',
           stage === 'prototype' && currentHtml
-            ? formatCurrentHtmlForPrompt(activeFilePath, currentHtml, 48000)
+            ? formatCurrentHtmlForPrompt(
+                activeFilePath,
+                dehydrateBrandAssetDataUrlsForPrompt(currentHtml, workspaceBrandAssets),
+                48000
+              )
             : '',
         ]
           .filter(Boolean)
@@ -5443,14 +5473,18 @@ export async function streamCloudDesignAgent(
                 'read_html',
                 `读取页面源码 ${targetPath}${lineRangeLabel}`,
                 async () => {
-                  const content = next.files[targetPath];
-                  if (typeof content !== 'string') {
+                  const rawContent = next.files[targetPath];
+                  if (typeof rawContent !== 'string') {
                     return {
                       ok: false,
                       error: `File "${targetPath}" not found.`,
                       availableFiles: Object.keys(next.files),
                     };
                   }
+                  const content = dehydrateBrandAssetDataUrlsForPrompt(
+                    rawContent,
+                    workspaceBrandAssets
+                  );
                   const sliced = readHtmlSlice(content, {
                     startLine,
                     endLine,
@@ -5526,7 +5560,11 @@ export async function streamCloudDesignAgent(
                 'write_html',
                 `写入 ${filePath}（${label}）`,
                 async () => {
-                  const audit = auditPrototypeHtml(html, { ...next.files, [filePath]: html });
+                  const resolvedHtml = rehydrateBrandAssetUrisInHtml(html, workspaceBrandAssets);
+                  const audit = auditPrototypeHtml(resolvedHtml, {
+                    ...next.files,
+                    [filePath]: resolvedHtml,
+                  });
                   if (audit.syntaxError) {
                     return {
                       ok: false,
@@ -5700,7 +5738,25 @@ export async function streamCloudDesignAgent(
                   if (Array.isArray(patches) && patches.length > 0) {
                     operations.push(...patches);
                   }
-                  const patched = applyHtmlPatchOperations(existing, operations);
+                  const normalizedOperations = operations.map((op) => ({
+                    ...op,
+                    ...(typeof op.search === 'string'
+                      ? {
+                          search: dehydrateBrandAssetDataUrlsForPrompt(
+                            op.search,
+                            workspaceBrandAssets
+                          ),
+                        }
+                      : {}),
+                  }));
+                  const dehydratedExisting = dehydrateBrandAssetDataUrlsForPrompt(
+                    existing,
+                    workspaceBrandAssets
+                  );
+                  const patched = applyHtmlPatchOperations(
+                    dehydratedExisting,
+                    normalizedOperations
+                  );
                   if (!patched.ok) {
                     return {
                       ok: false,
@@ -5712,9 +5768,13 @@ export async function streamCloudDesignAgent(
                         'Target snippet or element not found; call read_html to inspect current source and retry.',
                     };
                   }
-                  const audit = auditPrototypeHtml(patched.html, {
+                  const rehydratedPatchedHtml = rehydrateBrandAssetUrisInHtml(
+                    patched.html,
+                    workspaceBrandAssets
+                  );
+                  const audit = auditPrototypeHtml(rehydratedPatchedHtml, {
                     ...next.files,
-                    [filePath]: patched.html,
+                    [filePath]: rehydratedPatchedHtml,
                   });
                   if (audit.syntaxError) {
                     return {
@@ -6772,7 +6832,13 @@ export async function streamCloudDesignAgent(
           Boolean(textAcc.trim()) &&
           (() => {
             const candidate = extractHtmlBlock(textAcc);
-            return Boolean(candidate && !auditPrototypeHtml(candidate, next.files).syntaxError);
+            return Boolean(
+              candidate &&
+                !auditPrototypeHtml(
+                  rehydrateBrandAssetUrisInHtml(candidate, workspaceBrandAssets),
+                  next.files
+                ).syntaxError
+            );
           })();
         if (actionsTaken.length === 0 && !hasValidFallbackHtml) {
           throw new Error('模型输出的工具参数未完整结束（可能触及输出长度上限或 JSON 被截断）');
@@ -6878,7 +6944,10 @@ export async function streamCloudDesignAgent(
       if (stage === 'prototype' && actionsTaken.length === 0) {
         const rawHtml = extractHtmlBlock(fullText);
         if (rawHtml) {
-          const audit = auditPrototypeHtml(rawHtml, next.files);
+          const audit = auditPrototypeHtml(
+            rehydrateBrandAssetUrisInHtml(rawHtml, workspaceBrandAssets),
+            next.files
+          );
           if (!audit.syntaxError) {
             const prevVerLen = next.versions.length;
             const parentBeforeBackup = resolveParentVersionId(next, 'prototype_html', activeFilePath);
