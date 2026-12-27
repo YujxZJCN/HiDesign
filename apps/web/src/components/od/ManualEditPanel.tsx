@@ -534,6 +534,17 @@ export const ManualEditPanel: React.FC<ManualEditPanelProps> = React.memo(({
   const [copiedFigmaSvg, setCopiedFigmaSvg] = useState(false);
   const [insertPos, setInsertPos] = useState<'after' | 'inside' | 'before'>('after');
   const semanticTokens = useMemo(() => extractSemanticCssTokens(tokensCss), [tokensCss]);
+  const resolveSwatchHex = useCallback(
+    (rawVal: string | undefined, fallbackHex: string): string => {
+      const trimmed = (rawVal || '').trim();
+      if (trimmed.startsWith('var(')) {
+        const matched = semanticTokens.colors.find((tk) => tk.varExpr === trimmed);
+        if (matched?.resolvedHex) return matched.resolvedHex;
+      }
+      return rgbToHex(rawVal, fallbackHex);
+    },
+    [semanticTokens.colors]
+  );
   const insertableComponents = useMemo(
     () => extractInsertableDsComponents(componentsHtml, locale),
     [componentsHtml, locale]
@@ -945,6 +956,72 @@ export const ManualEditPanel: React.FC<ManualEditPanelProps> = React.memo(({
           </div>
           <div className="font-medium text-[#181715]">点选画布元素</div>
         </div>
+        {(insertableComponents.length > 0 || onOpenBrandAssetsModal) && (
+          <section
+            data-manual-edit-components-drawer="true"
+            className="mt-4 space-y-2 border-t border-black/[0.06] pt-3"
+          >
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[11px] font-medium text-[#68665f]">标准组件与品牌资产</span>
+              {onOpenBrandAssetsModal && (
+                <button
+                  type="button"
+                  onClick={onOpenBrandAssetsModal}
+                  className="inline-flex items-center gap-1 rounded-[5px] border border-black/[0.1] bg-[#faf9f6] px-1.5 py-0.5 text-[10px] font-medium text-[#181715] hover:border-black/[0.25]"
+                >
+                  <Palette className="h-2.5 w-2.5" />
+                  <span>资产库 ({brandAssets.length})</span>
+                </button>
+              )}
+            </div>
+            {insertableComponents.length > 0 && (
+              <div className="grid grid-cols-1 gap-1.5">
+                {insertableComponents.slice(0, 6).map((comp) => {
+                  const compTitle = isEn ? comp.enLabel : comp.label;
+                  return (
+                    <div
+                      key={comp.id}
+                      draggable
+                      onDragStart={(e) => {
+                        e.dataTransfer.setData(
+                          'application/x-hidesign-component',
+                          JSON.stringify({ html: comp.html, label: compTitle })
+                        );
+                        e.dataTransfer.effectAllowed = 'copy';
+                      }}
+                      className="flex cursor-grab items-center justify-between gap-1.5 rounded-[6px] border border-black/[0.08] bg-[#faf9f6] px-2 py-1.5 text-[11px] hover:border-black/[0.22] active:cursor-grabbing"
+                    >
+                      <span className="truncate text-[#181715]">
+                        <RawText>{compTitle}</RawText>
+                      </span>
+                      <button
+                        type="button"
+                        data-insert-ds-component={comp.id}
+                        onClick={() => {
+                          onApplyPatch(
+                            {
+                              id: '__body__',
+                              kind: 'insert-html',
+                              position: 'inside',
+                              html: comp.html,
+                            },
+                            isEn
+                              ? `Insert component (${comp.enLabel})`
+                              : `插入规范组件 (${comp.label})`,
+                            contextKey
+                          );
+                        }}
+                        className="inline-flex shrink-0 items-center gap-0.5 rounded-[4px] bg-[#181715] px-1.5 py-0.5 text-[10px] font-medium text-white hover:bg-[#2e2c29]"
+                      >
+                        <Plus className="h-2.5 w-2.5" /> 插入
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
       </aside>
     );
   }
@@ -1048,7 +1125,9 @@ export const ManualEditPanel: React.FC<ManualEditPanelProps> = React.memo(({
         if (pendingRef.current && pendingRef.current.target.id === target.id) {
           pendingRef.current.styles[key] = normalized;
         }
-        onPreviewStyles(target.id, { [key]: normalized });
+        for (const batchId of effectiveSelectedIds) {
+          onPreviewStyles(batchId, { [key]: normalized });
+        }
       }
     }
     flushPendingDraft();
@@ -1832,7 +1911,7 @@ export const ManualEditPanel: React.FC<ManualEditPanelProps> = React.memo(({
             <span className="text-[11px] text-[#68665f]">文字颜色</span>
             <div className="flex items-center gap-1.5 rounded-[6px] border border-black/[0.11] bg-white px-1.5 py-1">
               <ColorSwatchInput
-                value={rgbToHex(styles.color, '#202020')}
+                value={resolveSwatchHex(styles.color, '#202020')}
                 onBeginGesture={beginColorPickerGesture}
                 onScrubColor={(hex) => updateStyle('color', hex, false, 'color')}
                 onEndGesture={endColorPickerGesture}
@@ -1894,7 +1973,7 @@ export const ManualEditPanel: React.FC<ManualEditPanelProps> = React.memo(({
               <span className="text-[11px] text-[#68665f]">背景色</span>
               <div className="flex items-center gap-1.5 rounded-[6px] border border-black/[0.11] bg-white px-1.5 py-1">
                 <ColorSwatchInput
-                  value={rgbToHex(styles.backgroundColor, '#ffffff')}
+                  value={resolveSwatchHex(styles.backgroundColor, '#ffffff')}
                   onBeginGesture={beginColorPickerGesture}
                   onScrubColor={(hex) => updateStyle('backgroundColor', hex, false, 'color')}
                   onEndGesture={endColorPickerGesture}
@@ -1990,7 +2069,7 @@ export const ManualEditPanel: React.FC<ManualEditPanelProps> = React.memo(({
               <span className="text-[11px] text-[#68665f]">边框色</span>
               <div className="flex items-center gap-1.5 rounded-[6px] border border-black/[0.11] bg-white px-1.5 py-1">
                 <ColorSwatchInput
-                  value={rgbToHex(styles.borderColor, '#d4d4d0')}
+                  value={resolveSwatchHex(styles.borderColor, '#d4d4d0')}
                   onBeginGesture={beginColorPickerGesture}
                   onScrubColor={(hex) => updateStyle('borderColor', hex, false, 'color')}
                   onEndGesture={endColorPickerGesture}

@@ -56,6 +56,7 @@ import {
   type DesignSystemCatalogItem,
   type LocalCliProviderId,
   type LocalRuntimesResponse,
+  type PersonalAccessTokenSummary,
   type ProjectAntiSlopFinding,
   type ProjectRecord,
   type SavedModelProfile,
@@ -2000,6 +2001,7 @@ export const ShareHandoffModal: React.FC<{
   designSystem?: DesignSystemCatalogItem | null;
   designMd: string;
   tokensCss: string;
+  brandFontCss?: string;
   agentBusy?: boolean;
   canShareProject?: boolean;
   canManageComments?: boolean;
@@ -2026,6 +2028,7 @@ export const ShareHandoffModal: React.FC<{
   designSystem,
   designMd,
   tokensCss,
+  brandFontCss = '',
   agentBusy = false,
   canShareProject = true,
   canManageComments = true,
@@ -2058,6 +2061,9 @@ export const ShareHandoffModal: React.FC<{
   const [mintedPatToken, setMintedPatToken] = useState<string | null>(null);
   const [patMintBusy, setPatMintBusy] = useState(false);
   const [patMintError, setPatMintError] = useState<string | null>(null);
+  const [mcpPats, setMcpPats] = useState<PersonalAccessTokenSummary[]>([]);
+  const [mcpPatsLoading, setMcpPatsLoading] = useState(false);
+  const [revokingPatId, setRevokingPatId] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const [shareBusy, setShareBusy] = useState(false);
   const [confirmRotate, setConfirmRotate] = useState(false);
@@ -2127,12 +2133,16 @@ export const ShareHandoffModal: React.FC<{
     designSystem ? [designSystem] : [],
     locale
   );
+  const runtimeTokensCss = useMemo(
+    () => (brandFontCss ? [tokensCss, brandFontCss].filter(Boolean).join('\n') : tokensCss),
+    [tokensCss, brandFontCss]
+  );
   const standaloneHtml = useMemo(
     () =>
       open && activeHtml.trim()
-        ? buildStandaloneInlinedHtml(activeHtml, tokensCss, project.productGraph.tweaks)
+        ? buildStandaloneInlinedHtml(activeHtml, runtimeTokensCss, project.productGraph.tweaks)
         : '',
-    [open, activeHtml, tokensCss, project.productGraph.tweaks]
+    [open, activeHtml, runtimeTokensCss, project.productGraph.tweaks]
   );
   const reactTsx = useMemo(
     () =>
@@ -2140,7 +2150,7 @@ export const ShareHandoffModal: React.FC<{
         ? buildReactTailwindComponent({
             componentName: `${project.slug}-${effectiveFilePath.replace(/\.html$/i, '')}`,
             html: activeHtml,
-            tokensCss,
+            tokensCss: runtimeTokensCss,
             tweaks: project.productGraph.tweaks,
             designSystemSlug: project.productGraph.designSystemSlug,
             designSystemLabel: dsCompactLabel,
@@ -2151,7 +2161,7 @@ export const ShareHandoffModal: React.FC<{
       project.slug,
       effectiveFilePath,
       activeHtml,
-      tokensCss,
+      runtimeTokensCss,
       project.productGraph.tweaks,
       project.productGraph.designSystemSlug,
       dsCompactLabel,
@@ -2163,11 +2173,11 @@ export const ShareHandoffModal: React.FC<{
         ? buildInteractiveNextJsScreen({
             project,
             filePath: effectiveFilePath,
-            tokensCss,
+            tokensCss: runtimeTokensCss,
             designSystemLabel: dsCompactLabel,
           })
         : null,
-    [open, tab, project, effectiveFilePath, activeHtml, tokensCss, dsCompactLabel]
+    [open, tab, project, effectiveFilePath, activeHtml, runtimeTokensCss, dsCompactLabel]
   );
   const vue3Screen = useMemo(
     () =>
@@ -2175,12 +2185,12 @@ export const ShareHandoffModal: React.FC<{
         ? buildInteractiveVue3Sfc({
             project,
             filePath: effectiveFilePath,
-            tokensCss,
+            tokensCss: runtimeTokensCss,
             designSystemLabel: dsCompactLabel,
             standaloneStyles: true,
           })
         : null,
-    [open, tab, project, effectiveFilePath, activeHtml, tokensCss, dsCompactLabel]
+    [open, tab, project, effectiveFilePath, activeHtml, runtimeTokensCss, dsCompactLabel]
   );
   const prdMarkdown = useMemo(
     () =>
@@ -2217,6 +2227,27 @@ export const ShareHandoffModal: React.FC<{
   useEffect(() => {
     setAiError(null);
   }, [tab, effectiveFilePath]);
+
+  useEffect(() => {
+    if (!open || tab !== 'mcp' || typeof fetch !== 'function') return;
+    let cancelled = false;
+    setMcpPatsLoading(true);
+    fetch('/api/settings/pats', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json: { tokens?: PersonalAccessTokenSummary[] } | null) => {
+        if (cancelled) return;
+        if (Array.isArray(json?.tokens)) {
+          setMcpPats(json.tokens);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setMcpPatsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, tab]);
 
   const activeHtmlSig = useMemo(() => {
     let h = 5381;
@@ -2386,6 +2417,7 @@ export const ShareHandoffModal: React.FC<{
       });
       const json = (await res.json().catch(() => ({}))) as {
         token?: string;
+        summary?: PersonalAccessTokenSummary;
         error?: string;
       };
       if (!res.ok || !json.token) {
@@ -2393,10 +2425,35 @@ export const ShareHandoffModal: React.FC<{
         return;
       }
       setMintedPatToken(json.token);
+      if (json.summary) {
+        setMcpPats((prev) => [json.summary!, ...prev.filter((p) => p.id !== json.summary!.id)]);
+      }
     } catch {
       setPatMintError('网络异常，生成个人访问令牌失败');
     } finally {
       setPatMintBusy(false);
+    }
+  };
+
+  const handleRevokeMcpPat = async (patId: string) => {
+    setPatMintError(null);
+    setRevokingPatId(patId);
+    try {
+      const res = await fetch(`/api/settings/pats/${encodeURIComponent(patId)}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) {
+        const json = (await res.json().catch(() => ({}))) as { error?: string };
+        setPatMintError(json.error || '撤销个人访问令牌失败');
+        return;
+      }
+      setMcpPats((prev) =>
+        prev.map((p) => (p.id === patId ? { ...p, revokedAt: new Date().toISOString() } : p))
+      );
+    } catch {
+      setPatMintError('撤销个人访问令牌失败');
+    } finally {
+      setRevokingPatId(null);
     }
   };
 
@@ -2444,7 +2501,7 @@ export const ShareHandoffModal: React.FC<{
     if (!hasExportableHtml) return;
     const printable = buildStandaloneInlinedHtml(
       activeHtml,
-      tokensCss,
+      runtimeTokensCss,
       project.productGraph.tweaks
     );
     const printFidelityStyle =
@@ -2578,7 +2635,10 @@ export const ShareHandoffModal: React.FC<{
             ).map((tItem) => (
               <button
                 key={tItem.id}
-                onClick={() => setTab(tItem.id)}
+                onClick={(e) => {
+                  setTab(tItem.id);
+                  e.currentTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+                }}
                 className={`shrink-0 whitespace-nowrap rounded-[6px] px-2 py-1 transition sm:px-2.5 ${
                   tab === tItem.id
                     ? 'bg-[#181715] font-medium text-white'
@@ -3768,6 +3828,58 @@ export const ShareHandoffModal: React.FC<{
                         <RawText>{mintedPatToken}</RawText>
                       </code>
                     </div>
+                  )}
+
+                  {mcpPatsLoading ? (
+                    <div className="mt-2.5 text-[11px] text-[#8a8880]">读取令牌列表中...</div>
+                  ) : (
+                    mcpPats.filter((p) => !p.revokedAt).length > 0 && (
+                      <div
+                        data-hidesign-mcp-pat-list="true"
+                        className="mt-3 space-y-1.5 border-t border-black/[0.06] pt-2.5"
+                      >
+                        <div className="text-[11px] font-medium text-[#57554e]">
+                          {isEn
+                            ? `Active MCP Personal Access Tokens (${mcpPats.filter((p) => !p.revokedAt).length})`
+                            : `当前有效个人访问令牌 (${mcpPats.filter((p) => !p.revokedAt).length})`}
+                        </div>
+                        <div className="thin-scroll -mx-1 max-h-[132px] space-y-1 overflow-y-auto p-1">
+                          {mcpPats
+                            .filter((p) => !p.revokedAt)
+                            .map((p) => (
+                              <div
+                                key={p.id}
+                                data-mcp-pat-id={p.id}
+                                className="flex items-center justify-between gap-2 rounded-[6px] border border-black/[0.08] bg-white px-2.5 py-1.5 text-[11px]"
+                              >
+                                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                                  <span
+                                    data-i18n-raw="true"
+                                    className="truncate font-medium text-[#181715]"
+                                  >
+                                    <RawText>{p.name}</RawText>
+                                  </span>
+                                  <code className="font-mono text-[10px] text-[#68665f]">
+                                    <RawText>{p.tokenPrefix}</RawText>
+                                  </code>
+                                  <span className="rounded bg-black/[0.05] px-1.5 py-0.5 text-[10px] text-[#57554e]">
+                                    {p.scopes.includes('write') ? '读写' : '只读'}
+                                  </span>
+                                </div>
+                                <button
+                                  type="button"
+                                  data-revoke-mcp-pat={p.id}
+                                  disabled={revokingPatId === p.id}
+                                  onClick={() => void handleRevokeMcpPat(p.id)}
+                                  className="shrink-0 rounded px-2 py-0.5 text-[10.5px] text-red-600 hover:bg-red-50 disabled:opacity-45"
+                                >
+                                  {isEn ? 'Revoke' : '撤销'}
+                                </button>
+                              </div>
+                            ))}
+                        </div>
+                      </div>
+                    )
                   )}
                 </div>
 

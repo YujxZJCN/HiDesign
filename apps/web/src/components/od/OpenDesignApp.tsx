@@ -20,6 +20,7 @@ import {
   applyScopeOptionUpdate,
   applyTensionCardUpdate,
   areSketchScenesEquivalent,
+  buildBrandAssetsFontFaceCss,
   buildCompactSketchKeepaliveDelta,
   buildReverseSyncToIdeaPrompt,
   buildReverseSyncToSketchPrompt,
@@ -852,6 +853,11 @@ export const OpenDesignApp: React.FC<{
   const [dsSubscriptions, setDsSubscriptions] = useState<DesignSystemSubscriptionRecord[]>([]);
   const [syncingSubscriptions, setSyncingSubscriptions] = useState(false);
   const [brandAssets, setBrandAssets] = useState<WorkspaceBrandAssetRecord[]>([]);
+  const brandFontCss = useMemo(() => buildBrandAssetsFontFaceCss(brandAssets), [brandAssets]);
+  const versionPreviewTokensCss = useMemo(
+    () => [designBundle.tokensCss, brandFontCss].filter(Boolean).join('\n'),
+    [designBundle.tokensCss, brandFontCss]
+  );
   const [brandAssetsModalState, setBrandAssetsModalState] = useState<{
     open: boolean;
     activeTargetTag?: string;
@@ -1340,6 +1346,16 @@ export const OpenDesignApp: React.FC<{
       let resolvedWorkspacesCount = 0;
       let resolvedVault: ByokVaultStatus | undefined;
       try {
+        void fetch('/api/workspace/brand-assets', { cache: 'no-store' })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((baJson: { assets?: WorkspaceBrandAssetRecord[] } | null) => {
+            if (loadEpoch !== workspaceLoadEpochRef.current) return;
+            if (Array.isArray(baJson?.assets)) {
+              setBrandAssets(baJson.assets);
+            }
+          })
+          .catch(() => undefined);
+
         if (!backgroundOnly) {
           const [meRes, aRes] = await Promise.all([
             fetch('/api/auth/me', { cache: 'no-store' }),
@@ -1403,15 +1419,6 @@ export const OpenDesignApp: React.FC<{
                 })
               : false);
           const resolvedWsKey = meJson.user?.workspaceId || 'default';
-          void fetch('/api/workspace/brand-assets', { cache: 'no-store' })
-            .then((r) => (r.ok ? r.json() : null))
-            .then((baJson: { assets?: WorkspaceBrandAssetRecord[] } | null) => {
-              if (loadEpoch !== workspaceLoadEpochRef.current) return;
-              if (Array.isArray(baJson?.assets)) {
-                setBrandAssets(baJson.assets);
-              }
-            })
-            .catch(() => undefined);
           void fetch('/api/assets/subscriptions', { cache: 'no-store' })
             .then((r) => (r.ok ? r.json() : null))
             .then((subJson: { subscriptions?: DesignSystemSubscriptionRecord[] } | null) => {
@@ -9290,6 +9297,7 @@ export const OpenDesignApp: React.FC<{
                   }
                   designMd={designBundle.designMd}
                   tokensCss={designBundle.tokensCss}
+                  brandFontCss={brandFontCss}
                   agentBusy={streaming.active}
                   canShareProject={canShareProject}
                   canManageComments={canManageComments}
@@ -9624,7 +9632,7 @@ export const OpenDesignApp: React.FC<{
                   activeProject.activeScreenFilePath || resolveEntryScreenFilePath(activeProject)
                 }
                 activeVersionByKey={activeProject.activeVersionByKey}
-                tokensCss={designBundle.tokensCss}
+                tokensCss={versionPreviewTokensCss}
                 tweaks={activeProject.productGraph.tweaks}
                 allowExternalAssets={Boolean(
                   activeProject.productGraph.prototypeConfig?.allowExternalAssets

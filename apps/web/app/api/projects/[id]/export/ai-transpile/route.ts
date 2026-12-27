@@ -12,13 +12,17 @@ import {
   getPersistentWorkspaceUsage,
   getProjectById,
   getWorkspaceByokConfig,
+  listWorkspaceBrandAssets,
   recordPersistentWorkspaceUsage,
   resolveRequestUser,
 } from '@hidesign/db';
 import {
+  buildBrandAssetsFontFaceCss,
+  dehydrateBrandAssetDataUrlsForPrompt,
   isDailyRunQuotaExceeded,
   isLocalCliProvider,
   normalizeProjectScreens,
+  rehydrateBrandAssetUrisInHtml,
   resolveEntryScreenFilePath,
   resolveRequestUiLocale,
   type ByokProviderConfig,
@@ -93,10 +97,12 @@ export async function POST(
       );
     }
 
-    const dsBundle = await loadDesignSystemBundle(
-      project.productGraph.designSystemSlug,
-      project.workspaceId
-    );
+    const [dsBundle, brandAssets] = await Promise.all([
+      loadDesignSystemBundle(project.productGraph.designSystemSlug, project.workspaceId),
+      listWorkspaceBrandAssets(project.workspaceId).catch(() => []),
+    ]);
+    const brandFontCss = buildBrandAssetsFontFaceCss(brandAssets);
+    const runtimeTokensCss = [dsBundle.tokensCss, brandFontCss].filter(Boolean).join('\n');
     const dsLabel = formatDesignSystemCompactLabel(project.productGraph.designSystemSlug);
 
     const baseline =
@@ -104,14 +110,14 @@ export async function POST(
         ? buildInteractiveVue3Sfc({
             project,
             filePath: targetFile,
-            tokensCss: dsBundle.tokensCss,
+            tokensCss: runtimeTokensCss,
             designSystemLabel: dsLabel,
             standaloneStyles: true,
           }).sfcCode
         : buildInteractiveNextJsScreen({
             project,
             filePath: targetFile,
-            tokensCss: dsBundle.tokensCss,
+            tokensCss: runtimeTokensCss,
             designSystemLabel: dsLabel,
           }).pageTsx;
 
@@ -155,17 +161,24 @@ export async function POST(
       }
     }
 
+    const dehydratedHtml = dehydrateBrandAssetDataUrlsForPrompt(rawHtml, brandAssets);
+    const dehydratedBaseline = dehydrateBrandAssetDataUrlsForPrompt(baseline, brandAssets);
     const result = await aiComponentizePrototypeScreen({
       framework,
       projectName: project.name,
       filePath: targetFile,
-      rawHtml,
+      rawHtml: dehydratedHtml,
       tokensCss: dsBundle.tokensCss,
-      deterministicBaselineCode: baseline,
+      deterministicBaselineCode: dehydratedBaseline,
       byok: effectiveByok,
       locale: reqLocale,
       signal: request.signal,
     });
+    const rehydratedCode = rehydrateBrandAssetUrisInHtml(result.code, brandAssets);
+    const rehydratedChildren = result.childComponents.map((c) => ({
+      ...c,
+      code: rehydrateBrandAssetUrisInHtml(c.code, brandAssets),
+    }));
 
     if (result.usedAi) {
       await recordPersistentWorkspaceUsage(user.workspaceId, result.estimatedTokens);
@@ -175,8 +188,8 @@ export async function POST(
       framework,
       filePath: targetFile,
       usedAi: result.usedAi,
-      code: result.code,
-      childComponents: result.childComponents,
+      code: rehydratedCode,
+      childComponents: rehydratedChildren,
     });
   } catch (err) {
     const rawMsg = err instanceof Error ? err.message : String(err);

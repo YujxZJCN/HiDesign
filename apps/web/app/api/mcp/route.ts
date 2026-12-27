@@ -6,6 +6,7 @@ import {
   getProjectById,
   isProjectTrashed,
   listProjects,
+  listWorkspaceBrandAssets,
   updateProjectAtomic,
   type AuthenticatedPatResult,
 } from '@hidesign/db';
@@ -1014,10 +1015,10 @@ async function handleMcpRpcRequest(
       if (!projectId) return rpcError(id, -32602, 'Missing required argument: projectId');
       const rawProj = await getProjectById(projectId, auth.user.workspaceId);
       if (!rawProj) return toolReply(`Project not found: ${projectId}`, true);
-      const ds = await loadDesignSystemBundle(
-        rawProj.productGraph.designSystemSlug,
-        rawProj.workspaceId
-      );
+      const [ds, brandAssets] = await Promise.all([
+        loadDesignSystemBundle(rawProj.productGraph.designSystemSlug, rawProj.workspaceId),
+        listWorkspaceBrandAssets(rawProj.workspaceId).catch(() => []),
+      ]);
       const dtcg = buildW3cDtcgTokensDocument({
         tokensCss: ds.tokensCss,
         designSystemSlug: rawProj.productGraph.designSystemSlug,
@@ -1029,6 +1030,21 @@ async function handleMcpRpcRequest(
         tokensCss: ds.tokensCss,
         designMd: ds.designMd,
         dtcgTokens: dtcg,
+        brandAssets: brandAssets.map((a) => ({
+          id: a.id,
+          kind: a.kind,
+          name: a.name,
+          slug: a.slug,
+          mimeType: a.mimeType,
+          byteSize: a.byteSize,
+          ...(a.fontFamily
+            ? {
+                fontFamily: a.fontFamily,
+                fontWeight: a.fontWeight || '400',
+                fontStyle: a.fontStyle || 'normal',
+              }
+            : {}),
+        })),
       });
     }
 

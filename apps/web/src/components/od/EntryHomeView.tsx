@@ -2540,7 +2540,7 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
                         />
                         <span className="absolute top-2 left-2 z-20 rounded-[5px] border border-amber-200 bg-amber-50/95 px-1.5 py-0.5 text-[10.5px] font-medium text-amber-900">
                           {isEn
-                            ? `${daysLeft} ${pluralEn(daysLeft, 'day', 'days')} left`
+                            ? `${pluralEn(daysLeft, 'day', 'days')} left`
                             : `剩余 ${daysLeft} 天清理`}
                         </span>
                       </div>
