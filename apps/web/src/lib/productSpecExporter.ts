@@ -1232,7 +1232,7 @@ export function buildHiDesignProjectArchiveJson(
 
   const archive: HiDesignProjectArchiveV1 = {
     format: 'hidesign-project-archive/v1',
-    appVersion: opts?.appVersion || '0.2.2',
+    appVersion: opts?.appVersion || '0.3.0',
     exportedAt: opts?.exportedAt || new Date().toISOString(),
     project: portableProject,
     ...(opts?.customDesignSystem ? { customDesignSystem: opts.customDesignSystem } : {}),

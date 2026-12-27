@@ -199,6 +199,34 @@ def verify_workspace(*, repo_root: Path, expected_version: str) -> None:
     if mcp_re.search(mcp_src) is None:
         fail(f"localMcpServer.ts serverInfo.version does not match {expected_version}")
 
+    web_mcp_path = repo_root / "apps/web/app/api/mcp/route.ts"
+    if web_mcp_path.is_file():
+        try:
+            web_mcp_src = web_mcp_path.read_text(encoding="utf-8")
+        except OSError as exc:
+            fail(f"Unable to read apps/web/app/api/mcp/route.ts: {exc}")
+        handoff_versions = re.findall(
+            r"name:\s*'hidesign-mcp-handoff',[\s\S]{0,80}?version:\s*'([^']+)'",
+            web_mcp_src,
+        )
+        if len(handoff_versions) < 2 or any(ver != expected_version for ver in handoff_versions):
+            fail(
+                "apps/web/app/api/mcp/route.ts serverInfo.version does not match "
+                f"{expected_version} (found {handoff_versions!r})"
+            )
+
+    spec_exporter_path = repo_root / "apps/web/src/lib/productSpecExporter.ts"
+    if spec_exporter_path.is_file():
+        try:
+            spec_src = spec_exporter_path.read_text(encoding="utf-8")
+        except OSError as exc:
+            fail(f"Unable to read apps/web/src/lib/productSpecExporter.ts: {exc}")
+        expected_archive_snippet = f"appVersion: opts?.appVersion || '{expected_version}'"
+        if expected_archive_snippet not in spec_src:
+            fail(
+                f"apps/web/src/lib/productSpecExporter.ts default appVersion does not match {expected_version}"
+            )
+
 
 def extract_image_identity(inspection: dict[str, Any]) -> dict[str, Any]:
     manifest = inspection.get("manifest")
