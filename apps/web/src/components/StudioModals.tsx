@@ -30,6 +30,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  buildW3cDtcgTokensJson,
   formatCollaboratorDisplayName,
   formatModelDisplayLabel,
   getAiProviderLabel,
@@ -2142,6 +2143,25 @@ export const ShareHandoffModal: React.FC<{
         : '',
     [open, isHydrating, project, tokensCss, designMd, dsCompactLabel, locale]
   );
+  const dtcgTokensJson = useMemo(
+    () =>
+      open && tab === 'tokens'
+        ? buildW3cDtcgTokensJson({
+            tokensCss,
+            designSystemSlug: project.productGraph.designSystemSlug,
+            designSystemName: dsCompactLabel,
+            tweaks: project.productGraph.tweaks,
+          })
+        : '',
+    [
+      open,
+      tab,
+      tokensCss,
+      project.productGraph.designSystemSlug,
+      dsCompactLabel,
+      project.productGraph.tweaks,
+    ]
+  );
 
   useEffect(() => {
     if (!open) return;
@@ -2179,6 +2199,7 @@ export const ShareHandoffModal: React.FC<{
   const specPdfUrl = `/api/projects/${encodeURIComponent(project.id)}/export?format=spec-pdf&locale=${encodeURIComponent(locale)}`;
   const prdMarkdownUrl = `/api/projects/${encodeURIComponent(project.id)}/export?format=prd-markdown&locale=${encodeURIComponent(locale)}`;
   const projectArchiveUrl = `/api/projects/${encodeURIComponent(project.id)}/export?format=hidesign-json`;
+  const dtcgTokensUrl = `/api/projects/${encodeURIComponent(project.id)}/export?format=dtcg-tokens`;
 
   const mcpPack = JSON.stringify(
     {
@@ -3006,6 +3027,24 @@ export const ShareHandoffModal: React.FC<{
               <div className="flex flex-col justify-between rounded-[9px] border border-black/[0.08] bg-[#faf9f6] p-4">
                 <div>
                   <FileJson className="h-4 w-4 text-[#181715]" />
+                  <h3 className="mt-3 text-[13px] font-medium text-[#181715]">W3C DTCG .tokens.json</h3>
+                  <p className="mt-1 text-[11.5px] leading-relaxed text-[#68665f]">
+                    标准 W3C Design Tokens Community Group 格式（含明暗双主题与别名引用），适配 Figma Tokens Studio 与 Style Dictionary
+                  </p>
+                </div>
+                <a
+                  href={dtcgTokensUrl}
+                  download
+                  data-hidesign-export-dtcg="true"
+                  className="mt-4 inline-flex w-full items-center justify-center gap-1.5 rounded-[7px] border border-black/[0.15] bg-white py-2 text-[12px] font-medium text-[#181715] hover:bg-[#f4f3ef]"
+                >
+                  <Download className="h-3.5 w-3.5" /> 下载 .tokens.json
+                </a>
+              </div>
+
+              <div className="flex flex-col justify-between rounded-[9px] border border-black/[0.08] bg-[#faf9f6] p-4">
+                <div>
+                  <FileJson className="h-4 w-4 text-[#181715]" />
                   <h3 className="mt-3 text-[13px] font-medium text-[#181715]">离线归档 .hidesign.json</h3>
                   <p className="mt-1 text-[11.5px] leading-relaxed text-[#68665f]">
                     完整导出三阶段内容、版本树、批注记录与自建设计规范，支持离线备份与跨实例一键导入
@@ -3175,32 +3214,47 @@ export const ShareHandoffModal: React.FC<{
             ))}
 
           {tab === 'tokens' && (
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                <CodeBox
+                  title={formatDesignSystemDocLabel(
+                    project.productGraph.designSystemSlug,
+                    designSystem ? [designSystem] : [],
+                    'tokens.css',
+                    ' · ',
+                    locale
+                  )}
+                  code={tokensCss || '/* No tokens.css */'}
+                  copied={copied === 'tokens'}
+                  onCopy={() => copy('tokens', tokensCss)}
+                  onDownload={() => download('tokens.css', tokensCss, 'text/css')}
+                />
+                <CodeBox
+                  title={formatDesignSystemDocLabel(
+                    project.productGraph.designSystemSlug,
+                    designSystem ? [designSystem] : [],
+                    'DESIGN.md',
+                    ' · ',
+                    locale
+                  )}
+                  code={designMd || '# DESIGN.md'}
+                  copied={copied === 'md'}
+                  onCopy={() => copy('md', designMd)}
+                  onDownload={() => download('DESIGN.md', designMd, 'text/markdown')}
+                />
+              </div>
               <CodeBox
-                title={formatDesignSystemDocLabel(
-                  project.productGraph.designSystemSlug,
-                  designSystem ? [designSystem] : [],
-                  'tokens.css',
-                  ' · ',
-                  locale
-                )}
-                code={tokensCss || '/* No tokens.css */'}
-                copied={copied === 'tokens'}
-                onCopy={() => copy('tokens', tokensCss)}
-                onDownload={() => download('tokens.css', tokensCss, 'text/css')}
-              />
-              <CodeBox
-                title={formatDesignSystemDocLabel(
-                  project.productGraph.designSystemSlug,
-                  designSystem ? [designSystem] : [],
-                  'DESIGN.md',
-                  ' · ',
-                  locale
-                )}
-                code={designMd || '# DESIGN.md'}
-                copied={copied === 'md'}
-                onCopy={() => copy('md', designMd)}
-                onDownload={() => download('DESIGN.md', designMd, 'text/markdown')}
+                title={`${project.slug}.tokens.json (W3C DTCG 2025.10)`}
+                code={dtcgTokensJson || '{}'}
+                copied={copied === 'dtcg'}
+                onCopy={() => copy('dtcg', dtcgTokensJson)}
+                onDownload={() =>
+                  download(
+                    `${project.slug}.tokens.json`,
+                    dtcgTokensJson,
+                    'application/design-tokens+json;charset=utf-8'
+                  )
+                }
               />
             </div>
           )}

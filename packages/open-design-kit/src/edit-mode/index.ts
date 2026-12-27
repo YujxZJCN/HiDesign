@@ -16,4 +16,5 @@ export {
   buildManualEditBridgeStyle,
 } from './bridge';
 export * from './source-patches';
+export * from './figmaSvg';
 export * from './inject';

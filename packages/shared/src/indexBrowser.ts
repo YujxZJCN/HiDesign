@@ -1254,6 +1254,7 @@ export interface WorkspaceBrandAssetRecord {
 export * from './sketchSemantic';
 export * from './sketchFreedrawNormalizer';
 export * from './stageWorkflow';
+export * from './designerTools';
 export * from './sketchSanitizer';
 export * from './antiSlopLint';
 export * from './versionDiff';

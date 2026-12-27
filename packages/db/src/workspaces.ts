@@ -40,6 +40,7 @@ import {
   type LocalWorkspaceRecord,
 } from './authStore';
 import { hashPasswordAsync, sha256Token, timingSafeEqualStrings, verifyPasswordAsync } from './crypto';
+import { deleteBrandAssetsByWorkspace } from './brandAssets';
 import { deleteCustomDsByWorkspace } from './customDesignSystems';
 import { deleteDsSubscriptionsByWorkspace } from './designSystemSubscriptions';
 import { getPgDb } from './pgClient';
@@ -204,6 +205,7 @@ export async function cascadeCleanupWorkspaceData(workspaceId: string): Promise<
     deleteProjectsByWorkspace(workspaceId).catch(() => 0),
     deleteCustomDsByWorkspace(workspaceId).catch(() => 0),
     deleteDsSubscriptionsByWorkspace(workspaceId).catch(() => 0),
+    deleteBrandAssetsByWorkspace(workspaceId).catch(() => 0),
     deleteWorkspaceByokSecret(workspaceId).catch(() => undefined),
     deleteWorkspaceUsage(workspaceId).catch(() => 0),
     deleteWorkspaceNotifications(workspaceId).catch(() => 0),

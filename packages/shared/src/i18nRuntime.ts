@@ -898,6 +898,28 @@ const ZH_TO_EN_PATTERNS: readonly PatternRule[] = [
       `Unable to decrypt existing vault ciphertext with old key (${d}). Set HIDESIGN_OLD_ENCRYPTION_KEY if a custom key was previously used.`,
   ],
 
+  // --- P1-B2 Dynamic Rules (Brand Assets, Flow Canvas, Direct Edit Structural Patches) ---
+  [/^已上传品牌资产「(.+?)」$/, (_m, name) => `Uploaded brand asset "${name}"`],
+  [/^每个工作空间最多保存\s*(\d+)\s*项品牌资产$/, (_m, n) => `Each workspace can store up to ${pluralEn(n, 'brand asset')}`],
+  [/^配图\s*\((\d+)\)$/, (_m, n) => `Images (${n})`],
+  [/^字体\s*\((\d+)\)$/, (_m, n) => `Fonts (${n})`],
+  [/^资产库\s*\((\d+)\)$/, (_m, n) => `Assets (${n})`],
+  [/^跳转连线\s*\((\d+)\)$/, (_m, n) => `Links (${n})`],
+  [/^断链高亮\s*\((\d+)\)$/, (_m, n) => `Broken (${n})`],
+  [/^(\d+)\s*处断链跳转$/, (_m, n) => `${pluralEn(n, 'broken navigation link')}`],
+  [/^多页交互流画布\s*·\s*(\d+)\s*页$/, (_m, n) => `Flow Canvas · ${pluralEn(n, 'Screen')}`],
+  [/^已多选\s*(\d+)\s*个元素\s*·\s*批量改样式$/, (_m, n) => `${pluralEn(n, 'element')} selected · Batch style edit`],
+  [/^批量样式\s*\((\d+)\s*个元素\)$/, (_m, n) => `batch styles (${pluralEn(n, 'element')})`],
+  [/^克隆元素\s*(<.+>|\(.+\)|[^\s]+)$/, (_m, tag) => `Duplicate ${tag}`],
+  [/^同级前移\s*(<.+>|\(.+\)|[^\s]+)$/, (_m, tag) => `Move ${tag} earlier`],
+  [/^同级后移\s*(<.+>|\(.+\)|[^\s]+)$/, (_m, tag) => `Move ${tag} later`],
+  [/^流式同级换序\s*\((.+)\)$/, (_m, id) => `Reorder flow sibling (${id})`],
+  [/^插入规范组件\s*\((.+)\)$/, (_m, c) => `Insert component (${trSub(c)})`],
+  [/^拖入规范组件(?:\s*\((.+)\))?$/, (_m, c) => (c ? `Drop component (${trSub(c)})` : 'Drop component')],
+  [/^应用品牌字体\s*\((.+)\)$/, (_m, f) => `Apply brand font (${f})`],
+  [/^替换品牌图片\s*\((.+)\)$/, (_m, n) => `Replace brand image (${n})`],
+  [/^插入品牌资产\s*\((.+)\)$/, (_m, n) => `Insert brand asset (${n})`],
+
   // --- Broad Catch-All Suffix / Prefix Rules (MUST stay last so specific rules are never shadowed) ---
   [/^移除\s+(.+)$/, (_m, m) => `Remove ${trSub(m)}`],
   [/^(.+?)规范$/, (_m, p) => {
@@ -1326,6 +1348,10 @@ function localizeBackupTargetName(rawTarget: string): string {
 
 function localizeDirectEditPart(part: string): string {
   const clean = part.trim();
+  const batchMatch = /^批量样式\s*\((\d+)\s*个元素\)$/.exec(clean);
+  if (batchMatch) {
+    return `batch styles (${pluralEn(batchMatch[1], 'element')})`;
+  }
   const m = /^(文字|文本片段|链接地址|链接|占位提示|图片|样式)\s*\((.+)\)$/.exec(clean);
   if (!m) return clean;
   const kindMap: Record<string, string> = {
@@ -1376,6 +1402,15 @@ const SYSTEM_VERSION_PATTERNS: readonly PatternRule[] = [
   [/^还原文案\s*\((.+)\)$/, (_m, id) => `Revert text (${id})`],
   [/^重置元素\s*\((.+)\)$/, (_m, tag) => `Reset element (${tag})`],
   [/^移除元素\s*(<.+>|\(.+\)|[^\s]+)$/, (_m, tag) => `Remove element ${tag}`],
+  [/^克隆元素\s*(<.+>|\(.+\)|[^\s]+)$/, (_m, tag) => `Duplicate ${tag}`],
+  [/^同级前移\s*(<.+>|\(.+\)|[^\s]+)$/, (_m, tag) => `Move ${tag} earlier`],
+  [/^同级后移\s*(<.+>|\(.+\)|[^\s]+)$/, (_m, tag) => `Move ${tag} later`],
+  [/^流式同级换序\s*\((.+)\)$/, (_m, id) => `Reorder flow sibling (${id})`],
+  [/^插入规范组件\s*\((.+)\)$/, (_m, c) => `Insert component (${translateUiText(c, 'en')})`],
+  [/^拖入规范组件(?:\s*\((.+)\))?$/, (_m, c) => (c ? `Drop component (${translateUiText(c, 'en')})` : 'Drop component')],
+  [/^应用品牌字体\s*\((.+)\)$/, (_m, f) => `Apply brand font (${f})`],
+  [/^替换品牌图片\s*\((.+)\)$/, (_m, n) => `Replace brand image (${n})`],
+  [/^插入品牌资产\s*\((.+)\)$/, (_m, n) => `Insert brand asset (${n})`],
   [
     /^直改(.+)$/,
     (_m, rest) => `Direct edit: ${rest.split(/\s*\+\s*/).map(localizeDirectEditPart).join(' + ')}`,
