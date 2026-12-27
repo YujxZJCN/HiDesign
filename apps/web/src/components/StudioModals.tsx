@@ -36,6 +36,7 @@ import {
   lintProjectAntiSlop,
   lintPrototypeAntiSlop,
   LOCAL_CLI_DEFAULT_MODEL,
+  localizeSystemVersionLabel,
   normalizeProjectScreens,
   resolveEntryScreenFilePath,
   STAGE_META,
@@ -2535,7 +2536,7 @@ export const ShareHandoffModal: React.FC<{
                                 <div className="relative flex items-center justify-between gap-1.5 rounded-[6px] border border-black/[0.1] bg-[#faf9f6] px-2.5 py-1.5 text-[11.5px] text-[#181715] hover:border-black/[0.22]">
                                   <span className="truncate">
                                     {pinnedVer ? (
-                                      <RawText>{`${pinnedVer.label || pinnedVer.id} (${pinnedVer.filePath || 'index.html'})`}</RawText>
+                                      <RawText>{`${localizeSystemVersionLabel(pinnedVer.label, locale) || pinnedVer.id} (${pinnedVer.filePath || 'index.html'})`}</RawText>
                                     ) : (
                                       '跟随实时最新画布（默认）'
                                     )}
@@ -2559,7 +2560,7 @@ export const ShareHandoffModal: React.FC<{
                                     <option value="">跟随实时最新画布（默认）</option>
                                     {protoVersions.map((v) => (
                                       <option key={v.id} value={v.id} data-i18n-raw="true">
-                                        {`${v.label || v.id} (${v.filePath || 'index.html'})`}
+                                        {`${localizeSystemVersionLabel(v.label, locale) || v.id} (${v.filePath || 'index.html'})`}
                                       </option>
                                     ))}
                                   </select>

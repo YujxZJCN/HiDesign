@@ -119,7 +119,9 @@ export async function readJsonBodyWithLimit<T = Record<string, unknown>>(
     resolveApiBodyLimitBytes(pathname, request.method) ??
     API_BODY_LIMIT_DEFAULT_BYTES;
   const requireObject = options?.requireObject !== false;
-  const invalidMsg = options?.invalidBodyError || 'Invalid JSON body';
+  const rawInvalidMsg = options?.invalidBodyError || 'Invalid JSON body';
+  const resolveLocalizedInvalidMsg = () =>
+    translateUiText(rawInvalidMsg, resolveApiErrorLocale(request.headers));
 
   const rawContentLength = request.headers.get('content-length');
   if (rawContentLength !== null) {
@@ -161,7 +163,7 @@ export async function readJsonBodyWithLimit<T = Record<string, unknown>>(
       return {
         ok: false,
         status: 400,
-        response: NextResponse.json({ error: invalidMsg }, { status: 400 }),
+        response: NextResponse.json({ error: resolveLocalizedInvalidMsg() }, { status: 400 }),
       };
     }
 
@@ -185,7 +187,7 @@ export async function readJsonBodyWithLimit<T = Record<string, unknown>>(
     return {
       ok: false,
       status: 400,
-      response: NextResponse.json({ error: invalidMsg }, { status: 400 }),
+      response: NextResponse.json({ error: resolveLocalizedInvalidMsg() }, { status: 400 }),
     };
   }
 
@@ -193,7 +195,7 @@ export async function readJsonBodyWithLimit<T = Record<string, unknown>>(
     return {
       ok: false,
       status: 400,
-      response: NextResponse.json({ error: invalidMsg }, { status: 400 }),
+      response: NextResponse.json({ error: resolveLocalizedInvalidMsg() }, { status: 400 }),
     };
   }
 

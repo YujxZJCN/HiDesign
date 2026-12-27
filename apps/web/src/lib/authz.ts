@@ -8,6 +8,8 @@ import {
   getWorkspaceRoleLabel,
   hasWorkspacePermission,
   isEffectiveWorkspaceOwner,
+  resolveRequestUiLocale,
+  translateUiText,
   type AuthMode,
   type AuthUser,
   type VersionActorInfo,
@@ -31,17 +33,20 @@ const PERMISSION_DENIED_MESSAGES: Partial<Record<WorkspacePermission, string>> =
 export function checkWorkspacePermission(
   user: AuthUser,
   permission: WorkspacePermission,
-  customMessage?: string
+  customMessage?: string,
+  request?: Request
 ): NextResponse | null {
   const allowed = hasWorkspacePermission(user.role, permission, {
     isWorkspaceOwner: user.isWorkspaceOwner,
   });
   if (allowed) return null;
   const roleLabel = getWorkspaceRoleLabel(user.role);
-  const message =
+  const rawMessage =
     customMessage ||
     PERMISSION_DENIED_MESSAGES[permission] ||
     `当前角色（${roleLabel}）无权执行此操作`;
+  const locale = request ? resolveRequestUiLocale(request.headers) : 'zh';
+  const message = translateUiText(rawMessage, locale);
   return NextResponse.json(
     { error: message, code: 'FORBIDDEN', requiredPermission: permission, role: user.role },
     { status: 403 }
@@ -71,13 +76,15 @@ export function hasRequestByokOverride(rawByok: unknown): boolean {
  */
 export function checkRequestByokPermission(
   user: AuthUser,
-  rawByok: unknown
+  rawByok: unknown,
+  request?: Request
 ): NextResponse | null {
   if (!hasRequestByokOverride(rawByok)) return null;
   return checkWorkspacePermission(
     user,
     'vault:manage',
-    '当前角色无权通过请求体覆盖工作空间模型配置与网关策略，请联系空间所有者或管理员在密钥保险箱中统一配置'
+    '当前角色无权通过请求体覆盖工作空间模型配置与网关策略，请联系空间所有者或管理员在密钥保险箱中统一配置',
+    request
   );
 }
 
@@ -109,14 +116,19 @@ export function isHttpsRequest(request: Request): boolean {
   return firstProto === 'https';
 }
 
-export function handleAuthRouteError(err: unknown, fallbackMessage = '操作失败'): NextResponse {
+export function handleAuthRouteError(
+  err: unknown,
+  fallbackMessage = '操作失败',
+  request?: Request
+): NextResponse {
+  const locale = request ? resolveRequestUiLocale(request.headers) : 'zh';
   if (err instanceof AuthActionError) {
     return NextResponse.json(
-      { error: err.message, code: err.code },
+      { error: translateUiText(err.message, locale), code: err.code },
       { status: err.statusCode }
     );
   }
-  const msg = err instanceof Error ? err.message : fallbackMessage;
+  const msg = err instanceof Error && err.message ? err.message : fallbackMessage;
   const status = msg.includes('HIDESIGN_ENCRYPTION_KEY') ? 500 : 400;
-  return NextResponse.json({ error: msg || fallbackMessage }, { status });
+  return NextResponse.json({ error: translateUiText(msg, locale) }, { status });
 }

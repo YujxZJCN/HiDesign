@@ -7,13 +7,29 @@ import { useKitLocale, type KitUiLocale } from '../i18n';
 function translateOptionTag(rawTag: string | undefined, isEn: boolean): string | undefined {
   if (!rawTag || !isEn) return rawTag;
   const trimmed = rawTag.trim();
-  if (trimmed === '核心' || trimmed === '必备' || trimmed === '必选') return 'Core';
+  if (trimmed === '核心' || trimmed === '必备' || trimmed === '必选' || trimmed === '基础') return 'Core';
+  if (trimmed === '高优先' || trimmed === '高优') return 'High Priority';
   if (trimmed === '可选') return 'Optional';
   if (trimmed === '可后置' || trimmed === '延后') return 'Later';
-  if (trimmed === '进阶') return 'Advanced';
+  if (trimmed === '进阶' || trimmed === '增强' || trimmed === '扩展') return 'Advanced';
   if (trimmed === '加分') return 'Bonus';
   if (trimmed === '推荐') return 'Recommended';
   return rawTag;
+}
+
+function translateSurfaceTitle(rawTitle: string, isEn: boolean): string {
+  if (!isEn || !rawTitle) return rawTitle;
+  const trimmed = rawTitle.trim();
+  if (
+    trimmed === '产品功能' ||
+    trimmed === '核心功能' ||
+    trimmed === '功能模块' ||
+    trimmed === '功能清单'
+  ) {
+    return 'Product Features';
+  }
+  if (trimmed === '功能决策') return 'Feature Decision';
+  return rawTitle;
 }
 
 export interface GenUICardOption {
@@ -241,7 +257,7 @@ export const GenUISurfaceCard: React.FC<GenUISurfaceCardProps> = ({
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-1.5">
               <h3 className="text-[13px] font-medium text-[#181715]">
-                {isEn && spec.title === '产品功能' ? 'Product Features' : spec.title}
+                {translateSurfaceTitle(spec.title, isEn)}
               </h3>
               <span
                 className={`whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] ${

@@ -570,7 +570,6 @@ const CommittedChatMessages: React.FC<{
                 <div
                   className="rounded-[8px] bg-[#f4f3ef] px-3 py-2 text-[13px] leading-[1.6] text-[#181715]"
                   data-i18n-raw="true"
-                  title={m.displayContent ? m.content : undefined}
                 >
                   <RawText>{m.displayContent ? t(m.displayContent) : m.content}</RawText>
                 </div>
