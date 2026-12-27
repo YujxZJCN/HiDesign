@@ -31,6 +31,7 @@ import { html } from '@codemirror/lang-html';
 import { openSearchPanel, search, searchKeymap } from '@codemirror/search';
 import { oneDark } from '@codemirror/theme-one-dark';
 import {
+  computeMinimalTextChange,
   locateOdIdInHtmlSource,
   resolveEnclosingOdIdAtOffset,
 } from '@hidesign/open-design-kit/edit-mode';
@@ -219,16 +220,17 @@ export const LazyCodeMirrorHtmlEditor: React.FC<LazyCodeMirrorHtmlEditorProps> =
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Sync external `value` updates (screen switch, discard edits, undo/redo, canvas direct edit)
+  // Sync external `value` updates via minimal prefix/suffix range delta to preserve cursor, folds & scroll
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
     const currentText = view.state.doc.toString();
-    if (currentText === value) return;
+    const change = computeMinimalTextChange(currentText, value);
+    if (!change) return;
     suppressExternalSyncRef.current = true;
     try {
       view.dispatch({
-        changes: { from: 0, to: currentText.length, insert: value },
+        changes: change,
       });
     } finally {
       suppressExternalSyncRef.current = false;

@@ -78,6 +78,17 @@ function wrapTextLines(text: string, maxCharsPerLine: number): string[] {
   return out.slice(0, 12);
 }
 
+function sanitizeSvgMarkupFragment(raw: string): string {
+  return String(raw ?? '')
+    .replace(/<script\b[\s\S]*?<\/script\s*>/gi, '')
+    .replace(/<\/?script\b[^>]*\/?>/gi, '')
+    .replace(/\s+on[a-z0-9_-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s/>]+)/gi, '')
+    .replace(
+      /\s+(?:xlink:)?href\s*=\s*(?:"\s*javascript:[^"]*"|'\s*javascript:[^']*'|\s*javascript:[^\s/>]+)/gi,
+      ''
+    );
+}
+
 /**
  * Converts a `ManualEditTarget` (plus optional pending inline style edits) into a self-contained,
  * inline-styled `<svg>` vector snippet ready to paste directly (`⌘V` / `Ctrl+V`) into Figma as
@@ -149,14 +160,10 @@ export function buildFigmaPasteableSvgFromTarget(
 
   // If the selected target itself is an inline `<svg>`, normalize and emit it directly with inline paint
   if (target.tagName.toLowerCase() === 'svg' && /<svg\b/i.test(target.outerHtml || '')) {
-    let rawSvg = target.outerHtml
-      .trim()
-      .replace(/<script\b[\s\S]*?<\/script>/gi, '')
-      .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-      .replace(
-        /\sdata-od-(?:id|edit-selected|edit-touch-draggable|runtime-id|source-path|label|edit)\s*=\s*(?:"[^"]*"|'[^']*')/gi,
-        ''
-      );
+    let rawSvg = sanitizeSvgMarkupFragment(target.outerHtml.trim()).replace(
+      /\sdata-od-(?:id|edit-selected|edit-touch-draggable|runtime-id|source-path|label|edit)\s*=\s*(?:"[^"]*"|'[^']*')/gi,
+      ''
+    );
     const rootTagMatch = /^<svg\b[^>]*>/i.exec(rawSvg);
     const rootOpenTag = rootTagMatch ? rootTagMatch[0] : '';
     if (!/\bxmlns\s*=/i.test(rootOpenTag)) {
@@ -207,7 +214,8 @@ export function buildFigmaPasteableSvgFromTarget(
 
   // 2. Image content (`<img>`)
   const imgSrc = target.fields?.src;
-  if ((target.kind === 'image' || target.tagName.toLowerCase() === 'img') && imgSrc) {
+  const safeImgSrc = imgSrc && !/^\s*javascript:/i.test(imgSrc) ? imgSrc : '';
+  if ((target.kind === 'image' || target.tagName.toLowerCase() === 'img') && safeImgSrc) {
     const clipId = `figma-clip-${escapeXml(target.id.replace(/[^a-zA-Z0-9_-]/g, '')) || 'img'}`;
     if (radius > 0) {
       layers.unshift(
@@ -215,7 +223,7 @@ export function buildFigmaPasteableSvgFromTarget(
       );
     }
     layers.push(
-      `    <image href="${escapeXml(imgSrc)}" x="0" y="0" width="${width}" height="${height}" preserveAspectRatio="xMidYMid slice"${
+      `    <image href="${escapeXml(safeImgSrc)}" x="0" y="0" width="${width}" height="${height}" preserveAspectRatio="xMidYMid slice"${
         radius > 0 ? ` clip-path="url(#${clipId})"` : ''
       } />`
     );
@@ -233,9 +241,10 @@ export function buildFigmaPasteableSvgFromTarget(
     const viewBox = vbMatch?.[1] || vbMatch?.[2] || '0 0 24 24';
     const iconSize = Math.round(Math.min(20, Math.max(14, fontSize * 1.15)));
     const iconY = Math.max(4, Math.round((height - iconSize) / 2));
-    const innerPaths = embeddedSvgMatch[2]
-      .replace(/<script\b[\s\S]*?<\/script>/gi, '')
-      .replace(/currentColor/g, textColor);
+    const innerPaths = sanitizeSvgMarkupFragment(embeddedSvgMatch[2]).replace(
+      /currentColor/g,
+      textColor
+    );
     layers.push(
       `    <svg x="${padLeft}" y="${iconY}" width="${iconSize}" height="${iconSize}" viewBox="${escapeXml(
         viewBox

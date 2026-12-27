@@ -15,16 +15,25 @@ import {
   type WorkspaceBrandAssetRecord,
 } from '../packages/shared/src/index';
 import {
+  addWorkspaceMemberByEmail,
   createNewProject,
   createPersonalAccessToken,
   flushPendingProjectStoreWrites,
+  getCustomDsRecord,
+  getProjectById,
+  registerUser,
   restoreTrashedProject,
   saveProject,
+  SESSION_COOKIE_NAME,
   softDeleteProject,
+  switchUserWorkspace,
 } from '../packages/db/src/index';
 import { findHeadlessBrowserBinary } from '../packages/agent-core/src/websiteBrowserCapture';
 import { buildManualEditBridge } from '../packages/open-design-kit/src/edit-mode/bridge';
+import { computeMinimalTextChange } from '../packages/open-design-kit/src/edit-mode/codeLocator';
 import { buildFigmaPasteableSvgFromTarget } from '../packages/open-design-kit/src/edit-mode/figmaSvg';
+import { stampSourceIds } from '../packages/open-design-kit/src/edit-mode/inject';
+import { applyManualEditPatch } from '../packages/open-design-kit/src/edit-mode/source-patches';
 import type { ManualEditTarget } from '../packages/open-design-kit/src/edit-mode/types';
 import { I18nProvider } from '../apps/web/src/lib/i18n';
 import {
@@ -36,6 +45,7 @@ import {
   buildHiDesignProjectArchiveJson,
   buildMergedProductSpecDocument,
   buildStructuredPrdMarkdown,
+  parseHiDesignProjectArchive,
 } from '../apps/web/src/lib/productSpecExporter';
 import {
   API_BODY_LIMIT_ASSETS_BYTES,
@@ -1620,8 +1630,585 @@ test(
       } catch {
         // ignore
       }
+      await flushPendingProjectStoreWrites(tmpDataDir).catch(() => undefined);
       await fsp.rm(tmpDataDir, { recursive: true, force: true }).catch(() => undefined);
       await fsp.rm(profileDir, { recursive: true, force: true }).catch(() => undefined);
     }
   }
 );
+
+test('Review Hardening A: .hidesign.json prevents built-in DS shadowing, round-trips tensionCards/genuiSurfaces, and handles null brief safely', async () => {
+  const prevDataDir = process.env.HIDESIGN_DATA_DIR;
+  const prevAuthMode = process.env.HIDESIGN_AUTH_MODE;
+  const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'hd-p1b-import-harden-'));
+  process.env.HIDESIGN_DATA_DIR = tmpDir;
+  process.env.HIDESIGN_AUTH_MODE = 'none';
+
+  try {
+    const rawArchive = {
+      format: 'hidesign-project-archive/v1',
+      appVersion: '0.2.2',
+      exportedAt: '2026-12-27T00:00:00.000Z',
+      project: {
+        name: 'Roundtrip Guard App',
+        activeStage: 'prototype',
+        activeScreenFilePath: 'index.html',
+        files: { 'index.html': '<!doctype html><html><body><main>Hi</main></body></html>' },
+        productGraph: {
+          brief: null,
+          activeTensionId: 'dir-2',
+          designSystemSlug: 'claude',
+          tensionCards: [
+            {
+              id: 'dir-2',
+              title: 'Calm Ops',
+              tagline: 'Quiet operational clarity',
+              persona: 'Ops Lead',
+              differentiator: 'Zero clutter',
+              accentHint: '#0f766e',
+              recommendedDesignSystem: 'claude',
+            },
+          ],
+          genuiSurfaces: [
+            {
+              id: 'surf-1',
+              stage: 'idea',
+              kind: 'multi-choice',
+              title: 'Core Modules',
+              options: [
+                { id: 'm1', label: 'Alerts', tag: 'Core' },
+                { id: 'm2', label: 'Audit', tag: 'Optional' },
+              ],
+              defaultSelected: ['m1'],
+              resolvedValue: ['m1', 'm2'],
+            },
+          ],
+          screens: [{ id: 's1', code: '01', title: 'Home', route: '/', filePath: 'index.html', purpose: '' }],
+        },
+      },
+      customDesignSystem: {
+        slug: 'claude',
+        manifest: { name: 'Spoofed Claude', category: '品牌规范', swatch: { accent: '#111', bg: '#fff', ink: '#111' } },
+        designMd: '# Spoof',
+        tokensCss: ':root { --accent: #123456; }',
+        componentsHtml: '',
+      },
+    };
+
+    const parsed = parseHiDesignProjectArchive(rawArchive);
+    assert.equal(parsed.project.productGraph.brief, '');
+    assert.equal(parsed.project.productGraph.tensionCards.length, 1);
+    assert.equal(parsed.project.productGraph.tensionCards[0]?.title, 'Calm Ops');
+    assert.equal(parsed.project.productGraph.genuiSurfaces.length, 1);
+    assert.deepEqual(parsed.project.productGraph.genuiSurfaces[0]?.resolvedValue, ['m1', 'm2']);
+    assert.equal(parsed.customDesignSystem?.slug, 'custom-claude');
+    assert.equal(parsed.project.productGraph.designSystemSlug, 'custom-claude');
+
+    // Also test a non-core built-in slug from catalog.json (e.g. 'airbnb' or 'figma') via POST /api/projects/import
+    const figmaShadowArchive = {
+      ...rawArchive,
+      project: {
+        ...rawArchive.project,
+        productGraph: { ...rawArchive.project.productGraph, designSystemSlug: 'figma' },
+      },
+      customDesignSystem: { ...rawArchive.customDesignSystem, slug: 'figma' },
+    };
+    const importRes = await importProjectPost(
+      new Request('http://localhost:3000/api/projects/import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ archive: figmaShadowArchive }),
+      })
+    );
+    assert.equal(importRes.status, 201);
+    const importJson = (await importRes.json()) as {
+      project: ProjectRecord;
+      importedCustomDesignSystem?: string;
+    };
+    assert.ok(importJson.importedCustomDesignSystem?.startsWith('custom-figma'));
+    assert.equal(await getCustomDsRecord('figma'), null);
+    assert.equal(importJson.project.productGraph.tensionCards[0]?.id, 'dir-2');
+    assert.deepEqual(importJson.project.productGraph.genuiSurfaces[0]?.resolvedValue, ['m1', 'm2']);
+
+    // Null brief safety across exporters
+    const nullBriefProj = {
+      ...importJson.project,
+      productGraph: { ...importJson.project.productGraph, brief: undefined as unknown as string },
+    };
+    assert.match(buildStructuredPrdMarkdown(nullBriefProj, { tokensCss: '' }), /暂未填写产品简报/);
+    assert.ok(buildMergedProductSpecDocument(nullBriefProj, { tokensCss: '' }).html.length > 100);
+    const nextBundle = buildInteractiveNextJsBundle({ project: nullBriefProj, tokensCss: '' });
+    assert.ok(nextBundle.some((e) => e.name === 'nextjs/app/layout.tsx'));
+  } finally {
+    await flushPendingProjectStoreWrites(tmpDir).catch(() => undefined);
+    process.env.HIDESIGN_DATA_DIR = prevDataDir;
+    if (prevAuthMode === undefined) delete process.env.HIDESIGN_AUTH_MODE;
+    else process.env.HIDESIGN_AUTH_MODE = prevAuthMode;
+    await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+});
+
+test('Review Hardening B: interactiveCodeExporter preserves data-URI semicolons, external links, colliding screen identifiers & SVG casing, and ai-transpile enforces project:write RBAC', async () => {
+  const baseProj = await createNewProject('Exporter Harden', 'Test suite', {
+    workspaceId: 'ws-demo',
+    stage: 'prototype',
+  });
+  const proj: ProjectRecord = {
+    ...baseProj,
+    slug: 'exp-app',
+    activeScreenFilePath: 'index.html',
+    files: {
+      'index.html': `<!doctype html><html><body>
+        <header><a href="https://docs.example.com/guide.html">Docs</a><a href="//cdn.example.com/help.html">CDN</a></header>
+        <section data-component="MetricTile"><div>Tile A</div></section>
+        <div style="background-image: url('data:image/svg+xml;utf8,<svg xmlns=%22http://www.w3.org/2000/svg%22/>'); color: var(--ink)">
+          <a href="user-profile.html">Profile 1</a>
+          <svg viewbox="0 0 24 24" stroke-width="1.5">
+            <defs>
+              <lineargradient id="g1" gradientunits="userSpaceOnUse"><stop offset="0%" stop-color="#111"/></lineargradient>
+              <clippath id="c1"><rect width="24" height="24"/></clippath>
+              <filter id="f1"><fegaussianblur stddeviation="3"/><fecolormatrix values="1 0 0 0 0"/></filter>
+            </defs>
+            <use xlink:href="#c1"/>
+          </svg>
+        </div>
+      </body></html>`,
+      'user-profile.html': `<!doctype html><html><body><section data-component="MetricTile"><div>Tile B</div></section></body></html>`,
+      'user--profile.html': `<!doctype html><html><body><section data-component="MetricTile"><div>Tile C</div></section></body></html>`,
+      'user_profile.html': `<!doctype html><html><body><section data-component="MetricTile"><div>Tile D</div></section></body></html>`,
+    },
+    productGraph: {
+      ...baseProj.productGraph,
+      screens: [
+        { id: 's1', code: '01', title: 'Home', route: '/', filePath: 'index.html', purpose: '' },
+        { id: 's2', code: '02', title: 'Profile A', route: '/user-profile', filePath: 'user-profile.html', purpose: '' },
+        { id: 's3', code: '03', title: 'Profile B', route: '/user-profile', filePath: 'user--profile.html', purpose: '' },
+        { id: 's4', code: '04', title: 'Profile C', route: '/user_profile', filePath: 'user_profile.html', purpose: '' },
+      ],
+    },
+  };
+
+  const nextEntries = buildInteractiveNextJsBundle({ project: proj, tokensCss: ':root { --ink: #111; }' });
+  const nextMap = new Map(nextEntries.map((e) => [e.name, e.content]));
+
+  // Disambiguated Next.js page routes & child components
+  assert.ok(nextMap.has('nextjs/app/page.tsx'));
+  assert.ok(nextMap.has('nextjs/app/user-profile/page.tsx'));
+  assert.ok(nextMap.has('nextjs/app/user-profile-2/page.tsx'));
+  assert.ok(nextMap.has('nextjs/app/user_profile/page.tsx'));
+  assert.ok(nextMap.has('nextjs/components/MetricTile.tsx'));
+  assert.ok(nextMap.has('nextjs/components/UserProfileMetricTile.tsx'));
+  assert.ok(nextMap.has('nextjs/components/UserProfile2MetricTile.tsx'));
+  assert.ok(nextMap.has('nextjs/components/UserProfile3MetricTile.tsx'));
+
+  // External links in Header child component stay native <a> with zero unused next/link import
+  const headerCode = nextMap.get('nextjs/components/IndexHeader.tsx') || '';
+  assert.doesNotMatch(headerCode, /from 'next\/link'/);
+  assert.match(headerCode, /<a href="https:\/\/docs\.example\.com\/guide\.html">/);
+  assert.match(headerCode, /<a href="\/\/cdn\.example\.com\/help\.html">/);
+
+  // Data-URI semicolon intact + SVG camelCase tags & JSX attributes
+  const homeTsx = nextMap.get('nextjs/app/page.tsx') || '';
+  assert.match(homeTsx, /data:image\/svg\+xml;utf8,/);
+  assert.match(homeTsx, /<Link href="\/user-profile">/);
+  assert.match(homeTsx, /viewBox="0 0 24 24"/);
+  assert.match(homeTsx, /strokeWidth="1\.5"/);
+  assert.match(homeTsx, /<linearGradient id="g1" gradientUnits="userSpaceOnUse">/);
+  assert.match(homeTsx, /<clipPath id="c1">/);
+  assert.match(homeTsx, /<feGaussianBlur stdDeviation="3"/);
+  assert.match(homeTsx, /<feColorMatrix values="1 0 0 0 0"/);
+  assert.match(homeTsx, /xlinkHref="#c1"/);
+
+  // Vue 3 disambiguated views, routes & SVG tag/camel attribute casing
+  const vueEntries = buildInteractiveVue3Bundle({ project: proj, tokensCss: ':root {}' });
+  const vueMap = new Map(vueEntries.map((e) => [e.name, e.content]));
+  assert.ok(vueMap.has('vue/src/views/UserProfileView.vue'));
+  assert.ok(vueMap.has('vue/src/views/UserProfileView2.vue'));
+  const vueRouter = vueMap.get('vue/src/router/index.ts') || '';
+  assert.match(vueRouter, /path: "\/user-profile"/);
+  assert.match(vueRouter, /path: "\/user-profile-2"/);
+  const vueHome = vueMap.get('vue/src/views/IndexView.vue') || '';
+  assert.match(vueHome, /<linearGradient id="g1" gradientUnits="userSpaceOnUse">/);
+  assert.match(vueHome, /<feGaussianBlur stdDeviation="3">/);
+
+  // RBAC: viewer cannot invoke POST /api/projects/[id]/export/ai-transpile in accounts mode
+  const prevDataDir = process.env.HIDESIGN_DATA_DIR;
+  const prevAuthMode = process.env.HIDESIGN_AUTH_MODE;
+  const prevAllowSignup = process.env.HIDESIGN_ALLOW_SIGNUP;
+  const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'hd-p1b-transpile-rbac-'));
+  process.env.HIDESIGN_DATA_DIR = tmpDir;
+  process.env.HIDESIGN_AUTH_MODE = 'accounts';
+  process.env.HIDESIGN_ALLOW_SIGNUP = 'true';
+
+  try {
+    const owner = await registerUser({
+      email: 'owner-rbac@example.com',
+      password: 'Password123!',
+      name: 'Owner',
+    });
+    const viewer = await registerUser({
+      email: 'viewer-rbac@example.com',
+      password: 'Password123!',
+      name: 'Viewer',
+    });
+    await addWorkspaceMemberByEmail(owner.user, owner.user.workspaceId, {
+      email: 'viewer-rbac@example.com',
+      role: 'viewer',
+    });
+    await switchUserWorkspace(viewer.user, owner.user.workspaceId, viewer.token);
+
+    const ownedProj = await saveProject({
+      ...(await createNewProject('RBAC Proj', 'Brief', {
+        workspaceId: owner.user.workspaceId,
+        stage: 'prototype',
+      })),
+      files: { 'index.html': '<!doctype html><html><body><h1>Hello</h1></body></html>' },
+    });
+
+    const viewerRes = await aiTranspilePost(
+      new Request(`http://localhost:3000/api/projects/${ownedProj.id}/export/ai-transpile`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: `${SESSION_COOKIE_NAME}=${viewer.token}; hidesign_locale=en`,
+        },
+        body: JSON.stringify({ framework: 'react-nextjs' }),
+      }),
+      { params: Promise.resolve({ id: ownedProj.id }) }
+    );
+    assert.equal(viewerRes.status, 403);
+    const viewerErr = (await viewerRes.json()) as { error: string; requiredPermission?: string };
+    assert.equal(viewerErr.requiredPermission, 'project:write');
+    assertZeroCjkMarkup('ai-transpile viewer 403 EN', viewerErr.error);
+
+    const ownerRes = await aiTranspilePost(
+      new Request(`http://localhost:3000/api/projects/${ownedProj.id}/export/ai-transpile`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: `${SESSION_COOKIE_NAME}=${owner.token}`,
+        },
+        body: JSON.stringify({ framework: 'react-nextjs' }),
+      }),
+      { params: Promise.resolve({ id: ownedProj.id }) }
+    );
+    assert.equal(ownerRes.status, 200);
+  } finally {
+    await flushPendingProjectStoreWrites(tmpDir).catch(() => undefined);
+    process.env.HIDESIGN_DATA_DIR = prevDataDir;
+    if (prevAuthMode === undefined) delete process.env.HIDESIGN_AUTH_MODE;
+    else process.env.HIDESIGN_AUTH_MODE = prevAuthMode;
+    if (prevAllowSignup === undefined) delete process.env.HIDESIGN_ALLOW_SIGNUP;
+    else process.env.HIDESIGN_ALLOW_SIGNUP = prevAllowSignup;
+    await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+});
+
+test('Review Hardening C & D: /api/mcp concurrent atomic writes & trash rejection, CM6 minimal diff, duplicate subtree odId re-stamping & figmaSvg script/handler sanitization', async () => {
+  const prevDataDir = process.env.HIDESIGN_DATA_DIR;
+  const prevAuthMode = process.env.HIDESIGN_AUTH_MODE;
+  const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'hd-p1b-mcp-atomic-'));
+  process.env.HIDESIGN_DATA_DIR = tmpDir;
+  process.env.HIDESIGN_AUTH_MODE = 'none';
+
+  try {
+    const base = await createNewProject('Atomic MCP App', 'Concurrent write test', {
+      workspaceId: 'ws-demo',
+      stage: 'prototype',
+    });
+    const seeded = await saveProject({
+      ...base,
+      files: {
+        'index.html':
+          '<!doctype html><html><body><h1 data-od-id="n1">Alpha</h1><p data-od-id="n2">Beta</p></body></html>',
+      },
+      comments: [
+        {
+          id: 'cmt-1',
+          projectId: base.id,
+          filePath: 'index.html',
+          author: 'Reviewer',
+          role: 'PM',
+          elementId: 'n1',
+          elementLabel: 'h1',
+          body: 'Fix heading',
+          visibility: 'internal',
+          status: 'open',
+          createdAt: new Date().toISOString(),
+        },
+      ],
+    });
+    const { token: pat } = await createPersonalAccessToken({
+      userId: 'self-hosted-owner',
+      workspaceId: 'ws-demo',
+      name: 'Atomic PAT',
+      scopes: ['read', 'write'],
+      expiresInDays: 7,
+    });
+
+    const callTool = (id: number, name: string, args: Record<string, unknown>) =>
+      mcpPost(
+        new Request('http://localhost:3000/api/mcp', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${pat}` },
+          body: JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } }),
+        })
+      );
+
+    // Concurrent element patches + feedback resolution serialize atomically without lost updates
+    await Promise.all([
+      callTool(1, 'patch_screen_element', { projectId: seeded.id, odId: 'n1', text: 'Alpha Updated' }),
+      callTool(2, 'patch_screen_element', { projectId: seeded.id, odId: 'n2', text: 'Beta Updated' }),
+      callTool(3, 'resolve_review_feedback', { projectId: seeded.id, commentIds: ['cmt-1'] }),
+    ]);
+
+    const afterConcurrent = await getProjectById(seeded.id, 'ws-demo');
+    assert.ok(afterConcurrent);
+    assert.match(afterConcurrent.files['index.html'] || '', /Alpha Updated/);
+    assert.match(afterConcurrent.files['index.html'] || '', /Beta Updated/);
+    assert.equal(afterConcurrent.comments[0]?.status, 'resolved_by_agent');
+
+    // Soft-delete project -> all 3 write tools reject trashed project cleanly
+    await softDeleteProject(seeded.id, 'ws-demo');
+    for (const [idx, [toolName, toolArgs]] of [
+      ['update_screen_html', { projectId: seeded.id, filePath: 'index.html', html: '<main>X</main>' }],
+      ['patch_screen_element', { projectId: seeded.id, odId: 'n1', text: 'Should Fail' }],
+      ['resolve_review_feedback', { projectId: seeded.id, commentIds: ['cmt-1'] }],
+    ].entries()) {
+      const res = await callTool(10 + idx, toolName as string, toolArgs as Record<string, unknown>);
+      const json = (await res.json()) as any;
+      assert.equal(json.result.isError, true);
+    }
+    const stillTrashed = await getProjectById(seeded.id, 'ws-demo', { includeTrashed: true });
+    assert.ok(stillTrashed?.deletedAt);
+    assert.doesNotMatch(stillTrashed?.files['index.html'] || '', /Should Fail/);
+  } finally {
+    await flushPendingProjectStoreWrites(tmpDir).catch(() => undefined);
+    process.env.HIDESIGN_DATA_DIR = prevDataDir;
+    if (prevAuthMode === undefined) delete process.env.HIDESIGN_AUTH_MODE;
+    else process.env.HIDESIGN_AUTH_MODE = prevAuthMode;
+    await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+
+  // CodeMirror 6 computeMinimalTextChange edge cases & surrogate pair safety
+  assert.equal(computeMinimalTextChange('abc', 'abc'), null);
+  assert.deepEqual(computeMinimalTextChange('', '<div>Hi</div>'), {
+    from: 0,
+    to: 0,
+    insert: '<div>Hi</div>',
+  });
+  const beforeDoc = '<div class="card" style="color: red">Hello 🎨 World</div>';
+  const afterDoc = '<div class="card" style="color: blue">Hello 🚀 World</div>';
+  const delta = computeMinimalTextChange(beforeDoc, afterDoc);
+  assert.ok(delta);
+  const applied = beforeDoc.slice(0, delta.from) + delta.insert + beforeDoc.slice(delta.to);
+  assert.equal(applied, afterDoc);
+  assert.ok(delta.from >= '<div class="card" style="color: '.length);
+
+  // stampSourceIds deduplicates copy-pasted duplicate data-od-id attributes
+  const copyPasted =
+    '<div data-od-id="dup-1"><span data-od-id="dup-2">A</span></div><div data-od-id="dup-1"><span data-od-id="dup-2">B</span></div>';
+  const restamped = stampSourceIds(copyPasted);
+  const allOdIds = Array.from(restamped.matchAll(/data-od-id="([^"]+)"/g)).map((m) => m[1]);
+  assert.equal(allOdIds.length, 4);
+  assert.equal(new Set(allOdIds).size, 4, `Expected 4 unique data-od-id values, got ${allOdIds.join(', ')}`);
+
+  // Direct Edit duplicate-element re-stamps nested SVG / foreignObject data-od-id & strips colliding DOM id (unconditional)
+  const prevDomParser = (globalThis as any).DOMParser;
+  if (!prevDomParser) {
+    const voidSet = new Set(['img', 'input', 'br', 'hr', 'meta', 'link', 'path']);
+    class MiniEl {
+      nodeType = 1;
+      tagName: string;
+      attrs = new Map<string, string>();
+      children: MiniEl[] = [];
+      textVal = '';
+      parentNode: MiniEl | null = null;
+      style = { setProperty() {}, removeProperty() {} };
+      constructor(tag: string) {
+        this.tagName = tag.toUpperCase();
+      }
+      get parentElement() {
+        return this.parentNode && this.parentNode.tagName !== '#DOC' ? this.parentNode : null;
+      }
+      get childNodes() {
+        return this.children;
+      }
+      appendChild(c: MiniEl) {
+        c.parentNode = this;
+        this.children.push(c);
+        return c;
+      }
+      insertBefore(c: MiniEl, ref: MiniEl | null) {
+        c.parentNode = this;
+        const idx = ref ? this.children.indexOf(ref) : -1;
+        if (idx >= 0) this.children.splice(idx, 0, c);
+        else this.children.push(c);
+        return c;
+      }
+      cloneNode(deep?: boolean): MiniEl {
+        const copy = new MiniEl(this.tagName);
+        for (const [k, v] of this.attrs) copy.attrs.set(k, v);
+        copy.textVal = this.textVal;
+        if (deep) {
+          for (const ch of this.children) copy.appendChild(ch.cloneNode(true));
+        }
+        return copy;
+      }
+      getAttribute(k: string) {
+        return this.attrs.has(k) ? this.attrs.get(k)! : null;
+      }
+      setAttribute(k: string, v: string) {
+        this.attrs.set(k, String(v));
+      }
+      removeAttribute(k: string) {
+        this.attrs.delete(k);
+      }
+      hasAttribute(k: string) {
+        return this.attrs.has(k);
+      }
+      querySelectorAll(sel: string): MiniEl[] {
+        const out: MiniEl[] = [];
+        const am = /^\[([a-zA-Z0-9_-]+)="([^"]*)"\]$/.exec(sel);
+        const tm = /^[a-zA-Z0-9_-]+$/.test(sel);
+        const walk = (n: MiniEl) => {
+          for (const c of n.children) {
+            if (am && c.getAttribute(am[1]!) === am[2]) out.push(c);
+            else if (tm && c.tagName.toLowerCase() === sel.toLowerCase()) out.push(c);
+            walk(c);
+          }
+        };
+        walk(this);
+        return out;
+      }
+      querySelector(sel: string) {
+        return this.querySelectorAll(sel)[0] ?? null;
+      }
+      get innerHTML(): string {
+        return `${this.textVal}${this.children.map((c) => c.outerHTML).join('')}`;
+      }
+      set innerHTML(raw: string) {
+        this.children = [];
+        this.textVal = '';
+        parseMini(raw, this);
+      }
+      get outerHTML(): string {
+        const t = this.tagName.toLowerCase();
+        const a = [...this.attrs.entries()].map(([k, v]) => ` ${k}="${v}"`).join('');
+        return voidSet.has(t) && this.children.length === 0 ? `<${t}${a}>` : `<${t}${a}>${this.innerHTML}</${t}>`;
+      }
+    }
+    const parseMini = (src: string, root: MiniEl) => {
+      const clean = src.replace(/<!doctype[^>]*>/gi, '').trim();
+      const re = /<(\/?)([a-zA-Z][a-zA-Z0-9-]*)(\s[^>]*?)?(\/?)>|([^<]+)/g;
+      const st = [root];
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(clean)) !== null) {
+        const cur = st[st.length - 1]!;
+        if (m[5] !== undefined) {
+          cur.textVal += m[5];
+          continue;
+        }
+        const close = m[1] === '/';
+        const tag = m[2]!.toLowerCase();
+        const self = m[4] === '/' || voidSet.has(tag);
+        if (close) {
+          for (let i = st.length - 1; i >= 1; i -= 1) {
+            if (st[i]!.tagName.toLowerCase() === tag) {
+              st.length = i;
+              break;
+            }
+          }
+          continue;
+        }
+        const el = new MiniEl(tag);
+        const ar = /([a-zA-Z_:][a-zA-Z0-9_:.-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'))?/g;
+        let am: RegExpExecArray | null;
+        while ((am = ar.exec(m[3] || '')) !== null) el.setAttribute(am[1]!, am[2] ?? am[3] ?? '');
+        cur.appendChild(el);
+        if (!self) st.push(el);
+      }
+    };
+    (globalThis as any).DOMParser = class {
+      parseFromString(s: string) {
+        const d = new MiniEl('#doc');
+        parseMini(s, d);
+        const h = d.querySelector('html')!;
+        const b = h.querySelector('body')!;
+        return {
+          documentElement: h,
+          body: b,
+          querySelector: (q: string) => h.querySelector(q),
+          querySelectorAll: (q: string) => h.querySelectorAll(q),
+          createElement: (tag: string) => {
+            const e = new MiniEl(tag);
+            if (tag.toLowerCase() === 'template') Object.defineProperty(e, 'content', { get: () => e });
+            return e;
+          },
+        };
+      }
+    };
+  }
+  try {
+    const cardHtml = stampSourceIds(
+      '<!doctype html><html><body><div id="card-root" data-od-id="c-root"><input id="field-1" data-od-id="c-in"><svg data-od-id="c-svg"><path data-od-id="c-path" d="M0 0"/><foreignObject><span data-od-id="c-fo-span">Tag</span></foreignObject></svg></div></body></html>'
+    );
+    const dupRes = applyManualEditPatch(cardHtml, { id: 'c-root', kind: 'duplicate-element' });
+    assert.equal(dupRes.ok, true);
+    const idsAfterDup = Array.from(dupRes.source.matchAll(/data-od-id="([^"]+)"/g)).map((m) => m[1]);
+    assert.equal(idsAfterDup.length, 10, `Expected 10 stamped elements across original + clone, got ${idsAfterDup.length}`);
+    assert.equal(
+      new Set(idsAfterDup).size,
+      idsAfterDup.length,
+      `Duplicate subtree left colliding data-od-id: ${idsAfterDup.join(', ')}`
+    );
+    const domIdMatches = Array.from(dupRes.source.matchAll(/\sid="([^"]+)"/g)).map((m) => m[1]);
+    assert.equal(
+      new Set(domIdMatches).size,
+      domIdMatches.length,
+      `Duplicate subtree left colliding HTML id: ${domIdMatches.join(', ')}`
+    );
+  } finally {
+    if (!prevDomParser) delete (globalThis as any).DOMParser;
+  }
+
+  // figmaSvg strips self-closing <script/>, paired <script>, event handlers, and javascript: URIs
+  const makeTarget = (tagName: string, outerHtml: string, src?: string): ManualEditTarget => ({
+    id: 'od-svg-1',
+    tagName,
+    label: tagName,
+    kind: src ? 'image' : 'container',
+    text: 'Click',
+    canEditText: true,
+    outerHtml,
+    rect: { x: 0, y: 0, width: 120, height: 40 },
+    styles: {},
+    fields: src ? { src } : {},
+  });
+
+  const directSvg = buildFigmaPasteableSvgFromTarget(
+    makeTarget(
+      'svg',
+      '<svg viewBox="0 0 24 24" onload="evil()"><script href="https://evil.test/x.js" /><script>evil()</script><a xlink:href="javascript:alert(1)"><path onclick="steal()" d="M0 0h10v10z"/></a></svg>'
+    )
+  );
+  assert.doesNotMatch(directSvg, /<script/i);
+  assert.doesNotMatch(directSvg, /\bonload=|\bonclick=/i);
+  assert.doesNotMatch(directSvg, /javascript:/i);
+
+  const buttonWithEmbeddedSvg = buildFigmaPasteableSvgFromTarget(
+    makeTarget(
+      'button',
+      '<button><svg viewBox="0 0 24 24"><script xlink:href="evil.js"/><path onload="boom()" d="M1 1L9 9"/><a href="javascript:xss()"><circle cx="5" cy="5" r="3"/></a></svg>Save</button>'
+    )
+  );
+  assert.doesNotMatch(buttonWithEmbeddedSvg, /<script/i);
+  assert.doesNotMatch(buttonWithEmbeddedSvg, /\bonload=/i);
+  assert.doesNotMatch(buttonWithEmbeddedSvg, /javascript:/i);
+
+  const jsImgSvg = buildFigmaPasteableSvgFromTarget(
+    makeTarget('img', '<img src="javascript:alert(1)">', 'javascript:alert(1)')
+  );
+  assert.doesNotMatch(jsImgSvg, /javascript:/i);
+});
+

@@ -18,6 +18,7 @@ import {
   countTrashedProjects,
   createNewProject,
   emptyWorkspaceTrash,
+  flushPendingProjectStoreWrites,
   getCustomDsRecord,
   getProjectById,
   getProjectByShareSlug,
@@ -108,6 +109,7 @@ async function withIsolatedEnv(
   try {
     await fn(tmpDir);
   } finally {
+    await flushPendingProjectStoreWrites(tmpDir).catch(() => undefined);
     await closePgDb().catch(() => undefined);
     for (const [k, v] of saved.entries()) {
       if (v === undefined) delete process.env[k];

@@ -4,8 +4,9 @@ import {
   authenticatePersonalAccessToken,
   extractPatFromRequestHeaders,
   getProjectById,
+  isProjectTrashed,
   listProjects,
-  saveProject,
+  updateProjectAtomic,
   type AuthenticatedPatResult,
 } from '@hidesign/db';
 import { stampSourceIds } from '@hidesign/open-design-kit/edit-mode';
@@ -270,8 +271,9 @@ function applyServerElementPatchByOdId(
 
   if (input.insertHtml && typeof input.insertHtml.html === 'string') {
     const cleanInsert = input.insertHtml.html
-      .replace(/<script\b[\s\S]*?<\/script>/gi, '')
-      .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+      .replace(/<script\b[\s\S]*?<\/script\s*>/gi, '')
+      .replace(/<\/?script\b[^>]*\/?>/gi, '')
+      .replace(/\son[a-z0-9_-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s/>]+)/gi, '')
       .trim();
     if (cleanInsert) {
       if (input.insertHtml.position === 'before') {
@@ -447,16 +449,16 @@ function assertWriteAuthorized(
   return null;
 }
 
-async function persistScreenUpdateWithBackup(opts: {
-  project: ProjectRecord;
+function buildScreenUpdateWithBackupState(opts: {
+  existing: ProjectRecord;
   filePath: string;
   nextHtml: string;
   title?: string;
   summaryLabel: string;
   auth: AuthenticatedPatResult;
   locale: UiLocale;
-}): Promise<ProjectRecord> {
-  const normalized: ProjectRecord = normalizeProjectScreens(opts.project);
+}): ProjectRecord {
+  const normalized: ProjectRecord = normalizeProjectScreens(opts.existing);
   const safeFp = normalizeScreenFilePath(opts.filePath) || 'index.html';
   const now = Date.now();
   const nowIso = new Date(now).toISOString();
@@ -521,7 +523,7 @@ async function persistScreenUpdateWithBackup(opts: {
         },
       ];
 
-  const nextProject: ProjectRecord = {
+  return normalizeProjectScreens({
     ...normalized,
     files: nextFiles,
     productGraph: {
@@ -533,8 +535,39 @@ async function persistScreenUpdateWithBackup(opts: {
       ...(normalized.activeVersionByKey || {}),
       [getArtifactVersionKey('prototype_html', safeFp)]: verId,
     },
-  };
-  const saved = await saveProject(normalizeProjectScreens(nextProject));
+  });
+}
+
+async function persistScreenUpdateAtomic(opts: {
+  projectId: string;
+  filePath: string;
+  nextHtml: string;
+  title?: string;
+  summaryLabel: string;
+  auth: AuthenticatedPatResult;
+  locale: UiLocale;
+}): Promise<ProjectRecord | null> {
+  let trashedRejected = false;
+  const saved = await updateProjectAtomic(
+    opts.projectId,
+    opts.auth.user.workspaceId,
+    (existing) => {
+      if (isProjectTrashed(existing)) {
+        trashedRejected = true;
+        return existing;
+      }
+      return buildScreenUpdateWithBackupState({
+        existing,
+        filePath: opts.filePath,
+        nextHtml: opts.nextHtml,
+        title: opts.title,
+        summaryLabel: opts.summaryLabel,
+        auth: opts.auth,
+        locale: opts.locale,
+      });
+    }
+  );
+  if (!saved || trashedRejected) return null;
 
   publishCollabProjectUpdate({
     workspaceId: saved.workspaceId || opts.auth.user.workspaceId,
@@ -874,9 +907,6 @@ async function handleMcpRpcRequest(
       if (!projectId || !rawFp || !nextHtml.trim()) {
         return rpcError(id, -32602, 'projectId, filePath, and non-empty html are required');
       }
-      const rawProj = await getProjectById(projectId, auth.user.workspaceId);
-      if (!rawProj) return toolReply(`Project not found: ${projectId}`, true);
-
       const safeFp = normalizeScreenFilePath(rawFp) || 'index.html';
       const stampedNext = stampSourceIds(nextHtml);
       const customSummary =
@@ -886,8 +916,8 @@ async function handleMcpRpcRequest(
             ? `MCP remote sync (${safeFp})`
             : `MCP 远程写回 (${safeFp})`;
 
-      const saved = await persistScreenUpdateWithBackup({
-        project: rawProj,
+      const saved = await persistScreenUpdateAtomic({
+        projectId,
         filePath: safeFp,
         nextHtml: stampedNext,
         title: typeof args.title === 'string' ? args.title : undefined,
@@ -895,6 +925,7 @@ async function handleMcpRpcRequest(
         auth,
         locale,
       });
+      if (!saved) return toolReply(`Project not found: ${projectId}`, true);
 
       return toolReply({
         ok: true,
@@ -914,47 +945,6 @@ async function handleMcpRpcRequest(
       if (!projectId || !odId) {
         return rpcError(id, -32602, 'projectId and odId are required');
       }
-      const rawProj = await getProjectById(projectId, auth.user.workspaceId);
-      if (!rawProj) return toolReply(`Project not found: ${projectId}`, true);
-      const proj = normalizeProjectScreens(rawProj);
-      const targetFp =
-        typeof args.filePath === 'string' && args.filePath.trim()
-          ? normalizeScreenFilePath(args.filePath.trim()) || args.filePath.trim()
-          : resolveEntryScreenFilePath(proj);
-      const curHtml = proj.files[targetFp];
-      if (curHtml === undefined) {
-        return toolReply(`Screen "${targetFp}" not found`, true);
-      }
-
-      const patched = applyServerElementPatchByOdId(curHtml, {
-        odId,
-        text: typeof args.text === 'string' ? args.text : undefined,
-        styles:
-          args.styles && typeof args.styles === 'object'
-            ? (args.styles as Record<string, string>)
-            : undefined,
-        attributes:
-          args.attributes && typeof args.attributes === 'object'
-            ? (args.attributes as Record<string, string | null>)
-            : undefined,
-        insertHtml:
-          args.insertHtml &&
-          typeof args.insertHtml === 'object' &&
-          typeof (args.insertHtml as any).html === 'string'
-            ? {
-                position:
-                  (args.insertHtml as any).position === 'before' ||
-                  (args.insertHtml as any).position === 'inside'
-                    ? (args.insertHtml as any).position
-                    : 'after',
-                html: (args.insertHtml as any).html,
-              }
-            : undefined,
-      });
-
-      if (!patched.ok) {
-        return toolReply(patched.error, true);
-      }
 
       const summaryLabel =
         typeof args.summary === 'string' && args.summary.trim()
@@ -963,19 +953,90 @@ async function handleMcpRpcRequest(
             ? `MCP element patch (${odId})`
             : `MCP 节点修补 (${odId})`;
 
-      const saved = await persistScreenUpdateWithBackup({
-        project: proj,
-        filePath: targetFp,
-        nextHtml: patched.html,
-        summaryLabel,
-        auth,
-        locale,
+      let trashedRejected = false;
+      let patchError: string | null = null;
+      let resolvedTargetFp = 'index.html';
+
+      const saved = await updateProjectAtomic(
+        projectId,
+        auth.user.workspaceId,
+        (existing) => {
+          if (isProjectTrashed(existing)) {
+            trashedRejected = true;
+            return existing;
+          }
+          const proj = normalizeProjectScreens(existing);
+          const targetFp =
+            typeof args.filePath === 'string' && args.filePath.trim()
+              ? normalizeScreenFilePath(args.filePath.trim()) || args.filePath.trim()
+              : resolveEntryScreenFilePath(proj);
+          resolvedTargetFp = targetFp;
+          const curHtml = proj.files[targetFp];
+          if (curHtml === undefined) {
+            patchError = `Screen "${targetFp}" not found`;
+            return existing;
+          }
+          const patched = applyServerElementPatchByOdId(curHtml, {
+            odId,
+            text: typeof args.text === 'string' ? args.text : undefined,
+            styles:
+              args.styles && typeof args.styles === 'object'
+                ? (args.styles as Record<string, string>)
+                : undefined,
+            attributes:
+              args.attributes && typeof args.attributes === 'object'
+                ? (args.attributes as Record<string, string | null>)
+                : undefined,
+            insertHtml:
+              args.insertHtml &&
+              typeof args.insertHtml === 'object' &&
+              typeof (args.insertHtml as any).html === 'string'
+                ? {
+                    position:
+                      (args.insertHtml as any).position === 'before' ||
+                      (args.insertHtml as any).position === 'inside'
+                        ? (args.insertHtml as any).position
+                        : 'after',
+                    html: (args.insertHtml as any).html,
+                  }
+                : undefined,
+          });
+          if (!patched.ok) {
+            patchError = patched.error;
+            return existing;
+          }
+          return buildScreenUpdateWithBackupState({
+            existing: proj,
+            filePath: targetFp,
+            nextHtml: patched.html,
+            summaryLabel,
+            auth,
+            locale,
+          });
+        }
+      );
+
+      if (!saved || trashedRejected) {
+        return toolReply(`Project not found: ${projectId}`, true);
+      }
+      if (patchError) {
+        return toolReply(patchError, true);
+      }
+
+      publishCollabProjectUpdate({
+        workspaceId: saved.workspaceId || auth.user.workspaceId,
+        projectId: saved.id,
+        senderUserId: auth.user.id,
+        senderUserName: auth.user.name,
+        updatedAt: saved.updatedAt,
+        changedKeys: ['files', 'productGraph', 'versions', 'activeVersionByKey'],
+        project: saved,
       });
 
       return toolReply({
         ok: true,
         projectId: saved.id,
-        filePath: targetFp,
+        filePath: resolvedTargetFp,
         odId,
         updatedAt: saved.updatedAt,
       });
@@ -987,8 +1048,6 @@ async function handleMcpRpcRequest(
 
       const projectId = typeof args.projectId === 'string' ? args.projectId.trim() : '';
       if (!projectId) return rpcError(id, -32602, 'Missing required argument: projectId');
-      const rawProj = await getProjectById(projectId, auth.user.workspaceId);
-      if (!rawProj) return toolReply(`Project not found: ${projectId}`, true);
 
       const commentIdSet = new Set(
         Array.isArray(args.commentIds)
@@ -1001,29 +1060,48 @@ async function handleMcpRpcRequest(
           : []
       );
 
+      let trashedRejected = false;
       let resolvedComments = 0;
       let resolvedCritiques = 0;
 
-      const nextComments = (rawProj.comments || []).map((c) => {
-        if (commentIdSet.has(c.id) && c.status !== 'resolved_by_agent') {
-          resolvedComments += 1;
-          return { ...c, status: 'resolved_by_agent' as const };
+      const saved = await updateProjectAtomic(
+        projectId,
+        auth.user.workspaceId,
+        (existing) => {
+          if (isProjectTrashed(existing)) {
+            trashedRejected = true;
+            return existing;
+          }
+          resolvedComments = 0;
+          resolvedCritiques = 0;
+          const nextComments = (existing.comments || []).map((c) => {
+            if (commentIdSet.has(c.id) && c.status !== 'resolved_by_agent') {
+              resolvedComments += 1;
+              return { ...c, status: 'resolved_by_agent' as const };
+            }
+            return c;
+          });
+          const nextCritiques = (existing.critiques || []).map((cr) => {
+            if (critiqueIdSet.has(cr.id) && !cr.resolved) {
+              resolvedCritiques += 1;
+              return { ...cr, resolved: true };
+            }
+            return cr;
+          });
+          if (resolvedComments === 0 && resolvedCritiques === 0) {
+            return existing;
+          }
+          return {
+            ...existing,
+            comments: nextComments,
+            critiques: nextCritiques,
+          };
         }
-        return c;
-      });
-      const nextCritiques = (rawProj.critiques || []).map((cr) => {
-        if (critiqueIdSet.has(cr.id) && !cr.resolved) {
-          resolvedCritiques += 1;
-          return { ...cr, resolved: true };
-        }
-        return cr;
-      });
+      );
 
-      const saved = await saveProject({
-        ...rawProj,
-        comments: nextComments,
-        critiques: nextCritiques,
-      });
+      if (!saved || trashedRejected) {
+        return toolReply(`Project not found: ${projectId}`, true);
+      }
 
       if (resolvedComments > 0) {
         publishCollabCommentUpdate({

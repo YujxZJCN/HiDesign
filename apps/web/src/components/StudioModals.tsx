@@ -2044,7 +2044,16 @@ export const ShareHandoffModal: React.FC<{
   const [tab, setTab] = useState<'share' | 'export' | 'prd' | 'react' | 'vue' | 'html' | 'tokens' | 'mcp'>('share');
   const [reactCodeMode, setReactCodeMode] = useState<'nextjs' | 'standalone'>('nextjs');
   const [aiTranspiling, setAiTranspiling] = useState(false);
-  const [aiOverrideByKey, setAiOverrideByKey] = useState<Record<string, string>>({});
+  const [aiOverrideByKey, setAiOverrideByKey] = useState<
+    Record<
+      string,
+      {
+        code: string;
+        usedAi: boolean;
+        childComponents: Array<{ path: string; fileName: string; code: string }>;
+      }
+    >
+  >({});
   const [aiError, setAiError] = useState<string | null>(null);
   const [mintedPatToken, setMintedPatToken] = useState<string | null>(null);
   const [patMintBusy, setPatMintBusy] = useState(false);
@@ -2295,6 +2304,7 @@ export const ShareHandoffModal: React.FC<{
       const json = (await res.json().catch(() => ({}))) as {
         code?: string;
         usedAi?: boolean;
+        childComponents?: Array<{ fileName?: string; code?: string }>;
         error?: string;
       };
       if (!res.ok || !json.code) {
@@ -2304,9 +2314,42 @@ export const ShareHandoffModal: React.FC<{
       if (!json.usedAi) {
         setAiError('当前尚未配置在线模型或本地 CLI，已展示确定性 AST 状态机转译结果');
       }
+      const ext = framework === 'vue3' ? '.vue' : '.tsx';
+      const compDir = framework === 'vue3' ? 'vue/src/components' : 'nextjs/components';
+      const normalizedChildren = Array.isArray(json.childComponents)
+        ? json.childComponents
+            .filter(
+              (c): c is { fileName: string; code: string } =>
+                Boolean(
+                  c &&
+                    typeof c.fileName === 'string' &&
+                    c.fileName.trim() &&
+                    typeof c.code === 'string' &&
+                    c.code.trim()
+                )
+            )
+            .map((c) => {
+              const base =
+                c.fileName
+                  .trim()
+                  .replace(/^.*[\\/]/, '')
+                  .replace(/\.(?:tsx|vue)$/i, '')
+                  .replace(/[^a-zA-Z0-9_-]/g, '') || 'ChildComponent';
+              const fileName = `${base}${ext}`;
+              return {
+                path: `${compDir}/${fileName}`,
+                fileName,
+                code: c.code,
+              };
+            })
+        : [];
       setAiOverrideByKey((prev) => ({
         ...prev,
-        [`${project.id}::${framework}::${effectiveFilePath}::${activeHtmlSig}`]: json.code!,
+        [`${project.id}::${framework}::${effectiveFilePath}::${activeHtmlSig}`]: {
+          code: json.code!,
+          usedAi: Boolean(json.usedAi),
+          childComponents: normalizedChildren,
+        },
       }));
     } catch {
       setAiError('网络异常，AI 组件化转译失败');
@@ -3391,27 +3434,38 @@ export const ShareHandoffModal: React.FC<{
                     <CodeBox
                       title={nextJsScreen.pagePath}
                       code={
-                        aiOverrideByKey[reactAiCacheKey] ||
+                        aiOverrideByKey[reactAiCacheKey]?.code ||
                         nextJsScreen.pageTsx
                       }
                       copied={copied === 'nextjs-page'}
                       onCopy={() =>
                         copy(
                           'nextjs-page',
-                          aiOverrideByKey[reactAiCacheKey] ||
+                          aiOverrideByKey[reactAiCacheKey]?.code ||
                             nextJsScreen.pageTsx
                         )
                       }
                       onDownload={() =>
                         download(
                           `${project.slug}-${effectiveFilePath.replace(/\.html$/i, '')}-page.tsx`,
-                          aiOverrideByKey[reactAiCacheKey] ||
+                          aiOverrideByKey[reactAiCacheKey]?.code ||
                             nextJsScreen.pageTsx,
                           'text/typescript'
                         )
                       }
                     />
-                    {nextJsScreen.childComponents.map((child) => (
+                    {(aiOverrideByKey[reactAiCacheKey]?.usedAi
+                      ? aiOverrideByKey[reactAiCacheKey]!.childComponents.map((c) => ({
+                          path: c.path,
+                          downloadName: c.fileName,
+                          code: c.code,
+                        }))
+                      : nextJsScreen.childComponents.map((c) => ({
+                          path: c.path,
+                          downloadName: `${c.componentName}.tsx`,
+                          code: c.code,
+                        }))
+                    ).map((child) => (
                       <CodeBox
                         key={child.path}
                         title={child.path}
@@ -3419,7 +3473,7 @@ export const ShareHandoffModal: React.FC<{
                         copied={copied === child.path}
                         onCopy={() => copy(child.path, child.code)}
                         onDownload={() =>
-                          download(`${child.componentName}.tsx`, child.code, 'text/typescript')
+                          download(child.downloadName, child.code, 'text/typescript')
                         }
                       />
                     ))}
@@ -3488,27 +3542,38 @@ export const ShareHandoffModal: React.FC<{
                 <CodeBox
                   title={vue3Screen.viewPath}
                   code={
-                    aiOverrideByKey[vueAiCacheKey] ||
+                    aiOverrideByKey[vueAiCacheKey]?.code ||
                     vue3Screen.sfcCode
                   }
                   copied={copied === 'vue3-sfc'}
                   onCopy={() =>
                     copy(
                       'vue3-sfc',
-                      aiOverrideByKey[vueAiCacheKey] ||
+                      aiOverrideByKey[vueAiCacheKey]?.code ||
                         vue3Screen.sfcCode
                     )
                   }
                   onDownload={() =>
                     download(
                       `${project.slug}-${effectiveFilePath.replace(/\.html$/i, '')}.vue`,
-                      aiOverrideByKey[vueAiCacheKey] ||
+                      aiOverrideByKey[vueAiCacheKey]?.code ||
                         vue3Screen.sfcCode,
                       'text/plain;charset=utf-8'
                     )
                   }
                 />
-                {vue3Screen.childComponents.map((child) => (
+                {(aiOverrideByKey[vueAiCacheKey]?.usedAi
+                  ? aiOverrideByKey[vueAiCacheKey]!.childComponents.map((c) => ({
+                      path: c.path,
+                      downloadName: c.fileName,
+                      code: c.code,
+                    }))
+                  : vue3Screen.childComponents.map((c) => ({
+                      path: c.path,
+                      downloadName: `${c.componentName}.vue`,
+                      code: c.code,
+                    }))
+                ).map((child) => (
                   <CodeBox
                     key={child.path}
                     title={child.path}
@@ -3516,7 +3581,7 @@ export const ShareHandoffModal: React.FC<{
                     copied={copied === child.path}
                     onCopy={() => copy(child.path, child.code)}
                     onDownload={() =>
-                      download(`${child.componentName}.vue`, child.code, 'text/plain;charset=utf-8')
+                      download(child.downloadName, child.code, 'text/plain;charset=utf-8')
                     }
                   />
                 ))}

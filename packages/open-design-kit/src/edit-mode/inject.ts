@@ -2741,9 +2741,33 @@ export function stampSourceIds(html: string): string {
 
   // Tokenize comments, <script>, <style>, <textarea> RCDATA, and quote-aware HTML tags so '>' or '<tag>'
   // inside quoted attributes or textarea values never split tags or corrupt attribute quotes.
-  const hasRealAttr = (rawAttrs: string) => {
+  const seenIds = new Set<string>();
+  const hasSandboxShim = (rawAttrs: string) => {
     const strippedVals = rawAttrs.replace(/=\s*(?:"[^"]*"|'[^']*')/g, '=1');
-    return /\bdata-od-id\s*=/i.test(strippedVals) || /\bdata-od-sandbox-shim\b/i.test(strippedVals);
+    return /\bdata-od-sandbox-shim\b/i.test(strippedVals);
+  };
+  const readRealOdId = (rawAttrs: string): string | null => {
+    const attrRe = /([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+    let am: RegExpExecArray | null;
+    while ((am = attrRe.exec(rawAttrs)) !== null) {
+      if (am[1]!.toLowerCase() === 'data-od-id') {
+        return (am[2] ?? am[3] ?? am[4] ?? '').trim();
+      }
+    }
+    return null;
+  };
+  const replaceRealOdId = (rawAttrs: string, replacementId: string): string => {
+    let replaced = false;
+    return rawAttrs.replace(
+      /([^\s=/>]+)(\s*=\s*)(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+)?/g,
+      (fullAttr, name: string) => {
+        if (!replaced && name.toLowerCase() === 'data-od-id') {
+          replaced = true;
+          return `data-od-id="${replacementId}"`;
+        }
+        return fullAttr;
+      }
+    );
   };
 
   const tokenRe =
@@ -2762,17 +2786,39 @@ export function stampSourceIds(html: string): string {
     ) => {
       if (taTag) {
         const attrs = taAttrs || '';
-        if (hasRealAttr(attrs)) return full;
-        return `<${taTag} data-od-id="${nextId()}"${attrs}>${taBodyAndClose || ''}`;
+        if (hasSandboxShim(attrs)) return full;
+        const explicitId = readRealOdId(attrs);
+        if (explicitId !== null) {
+          if (explicitId && !seenIds.has(explicitId)) {
+            seenIds.add(explicitId);
+            return full;
+          }
+          const fresh = nextId();
+          seenIds.add(fresh);
+          return `<${taTag}${replaceRealOdId(attrs, fresh)}>${taBodyAndClose || ''}`;
+        }
+        const fresh = nextId();
+        seenIds.add(fresh);
+        return `<${taTag} data-od-id="${fresh}"${attrs}>${taBodyAndClose || ''}`;
       }
       if (!rawTag) return full; // comment, <script>...</script>, or <style>...</style>
       const tag = rawTag.toLowerCase();
-      if (!STAMPABLE_TAGS.has(tag)) return full;
       const attrs = rawAttrs || '';
-      if (hasRealAttr(attrs)) {
-        return full;
+      if (hasSandboxShim(attrs)) return full;
+      const explicitId = readRealOdId(attrs);
+      if (explicitId !== null) {
+        if (explicitId && !seenIds.has(explicitId)) {
+          seenIds.add(explicitId);
+          return full;
+        }
+        const fresh = nextId();
+        seenIds.add(fresh);
+        return `<${rawTag}${replaceRealOdId(attrs, fresh)}${selfClose || ''}>`;
       }
-      return `<${rawTag} data-od-id="${nextId()}"${attrs}${selfClose || ''}>`;
+      if (!STAMPABLE_TAGS.has(tag)) return full;
+      const fresh = nextId();
+      seenIds.add(fresh);
+      return `<${rawTag} data-od-id="${fresh}"${attrs}${selfClose || ''}>`;
     }
   );
 }

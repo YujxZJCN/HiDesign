@@ -16,6 +16,7 @@ import {
   createWorkspaceBrandAsset,
   createWorkspaceForUser,
   deleteWorkspaceBrandAsset,
+  flushPendingProjectStoreWrites,
   listWorkspaceBrandAssets,
   registerUser,
   saveProject,
@@ -97,6 +98,7 @@ async function withIsolatedEnv(
     await closePgDb();
     await fn(tmpDir);
   } finally {
+    await flushPendingProjectStoreWrites(tmpDir).catch(() => undefined);
     await closePgDb();
     for (const [k, v] of saved.entries()) {
       if (v === undefined) delete process.env[k];

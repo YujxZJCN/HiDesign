@@ -110,6 +110,7 @@ export function indexHtmlSourceOdElements(html: string): HtmlOdElementSpan[] {
   const lineStarts = buildLineStarts(html);
   const spans: HtmlOdElementSpan[] = [];
   const openStack: Array<{ tagName: string; spanIdx: number }> = [];
+  const seenIds = new Set<string>();
 
   const tokenRe =
     /<!--[\s\S]*?-->|<script\b(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?<\/script>|<style\b(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?<\/style>|<(textarea)\b(\s(?:[^>"']|"[^"]*"|'[^']*')*)?>([\s\S]*?<\/textarea>)|<(\/?)([a-zA-Z][a-zA-Z0-9-]*)(\s(?:[^>"']|"[^"]*"|'[^']*')*)?\s*(\/?)>/gi;
@@ -125,7 +126,8 @@ export function indexHtmlSourceOdElements(html: string): HtmlOdElementSpan[] {
       const attrs = m[2] || '';
       if (hasSandboxShimAttr(attrs)) continue;
       const explicit = extractExplicitOdId(attrs);
-      const odId = explicit || nextId();
+      const odId = explicit && !seenIds.has(explicit) ? explicit : nextId();
+      seenIds.add(odId);
       const openTagEnd = matchStart + `<${m[1]}${attrs}>`.length;
       spans.push({
         odId,
@@ -164,7 +166,8 @@ export function indexHtmlSourceOdElements(html: string): HtmlOdElementSpan[] {
     if (!hasSandboxShimAttr(attrs)) {
       const explicit = extractExplicitOdId(attrs);
       if (explicit || STAMPABLE_TAGS.has(tagLower)) {
-        const odId = explicit || nextId();
+        const odId = explicit && !seenIds.has(explicit) ? explicit : nextId();
+        seenIds.add(odId);
         spanIdx = spans.length;
         spans.push({
           odId,
@@ -241,5 +244,58 @@ export function resolveEnclosingOdIdAtOffset(
     from: best.openFrom,
     to: best.openTo,
     line: best.line,
+  };
+}
+
+/**
+ * Computes the minimal single-span `{ from, to, insert }` replacement between `currentText`
+ * and `nextText` (preserving UTF-16 surrogate pairs) so CodeMirror 6 external sync transactions
+ * keep cursor selection, code folds, and scroll position intact instead of wiping `0..doc.length`.
+ */
+export function computeMinimalTextChange(
+  currentText: string,
+  nextText: string
+): { from: number; to: number; insert: string } | null {
+  if (currentText === nextText) return null;
+  const curLen = currentText.length;
+  const nextLen = nextText.length;
+  const minLen = Math.min(curLen, nextLen);
+
+  let prefix = 0;
+  while (prefix < minLen && currentText.charCodeAt(prefix) === nextText.charCodeAt(prefix)) {
+    prefix += 1;
+  }
+  if (
+    prefix > 0 &&
+    prefix < minLen &&
+    currentText.charCodeAt(prefix - 1) >= 0xd800 &&
+    currentText.charCodeAt(prefix - 1) <= 0xdbff
+  ) {
+    prefix -= 1;
+  }
+
+  let curEnd = curLen;
+  let nextEnd = nextLen;
+  while (
+    curEnd > prefix &&
+    nextEnd > prefix &&
+    currentText.charCodeAt(curEnd - 1) === nextText.charCodeAt(nextEnd - 1)
+  ) {
+    curEnd -= 1;
+    nextEnd -= 1;
+  }
+  if (
+    curEnd < curLen &&
+    currentText.charCodeAt(curEnd) >= 0xdc00 &&
+    currentText.charCodeAt(curEnd) <= 0xdfff
+  ) {
+    curEnd += 1;
+    nextEnd += 1;
+  }
+
+  return {
+    from: prefix,
+    to: curEnd,
+    insert: nextText.slice(prefix, nextEnd),
   };
 }

@@ -7,7 +7,11 @@ import React from 'react';
 import Link from 'next/link';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MockLanguageModelV1, simulateReadableStream } from 'ai/test';
-import { createNewProject, saveProject } from '../packages/db/src/index';
+import {
+  createNewProject,
+  flushPendingProjectStoreWrites,
+  saveProject,
+} from '../packages/db/src/index';
 import { streamCloudDesignAgent } from '../packages/agent-core/src/orchestrator';
 import { GET as exportProjectGet } from '../apps/web/app/api/projects/[id]/export/route';
 import { POST as shareCommentPost } from '../apps/web/app/api/share/[slug]/route';
@@ -1401,6 +1405,7 @@ test('Export API route & Cloud Agent orchestrator honor locale="en" end-to-end i
     assert.equal(shareJson.project.comments[0]?.author, 'Guest Reviewer');
     assert.equal(shareJson.project.comments[0]?.elementLabel, 'Whole Screen');
   } finally {
+    await flushPendingProjectStoreWrites(tempDir).catch(() => undefined);
     if (prevDataDir === undefined) delete process.env.HIDESIGN_DATA_DIR;
     else process.env.HIDESIGN_DATA_DIR = prevDataDir;
     if (prevAuthMode === undefined) delete process.env.HIDESIGN_AUTH_MODE;

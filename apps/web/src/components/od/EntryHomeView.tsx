@@ -1193,7 +1193,7 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
       if (!q) return true;
       return (
         p.name.toLowerCase().includes(q) ||
-        p.productGraph.brief.toLowerCase().includes(q) ||
+        (p.productGraph.brief || '').toLowerCase().includes(q) ||
         Boolean(p.folder && p.folder.toLowerCase().includes(q)) ||
         Boolean(p.tags && p.tags.some((tg) => tg.toLowerCase().includes(q))) ||
         matchesProjectDesignSystemSearch(p.productGraph.designSystemSlug, q, designSystems)

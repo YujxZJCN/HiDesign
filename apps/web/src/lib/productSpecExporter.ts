@@ -1306,8 +1306,10 @@ export function parseHiDesignProjectArchive(rawInput: unknown): ParsedHiDesignPr
       : {};
 
   const cleanDesignSystemSlug =
-    (typeof rawGraph.designSystemSlug === 'string' ? rawGraph.designSystemSlug.trim() : '')
-      .replace(/[^a-zA-Z0-9_-]/g, '')
+    (typeof rawGraph.designSystemSlug === 'string' ? rawGraph.designSystemSlug.trim().toLowerCase() : '')
+      .replace(/[^a-z0-9-]+/g, '-')
+      .replace(/-+/g, '-')
+      .replace(/^-+|-+$/g, '')
       .slice(0, 64) || 'claude';
 
   const rawScreens = Array.isArray(rawGraph.screens) ? rawGraph.screens.slice(0, 64) : [];
@@ -1491,6 +1493,114 @@ export function parseHiDesignProjectArchive(rawInput: unknown): ParsedHiDesignPr
       ? (rawGraph.prototypeConfig as Record<string, unknown>)
       : undefined;
 
+  const rawTensionCardsSource = Array.isArray(rawGraph.tensionCards)
+    ? rawGraph.tensionCards
+    : Array.isArray((rawGraph as Record<string, unknown>).designTensions)
+      ? ((rawGraph as Record<string, unknown>).designTensions as unknown[])
+      : [];
+  const cleanTensionCards: ProjectRecord['productGraph']['tensionCards'] = rawTensionCardsSource
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object' && !Array.isArray(item)))
+    .slice(0, 12)
+    .map((item, idx) => ({
+      id:
+        typeof item.id === 'string' && item.id.trim()
+          ? item.id.trim().slice(0, 80)
+          : `dir-imp-${idx + 1}`,
+      title:
+        typeof item.title === 'string' && item.title.trim()
+          ? item.title.trim().slice(0, 120)
+          : `Direction ${idx + 1}`,
+      tagline: typeof item.tagline === 'string' ? item.tagline.slice(0, 400) : '',
+      persona: typeof item.persona === 'string' ? item.persona.slice(0, 240) : '',
+      differentiator:
+        typeof item.differentiator === 'string' ? item.differentiator.slice(0, 400) : '',
+      accentHint:
+        typeof item.accentHint === 'string' && item.accentHint.trim()
+          ? item.accentHint.trim().slice(0, 32)
+          : '#181715',
+      recommendedDesignSystem:
+        typeof item.recommendedDesignSystem === 'string' && item.recommendedDesignSystem.trim()
+          ? item.recommendedDesignSystem
+              .trim()
+              .toLowerCase()
+              .replace(/[^a-z0-9-]+/g, '-')
+              .replace(/-+/g, '-')
+              .replace(/^-+|-+$/g, '')
+              .slice(0, 64) || 'claude'
+          : 'claude',
+    }));
+
+  const cleanGenuiSurfaces: ProjectRecord['productGraph']['genuiSurfaces'] = Array.isArray(
+    rawGraph.genuiSurfaces
+  )
+    ? rawGraph.genuiSurfaces
+        .filter(
+          (item): item is Record<string, unknown> =>
+            Boolean(item && typeof item === 'object' && !Array.isArray(item))
+        )
+        .slice(0, 24)
+        .map((item, idx) => {
+          const kind: 'choice' | 'multi-choice' | 'confirmation' =
+            item.kind === 'multi-choice' || item.kind === 'confirmation' ? item.kind : 'choice';
+          const stage: StageMode | undefined =
+            item.stage === 'idea' || item.stage === 'sketch' || item.stage === 'prototype'
+              ? item.stage
+              : undefined;
+          const options = Array.isArray(item.options)
+            ? item.options
+                .filter(
+                  (o): o is Record<string, unknown> =>
+                    Boolean(o && typeof o === 'object' && !Array.isArray(o))
+                )
+                .slice(0, 24)
+                .map((o, oIdx) => ({
+                  id:
+                    typeof o.id === 'string' && o.id.trim()
+                      ? o.id.trim().slice(0, 80)
+                      : `opt-${oIdx + 1}`,
+                  label:
+                    typeof o.label === 'string' && o.label.trim()
+                      ? o.label.trim().slice(0, 160)
+                      : `Option ${oIdx + 1}`,
+                  ...(typeof o.description === 'string'
+                    ? { description: o.description.slice(0, 300) }
+                    : {}),
+                  ...(typeof o.tag === 'string' ? { tag: o.tag.slice(0, 48) } : {}),
+                }))
+            : [];
+          return {
+            id:
+              typeof item.id === 'string' && item.id.trim()
+                ? item.id.trim().slice(0, 80)
+                : `surf-imp-${idx + 1}`,
+            ...(stage ? { stage } : {}),
+            kind,
+            title:
+              typeof item.title === 'string' && item.title.trim()
+                ? item.title.trim().slice(0, 160)
+                : `Decision ${idx + 1}`,
+            ...(typeof item.description === 'string'
+              ? { description: item.description.slice(0, 400) }
+              : {}),
+            options,
+            ...(Array.isArray(item.defaultSelected)
+              ? {
+                  defaultSelected: item.defaultSelected
+                    .filter((v): v is string => typeof v === 'string')
+                    .slice(0, 24),
+                }
+              : {}),
+            ...(Array.isArray(item.resolvedValue)
+              ? {
+                  resolvedValue: item.resolvedValue
+                    .filter((v): v is string => typeof v === 'string')
+                    .slice(0, 24),
+                }
+              : {}),
+          };
+        })
+    : [];
+
   const project: Omit<ProjectRecord, 'workspaceId' | 'deletedAt' | 'listSummaryOnly'> = {
     id: 'proj-imported',
     name: cleanName,
@@ -1521,12 +1631,8 @@ export function parseHiDesignProjectArchive(rawInput: unknown): ParsedHiDesignPr
       brief: typeof rawGraph.brief === 'string' ? rawGraph.brief.slice(0, 20000) : '',
       activeTensionId:
         typeof rawGraph.activeTensionId === 'string' ? rawGraph.activeTensionId.slice(0, 80) : '',
-      tensionCards: Array.isArray(rawGraph.tensionCards)
-        ? (rawGraph.tensionCards as ProjectRecord['productGraph']['tensionCards']).slice(0, 12)
-        : [],
-      genuiSurfaces: Array.isArray(rawGraph.genuiSurfaces)
-        ? (rawGraph.genuiSurfaces as ProjectRecord['productGraph']['genuiSurfaces']).slice(0, 24)
-        : [],
+      tensionCards: cleanTensionCards,
+      genuiSurfaces: cleanGenuiSurfaces,
       designSystemSlug: cleanDesignSystemSlug,
       ...(typeof rawGraph.designSystemLocked === 'boolean'
         ? { designSystemLocked: rawGraph.designSystemLocked }
@@ -1588,15 +1694,38 @@ export function parseHiDesignProjectArchive(rawInput: unknown): ParsedHiDesignPr
     !Array.isArray(obj.customDesignSystem)
   ) {
     const rawDs = obj.customDesignSystem as Record<string, unknown>;
-    const dsSlug =
-      (typeof rawDs.slug === 'string' ? rawDs.slug.trim() : '')
-        .replace(/[^a-zA-Z0-9_-]/g, '')
-        .slice(0, 64);
+    const rawDsSlug = (typeof rawDs.slug === 'string' ? rawDs.slug.trim().toLowerCase() : '')
+      .replace(/[^a-z0-9-]+/g, '-')
+      .replace(/-+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 64);
+    const reservedBuiltins = new Set([
+      'claude',
+      'vercel',
+      'spotify',
+      'stripe',
+      'raycast',
+      'apple',
+      'framer',
+      'notion',
+      'supabase',
+      'github',
+      'linear',
+    ]);
+    // Prevent untrusted `.hidesign.json` archives from shadowing built-in design systems
+    const dsSlug = rawDsSlug
+      ? reservedBuiltins.has(rawDsSlug)
+        ? `custom-${rawDsSlug}`.slice(0, 64)
+        : rawDsSlug
+      : '';
     const rawManifest =
       rawDs.manifest && typeof rawDs.manifest === 'object' && !Array.isArray(rawDs.manifest)
         ? (rawDs.manifest as Partial<DesignSystemCatalogItem>)
         : null;
     if (dsSlug && rawManifest && typeof rawDs.tokensCss === 'string') {
+      if (project.productGraph.designSystemSlug === rawDsSlug && dsSlug !== rawDsSlug) {
+        project.productGraph.designSystemSlug = dsSlug;
+      }
       customDesignSystem = {
         slug: dsSlug,
         manifest: {
