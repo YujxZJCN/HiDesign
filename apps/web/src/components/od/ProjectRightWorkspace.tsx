@@ -1471,12 +1471,12 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
   );
   const effectiveCanWriteDs = canWriteDesignSystem ?? canWriteProject;
   const project = useMemo(() => normalizeProjectScreens(rawProjectProp), [rawProjectProp]);
+  const screens = project.productGraph.screens;
   const [lazyComponentsBySlug, setLazyComponentsBySlug] = useState<Record<string, string>>({});
   const inFlightComponentsSlugsRef = useRef<Set<string>>(new Set());
   const projectDsSlug = (project.productGraph.designSystemSlug || '').trim();
   const resolvedComponentsHtml =
     componentsHtml || (projectDsSlug ? lazyComponentsBySlug[projectDsSlug] || '' : '');
-  const screens = project.productGraph.screens;
   const isHydratingSummary = Boolean(project.listSummaryOnly);
   const entryFilePath = resolveEntryScreenFilePath(project);
   const activeFilePath = project.activeScreenFilePath || entryFilePath || 'index.html';

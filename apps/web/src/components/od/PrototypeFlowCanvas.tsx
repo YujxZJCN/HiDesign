@@ -10,7 +10,7 @@ import {
   Minus,
   MousePointerClick,
   Plus,
-  Sparkles,
+  Wand2,
 } from 'lucide-react';
 import {
   analyzePrototypeFlowGraph,
@@ -513,7 +513,7 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
                         onClick={() => onCreateBrokenLinkScreen(node.filePath, fromFp, true)}
                         className="inline-flex flex-1 items-center justify-center gap-1 rounded-[7px] bg-[#181715] py-1.5 text-[11.5px] font-medium text-white hover:bg-[#2e2c29] disabled:opacity-45"
                       >
-                        <Sparkles className="h-3.5 w-3.5" /> AI 补全此页
+                        <Wand2 className="h-3.5 w-3.5" /> AI 补全此页
                       </button>
                     )}
                   </div>

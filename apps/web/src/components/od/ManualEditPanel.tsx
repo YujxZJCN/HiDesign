@@ -17,10 +17,10 @@ import {
   Link2,
   MessageSquareQuote,
   MoveVertical,
+  Palette,
   Plus,
   Redo2,
   RotateCcw,
-  Sparkles,
   Trash2,
   Type,
   Undo2,
@@ -2176,7 +2176,7 @@ export const ManualEditPanel: React.FC<ManualEditPanelProps> = React.memo(({
                   onClick={onOpenBrandAssetsModal}
                   className="inline-flex items-center gap-1 rounded-[5px] border border-black/[0.1] bg-[#faf9f6] px-1.5 py-0.5 text-[10px] font-medium text-[#181715] hover:border-black/[0.25]"
                 >
-                  <Sparkles className="h-2.5 w-2.5" />
+                  <Palette className="h-2.5 w-2.5" />
                   <span>资产库 ({brandAssets.length})</span>
                 </button>
               )}

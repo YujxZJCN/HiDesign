@@ -5,8 +5,8 @@ import {
   Check,
   Copy,
   Image as ImageIcon,
+  Palette,
   Plus,
-  Sparkles,
   Trash2,
   Type,
   Upload,
@@ -287,7 +287,7 @@ export const BrandAssetsModal: React.FC<BrandAssetsModalProps> = ({
           {filteredAssets.length === 0 ? (
             <div className="rounded-[9px] border border-dashed border-black/[0.1] bg-[#faf9f6] px-6 py-12 text-center">
               <div className="mx-auto grid h-9 w-9 place-items-center rounded-[8px] border border-black/[0.08] bg-white text-[#68665f]">
-                <Sparkles className="h-4 w-4" />
+                <Palette className="h-4 w-4" />
               </div>
               <div className="mt-2.5 text-[13px] font-medium text-[#181715]">
                 当前分类暂无品牌资产
