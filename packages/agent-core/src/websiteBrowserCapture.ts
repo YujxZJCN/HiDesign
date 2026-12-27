@@ -156,10 +156,10 @@ const BLOCKED_RESOURCE_TYPES = new Set([
   'SignedExchange',
 ]);
 
-const activeBrowserProcs = new Set<ChildProcess>();
+export const activeBrowserProcs = new Set<ChildProcess>();
 let exitHookRegistered = false;
 
-function registerBrowserExitCleanup(): void {
+export function registerBrowserExitCleanup(): void {
   if (exitHookRegistered) return;
   exitHookRegistered = true;
   process.once('exit', () => {
@@ -181,7 +181,7 @@ function registerBrowserExitCleanup(): void {
 let activeSlots = 0;
 const slotWaiters: Array<() => void> = [];
 
-async function acquireBrowserSlot(timeoutMs: number): Promise<() => void> {
+export async function acquireBrowserSlot(timeoutMs: number): Promise<() => void> {
   if (activeSlots < MAX_CONCURRENT_BROWSERS) {
     activeSlots += 1;
     let released = false;
@@ -539,7 +539,7 @@ export function samplePngVisualColors(pngBytes: Buffer): RenderedScreenshotColor
 // Minimal CDP Client over Node Built-in WebSocket
 // ============================================================================
 
-class MinimalCdpClient {
+export class MinimalCdpClient {
   private ws: WebSocket;
   private seq = 0;
   private pending = new Map<
@@ -691,7 +691,7 @@ class MinimalCdpClient {
   }
 }
 
-async function killBrowserProcessTree(proc: ChildProcess): Promise<void> {
+export async function killBrowserProcessTree(proc: ChildProcess): Promise<void> {
   if (proc.exitCode !== null) {
     // Even if the main browser PID exited via Browser.close, reap any lingering detached helpers in its process group
     if (proc.pid && process.platform !== 'win32') {

@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import {
+  countTrashedProjects,
   createNewProject,
   listProjectSummariesPage,
   listProjectsPage,
@@ -26,6 +27,8 @@ export async function GET(request: Request) {
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     const searchParams = new URL(request.url).searchParams;
     const summary = searchParams.get('summary') === '1';
+    const trashedOnly = searchParams.get('trashed') === '1';
+    const includeTrashCount = searchParams.get('includeTrashCount') === '1';
     const rawLimit = searchParams.get('limit');
     const parsedLimit =
       rawLimit !== null && rawLimit.trim() !== '' ? Number(rawLimit) : undefined;
@@ -34,22 +37,31 @@ export async function GET(request: Request) {
         ? Math.min(200, Math.floor(parsedLimit))
         : undefined;
     const cursor = searchParams.get('cursor')?.trim() || undefined;
-    const pagination = limit || cursor ? { limit, cursor } : undefined;
+    const hasExplicitPagination = Boolean(limit || cursor);
+    const listOpts =
+      hasExplicitPagination || trashedOnly
+        ? { limit, cursor, ...(trashedOnly ? { trashedOnly: true } : {}) }
+        : undefined;
+    const trashedCount = includeTrashCount
+      ? await countTrashedProjects(user.workspaceId)
+      : undefined;
 
     if (summary) {
-      const page = await listProjectSummariesPage(user.workspaceId, pagination);
+      const page = await listProjectSummariesPage(user.workspaceId, listOpts);
       return NextResponse.json({
         projects: page.items.map(stripProjectForListSummary),
         // Metadata-only descriptors (omits duplicate coverHtml, sketchSceneJson & productGraph -> ~50% smaller wire payload)
         summaries: page.items.map(toProjectSummaryDescriptor),
-        ...(pagination ? { nextCursor: page.nextCursor, hasMore: page.hasMore } : {}),
+        ...(includeTrashCount ? { trashedCount } : {}),
+        ...(hasExplicitPagination ? { nextCursor: page.nextCursor, hasMore: page.hasMore } : {}),
       });
     }
-    const page = await listProjectsPage(user.workspaceId, pagination);
+    const page = await listProjectsPage(user.workspaceId, listOpts);
     const lite = searchParams.get('lite') === '1';
     return NextResponse.json({
       projects: lite ? page.items.map(stripHistoricalVersionContent) : page.items,
-      ...(pagination ? { nextCursor: page.nextCursor, hasMore: page.hasMore } : {}),
+      ...(includeTrashCount ? { trashedCount } : {}),
+      ...(hasExplicitPagination ? { nextCursor: page.nextCursor, hasMore: page.hasMore } : {}),
     });
   } catch (err) {
     return NextResponse.json({ error: String(err) }, { status: 500 });

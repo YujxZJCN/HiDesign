@@ -4,14 +4,20 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { and, desc, eq, inArray, lt, or, sql } from 'drizzle-orm';
 import {
+  isProjectTrashExpired,
+  normalizeProjectFolder,
+  normalizeProjectLifecycleStatus,
   normalizeProjectScreens,
+  normalizeProjectTags,
   normalizeProjectWireframeCompat,
   parseProjectUpdatedAtMs,
   sanitizeProjectSketchMetadata,
   sortProjects,
   stripProjectForListSummary,
   toProjectListSummary,
+  TRASH_RETENTION_DAYS,
   type ProjectCommentRecord,
+  type ProjectLifecycleStatus,
   type ProjectListSummary,
   type ProjectRecord,
   type PublicShareConfig,
@@ -805,12 +811,62 @@ async function deleteProjectBlobsBestEffort(project: Pick<ProjectRecord, 'id' | 
   }
 }
 
+function normalizeGovernanceMetadata(project: ProjectRecord): ProjectRecord {
+  const nextStatus =
+    project.lifecycleStatus !== undefined
+      ? normalizeProjectLifecycleStatus(project.lifecycleStatus)
+      : undefined;
+  const nextFolder =
+    project.folder !== undefined ? normalizeProjectFolder(project.folder) : undefined;
+  const nextTags =
+    project.tags !== undefined ? normalizeProjectTags(project.tags) : undefined;
+  let nextDeletedAt: string | undefined = undefined;
+  if (typeof project.deletedAt === 'string' && project.deletedAt.trim()) {
+    const parsedMs = Date.parse(project.deletedAt.trim());
+    if (Number.isFinite(parsedMs)) {
+      nextDeletedAt = new Date(parsedMs).toISOString();
+    }
+  }
+  const sameTags =
+    (project.tags === undefined && nextTags === undefined) ||
+    (Array.isArray(project.tags) &&
+      Array.isArray(nextTags) &&
+      project.tags.length === nextTags.length &&
+      project.tags.every((t, i) => t === nextTags[i]));
+  if (
+    project.lifecycleStatus === nextStatus &&
+    project.folder === nextFolder &&
+    sameTags &&
+    (project.deletedAt ?? undefined) === nextDeletedAt
+  ) {
+    return project;
+  }
+  const copy: ProjectRecord = { ...project };
+  if (nextStatus) copy.lifecycleStatus = nextStatus;
+  else delete copy.lifecycleStatus;
+  if (nextFolder) copy.folder = nextFolder;
+  else delete copy.folder;
+  if (nextTags && nextTags.length > 0) copy.tags = nextTags;
+  else delete copy.tags;
+  if (nextDeletedAt) copy.deletedAt = nextDeletedAt;
+  else delete copy.deletedAt;
+  return copy;
+}
+
+export function isProjectTrashed(
+  project: Pick<ProjectRecord, 'deletedAt'> | Pick<ProjectListSummary, 'deletedAt'> | null | undefined
+): boolean {
+  return Boolean(project && typeof project.deletedAt === 'string' && project.deletedAt.trim().length > 0);
+}
+
 function normalizeLoadedProject(project: ProjectRecord): ProjectRecord {
   const cached = normalizedProjectCache.get(project);
   if (cached) return cached;
-  const normalized = stripTransientListSummaryFields(
-    normalizeProjectScreens(
-      normalizeProjectWireframeCompat(sanitizeProjectSketchMetadata(project))
+  const normalized = normalizeGovernanceMetadata(
+    stripTransientListSummaryFields(
+      normalizeProjectScreens(
+        normalizeProjectWireframeCompat(sanitizeProjectSketchMetadata(project))
+      )
     )
   );
   normalizedProjectCache.set(project, normalized);
@@ -821,6 +877,12 @@ function normalizeLoadedProject(project: ProjectRecord): ProjectRecord {
 export interface ProjectListPaginationOptions {
   limit?: number;
   cursor?: string | null;
+  /** Include soft-deleted Trash Bin projects alongside active projects */
+  includeTrashed?: boolean;
+  /** Return ONLY soft-deleted Trash Bin projects */
+  trashedOnly?: boolean;
+  /** Optional clock override for deterministic 30-day auto-purge testing */
+  nowMs?: number;
 }
 
 export interface PaginatedProjectListResult<T> {
@@ -937,16 +999,100 @@ async function syncRemoteBlobsIsolated(
   }
 }
 
+export async function purgeExpiredTrashedProjects(
+  workspaceId?: string,
+  nowMs = Date.now(),
+  retentionDays = TRASH_RETENTION_DAYS
+): Promise<number> {
+  const cutoffIso = new Date(nowMs - retentionDays * 24 * 60 * 60 * 1000).toISOString();
+  const pgDb = getPgDb();
+  if (pgDb) {
+    const wsClause = workspaceId ? eq(schema.projects.workspaceId, workspaceId) : undefined;
+    const trashedClause = sql`(${schema.projects.stateJson}->>'deletedAt') IS NOT NULL AND (${schema.projects.stateJson}->>'deletedAt') <= ${cutoffIso}`;
+    const candidateRows = await pgDb
+      .select({ id: schema.projects.id, stateJson: schema.projects.stateJson })
+      .from(schema.projects)
+      .where(wsClause ? and(wsClause, trashedClause) : trashedClause);
+    const expiredRows = candidateRows.filter((r) => {
+      const state = r.stateJson as ProjectRecord | undefined;
+      return isProjectTrashExpired(state?.deletedAt, nowMs, retentionDays);
+    });
+    if (expiredRows.length === 0) return 0;
+    const expiredIds = expiredRows.map((r) => r.id);
+    await pgDb.delete(schema.projects).where(inArray(schema.projects.id, expiredIds));
+    await Promise.all(
+      expiredRows.map((r) =>
+        r.stateJson
+          ? deleteProjectBlobsBestEffort(r.stateJson as ProjectRecord).catch(() => undefined)
+          : Promise.resolve()
+      )
+    );
+    return expiredRows.length;
+  }
+
+  const cached = await readStoreCachedInternal();
+  if (!cached) return 0;
+  const hasAnyExpired = cached.projects.some((p) => {
+    if (
+      workspaceId &&
+      (p.workspaceId || DEFAULT_WORKSPACE_ID) !== workspaceId &&
+      !(workspaceId === DEFAULT_WORKSPACE_ID && p.workspaceId === 'ws-default')
+    ) {
+      return false;
+    }
+    return isProjectTrashExpired(p.deletedAt, nowMs, retentionDays);
+  });
+  if (!hasAnyExpired) return 0;
+
+  const targetState = getProjectStoreState();
+  const purgedRecords: ProjectRecord[] = [];
+  await withStoreLock(targetState, async () => {
+    const store = await readStoreRaw(targetState);
+    const kept: ProjectRecord[] = [];
+    for (const p of store.projects) {
+      const inWs =
+        !workspaceId ||
+        (p.workspaceId || DEFAULT_WORKSPACE_ID) === workspaceId ||
+        (workspaceId === DEFAULT_WORKSPACE_ID && p.workspaceId === 'ws-default');
+      if (inWs && isProjectTrashExpired(p.deletedAt, nowMs, retentionDays)) {
+        purgedRecords.push(p);
+      } else {
+        kept.push(p);
+      }
+    }
+    if (purgedRecords.length > 0) {
+      store.projects = kept;
+      await commitStoreMutation(targetState, store);
+    }
+  });
+  if (purgedRecords.length > 0) {
+    await Promise.all(
+      purgedRecords.map((p) => deleteProjectBlobsBestEffort(p).catch(() => undefined))
+    );
+  }
+  return purgedRecords.length;
+}
+
 export async function listProjectsPage(
   workspaceId?: string,
   options?: ProjectListPaginationOptions
 ): Promise<PaginatedProjectListResult<ProjectRecord>> {
   const ws = workspaceId || DEFAULT_WORKSPACE_ID;
+  await purgeExpiredTrashedProjects(ws, options?.nowMs).catch(() => 0);
   const limit = normalizePaginationLimit(options?.limit);
   const decodedCursor = decodeProjectListCursor(options?.cursor);
+  const trashedOnly = options?.trashedOnly === true;
+  const includeTrashed = options?.includeTrashed === true;
   const pgDb = getPgDb();
   if (pgDb) {
-    let cursorClause = eq(schema.projects.workspaceId, ws);
+    const trashSqlClause = trashedOnly
+      ? sql`(${schema.projects.stateJson}->>'deletedAt') IS NOT NULL`
+      : includeTrashed
+        ? undefined
+        : sql`(${schema.projects.stateJson}->>'deletedAt') IS NULL`;
+    let cursorClause = trashSqlClause
+      ? and(eq(schema.projects.workspaceId, ws), trashSqlClause)!
+      : eq(schema.projects.workspaceId, ws);
     if (decodedCursor) {
       let cursorDate: Date | null =
         decodedCursor.updatedAtMs !== undefined ? new Date(decodedCursor.updatedAtMs) : null;
@@ -962,7 +1108,7 @@ export async function listProjectsPage(
         return { items: [], nextCursor: null, hasMore: false };
       }
       cursorClause = and(
-        eq(schema.projects.workspaceId, ws),
+        cursorClause,
         or(
           lt(schema.projects.updatedAt, cursorDate),
           and(eq(schema.projects.updatedAt, cursorDate), lt(schema.projects.id, decodedCursor.id))
@@ -989,11 +1135,16 @@ export async function listProjectsPage(
 
   const cached = await readStoreCachedInternal();
   if (!cached) return { items: [], nextCursor: null, hasMore: false };
-  const scoped = cached.projects.filter(
-    (p) =>
+  const scoped = cached.projects.filter((p) => {
+    const inWs =
       (p.workspaceId || DEFAULT_WORKSPACE_ID) === ws ||
-      (ws === DEFAULT_WORKSPACE_ID && p.workspaceId === 'ws-default')
-  );
+      (ws === DEFAULT_WORKSPACE_ID && p.workspaceId === 'ws-default');
+    if (!inWs) return false;
+    const trashed = isProjectTrashed(p);
+    if (trashedOnly) return trashed;
+    if (!includeTrashed && trashed) return false;
+    return true;
+  });
   const sorted = sortProjects(
     scoped.map((p) => normalizeLoadedProject(p)),
     'updated-desc'
@@ -1021,12 +1172,22 @@ export async function listProjectSummariesPage(
   options?: ProjectListPaginationOptions
 ): Promise<PaginatedProjectListResult<ProjectListSummary>> {
   const ws = workspaceId || DEFAULT_WORKSPACE_ID;
+  await purgeExpiredTrashedProjects(ws, options?.nowMs).catch(() => 0);
   const limit = normalizePaginationLimit(options?.limit);
   const decodedCursor = decodeProjectListCursor(options?.cursor);
+  const trashedOnly = options?.trashedOnly === true;
+  const includeTrashed = options?.includeTrashed === true;
   const pgDb = getPgDb();
   if (pgDb) {
     try {
-      let cursorClause = eq(schema.projects.workspaceId, ws);
+      const trashSqlClause = trashedOnly
+        ? sql`(${schema.projects.stateJson}->>'deletedAt') IS NOT NULL`
+        : includeTrashed
+          ? undefined
+          : sql`(${schema.projects.stateJson}->>'deletedAt') IS NULL`;
+      let cursorClause = trashSqlClause
+        ? and(eq(schema.projects.workspaceId, ws), trashSqlClause)!
+        : eq(schema.projects.workspaceId, ws);
       if (decodedCursor) {
         let cursorDate: Date | null =
           decodedCursor.updatedAtMs !== undefined ? new Date(decodedCursor.updatedAtMs) : null;
@@ -1044,7 +1205,7 @@ export async function listProjectSummariesPage(
           return { items: [], nextCursor: null, hasMore: false };
         }
         cursorClause = and(
-          eq(schema.projects.workspaceId, ws),
+          cursorClause,
           or(
             lt(schema.projects.updatedAt, cursorDate),
             and(
@@ -1146,7 +1307,8 @@ export async function listProjectsForCards(
 
 export async function getProjectById(
   projectId: string,
-  workspaceId?: string
+  workspaceId?: string,
+  options?: { includeTrashed?: boolean }
 ): Promise<ProjectRecord | null> {
   const pgDb = getPgDb();
   if (pgDb) {
@@ -1159,7 +1321,9 @@ export async function getProjectById(
       .where(whereClause)
       .limit(1);
     const foundPg = (rows[0]?.stateJson as ProjectRecord | undefined) || null;
-    return foundPg ? normalizeLoadedProject(foundPg) : null;
+    if (!foundPg) return null;
+    if (!options?.includeTrashed && isProjectTrashed(foundPg)) return null;
+    return normalizeLoadedProject(foundPg);
   }
 
   const cached = await readStoreCachedInternal();
@@ -1172,6 +1336,7 @@ export async function getProjectById(
   ) {
     return null;
   }
+  if (!options?.includeTrashed && isProjectTrashed(found)) return null;
   return normalizeLoadedProject(found);
 }
 
@@ -1181,15 +1346,23 @@ export async function getProjectById(
  */
 export async function projectExistsInWorkspace(
   projectId: string,
-  workspaceId: string
+  workspaceId: string,
+  options?: { includeTrashed?: boolean }
 ): Promise<boolean> {
   if (!projectId) return false;
   const pgDb = getPgDb();
   if (pgDb) {
+    const notTrashedClause = options?.includeTrashed
+      ? undefined
+      : sql`(${schema.projects.stateJson}->>'deletedAt') IS NULL`;
+    const baseClause = and(
+      eq(schema.projects.id, projectId),
+      eq(schema.projects.workspaceId, workspaceId)
+    )!;
     const rows = await pgDb
       .select({ id: schema.projects.id })
       .from(schema.projects)
-      .where(and(eq(schema.projects.id, projectId), eq(schema.projects.workspaceId, workspaceId)))
+      .where(notTrashedClause ? and(baseClause, notTrashedClause) : baseClause)
       .limit(1);
     return rows.length > 0;
   }
@@ -1204,6 +1377,7 @@ export async function projectExistsInWorkspace(
   ) {
     return false;
   }
+  if (!options?.includeTrashed && isProjectTrashed(found)) return false;
   return true;
 }
 
@@ -1225,7 +1399,7 @@ export async function getProjectByShareSlug(
       .where(eq(schema.projects.shareSlug, trimmed))
       .limit(1);
     const foundPg = (rows[0]?.stateJson as ProjectRecord | undefined) || null;
-    if (!foundPg) return null;
+    if (!foundPg || isProjectTrashed(foundPg)) return null;
     if (!options?.includeDisabled) {
       if (foundPg.shareEnabled === false) return null;
       if (options?.requireExplicitOptIn && foundPg.shareEnabled !== true) return null;
@@ -1235,7 +1409,7 @@ export async function getProjectByShareSlug(
 
   const cached = await readStoreCachedInternal();
   const found = cached?.projectsByShareSlug.get(trimmed) || null;
-  if (!found) return null;
+  if (!found || isProjectTrashed(found)) return null;
   if (!options?.includeDisabled) {
     if (found.shareEnabled === false) return null;
     if (options?.requireExplicitOptIn && found.shareEnabled !== true) return null;
@@ -1285,9 +1459,11 @@ export async function saveProject(
   if (project.listSummaryOnly) {
     throw new Error('Refusing to persist unhydrated listSummaryOnly ProjectRecord shell');
   }
-  const normalized = stripTransientListSummaryFields(
-    normalizeProjectScreens(
-      normalizeProjectWireframeCompat(sanitizeProjectSketchMetadata(project))
+  const normalized = normalizeGovernanceMetadata(
+    stripTransientListSummaryFields(
+      normalizeProjectScreens(
+        normalizeProjectWireframeCompat(sanitizeProjectSketchMetadata(project))
+      )
     )
   );
   const next: ProjectRecord = {
@@ -1416,9 +1592,11 @@ export async function updateProjectAtomic(
         if (rawMutated === existing) {
           return existing;
         }
-        const mutated = stripTransientListSummaryFields(
-          normalizeProjectScreens(
-            normalizeProjectWireframeCompat(sanitizeProjectSketchMetadata(rawMutated))
+        const mutated = normalizeGovernanceMetadata(
+          stripTransientListSummaryFields(
+            normalizeProjectScreens(
+              normalizeProjectWireframeCompat(sanitizeProjectSketchMetadata(rawMutated))
+            )
           )
         );
         const next: ProjectRecord = {
@@ -1485,9 +1663,11 @@ export async function updateProjectAtomic(
       saved = existing;
       return;
     }
-    const mutated = stripTransientListSummaryFields(
-      normalizeProjectScreens(
-        normalizeProjectWireframeCompat(sanitizeProjectSketchMetadata(rawMutated))
+    const mutated = normalizeGovernanceMetadata(
+      stripTransientListSummaryFields(
+        normalizeProjectScreens(
+          normalizeProjectWireframeCompat(sanitizeProjectSketchMetadata(rawMutated))
+        )
       )
     );
     const next: ProjectRecord = {
@@ -1636,6 +1816,7 @@ export async function getProjectCountsByWorkspace(
 
   const pgDb = getPgDb();
   if (pgDb) {
+    const activeClause = sql`(${schema.projects.stateJson}->>'deletedAt') IS NULL`;
     const baseQuery = pgDb
       .select({
         workspaceId: schema.projects.workspaceId,
@@ -1644,9 +1825,9 @@ export async function getProjectCountsByWorkspace(
       .from(schema.projects);
     const rows = workspaceIds
       ? await baseQuery
-          .where(inArray(schema.projects.workspaceId, workspaceIds))
+          .where(and(inArray(schema.projects.workspaceId, workspaceIds), activeClause))
           .groupBy(schema.projects.workspaceId)
-      : await baseQuery.groupBy(schema.projects.workspaceId);
+      : await baseQuery.where(activeClause).groupBy(schema.projects.workspaceId);
     for (const row of rows) {
       counts[row.workspaceId] = Number(row.count || 0);
     }
@@ -1656,12 +1837,218 @@ export async function getProjectCountsByWorkspace(
   const filterSet = workspaceIds ? new Set(workspaceIds) : null;
   const store = await readStoreRaw();
   for (const p of store.projects) {
+    if (isProjectTrashed(p)) continue;
     const normalizedWs =
       !p.workspaceId || p.workspaceId === 'ws-default' ? DEFAULT_WORKSPACE_ID : p.workspaceId;
     if (filterSet && !filterSet.has(normalizedWs)) continue;
     counts[normalizedWs] = (counts[normalizedWs] || 0) + 1;
   }
   return counts;
+}
+
+export async function softDeleteProject(
+  projectId: string,
+  workspaceId?: string,
+  deletedAtInput?: string | number
+): Promise<ProjectRecord | null> {
+  const effectiveDeletedAt = (() => {
+    if (typeof deletedAtInput === 'number' && Number.isFinite(deletedAtInput)) {
+      return new Date(deletedAtInput).toISOString();
+    }
+    if (typeof deletedAtInput === 'string' && deletedAtInput.trim()) {
+      const ms = Date.parse(deletedAtInput);
+      if (Number.isFinite(ms)) return new Date(ms).toISOString();
+    }
+    return new Date().toISOString();
+  })();
+  return updateProjectAtomic(projectId, workspaceId, (existing) => {
+    if (existing.deletedAt === effectiveDeletedAt) return existing;
+    return {
+      ...existing,
+      deletedAt: effectiveDeletedAt,
+    };
+  });
+}
+
+export async function restoreTrashedProject(
+  projectId: string,
+  workspaceId?: string
+): Promise<ProjectRecord | null> {
+  const existing = await getProjectById(projectId, workspaceId, { includeTrashed: true });
+  if (!existing) return null;
+  if (!isProjectTrashed(existing)) return existing;
+  return updateProjectAtomic(projectId, workspaceId, (curr) => {
+    if (!isProjectTrashed(curr)) return curr;
+    const restored: ProjectRecord = { ...curr };
+    delete restored.deletedAt;
+    return restored;
+  });
+}
+
+export async function countTrashedProjects(
+  workspaceId?: string,
+  nowMs = Date.now()
+): Promise<number> {
+  const ws = workspaceId || DEFAULT_WORKSPACE_ID;
+  await purgeExpiredTrashedProjects(ws, nowMs).catch(() => 0);
+  const pgDb = getPgDb();
+  if (pgDb) {
+    const rows = await pgDb
+      .select({ count: sql<number>`count(*)::int` })
+      .from(schema.projects)
+      .where(
+        and(
+          eq(schema.projects.workspaceId, ws),
+          sql`(${schema.projects.stateJson}->>'deletedAt') IS NOT NULL`
+        )
+      );
+    return Number(rows[0]?.count || 0);
+  }
+  const cached = await readStoreCachedInternal();
+  if (!cached) return 0;
+  let count = 0;
+  for (const p of cached.projects) {
+    const inWs =
+      (p.workspaceId || DEFAULT_WORKSPACE_ID) === ws ||
+      (ws === DEFAULT_WORKSPACE_ID && p.workspaceId === 'ws-default');
+    if (inWs && isProjectTrashed(p)) count += 1;
+  }
+  return count;
+}
+
+export async function emptyWorkspaceTrash(workspaceId?: string): Promise<number> {
+  const ws = workspaceId || DEFAULT_WORKSPACE_ID;
+  const pgDb = getPgDb();
+  if (pgDb) {
+    const deleted = await pgDb
+      .delete(schema.projects)
+      .where(
+        and(
+          eq(schema.projects.workspaceId, ws),
+          sql`(${schema.projects.stateJson}->>'deletedAt') IS NOT NULL`
+        )
+      )
+      .returning({ stateJson: schema.projects.stateJson });
+    await Promise.all(
+      deleted.map((row) =>
+        row.stateJson
+          ? deleteProjectBlobsBestEffort(row.stateJson as ProjectRecord).catch(() => undefined)
+          : Promise.resolve()
+      )
+    );
+    return deleted.length;
+  }
+
+  const targetState = getProjectStoreState();
+  const removedRecords: ProjectRecord[] = [];
+  await withStoreLock(targetState, async () => {
+    const store = await readStoreRaw(targetState);
+    const kept: ProjectRecord[] = [];
+    for (const p of store.projects) {
+      const inWs =
+        (p.workspaceId || DEFAULT_WORKSPACE_ID) === ws ||
+        (ws === DEFAULT_WORKSPACE_ID && p.workspaceId === 'ws-default');
+      if (inWs && isProjectTrashed(p)) {
+        removedRecords.push(p);
+      } else {
+        kept.push(p);
+      }
+    }
+    if (removedRecords.length > 0) {
+      store.projects = kept;
+      await commitStoreMutation(targetState, store);
+    }
+  });
+  if (removedRecords.length > 0) {
+    await Promise.all(
+      removedRecords.map((p) => deleteProjectBlobsBestEffort(p).catch(() => undefined))
+    );
+  }
+  return removedRecords.length;
+}
+
+export async function updateProjectLifecycleMetadata(
+  projectId: string,
+  workspaceId: string | undefined,
+  input: {
+    lifecycleStatus?: ProjectLifecycleStatus;
+    folder?: string | null;
+    tags?: string[] | string | null;
+  }
+): Promise<ProjectRecord | null> {
+  return updateProjectAtomic(projectId, workspaceId, (existing) => {
+    if (isProjectTrashed(existing)) return existing;
+    const next: ProjectRecord = { ...existing };
+    if (input.lifecycleStatus !== undefined) {
+      next.lifecycleStatus = normalizeProjectLifecycleStatus(input.lifecycleStatus);
+    }
+    if (input.folder !== undefined) {
+      const normFolder = input.folder === null ? undefined : normalizeProjectFolder(input.folder);
+      if (normFolder) next.folder = normFolder;
+      else delete next.folder;
+    }
+    if (input.tags !== undefined) {
+      const normTags = input.tags === null ? undefined : normalizeProjectTags(input.tags);
+      if (normTags && normTags.length > 0) next.tags = normTags;
+      else delete next.tags;
+    }
+    return next;
+  });
+}
+
+export async function importProjectFromArchive(
+  archiveProject: Omit<ProjectRecord, 'workspaceId' | 'deletedAt' | 'listSummaryOnly'>,
+  options?: {
+    workspaceId?: string;
+    nameOverride?: string;
+    designSystemSlugOverride?: string;
+  }
+): Promise<ProjectRecord> {
+  const ws = options?.workspaceId || DEFAULT_WORKSPACE_ID;
+  const now = new Date().toISOString();
+  const nowSuffix = Date.now().toString(36);
+  const freshId = `proj-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const cleanName =
+    (options?.nameOverride || archiveProject.name || 'Imported Project')
+      .replace(/[\0-\x1f\x7f]+/g, ' ')
+      .trim()
+      .slice(0, 80) || 'Imported Project';
+  const slugBase =
+    cleanName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/(^-|-$)/g, '')
+      .slice(0, 28) || `imported-${nowSuffix}`;
+  const freshSlug = `${slugBase}-${nowSuffix.slice(-4)}`;
+
+  const cloned: ProjectRecord = JSON.parse(JSON.stringify(archiveProject)) as ProjectRecord;
+  cloned.id = freshId;
+  cloned.workspaceId = ws;
+  cloned.name = cleanName;
+  cloned.slug = freshSlug;
+  cloned.shareSlug = generateHighEntropyShareSlug();
+  cloned.shareEnabled = false;
+  delete cloned.shareConfig;
+  delete cloned.deletedAt;
+  delete cloned.listSummaryOnly;
+  cloned.updatedAt = now;
+  if (options?.designSystemSlugOverride && cloned.productGraph) {
+    cloned.productGraph = {
+      ...cloned.productGraph,
+      designSystemSlug: options.designSystemSlugOverride,
+    };
+  }
+  cloned.versions = Array.isArray(cloned.versions)
+    ? cloned.versions.map((v) => ({ ...v, projectId: freshId }))
+    : [];
+  cloned.comments = Array.isArray(cloned.comments)
+    ? cloned.comments.map((c) => ({ ...c, projectId: freshId }))
+    : [];
+  cloned.critiques = Array.isArray(cloned.critiques) ? cloned.critiques : [];
+  cloned.messages = Array.isArray(cloned.messages) ? cloned.messages : [];
+  cloned.files = cloned.files && typeof cloned.files === 'object' ? cloned.files : {};
+
+  return saveProject(cloned);
 }
 
 export async function deleteProjectsByWorkspace(workspaceId: string): Promise<number> {

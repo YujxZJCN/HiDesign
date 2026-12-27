@@ -18,6 +18,7 @@ export * from './localMcpServer';
 export * from './modelRouter';
 export * from './networkTransport';
 export * from './orchestrator';
+export * from './pdfRenderer';
 export * from './rateLimit';
 export * from './runManager';
 export * from './tensionShuffle';

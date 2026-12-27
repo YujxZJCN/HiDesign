@@ -1,7 +1,7 @@
 import { deflateRawSync } from 'node:zlib';
 import { NextResponse } from 'next/server';
-import { loadDesignSystemBundle } from '@hidesign/agent-core';
-import { getProjectById, resolveRequestUser } from '@hidesign/db';
+import { loadDesignSystemBundle, renderProductSpecPdfBuffer } from '@hidesign/agent-core';
+import { getCustomDsRecord, getProjectById, resolveRequestUser } from '@hidesign/db';
 import {
   normalizeProjectScreens,
   resolveEntryScreenFilePath,
@@ -15,6 +15,11 @@ import {
   buildStandaloneInlinedHtml,
   buildZipArchive,
 } from '../../../../../src/lib/exporters';
+import {
+  buildHiDesignProjectArchiveJson,
+  buildMergedProductSpecDocument,
+  buildStructuredPrdMarkdown,
+} from '../../../../../src/lib/productSpecExporter';
 import { formatDesignSystemCompactLabel } from '../../../../../src/lib/designSystemDisplay';
 
 export const dynamic = 'force-dynamic';
@@ -100,6 +105,86 @@ export async function GET(
       headers: {
         'Content-Type': 'text/html; charset=utf-8',
         'Content-Disposition': `attachment; filename="${safeSlug}-interactive-bundle.html"`,
+      },
+    });
+  }
+
+  if (format === 'prd-markdown') {
+    const reqLocale = resolveRequestUiLocale(request.headers, url.searchParams.get('locale'));
+    const markdown = buildStructuredPrdMarkdown(project, {
+      tokensCss: dsBundle.tokensCss,
+      designMd: dsBundle.designMd,
+      designSystemLabel: dsHeaderLabel,
+      locale: reqLocale,
+    });
+    const inline = url.searchParams.get('preview') === '1';
+    return new Response(markdown, {
+      headers: {
+        'Content-Type': 'text/markdown; charset=utf-8',
+        ...(inline
+          ? {}
+          : {
+              'Content-Disposition': `attachment; filename="${safeSlug}-prd.md"`,
+            }),
+      },
+    });
+  }
+
+  if (format === 'spec-html' || format === 'spec-pdf') {
+    const reqLocale = resolveRequestUiLocale(request.headers, url.searchParams.get('locale'));
+    const specDoc = buildMergedProductSpecDocument(project, {
+      tokensCss: dsBundle.tokensCss,
+      designMd: dsBundle.designMd,
+      designSystemLabel: dsHeaderLabel,
+      locale: reqLocale,
+    });
+    if (format === 'spec-html') {
+      return new Response(specDoc.html, {
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Content-Disposition': `attachment; filename="${safeSlug}-product-spec.html"`,
+        },
+      });
+    }
+    const rendered = await renderProductSpecPdfBuffer({
+      html: specDoc.html,
+      documentTitle: specDoc.documentTitle,
+      subtitle: specDoc.subtitle,
+      sections: specDoc.sections,
+    });
+    return new Response(new Uint8Array(rendered.pdfBuffer), {
+      headers: {
+        'Content-Type': 'application/pdf',
+        'Content-Disposition': `attachment; filename="${safeSlug}-product-spec.pdf"`,
+        'X-HiDesign-Pdf-Renderer': rendered.renderer,
+      },
+    });
+  }
+
+  if (format === 'hidesign-json') {
+    let customDesignSystem = undefined;
+    if (dsBundle.isCustom) {
+      const storedCustom = await getCustomDsRecord(
+        project.productGraph.designSystemSlug,
+        project.workspaceId
+      );
+      if (storedCustom) {
+        customDesignSystem = {
+          slug: storedCustom.slug,
+          manifest: storedCustom.manifest,
+          designMd: storedCustom.designMd,
+          tokensCss: storedCustom.tokensCss,
+          componentsHtml: storedCustom.componentsHtml,
+        };
+      }
+    }
+    const archiveJson = buildHiDesignProjectArchiveJson(project, {
+      customDesignSystem,
+    });
+    return new Response(archiveJson, {
+      headers: {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Disposition': `attachment; filename="${safeSlug}.hidesign.json"`,
       },
     });
   }

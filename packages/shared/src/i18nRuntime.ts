@@ -694,6 +694,13 @@ const ZH_TO_EN_PATTERNS: readonly PatternRule[] = [
   [/^(.+?)\s+的空间$/, (_m, u) => `${formatCollaboratorDisplayName(u, 'en')}'s Workspace`],
   [/^(\d+)\s*处片段$/, (_m, n) => pluralEn(n, 'snippet')],
   [/^正在流式输出\s*(.+)$/, (_m, sz) => `Streaming ${sz}`],
+  [/^回收站\s*\((\d+)\)$/, (_m, n) => `Trash (${n})`],
+  [/^全部状态\s*\((\d+)\)$/, (_m, n) => `All Statuses (${n})`],
+  [/^(草稿|评审中|已定稿|归档)\s*\((\d+)\)$/, (_m, st, n) => `${trSub(st)} (${n})`],
+  [/^已从回收站恢复「([\s\S]+)」$/, (_m, name) => `Restored "${name}" from Trash`],
+  [/^已清空回收站[（(]共清理\s*(\d+)\s*个项目[）)]$/, (_m, n) => `Emptied Trash (${pluralEn(n, 'project')} purged)`],
+  [/^已导入项目「([\s\S]+)」$/, (_m, name) => `Imported project "${name}"`],
+  [/^不支持的 \.hidesign\.json 归档版本[：:]\s*(.+)$/, (_m, ver) => `Unsupported .hidesign.json archive format: ${ver}`],
 
   // --- Stage Proposals, Button-Triggered Prompts & Architecture Transitions ---
   [

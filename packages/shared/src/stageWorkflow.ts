@@ -4,6 +4,7 @@ import type {
   GenUIDecisionSurface,
   ProductGraph,
   ProjectCommentRecord,
+  ProjectLifecycleStatus,
   ProjectListSummary,
   ProjectRecord,
   ProjectSummaryDescriptor,
@@ -13,6 +14,7 @@ import type {
   VersionActorInfo,
   WorkspaceRole,
 } from './index';
+import { TRASH_RETENTION_DAYS } from './index';
 import type { UiLocale } from './i18n';
 import {
   normalizeProjectWireframeCompat,
@@ -3099,6 +3101,21 @@ export function applyProjectPatch(
   ) {
     delete next.activeVersionByKey;
   }
+  if ('lifecycleStatus' in recordPatch) {
+    next.lifecycleStatus = normalizeProjectLifecycleStatus(
+      (recordPatch as Record<string, unknown>).lifecycleStatus
+    );
+  }
+  if ('folder' in recordPatch) {
+    const normFolder = normalizeProjectFolder((recordPatch as Record<string, unknown>).folder);
+    if (normFolder) next.folder = normFolder;
+    else delete next.folder;
+  }
+  if ('tags' in recordPatch) {
+    const normTags = normalizeProjectTags((recordPatch as Record<string, unknown>).tags);
+    if (normTags && normTags.length > 0) next.tags = normTags;
+    else delete next.tags;
+  }
   options?.onMergeSummary?.(mergeSummary);
   return normalizeProjectScreens(next);
 }
@@ -4562,6 +4579,10 @@ export function toProjectListSummary(project: ProjectRecord): ProjectListSummary
     productGraph: buildSummaryProductGraph(project.productGraph),
     shareSlug: project.shareSlug,
     shareEnabled: project.shareEnabled,
+    ...(project.lifecycleStatus ? { lifecycleStatus: normalizeProjectLifecycleStatus(project.lifecycleStatus) } : {}),
+    ...(normalizeProjectFolder(project.folder) ? { folder: normalizeProjectFolder(project.folder) } : {}),
+    ...(normalizeProjectTags(project.tags)?.length ? { tags: normalizeProjectTags(project.tags) } : {}),
+    ...(project.deletedAt ? { deletedAt: project.deletedAt } : {}),
     updatedAt: project.updatedAt,
   };
 }
@@ -4614,8 +4635,111 @@ export function stripProjectForListSummary(
     messages: [],
     shareSlug: summary.shareSlug,
     shareEnabled: summary.shareEnabled,
+    ...(summary.lifecycleStatus ? { lifecycleStatus: normalizeProjectLifecycleStatus(summary.lifecycleStatus) } : {}),
+    ...(normalizeProjectFolder(summary.folder) ? { folder: normalizeProjectFolder(summary.folder) } : {}),
+    ...(normalizeProjectTags(summary.tags)?.length ? { tags: normalizeProjectTags(summary.tags) } : {}),
+    ...(summary.deletedAt ? { deletedAt: summary.deletedAt } : {}),
     updatedAt: summary.updatedAt,
   };
+}
+
+export function normalizeProjectLifecycleStatus(raw: unknown): ProjectLifecycleStatus {
+  const val = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (val === 'in_review' || val === 'in-review' || val === 'review') return 'in_review';
+  if (val === 'approved' || val === 'final' || val === 'finalized') return 'approved';
+  if (val === 'archived' || val === 'archive') return 'archived';
+  return 'draft';
+}
+
+export function getProjectLifecycleStatusLabel(
+  status: ProjectLifecycleStatus | undefined,
+  locale: UiLocale = 'zh'
+): string {
+  const norm = normalizeProjectLifecycleStatus(status);
+  if (locale === 'en') {
+    switch (norm) {
+      case 'in_review':
+        return 'In Review';
+      case 'approved':
+        return 'Approved';
+      case 'archived':
+        return 'Archived';
+      default:
+        return 'Draft';
+    }
+  }
+  switch (norm) {
+    case 'in_review':
+      return '评审中';
+    case 'approved':
+      return '已定稿';
+    case 'archived':
+      return '归档';
+    default:
+      return '草稿';
+  }
+}
+
+export function normalizeProjectFolder(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const cleaned = raw
+    .replace(/[\0-\x1f\x7f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 48);
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
+export function normalizeProjectTags(raw: unknown): string[] | undefined {
+  const candidates: string[] = Array.isArray(raw)
+    ? raw.filter((item): item is string => typeof item === 'string')
+    : typeof raw === 'string'
+      ? raw.split(/[,，、;；]+/)
+      : [];
+  if (candidates.length === 0) return undefined;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const cand of candidates) {
+    const cleaned = cand
+      .replace(/[\0-\x1f\x7f]+/g, ' ')
+      .trim()
+      .replace(/^#+/, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 24);
+    if (!cleaned) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(cleaned);
+    if (out.length >= 12) break;
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+export function isProjectTrashExpired(
+  deletedAt: string | null | undefined,
+  nowMs = Date.now(),
+  retentionDays = TRASH_RETENTION_DAYS
+): boolean {
+  if (!deletedAt || typeof deletedAt !== 'string') return false;
+  const deletedMs = Date.parse(deletedAt);
+  if (!Number.isFinite(deletedMs)) return false;
+  return nowMs - deletedMs >= retentionDays * 24 * 60 * 60 * 1000;
+}
+
+export function computeTrashDaysRemaining(
+  deletedAt: string | null | undefined,
+  nowMs = Date.now(),
+  retentionDays = TRASH_RETENTION_DAYS
+): number {
+  if (!deletedAt || typeof deletedAt !== 'string') return retentionDays;
+  const deletedMs = Date.parse(deletedAt);
+  if (!Number.isFinite(deletedMs)) return retentionDays;
+  const expiresAtMs = deletedMs + retentionDays * 24 * 60 * 60 * 1000;
+  const remainingMs = expiresAtMs - nowMs;
+  if (remainingMs <= 0) return 0;
+  return Math.max(1, Math.ceil(remainingMs / (24 * 60 * 60 * 1000)));
 }
 
 export type ProjectSortOrder = 'updated-desc' | 'updated-asc' | 'name-asc';
@@ -4977,47 +5101,72 @@ export function mergeRefreshedProjectSummaries(
     const stageMatchesOrPinnedOpen =
       sp.activeStage === existing.activeStage ||
       (!existing.listSummaryOnly && openIds.includes(existing.id));
+    const sameTags =
+      (sp.tags === undefined && existing.tags === undefined) ||
+      (Array.isArray(sp.tags) &&
+        Array.isArray(existing.tags) &&
+        sp.tags.length === existing.tags.length &&
+        sp.tags.every((t, idx) => t === existing.tags![idx]));
+    const sameGovernance =
+      (sp.lifecycleStatus ?? undefined) === (existing.lifecycleStatus ?? undefined) &&
+      (sp.folder ?? undefined) === (existing.folder ?? undefined) &&
+      sameTags;
     if (
       !serverIsNewer &&
       sp.name === existing.name &&
       stageMatchesOrPinnedOpen &&
       sp.shareEnabled === existing.shareEnabled &&
-      sp.shareSlug === existing.shareSlug
+      sp.shareSlug === existing.shareSlug &&
+      sameGovernance
     ) {
       merged.push(existing);
       continue;
     }
+    const syncGovernanceFields = (base: ProjectRecord): ProjectRecord => {
+      const next = { ...base };
+      if (sp.lifecycleStatus) next.lifecycleStatus = sp.lifecycleStatus;
+      else delete next.lifecycleStatus;
+      if (sp.folder) next.folder = sp.folder;
+      else delete next.folder;
+      if (sp.tags && sp.tags.length > 0) next.tags = sp.tags;
+      else delete next.tags;
+      return next;
+    };
     if (!existing.listSummaryOnly) {
       if (openIds.includes(existing.id)) {
         if (serverIsNewer) staleOpenIdsSet.add(existing.id);
-        merged.push({
-          ...existing,
-          name: sp.name,
-          shareEnabled: sp.shareEnabled,
-          shareSlug: sp.shareSlug,
-          ...(serverIsNewer
-            ? {
-                updatedAt: sp.updatedAt,
-                productGraph: {
-                  ...existing.productGraph,
-                  brief: sp.productGraph.brief,
-                  designSystemSlug: sp.productGraph.designSystemSlug,
-                  screens: sp.productGraph.screens,
-                  tweaks: sp.productGraph.tweaks,
-                },
-              }
-            : {}),
-          screenCount: sp.screenCount ?? Object.keys(existing.files || {}).length,
-        });
+        merged.push(
+          syncGovernanceFields({
+            ...existing,
+            name: sp.name,
+            shareEnabled: sp.shareEnabled,
+            shareSlug: sp.shareSlug,
+            ...(serverIsNewer
+              ? {
+                  updatedAt: sp.updatedAt,
+                  productGraph: {
+                    ...existing.productGraph,
+                    brief: sp.productGraph.brief,
+                    designSystemSlug: sp.productGraph.designSystemSlug,
+                    screens: sp.productGraph.screens,
+                    tweaks: sp.productGraph.tweaks,
+                  },
+                }
+              : {}),
+            screenCount: sp.screenCount ?? Object.keys(existing.files || {}).length,
+          })
+        );
       } else if (!serverIsNewer) {
-        merged.push({
-          ...existing,
-          name: sp.name,
-          activeStage: sp.activeStage,
-          shareEnabled: sp.shareEnabled,
-          shareSlug: sp.shareSlug,
-          screenCount: sp.screenCount ?? Object.keys(existing.files || {}).length,
-        });
+        merged.push(
+          syncGovernanceFields({
+            ...existing,
+            name: sp.name,
+            activeStage: sp.activeStage,
+            shareEnabled: sp.shareEnabled,
+            shareSlug: sp.shareSlug,
+            screenCount: sp.screenCount ?? Object.keys(existing.files || {}).length,
+          })
+        );
       } else {
         merged.push(sp);
       }

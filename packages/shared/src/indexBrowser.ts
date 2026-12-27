@@ -16,6 +16,20 @@ import type {
 
 export type StageMode = 'idea' | 'sketch' | 'prototype';
 
+/** Project lifecycle governance status for PM & Workspace workflows. */
+export type ProjectLifecycleStatus = 'draft' | 'in_review' | 'approved' | 'archived';
+
+export const PROJECT_LIFECYCLE_STATUSES: readonly ProjectLifecycleStatus[] = [
+  'draft',
+  'in_review',
+  'approved',
+  'archived',
+];
+
+/** Default soft-delete retention window (30 days) before automatic physical purge. */
+export const TRASH_RETENTION_DAYS = 30;
+export const TRASH_RETENTION_MS = TRASH_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+
 /** Orthogonal transient view lifecycle state for Stage 3 prototype preview (never mutates persisted tweaks). */
 export type PrototypeViewState = 'populated' | 'empty' | 'loading' | 'error';
 
@@ -394,6 +408,14 @@ export interface ProjectRecord {
   shareEnabled?: boolean;
   /** Optional fine-grained public share controls (pinned version, passcode, expiry, comment permissions & comment isolation) */
   shareConfig?: PublicShareConfig;
+  /** Project lifecycle governance status ('draft' | 'in_review' | 'approved' | 'archived') */
+  lifecycleStatus?: ProjectLifecycleStatus;
+  /** Optional workspace folder / collection name */
+  folder?: string;
+  /** Optional concise project tags for Home / workspace filtering */
+  tags?: string[];
+  /** ISO-8601 soft-delete timestamp when moved to the 30-day Trash Bin */
+  deletedAt?: string | null;
   updatedAt: string;
 }
 
@@ -420,6 +442,10 @@ export interface ProjectListSummary {
   productGraph: ProductGraph;
   shareSlug: string;
   shareEnabled?: boolean;
+  lifecycleStatus?: ProjectLifecycleStatus;
+  folder?: string;
+  tags?: string[];
+  deletedAt?: string | null;
   updatedAt: string;
 }
 
@@ -1172,6 +1198,57 @@ export interface TensionShuffleJobSnapshot {
   updatedAt: number;
   card?: TensionCard;
   error?: string;
+}
+
+export interface HiDesignEmbeddedCustomDesignSystem {
+  slug: string;
+  manifest: DesignSystemCatalogItem;
+  designMd: string;
+  tokensCss: string;
+  componentsHtml: string;
+}
+
+export interface HiDesignProjectArchiveV1 {
+  format: 'hidesign-project-archive/v1';
+  appVersion: string;
+  exportedAt: string;
+  project: Omit<ProjectRecord, 'workspaceId' | 'deletedAt' | 'listSummaryOnly'>;
+  customDesignSystem?: HiDesignEmbeddedCustomDesignSystem;
+}
+
+export type PersonalAccessTokenScope = 'read' | 'write';
+
+export interface PersonalAccessTokenSummary {
+  id: string;
+  name: string;
+  tokenPrefix: string;
+  userId: string;
+  workspaceId: string;
+  scopes: PersonalAccessTokenScope[];
+  lastUsedAt: string | null;
+  expiresAt: string | null;
+  revokedAt: string | null;
+  createdAt: string;
+}
+
+export type WorkspaceBrandAssetKind = 'logo' | 'image' | 'font';
+
+export interface WorkspaceBrandAssetRecord {
+  id: string;
+  workspaceId: string;
+  kind: WorkspaceBrandAssetKind;
+  name: string;
+  slug: string;
+  mimeType: string;
+  byteSize: number;
+  fontFamily?: string;
+  fontWeight?: string;
+  fontStyle?: string;
+  dataUrl: string;
+  createdByUserId?: string;
+  createdByName?: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export * from './sketchSemantic';
