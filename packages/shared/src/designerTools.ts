@@ -513,16 +513,152 @@ export interface InsertableDsComponent {
 
 function sanitizeComponentSnippetHtml(rawHtml: string): string {
   return (rawHtml || '')
-    .replace(/<script\b[\s\S]*?<\/script>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/<script\b[\s\S]*?<\/script\s*>/gi, '')
+    .replace(/<\/?script\b[^>]*\/?>/gi, '')
+    .replace(
+      /(\s+|\/|["'])on[a-z0-9_-]+\s*=\s*(?:"[^"]*"|'[^']*'|(?:[^\s/>]|\/(?!\s*>))+)/gi,
+      (_m, lead: string) => (lead === '"' || lead === "'" ? lead : ' ')
+    )
     .replace(/\bdata-od-id\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
     .trim();
 }
 
+interface SpecimenStyleRuleMaps {
+  byTag: Map<string, Map<string, string>>;
+  byClass: Map<string, Map<string, string>>;
+}
+
+function parseInlineCssDecls(rawBlock: string): Array<[string, string]> {
+  const out: Array<[string, string]> = [];
+  for (const part of rawBlock.split(';')) {
+    const colon = part.indexOf(':');
+    if (colon <= 0) continue;
+    const prop = part.slice(0, colon).trim().toLowerCase();
+    const val = part.slice(colon + 1).replace(/\s+/g, ' ').trim();
+    if (!prop || !val || prop.startsWith('--')) continue;
+    out.push([prop, val]);
+  }
+  return out;
+}
+
+function parseSpecimenSimpleStyleRules(rawHtml: string): SpecimenStyleRuleMaps {
+  const byTag = new Map<string, Map<string, string>>();
+  const byClass = new Map<string, Map<string, string>>();
+  if (!rawHtml) return { byTag, byClass };
+
+  const styleChunks: string[] = [];
+  const styleRe = /<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi;
+  let sm: RegExpExecArray | null;
+  while ((sm = styleRe.exec(rawHtml)) !== null) {
+    if (sm[1]) styleChunks.push(sm[1]);
+  }
+  if (styleChunks.length === 0) return { byTag, byClass };
+
+  // Strip comments and nested @media/@keyframes blocks so base component rules remain clean
+  const css = stripCssComments(styleChunks.join('\n')).replace(
+    /@(?:media|keyframes|supports)\b[^{]*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/gi,
+    ''
+  );
+  const ignoredLayoutTags = new Set(['html', 'body', 'main', 'section']);
+  const ruleRe = /([^{}]+)\{([^{}]+)\}/g;
+  let rm: RegExpExecArray | null;
+  while ((rm = ruleRe.exec(css)) !== null) {
+    const rawSelectors = rm[1].trim();
+    if (!rawSelectors || rawSelectors.startsWith('@')) continue;
+    const decls = parseInlineCssDecls(rm[2]);
+    if (decls.length === 0) continue;
+    for (const selPart of rawSelectors.split(',')) {
+      const sel = selPart.trim();
+      if (!sel || /[:>+~\s[\]]/.test(sel)) continue;
+      if (/^\.[a-zA-Z0-9_-]+$/.test(sel)) {
+        const cls = sel.slice(1);
+        const map = byClass.get(cls) ?? new Map<string, string>();
+        for (const [k, v] of decls) map.set(k, v);
+        byClass.set(cls, map);
+      } else if (/^[a-zA-Z][a-zA-Z0-9-]*$/.test(sel)) {
+        const tag = sel.toLowerCase();
+        if (ignoredLayoutTags.has(tag)) continue;
+        const map = byTag.get(tag) ?? new Map<string, string>();
+        for (const [k, v] of decls) map.set(k, v);
+        byTag.set(tag, map);
+      }
+    }
+  }
+  return { byTag, byClass };
+}
+
+function inlineSpecimenStylesIntoSnippet(
+  snippetHtml: string,
+  rules: SpecimenStyleRuleMaps
+): string {
+  if (!snippetHtml) return snippetHtml;
+  const openTagRe = /<([a-zA-Z][a-zA-Z0-9-]*)(\s(?:[^>"']|"[^"]*"|'[^']*')*)?\s*(\/?)>/g;
+  return snippetHtml.replace(
+    openTagRe,
+    (fullTag, rawTagName: string, rawAttrs = '', selfClose = '') => {
+      const tagLower = rawTagName.toLowerCase();
+      const mergedStyles = new Map<string, string>();
+
+      const tagDecls = rules.byTag.get(tagLower);
+      if (tagDecls) {
+        for (const [k, v] of tagDecls.entries()) mergedStyles.set(k, v);
+      }
+
+      const classMatch = /\bclass\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(rawAttrs);
+      const classList = (classMatch?.[1] ?? classMatch?.[2] ?? '')
+        .split(/\s+/)
+        .filter(Boolean);
+      for (const cls of classList) {
+        const clsDecls = rules.byClass.get(cls);
+        if (clsDecls) {
+          for (const [k, v] of clsDecls.entries()) mergedStyles.set(k, v);
+        }
+      }
+
+      const styleMatch = /\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(rawAttrs);
+      const existingStyleRaw = styleMatch?.[1] ?? styleMatch?.[2] ?? '';
+      if (existingStyleRaw) {
+        for (const [k, v] of parseInlineCssDecls(existingStyleRaw)) {
+          mergedStyles.set(k, v);
+        }
+      }
+
+      let nextAttrs = rawAttrs;
+      if (tagLower === 'button') {
+        if (/\btype\s*=\s*(?:"submit"|'submit'|submit\b)/i.test(nextAttrs)) {
+          nextAttrs = nextAttrs.replace(
+            /\btype\s*=\s*(?:"submit"|'submit'|submit\b)/i,
+            'type="button"'
+          );
+        } else if (!/\btype\s*=/i.test(nextAttrs)) {
+          nextAttrs = ` type="button"${nextAttrs}`;
+        }
+      }
+
+      if (mergedStyles.size === 0) {
+        return nextAttrs === rawAttrs
+          ? fullTag
+          : `<${rawTagName}${nextAttrs}${selfClose ? ' /' : ''}>`;
+      }
+
+      const serializedStyle = Array.from(mergedStyles.entries())
+        .map(([k, v]) => `${k}: ${v.replace(/"/g, "'")}`)
+        .join('; ');
+      const attrsWithoutStyle = nextAttrs.replace(
+        /\s*\bstyle\s*=\s*(?:"[^"]*"|'[^']*')/gi,
+        ''
+      );
+      return `<${rawTagName}${attrsWithoutStyle} style="${serializedStyle}"${
+        selfClose ? ' /' : ''
+      }>`;
+    }
+  );
+}
+
 /**
  * Extracts standard reusable UI components from the active Design System's `components.html`
- * (falling back to clean CSS-token-driven semantic components styled via `var(--accent)`,
- * `var(--surface)`, `var(--border)`, `var(--fg)`, `var(--radius)` so every Design System works out of the box).
+ * (inlining specimen `<style>` token rules so dropped snippets render self-contained on any screen,
+ * and appending CSS-token-driven semantic primitives so every Design System works out of the box).
  */
 export function extractInsertableDsComponents(
   componentsHtml?: string,
@@ -532,14 +668,18 @@ export function extractInsertableDsComponents(
   const cleaned = sanitizeComponentSnippetHtml(componentsHtml || '');
 
   if (cleaned) {
+    const specimenRules = parseSpecimenSimpleStyleRules(componentsHtml || '');
     // 1. Extract explicit `[data-component="..."]` blocks when authored in components.html
     const explicitRe =
       /<([a-z0-9]+)\b([^>]*\bdata-component\s*=\s*(?:"([^"]+)"|'([^']+)')[^>]*)>([\s\S]*?)<\/\1>/gi;
     let m: RegExpExecArray | null;
     while ((m = explicitRe.exec(cleaned)) !== null && extracted.length < 8) {
       const compName = (m[3] || m[4] || '').trim();
-      const snippet = sanitizeComponentSnippetHtml(m[0]);
-      if (compName && snippet && snippet.length <= 2400) {
+      const snippet = inlineSpecimenStylesIntoSnippet(
+        sanitizeComponentSnippetHtml(m[0]),
+        specimenRules
+      );
+      if (compName && snippet && snippet.length <= 3200) {
         extracted.push({
           id: `ds-comp-${extracted.length + 1}`,
           label: compName,
@@ -559,7 +699,10 @@ export function extractInsertableDsComponents(
           label: '规范样板按钮',
           enLabel: 'Specimen Button',
           category: 'action',
-          html: sanitizeComponentSnippetHtml(btnMatch[0]),
+          html: inlineSpecimenStylesIntoSnippet(
+            sanitizeComponentSnippetHtml(btnMatch[0]),
+            specimenRules
+          ),
         });
       }
     }
@@ -703,10 +846,12 @@ export function dehydrateBrandAssetDataUrlsForPrompt(
   assets: readonly WorkspaceBrandAssetRecord[] | undefined
 ): string {
   if (!html || !assets || assets.length === 0) return html;
+  const mediaAssets = assets
+    .filter((a) => a.kind !== 'font' && Boolean(a.id && a.dataUrl && a.dataUrl.length >= 48))
+    .sort((a, b) => b.dataUrl.length - a.dataUrl.length);
+  if (mediaAssets.length === 0) return html;
   let out = html;
-  for (const asset of assets) {
-    if (asset.kind === 'font') continue;
-    if (!asset.id || !asset.dataUrl || asset.dataUrl.length < 48) continue;
+  for (const asset of mediaAssets) {
     if (out.includes(asset.dataUrl)) {
       out = out.split(asset.dataUrl).join(`brand-asset://${asset.id}`);
     }
@@ -729,11 +874,15 @@ export function rehydrateBrandAssetUrisInHtml(
   for (const asset of assets) {
     if (asset.kind === 'font' || !asset.dataUrl) continue;
     byKey.set(asset.id, asset.dataUrl);
-    if (asset.slug) byKey.set(asset.slug, asset.dataUrl);
+    byKey.set(asset.id.toLowerCase(), asset.dataUrl);
+    if (asset.slug) {
+      byKey.set(asset.slug, asset.dataUrl);
+      byKey.set(asset.slug.toLowerCase(), asset.dataUrl);
+    }
   }
   if (byKey.size === 0) return html;
   return html.replace(/brand-asset:\/\/([a-zA-Z0-9._-]+)/g, (full, key: string) => {
-    return byKey.get(key) ?? full;
+    return byKey.get(key) ?? byKey.get(key.toLowerCase()) ?? full;
   });
 }
 

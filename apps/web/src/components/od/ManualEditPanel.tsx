@@ -534,6 +534,24 @@ export const ManualEditPanel: React.FC<ManualEditPanelProps> = React.memo(({
   const [copiedFigmaSvg, setCopiedFigmaSvg] = useState(false);
   const [insertPos, setInsertPos] = useState<'after' | 'inside' | 'before'>('after');
   const semanticTokens = useMemo(() => extractSemanticCssTokens(tokensCss), [tokensCss]);
+  const figmaTokenValues = useMemo(() => {
+    const map: Record<string, string> = {};
+    if (tokensCss) {
+      const declRe = /(--[a-zA-Z0-9_-]+)\s*:\s*([^;{}]+);?/g;
+      let m: RegExpExecArray | null;
+      while ((m = declRe.exec(tokensCss)) !== null) {
+        const name = m[1].trim();
+        const val = m[2].replace(/\/\*[\s\S]*?\*\//g, '').replace(/\s+/g, ' ').trim();
+        if (name && val && !(name in map)) {
+          map[name] = val;
+        }
+      }
+    }
+    for (const c of semanticTokens.colors) map[c.cssVar] = c.resolvedHex;
+    for (const r of semanticTokens.radii) map[r.cssVar] = r.rawValue;
+    for (const f of semanticTokens.fonts) map[f.cssVar] = f.rawValue;
+    return map;
+  }, [tokensCss, semanticTokens]);
   const resolveSwatchHex = useCallback(
     (rawVal: string | undefined, fallbackHex: string): string => {
       const trimmed = (rawVal || '').trim();
@@ -1449,7 +1467,11 @@ export const ManualEditPanel: React.FC<ManualEditPanelProps> = React.memo(({
             type="button"
             data-manual-edit-copy-figma-svg="true"
             onClick={() => {
-              const svgMarkup = buildFigmaPasteableSvgFromTarget(target, styles);
+              const svgMarkup = buildFigmaPasteableSvgFromTarget(
+                target,
+                styles,
+                figmaTokenValues
+              );
               void copyTextToClipboard(svgMarkup);
               setCopiedFigmaSvg(true);
               setTimeout(() => setCopiedFigmaSvg(false), 1600);

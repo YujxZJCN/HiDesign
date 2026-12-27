@@ -19,6 +19,7 @@ import {
   hasWorkspacePermission,
   normalizeProjectScreens,
   normalizeScreenFilePath,
+  rehydrateBrandAssetUrisInHtml,
   resolveActiveBranchName,
   resolveEntryScreenFilePath,
   resolveParentVersionId,
@@ -43,8 +44,9 @@ const MCP_PROTOCOL_VERSION = '2025-03-26';
 
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-HiDesign-PAT, X-HiDesign-Locale',
+  'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+  'Access-Control-Allow-Headers':
+    'Content-Type, Authorization, X-HiDesign-PAT, X-HiDesign-Locale, MCP-Protocol-Version, Mcp-Session-Id, Last-Event-ID',
   'Cache-Control': 'no-store',
 };
 
@@ -201,6 +203,8 @@ function isDangerousUriValue(rawVal: string): boolean {
     .replace(/&#([0-9]+);?/g, (_m, dec: string) =>
       String.fromCodePoint(Math.min(0x10ffff, parseInt(dec, 10) || 0))
     )
+    .replace(/&colon;/gi, ':')
+    .replace(/&tab;|&newline;/gi, '')
     .replace(/[\0-\x20]+/g, '')
     .toLowerCase();
   return (
@@ -295,32 +299,130 @@ function applyServerElementPatchByOdId(
   ]);
   const isVoid = selfClose === '/' || voidTags.has(tagLower);
 
-  // Locate matching closing tag if non-void (quote- and comment/script/style-aware)
+  // Locate matching closing tag if non-void (quote-, comment/script/style-, and HTML5 optional-end-tag-aware)
   let closeStart = openEnd;
   let closeEnd = openEnd;
+  let synthesizedCloseTag = '';
+  let implicitInnerClosers = '';
   if (!isVoid) {
-    const escTag = tagName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const tagScanRe = new RegExp(
-      `<!--[\\s\\S]*?-->|<script\\b(?:[^>"']|"[^"]*"|'[^']*')*>[\\s\\S]*?<\\/script\\s*>|<style\\b(?:[^>"']|"[^"]*"|'[^']*')*>[\\s\\S]*?<\\/style\\s*>|<(/?)(${escTag})\\b(?:\\s(?:[^>"']|"[^"]*"|'[^']*')*)?\\s*(/?)>`,
-      'gi'
-    );
+    const optionalEndTags = new Set([
+      'p',
+      'li',
+      'dt',
+      'dd',
+      'option',
+      'thead',
+      'tbody',
+      'tfoot',
+      'tr',
+      'td',
+      'th',
+    ]);
+    const pAutoCloseOpenTags = new Set([
+      'address',
+      'article',
+      'aside',
+      'blockquote',
+      'details',
+      'div',
+      'dl',
+      'fieldset',
+      'figcaption',
+      'figure',
+      'footer',
+      'form',
+      'h1',
+      'h2',
+      'h3',
+      'h4',
+      'h5',
+      'h6',
+      'header',
+      'hr',
+      'main',
+      'nav',
+      'ol',
+      'p',
+      'pre',
+      'section',
+      'table',
+      'ul',
+    ]);
+    const tagScanRe =
+      /<!--[\s\S]*?-->|<script\b(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?<\/script\s*>|<style\b(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?<\/style\s*>|<(\/?)([a-zA-Z][a-zA-Z0-9:-]*)\b(?:\s(?:[^>"']|"[^"]*"|'[^']*')*)?\s*(\/?)>/gi;
     tagScanRe.lastIndex = openEnd;
-    let depth = 1;
+    const stack: string[] = [tagLower];
+    let foundClose = false;
     let sm: RegExpExecArray | null;
     while ((sm = tagScanRe.exec(stamped)) !== null) {
       if (!sm[2]) continue;
       const isClosing = sm[1] === '/';
-      const isSelf = sm[3] === '/' || voidTags.has(sm[2].toLowerCase());
-      if (isClosing) {
-        depth -= 1;
-        if (depth === 0) {
+      const scannedLower = sm[2].toLowerCase();
+      const isSelf = sm[3] === '/' || voidTags.has(scannedLower);
+
+      if (!isClosing) {
+        const topOpen = stack[stack.length - 1]!;
+        if (
+          optionalEndTags.has(topOpen) &&
+          (scannedLower === topOpen ||
+            (topOpen === 'p' && pAutoCloseOpenTags.has(scannedLower)))
+        ) {
+          if (stack.length === 1) {
+            closeStart = sm.index;
+            closeEnd = sm.index;
+            synthesizedCloseTag = `</${tagName}>`;
+            foundClose = true;
+            break;
+          }
+          stack.pop();
+        }
+        if (!isSelf) {
+          stack.push(scannedLower);
+        }
+        continue;
+      }
+
+      if (scannedLower === stack[stack.length - 1]) {
+        stack.pop();
+        if (stack.length === 0) {
           closeStart = sm.index;
           closeEnd = sm.index + sm[0].length;
+          foundClose = true;
           break;
         }
-      } else if (!isSelf) {
-        depth += 1;
+      } else if (stack.length === 1 && optionalEndTags.has(tagLower)) {
+        // Parent/ancestor closed before an optional-end tag (e.g. `<p>OldText</div>`)
+        closeStart = sm.index;
+        closeEnd = sm.index;
+        synthesizedCloseTag = `</${tagName}>`;
+        foundClose = true;
+        break;
+      } else {
+        const innerMatchIdx = stack.lastIndexOf(scannedLower);
+        if (innerMatchIdx === 0) {
+          if (stack.length > 1) {
+            implicitInnerClosers = stack
+              .slice(1)
+              .filter((t) => optionalEndTags.has(t))
+              .reverse()
+              .map((t) => `</${t}>`)
+              .join('');
+          }
+          closeStart = sm.index;
+          closeEnd = sm.index + sm[0].length;
+          foundClose = true;
+          break;
+        }
+        if (innerMatchIdx > 0) {
+          stack.length = innerMatchIdx;
+        }
       }
+    }
+    if (!foundClose) {
+      return {
+        ok: false,
+        error: `Malformed HTML: unclosed <${tagLower}> element for data-od-id="${targetOdId}"`,
+      };
     }
   }
 
@@ -392,7 +494,7 @@ function applyServerElementPatchByOdId(
 
   const rebuiltOpenTag = `<${tagName}${attrPart}${selfClose ? ' /' : ''}>`;
   let innerContent = !isVoid ? stamped.slice(openEnd, closeStart) : '';
-  const closeTagStr = !isVoid ? stamped.slice(closeStart, closeEnd) : '';
+  const closeTagStr = !isVoid ? synthesizedCloseTag || stamped.slice(closeStart, closeEnd) : '';
 
   if (typeof input.text === 'string') {
     if (isVoid) {
@@ -412,16 +514,21 @@ function applyServerElementPatchByOdId(
     const cleanInsert = input.insertHtml.html
       .replace(/<script\b[\s\S]*?<\/script\s*>/gi, '')
       .replace(/<\/?script\b[^>]*\/?>/gi, '')
+      .replace(/<iframe\b[\s\S]*?<\/iframe\s*>/gi, '')
+      .replace(/<\/?iframe\b[^>]*\/?>/gi, '')
+      .replace(/<object\b[\s\S]*?<\/object\s*>/gi, '')
+      .replace(/<\/?object\b[^>]*\/?>/gi, '')
+      .replace(/<embed\b[^>]*\/?>/gi, '')
       .replace(
-        /(\s+|["'])on[a-z0-9_-]+\s*=\s*(?:"[^"]*"|'[^']*'|(?:[^\s/>]|\/(?!\s*>))+)/gi,
-        (_m, lead: string) => (lead === '"' || lead === "'" ? lead : '')
+        /(\s+|\/|["'])(?:on[a-z0-9_-]+|srcdoc)\s*=\s*(?:"[^"]*"|'[^']*'|(?:[^\s/>]|\/(?!\s*>))+)/gi,
+        (_m, lead: string) => (lead === '"' || lead === "'" ? lead : ' ')
       )
       .replace(
-        /(\s+|["'])((?:xlink:)?href|src|action|formaction)\s*=\s*(?:"([^"]*)"|'([^']*)'|((?:[^\s/>]|\/(?!\s*>))+))/gi,
+        /(\s+|\/|["'])((?:xlink:)?href|src|action|formaction)\s*=\s*(?:"([^"]*)"|'([^']*)'|((?:[^\s/>]|\/(?!\s*>))+))/gi,
         (fullAttr, lead: string, _name: string, dq?: string, sq?: string, uq?: string) => {
           const val = dq ?? sq ?? uq ?? '';
           if (isDangerousUriValue(val)) {
-            return lead === '"' || lead === "'" ? lead : '';
+            return lead === '"' || lead === "'" ? lead : ' ';
           }
           return fullAttr;
         }
@@ -436,7 +543,8 @@ function applyServerElementPatchByOdId(
         if (isVoid) {
           return { ok: false, error: `Void element <${tagLower}> does not support inside insertion` };
         }
-        innerContent = `${innerContent}\n${cleanInsert}`;
+        const closedInner = typeof input.text === 'string' ? innerContent : `${innerContent}${implicitInnerClosers}`;
+        innerContent = `${closedInner}\n${cleanInsert}`;
       }
     }
   }
@@ -1037,6 +1145,7 @@ async function handleMcpRpcRequest(
           slug: a.slug,
           mimeType: a.mimeType,
           byteSize: a.byteSize,
+          ...(a.kind !== 'font' ? { uri: `brand-asset://${a.id}` } : {}),
           ...(a.fontFamily
             ? {
                 fontFamily: a.fontFamily,
@@ -1085,7 +1194,10 @@ async function handleMcpRpcRequest(
         return rpcError(id, -32602, 'projectId, filePath, and non-empty html are required');
       }
       const safeFp = normalizeScreenFilePath(rawFp) || 'index.html';
-      const stampedNext = stampSourceIds(nextHtml);
+      const brandAssets = nextHtml.includes('brand-asset://')
+        ? await listWorkspaceBrandAssets(auth.user.workspaceId).catch(() => [])
+        : [];
+      const stampedNext = stampSourceIds(rehydrateBrandAssetUrisInHtml(nextHtml, brandAssets));
       const customSummary =
         typeof args.summary === 'string' && args.summary.trim()
           ? args.summary.trim().slice(0, 120)
@@ -1129,6 +1241,18 @@ async function handleMcpRpcRequest(
           : locale === 'en'
             ? `MCP element patch (${odId})`
             : `MCP 节点修补 (${odId})`;
+
+      const needsBrandRehydrate =
+        (args.attributes &&
+          typeof args.attributes === 'object' &&
+          JSON.stringify(args.attributes).includes('brand-asset://')) ||
+        (args.insertHtml &&
+          typeof args.insertHtml === 'object' &&
+          typeof (args.insertHtml as any).html === 'string' &&
+          String((args.insertHtml as any).html).includes('brand-asset://'));
+      const brandAssets = needsBrandRehydrate
+        ? await listWorkspaceBrandAssets(auth.user.workspaceId).catch(() => [])
+        : [];
 
       let trashedRejected = false;
       let patchError: string | null = null;
@@ -1182,10 +1306,13 @@ async function handleMcpRpcRequest(
             patchError = patched.error;
             return existing;
           }
+          const resolvedPatchedHtml = needsBrandRehydrate
+            ? rehydrateBrandAssetUrisInHtml(patched.html, brandAssets)
+            : patched.html;
           return buildScreenUpdateWithBackupState({
             existing: proj,
             filePath: targetFp,
-            nextHtml: patched.html,
+            nextHtml: resolvedPatchedHtml,
             summaryLabel,
             auth,
             locale,
@@ -1360,6 +1487,21 @@ export async function GET(request: Request) {
     );
   }
 
+  // MCP 2025-03-26 Streamable HTTP specification: when a client probes GET with
+  // `Accept: text/event-stream` (and without `application/json`) to open an optional
+  // standalone server-push SSE stream, stateless servers MUST return 405 Method Not Allowed
+  // (rather than 200 application/json, which causes StreamableHTTPClientTransport to throw).
+  const acceptHeader = (request.headers.get('accept') || '').toLowerCase();
+  if (acceptHeader.includes('text/event-stream') && !acceptHeader.includes('application/json')) {
+    return new Response(null, {
+      status: 405,
+      headers: {
+        ...CORS_HEADERS,
+        Allow: 'POST, DELETE, OPTIONS',
+      },
+    });
+  }
+
   return NextResponse.json(
     {
       ok: true,
@@ -1379,6 +1521,43 @@ export async function GET(request: Request) {
     },
     { headers: CORS_HEADERS }
   );
+}
+
+export async function DELETE(request: Request) {
+  const rawPat = extractPatFromRequestHeaders(request.headers);
+  if (!rawPat) {
+    return NextResponse.json(
+      {
+        error: localizeRequestError(
+          request,
+          '缺少有效的个人访问令牌（Authorization: Bearer hd_pat_...）'
+        ),
+      },
+      {
+        status: 401,
+        headers: {
+          ...CORS_HEADERS,
+          'WWW-Authenticate': 'Bearer realm="HiDesign MCP Handoff"',
+        },
+      }
+    );
+  }
+  const authed = await authenticatePersonalAccessToken(rawPat);
+  if (!authed) {
+    return NextResponse.json(
+      {
+        error: localizeRequestError(request, '个人访问令牌无效、已过期或已被撤销'),
+      },
+      {
+        status: 401,
+        headers: {
+          ...CORS_HEADERS,
+          'WWW-Authenticate': 'Bearer realm="HiDesign MCP Handoff", error="invalid_token"',
+        },
+      }
+    );
+  }
+  return new Response(null, { status: 204, headers: CORS_HEADERS });
 }
 
 export async function POST(request: Request) {

@@ -5748,6 +5748,14 @@ export async function streamCloudDesignAgent(
                           ),
                         }
                       : {}),
+                    ...(typeof op.selector === 'string'
+                      ? {
+                          selector: dehydrateBrandAssetDataUrlsForPrompt(
+                            op.selector,
+                            workspaceBrandAssets
+                          ),
+                        }
+                      : {}),
                   }));
                   const dehydratedExisting = dehydrateBrandAssetDataUrlsForPrompt(
                     existing,
@@ -6571,7 +6579,7 @@ export async function streamCloudDesignAgent(
                 type: 'html_preview_delta',
                 toolCallId: frame.toolCallId,
                 filePath: frame.filePath,
-                html: frame.html,
+                html: rehydrateBrandAssetUrisInHtml(frame.html, workspaceBrandAssets),
                 ...(frame.done ? { done: true } : {}),
               });
             },

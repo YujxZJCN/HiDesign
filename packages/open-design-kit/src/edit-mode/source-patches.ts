@@ -1813,15 +1813,47 @@ function duplicateEditableElement(
   return { ok: true };
 }
 
+function isDangerousInsertedUri(rawVal: string): boolean {
+  const decoded = rawVal
+    .replace(/&#x([0-9a-f]+);?/gi, (_m, hex: string) =>
+      String.fromCodePoint(Math.min(0x10ffff, parseInt(hex, 16) || 0))
+    )
+    .replace(/&#([0-9]+);?/g, (_m, dec: string) =>
+      String.fromCodePoint(Math.min(0x10ffff, parseInt(dec, 10) || 0))
+    )
+    .replace(/&colon;/gi, ':')
+    .replace(/&tab;|&newline;/gi, '')
+    .replace(/[\0-\x20]+/g, '')
+    .toLowerCase();
+  return (
+    decoded.startsWith('javascript:') ||
+    decoded.startsWith('vbscript:') ||
+    decoded.startsWith('data:text/html')
+  );
+}
+
 function sanitizeInsertedComponentMarkup(rawHtml: string): string {
   return String(rawHtml || '')
     .replace(/<script\b[\s\S]*?<\/script\s*>/gi, '')
     .replace(/<\/?script\b[^>]*\/?>/gi, '')
     .replace(/<iframe\b[\s\S]*?<\/iframe\s*>/gi, '')
     .replace(/<\/?iframe\b[^>]*\/?>/gi, '')
+    .replace(/<object\b[\s\S]*?<\/object\s*>/gi, '')
+    .replace(/<\/?object\b[^>]*\/?>/gi, '')
+    .replace(/<embed\b[^>]*\/?>/gi, '')
     .replace(
-      /(\s+|["'])on[a-z0-9_-]+\s*=\s*(?:"[^"]*"|'[^']*'|(?:[^\s/>]|\/(?!\s*>))+)/gi,
-      (_m, lead: string) => (lead === '"' || lead === "'" ? lead : '')
+      /(\s+|\/|["'])(?:on[a-z0-9_-]+|srcdoc)\s*=\s*(?:"[^"]*"|'[^']*'|(?:[^\s/>]|\/(?!\s*>))+)/gi,
+      (_m, lead: string) => (lead === '"' || lead === "'" ? lead : ' ')
+    )
+    .replace(
+      /(\s+|\/|["'])((?:xlink:)?href|src|action|formaction)\s*=\s*(?:"([^"]*)"|'([^']*)'|((?:[^\s/>]|\/(?!\s*>))+))/gi,
+      (fullAttr, lead: string, _name: string, dq?: string, sq?: string, uq?: string) => {
+        const val = dq ?? sq ?? uq ?? '';
+        if (isDangerousInsertedUri(val)) {
+          return lead === '"' || lead === "'" ? lead : ' ';
+        }
+        return fullAttr;
+      }
     )
     .trim();
 }

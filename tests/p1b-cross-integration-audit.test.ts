@@ -8,11 +8,13 @@ import path from 'node:path';
 import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { MockLanguageModelV1, simulateReadableStream } from 'ai/test';
 import {
   analyzePrototypeFlowGraph,
   buildBrandAssetsFontFaceCss,
   dehydrateBrandAssetDataUrlsForPrompt,
   ensureEnglishExactCatalogLoaded,
+  extractInsertableDsComponents,
   formatBrandAssetsForAgentPrompt,
   rehydrateBrandAssetUrisInHtml,
   type AssetCatalog,
@@ -36,6 +38,8 @@ import {
   switchUserWorkspace,
 } from '../packages/db/src/index';
 import { findHeadlessBrowserBinary } from '../packages/agent-core/src/websiteBrowserCapture';
+import { renderProductSpecPdfBuffer } from '../packages/agent-core/src/pdfRenderer';
+import { streamCloudDesignAgent } from '../packages/agent-core/src/orchestrator';
 import { buildManualEditBridge } from '../packages/open-design-kit/src/edit-mode/bridge';
 import {
   computeMinimalTextChange,
@@ -70,7 +74,12 @@ import { resolveServerApiBodyLimitBytes } from '../apps/web/server.mjs';
 import { GET as exportProjectGet } from '../apps/web/app/api/projects/[id]/export/route';
 import { POST as aiTranspilePost } from '../apps/web/app/api/projects/[id]/export/ai-transpile/route';
 import { POST as importProjectPost } from '../apps/web/app/api/projects/import/route';
-import { POST as mcpPost } from '../apps/web/app/api/mcp/route';
+import {
+  DELETE as mcpDelete,
+  GET as mcpGet,
+  OPTIONS as mcpOptions,
+  POST as mcpPost,
+} from '../apps/web/app/api/mcp/route';
 import { AccountWorkspacePanel } from '../apps/web/src/components/od/AccountWorkspacePanel';
 import { BrandAssetsModal } from '../apps/web/src/components/od/BrandAssetsModal';
 import { EntryHomeView } from '../apps/web/src/components/od/EntryHomeView';
@@ -2248,13 +2257,15 @@ test('Review Hardening C & D: /api/mcp concurrent atomic writes & trash rejectio
     assert.equal(new Set(repOdIds).size, repOdIds.length);
 
     // insert-html deduplicates colliding DOM id attributes across repeated snippet insertions
+    // and strips zero-whitespace onload / iframe srcdoc / entity-encoded javascript: URIs
     const insRes = applyManualEditPatch(cardHtml, {
       id: 'c-root',
       kind: 'insert-html',
       position: 'after',
-      html: '<div id="field-1">Inserted</div>',
+      html: '<div id="field-1"/onload="alert(1)"><a href="&#x6a;avascript:pwn()">Inserted</a><iframe srcdoc="<script>evil()</script>"></iframe></div>',
     });
     assert.equal(insRes.ok, true);
+    assert.doesNotMatch(insRes.source, /onload|<iframe|srcdoc|javascript:/i);
     const insDomIds = Array.from(insRes.source.matchAll(/\sid="([^"]+)"/g)).map((m) => m[1]);
     assert.equal(new Set(insDomIds).size, insDomIds.length);
   } finally {
@@ -2770,6 +2781,361 @@ test('Review Hardening F: Agent brand-asset URI round-trip, .woff2 font propagat
   assert.match(trashHomeEnHtml, />30 days left</);
   assert.doesNotMatch(trashHomeEnHtml, /30\s+30 days left/);
   assertZeroCjkMarkup('EntryHomeView (trash badge, en)', trashHomeEnHtml);
+});
+
+test('Review Hardening G: Chromium OOPIF spec-pdf with multi-MB .woff2 fonts, Figma SVG var(--*) resolution, self-contained components.html specimens, MCP 2025-03-26 SSE/DELETE/XSS/brand-asset writeback, ai-transpile font safety & streaming preview rehydration', async () => {
+  const prevDataDir = process.env.HIDESIGN_DATA_DIR;
+  const prevAuthMode = process.env.HIDESIGN_AUTH_MODE;
+  const prevEnableCli = process.env.HIDESIGN_ENABLE_LOCAL_CLI;
+  const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'hidesign-p1b-hardening-g-'));
+  process.env.HIDESIGN_DATA_DIR = tmpDir;
+  process.env.HIDESIGN_AUTH_MODE = 'none';
+
+  try {
+    // 1. Figma SVG export resolves Direct Edit semantic `var(--*)` token bindings (both via tokenValues map & computedSummary fallback)
+    const tokenBtnTarget: ManualEditTarget = {
+      id: 'od-figma-btn',
+      kind: 'button',
+      label: 'CTA',
+      tagName: 'button',
+      className: 'cta',
+      text: 'Start Free Trial',
+      rect: { x: 0, y: 0, width: 184, height: 44 },
+      fields: { text: 'Start Free Trial' },
+      attributes: {},
+      styles: { backgroundColor: '#2563eb', color: '#ffffff', borderRadius: '8px' } as any,
+      computedSummary: {
+        backgroundColor: 'rgb(201, 100, 66)',
+        color: 'rgb(250, 249, 245)',
+        borderColor: 'rgb(240, 238, 230)',
+        borderRadius: '12px',
+        fontSize: '15px',
+        fontWeight: '600',
+        fontFamily: 'Inter, sans-serif',
+        padding: '10px 18px',
+      },
+      isLayoutContainer: false,
+      isHidden: false,
+      canEditText: true,
+      outerHtml: '<button>Start Free Trial</button>',
+    };
+    const svgWithTokenMap = buildFigmaPasteableSvgFromTarget(
+      tokenBtnTarget,
+      {
+        backgroundColor: 'var(--accent)',
+        color: 'var(--accent-on)',
+        borderRadius: 'var(--radius-md)',
+      },
+      { '--accent': '#c96442', '--accent-on': '#faf9f5', '--radius-md': '0.75rem' }
+    );
+    assert.match(svgWithTokenMap, /fill="#c96442"/);
+    assert.match(svgWithTokenMap, /fill="#faf9f5"/);
+    assert.match(svgWithTokenMap, /rx="12" ry="12"/);
+
+    const svgWithComputedFallback = buildFigmaPasteableSvgFromTarget(tokenBtnTarget, {
+      backgroundColor: 'var(--accent)',
+      color: 'var(--accent-on)',
+      borderRadius: 'var(--radius-md)',
+    });
+    assert.match(svgWithComputedFallback, /fill="rgb\(201, 100, 66\)"/);
+    assert.match(svgWithComputedFallback, /rx="12" ry="12"/);
+
+    // 2. Built-in `components.html` specimen extraction inlines `<style>` token rules & converts `type="submit"` -> `type="button"`
+    const claudeSpecimenHtml = await fsp.readFile(
+      path.join(process.cwd(), 'assets/design-systems/claude/components.html'),
+      'utf8'
+    );
+    const extractedComps = extractInsertableDsComponents(claudeSpecimenHtml, 'zh');
+    assert.equal(extractedComps[0]?.id, 'ds-specimen-button');
+    assert.match(extractedComps[0]!.html, /type="button"/);
+    assert.doesNotMatch(extractedComps[0]!.html, /type="submit"/);
+    assert.match(
+      extractedComps[0]!.html,
+      /style="[^"]*background:\s*var\(--accent\)[^"]*color:\s*var\(--accent-on\)[^"]*"/,
+      'Specimen button extracted from components.html must carry inlined semantic var(--*) styles'
+    );
+
+    // 3. `/api/mcp` Streamable HTTP 2025-03-26 SSE GET (405), DELETE (204), CORS headers, zero-ws XSS, HTML5 optional-end `<p>` & brand-asset:// writeback
+    const pat = await createPersonalAccessToken({
+      userId: 'local-owner',
+      workspaceId: 'ws-demo',
+      name: 'MCP Hardening G',
+      scopes: ['read', 'write'],
+    });
+    const optRes = await mcpOptions();
+    assert.equal(optRes.status, 204);
+    assert.match(optRes.headers.get('access-control-allow-methods') || '', /DELETE/);
+    assert.match(optRes.headers.get('access-control-allow-headers') || '', /MCP-Protocol-Version/);
+    assert.match(optRes.headers.get('access-control-allow-headers') || '', /Mcp-Session-Id/);
+
+    const unauthSseGet = await mcpGet(
+      new Request('http://localhost/api/mcp', { headers: { Accept: 'text/event-stream' } })
+    );
+    assert.equal(unauthSseGet.status, 401);
+
+    const authSseGet = await mcpGet(
+      new Request('http://localhost/api/mcp', {
+        headers: { Authorization: `Bearer ${pat.token}`, Accept: 'text/event-stream' },
+      })
+    );
+    assert.equal(
+      authSseGet.status,
+      405,
+      'Stateless Streamable HTTP MCP must return 405 on GET with Accept: text/event-stream'
+    );
+
+    const authJsonGet = await mcpGet(
+      new Request('http://localhost/api/mcp', {
+        headers: { Authorization: `Bearer ${pat.token}`, Accept: 'application/json' },
+      })
+    );
+    assert.equal(authJsonGet.status, 200);
+
+    const authDelete = await mcpDelete(
+      new Request('http://localhost/api/mcp', {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${pat.token}` },
+      })
+    );
+    assert.equal(authDelete.status, 204);
+
+    const logoSvgB64 = Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="#c96442"/></svg>',
+      'utf8'
+    ).toString('base64');
+    const logoAsset = await createWorkspaceBrandAsset({
+      workspaceId: 'ws-demo',
+      kind: 'logo',
+      name: 'Hardening G Mark',
+      dataUrl: `data:image/svg+xml;base64,${logoSvgB64}`,
+    });
+
+    const mcpProj = await createNewProject('MCP Hardening G Proj', 'Brief', 'claude', 'ws-demo');
+    await saveProject({
+      ...mcpProj,
+      files: {
+        'index.html':
+          '<!doctype html><html><body><div data-od-id="od-box"><p data-od-id="od-unclosed">OldText</div></body></html>',
+      },
+    });
+
+    // Insert inside container FIRST (while child `<p>` is unclosed), THEN patch `<p>` text — both must stay intact!
+    const mcpInsRes = await mcpPost(
+      new Request('http://localhost/api/mcp', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${pat.token}`,
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: {
+            name: 'patch_screen_element',
+            arguments: {
+              projectId: mcpProj.id,
+              filePath: 'index.html',
+              odId: 'od-box',
+              insertHtml: {
+                position: 'inside',
+                html: `<img/onload=alert(1) src="brand-asset://${logoAsset.id}"><iframe srcdoc="<script>alert(1)</script>"></iframe>`,
+              },
+            },
+          },
+        }),
+      })
+    );
+    assert.equal(JSON.parse(((await mcpInsRes.json()) as any).result.content[0].text).ok, true);
+
+    const mcpTxtRes = await mcpPost(
+      new Request('http://localhost/api/mcp', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${pat.token}`,
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 2,
+          method: 'tools/call',
+          params: {
+            name: 'patch_screen_element',
+            arguments: {
+              projectId: mcpProj.id,
+              filePath: 'index.html',
+              odId: 'od-unclosed',
+              text: 'CleanReplacedText',
+            },
+          },
+        }),
+      })
+    );
+    assert.equal(JSON.parse(((await mcpTxtRes.json()) as any).result.content[0].text).ok, true);
+
+    const afterMcpProj = await getProjectById(mcpProj.id, 'ws-demo');
+    const afterMcpHtml = afterMcpProj?.files['index.html'] || '';
+    assert.doesNotMatch(afterMcpHtml, /onload|<iframe|srcdoc|OldText|brand-asset:\/\//i);
+    assert.ok(afterMcpHtml.includes(logoAsset.dataUrl));
+    assert.match(afterMcpHtml, /<p data-od-id="od-unclosed">CleanReplacedText<\/p>/);
+
+    // 4. `ai-transpile` rejects disabled local CLI with 403
+    process.env.HIDESIGN_ENABLE_LOCAL_CLI = 'false';
+    const cliBlockedRes = await aiTranspilePost(
+      new Request(`http://localhost/api/projects/${mcpProj.id}/export/ai-transpile`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          framework: 'vue3',
+          filePath: 'index.html',
+          byok: { provider: 'local-claude', model: 'default' },
+        }),
+      }),
+      { params: Promise.resolve({ id: mcpProj.id }) }
+    );
+    assert.equal(cliBlockedRes.status, 403);
+
+    // 5. Live progressive `write_html` streaming (`html_preview_delta`) rehydrates `brand-asset://` URIs immediately,
+    //    and `patch_html` handles 2 identical `brand-asset://` logos + 55KB user screenshot (>48KB pagination boundary)
+    const previewFrames: string[] = [];
+    let streamStep = 0;
+    const mockStreamModel = new MockLanguageModelV1({
+      doStream: async () => {
+        streamStep += 1;
+        if (streamStep === 1) {
+          const argsJson = JSON.stringify({
+            filePath: 'index.html',
+            title: 'Home',
+            label: 'Stream brand logo',
+            html: `<!doctype html><html><body><header><img src="brand-asset://${logoAsset.id}" alt="logo" /><h1>Live Streamed</h1></header></body></html>`,
+          });
+          return {
+            stream: simulateReadableStream({
+              chunks: [
+                {
+                  type: 'tool-call-delta',
+                  toolCallType: 'function',
+                  toolCallId: 'tc-1',
+                  toolName: 'write_html',
+                  argsTextDelta: argsJson.slice(0, 110),
+                },
+                {
+                  type: 'tool-call-delta',
+                  toolCallType: 'function',
+                  toolCallId: 'tc-1',
+                  toolName: 'write_html',
+                  argsTextDelta: argsJson.slice(110),
+                },
+                {
+                  type: 'tool-call',
+                  toolCallType: 'function',
+                  toolCallId: 'tc-1',
+                  toolName: 'write_html',
+                  args: argsJson,
+                },
+                {
+                  type: 'finish',
+                  finishReason: 'tool-calls',
+                  usage: { promptTokens: 10, completionTokens: 10 },
+                },
+              ],
+            }),
+            rawCall: { rawPrompt: null, rawSettings: {} },
+          };
+        }
+        return {
+          stream: simulateReadableStream({
+            chunks: [
+              { type: 'text-delta', textDelta: 'Done.' },
+              {
+                type: 'finish',
+                finishReason: 'stop',
+                usage: { promptTokens: 10, completionTokens: 5 },
+              },
+            ],
+          }),
+          rawCall: { rawPrompt: null, rawSettings: {} },
+        };
+      },
+    });
+    await streamCloudDesignAgent(
+      afterMcpProj!,
+      { projectId: mcpProj.id, stage: 'prototype', prompt: 'Stream brand logo' },
+      (ev) => {
+        if (ev.type === 'html_preview_delta') previewFrames.push(ev.html);
+      },
+      undefined,
+      { provider: 'anthropic', modelId: 'mock', visionSupported: true, model: mockStreamModel }
+    );
+    assert.ok(previewFrames.length >= 1);
+    assert.equal(previewFrames.some((h) => h.includes('brand-asset://')), false);
+    assert.ok(previewFrames[previewFrames.length - 1]!.includes(logoAsset.dataUrl));
+
+    // 6. Multi-MB `.woff2` brand fonts + 10-screen `spec-pdf` renders via real Headless Chromium (`chromium-cdp`)
+    //    without OOPIF `site_instance_impl.cc` crash when Chromium is available on the host
+    const mkWoff2 = (fill: number) => {
+      const buf = Buffer.alloc(1_200_000, fill);
+      buf[0] = 0x77;
+      buf[1] = 0x4f;
+      buf[2] = 0x46;
+      buf[3] = 0x32;
+      return buf;
+    };
+    const f1 = await createWorkspaceBrandAsset({
+      workspaceId: 'ws-demo',
+      kind: 'font',
+      name: 'BrandDisplayG',
+      fontFamily: 'BrandDisplayG',
+      dataUrl: `data:font/woff2;base64,${mkWoff2(0x41).toString('base64')}`,
+    });
+    const f2 = await createWorkspaceBrandAsset({
+      workspaceId: 'ws-demo',
+      kind: 'font',
+      name: 'BrandBodyG',
+      fontFamily: 'BrandBodyG',
+      dataUrl: `data:font/woff2;base64,${mkWoff2(0x42).toString('base64')}`,
+    });
+
+    const multiScreenFiles: Record<string, string> = {};
+    for (let i = 1; i <= 10; i += 1) {
+      const fp = i === 1 ? 'index.html' : `screen-${i}.html`;
+      multiScreenFiles[fp] = `<!doctype html><html><body style="font-family: 'BrandDisplayG', sans-serif"><h1>Screen ${i}</h1></body></html>`;
+    }
+    const pdfProj = await saveProject({
+      ...mcpProj,
+      name: '10-Screen Enterprise Spec',
+      files: multiScreenFiles,
+    });
+    const specDoc = buildMergedProductSpecDocument(pdfProj, {
+      tokensCss: `:root { --bg: #faf9f5; --fg: #141413; }\n${buildBrandAssetsFontFaceCss([f1, f2])}`,
+      locale: 'en',
+    });
+    const pdfResult = await renderProductSpecPdfBuffer({
+      html: specDoc.html,
+      documentTitle: specDoc.documentTitle,
+      subtitle: specDoc.subtitle,
+      sections: specDoc.sections,
+    });
+    assert.equal(pdfResult.pdfBuffer.subarray(0, 5).toString('ascii'), '%PDF-');
+    const pdfLatin1 = pdfResult.pdfBuffer.toString('latin1');
+    assert.ok(pdfLatin1.includes('/Outlines'), 'Product Spec PDF must include /Outlines bookmarks');
+    if (findHeadlessBrowserBinary()) {
+      assert.equal(
+        pdfResult.renderer,
+        'chromium-cdp',
+        'When Headless Chromium is installed, multi-screen spec-pdf with .woff2 fonts must render via chromium-cdp rather than crashing to pure-node-fallback'
+      );
+    }
+  } finally {
+    await flushPendingProjectStoreWrites(tmpDir).catch(() => undefined);
+    if (prevDataDir === undefined) delete process.env.HIDESIGN_DATA_DIR;
+    else process.env.HIDESIGN_DATA_DIR = prevDataDir;
+    if (prevAuthMode === undefined) delete process.env.HIDESIGN_AUTH_MODE;
+    else process.env.HIDESIGN_AUTH_MODE = prevAuthMode;
+    if (prevEnableCli === undefined) delete process.env.HIDESIGN_ENABLE_LOCAL_CLI;
+    else process.env.HIDESIGN_ENABLE_LOCAL_CLI = prevEnableCli;
+    await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
+  }
 });
 
 
