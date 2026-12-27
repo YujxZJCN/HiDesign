@@ -2877,4 +2877,80 @@ export const ZH_TO_EN_EXACT: Readonly<Record<string, string>> = {
   '首帧自检自动修复': 'First-frame auto-heal',
   '检测到域名解析为透明代理 Fake-IP 地址段（常见于 Clash / Surge / Mihomo / Sing-box）；若服务端运行在 Docker 或代理网关后，请设置 HIDESIGN_ALLOW_FAKE_IP_PROXY=true，或切换代理为 Redir-Host / 直连模式。':
     'Hostname resolved to a transparent proxy Fake-IP range (common with Clash / Surge / Mihomo / Sing-box). If running behind Docker or a proxy gateway, set HIDESIGN_ALLOW_FAKE_IP_PROXY=true or switch your proxy to Redir-Host / Direct mode.',
+
+  // --- P1-B1: PM & Workspace Lifecycle, 30-Day Trash Bin, Product Spec PDF, Feishu/Notion PRD & .hidesign.json ---
+  '草稿': 'Draft',
+  '评审中': 'In Review',
+  '已定稿': 'Approved',
+  '归档': 'Archived',
+  '回收站': 'Trash',
+  '移入回收站': 'Move to Trash',
+  '清空回收站': 'Empty Trash',
+  '彻底清空': 'Purge All',
+  '彻底删除': 'Delete Permanently',
+  '恢复项目': 'Restore',
+  '清空回收站失败': 'Failed to empty Trash',
+  '恢复项目失败': 'Failed to restore project',
+  '彻底删除项目失败': 'Failed to permanently delete project',
+  '修改项目状态': 'update project status',
+  '更新项目状态失败': 'Failed to update project status',
+  '已移入回收站（30 天内可恢复）': 'Moved to Trash (restorable for 30 days)',
+  '已彻底删除项目': 'Project permanently deleted',
+  '已更新项目状态与归档标签': 'Updated project status, folder & tags',
+  '导入项目': 'Import Project',
+  '导入中...': 'Importing...',
+  '导入 .hidesign.json': 'Import .hidesign.json',
+  '导出 .hidesign.json': 'Export .hidesign.json',
+  '导出 .hidesign.json 离线归档': 'Export .hidesign.json offline archive',
+  '导入离线备份的 .hidesign.json 项目归档文件': 'Import an offline .hidesign.json project archive',
+  '导入项目归档失败': 'Failed to import project archive',
+  '网络异常，导入项目归档失败': 'Network error while importing project archive',
+  '导入的 .hidesign.json 文件内容为空': 'Imported .hidesign.json file is empty',
+  '导入文件不是合法的 .hidesign.json JSON 格式':
+    'Imported file is not a valid .hidesign.json JSON archive',
+  '该文件看起来是设计规范 Token 文件，请在「设计规范库 → 导入」中导入':
+    'This looks like a Design System Token file — please import it under "Design Systems → Import"',
+  '.hidesign.json 缺少有效的 project 数据对象':
+    '.hidesign.json is missing a valid project object',
+  '.hidesign.json 缺少有效的 project 与 productGraph 结构':
+    '.hidesign.json is missing valid project and productGraph fields',
+  '.hidesign.json 缺少有效的 productGraph 数据':
+    '.hidesign.json is missing a valid productGraph object',
+  '点击设置项目状态、文件夹与标签': 'Click to edit status, folder & tags',
+  '设置状态、文件夹与标签': 'Edit status, folder & tags',
+  '项目生命周期状态': 'Project lifecycle status',
+  '文件夹（选填）': 'Folder (optional)',
+  '标签（逗号分隔，如 Q1, 移动端）': 'Tags (comma-separated, e.g. Q1, Mobile)',
+  '搜索名称、文件夹、标签或规范...': 'Search name, folder, tags, or system...',
+  '全部状态': 'All Statuses',
+  '清除筛选': 'Clear filters',
+  '当前筛选条件下暂无匹配项目': 'No projects match the current filters',
+  '移入回收站的项目将在 30 天后自动彻底清理；处于回收站期间，公开分享链接将自动隐藏停用。':
+    'Projects in Trash are automatically purged after 30 days. Public share links remain hidden while trashed.',
+  '正在读取回收站项目...': 'Loading trashed projects...',
+  '回收站为空': 'Trash is empty',
+  '最近 30 天内没有被移入回收站的项目。': 'No projects moved to Trash in the last 30 days.',
+  '不可恢复，确认彻底删除？': 'Cannot be undone — delete permanently?',
+  '多页产品规格 PDF': 'Multi-Page Product Spec PDF',
+  '合并产品简报、线框全图、全部页面明暗双主题视口与批注清单的带书签矢量 PDF':
+    'Vector PDF with bookmarks merging Brief, Wireframe, Light & Dark screen viewports, and Comments',
+  '下载规格 PDF': 'Download Spec PDF',
+  '下载多页规格 PDF': 'Download Multi-Page Spec PDF',
+  '飞书 / Notion PRD': 'Feishu / Notion PRD',
+  '结构化 Markdown 需求与交互规格（含页面跳转矩阵与批注待办清单），一键粘贴至飞书文档或 Notion':
+    'Structured Markdown PRD with navigation matrix & review checklist, ready to paste into Feishu Docs or Notion',
+  '复制 PRD': 'Copy PRD',
+  '下载 Markdown PRD 文件': 'Download Markdown PRD file',
+  '离线归档 .hidesign.json': 'Project Archive .hidesign.json',
+  '完整导出三阶段内容、版本树、批注记录与自建设计规范，支持离线备份与跨实例一键导入':
+    'Full offline backup of all 3 stages, version tree, comments & custom design system for cross-instance import',
+  '单页打印 / PDF': 'Single-Screen Print / PDF',
+  '正在组装产品需求与交互规格说明书...':
+    'Assembling Product Requirements & Design Specification...',
+  '全阶段合并产品规格 PDF 与飞书 / Notion 结构化 PRD':
+    'Merged Multi-Page Product Spec PDF & Feishu / Notion Structured PRD',
+  '自动汇总产品简报、已选方向、线框图概览、页面跳转矩阵、双主题视口与团队批注待办清单':
+    'Summarizes Product Brief, selected direction, wireframe overview, screen matrix, dual-theme viewports & comment checklist',
+  '已复制 Markdown': 'Copied Markdown',
+  '复制飞书 / Notion PRD': 'Copy Feishu / Notion PRD',
 };

@@ -136,7 +136,11 @@ import {
 import { useProjectCollaboration } from '../../lib/useProjectCollaboration';
 import type { WorkspaceStateSyncPayload } from './AccountWorkspacePanel';
 import { WorkspaceChrome } from './WorkspaceChrome';
-import { EntryHomeView, type HomeSection } from './EntryHomeView';
+import {
+  EntryHomeView,
+  type HomeSection,
+  type ProjectLifecycleDraftInput,
+} from './EntryHomeView';
 import {
   appendErrorTurnToMessages,
   CHAT_PREPAINT_SCROLL_SCRIPT,
@@ -558,6 +562,10 @@ export const OpenDesignApp: React.FC<{
     initialBootstrap?.hydrated ? false : Boolean(initialProjectId)
   );
   const [homeSection, setHomeSection] = useState<HomeSection>('home');
+  const [trashedProjects, setTrashedProjects] = useState<ProjectRecord[]>([]);
+  const [trashedCount, setTrashedCount] = useState<number>(0);
+  const [trashLoading, setTrashLoading] = useState<boolean>(false);
+  const [importingProject, setImportingProject] = useState<boolean>(false);
   const [homeProjectSort, setHomeProjectSort] = useState<ProjectSortOrder>('updated-desc');
   const [homeProjectSearch, setHomeProjectSearch] = useState<string>('');
   const [heroSelectedDs, setHeroSelectedDs] = useState<string>('claude');
@@ -1160,6 +1168,9 @@ export const OpenDesignApp: React.FC<{
       setByok(DEFAULT_BYOK);
       setUsage(null);
       updateProjectsState(() => []);
+      setTrashedProjects([]);
+      setTrashedCount(0);
+      setTrashLoading(false);
       setOpenProjectIds([]);
       setActiveProjectId(null);
       setActiveView('home');
@@ -1400,15 +1411,23 @@ export const OpenDesignApp: React.FC<{
         const serverRuns = Array.isArray(runsJson?.runs) ? runsJson!.runs! : [];
         const serverShuffleJobs = Array.isArray(runsJson?.shuffleJobs) ? runsJson!.shuffleJobs! : [];
 
-        const pRes = await fetch('/api/projects?lite=1&summary=1', { cache: 'no-store' });
+        const pRes = await fetch('/api/projects?lite=1&summary=1&includeTrashCount=1', {
+          cache: 'no-store',
+        });
         if (loadEpoch !== workspaceLoadEpochRef.current) return;
         if (pRes.status === 401) {
           handleUnauthorized();
           return;
         }
         if (pRes.ok) {
-          const pJson = (await pRes.json()) as { projects?: ProjectRecord[] };
+          const pJson = (await pRes.json()) as {
+            projects?: ProjectRecord[];
+            trashedCount?: number;
+          };
           if (loadEpoch !== workspaceLoadEpochRef.current) return;
+          if (typeof pJson.trashedCount === 'number') {
+            setTrashedCount(pJson.trashedCount);
+          }
           if (pJson.projects) {
             const nextProjects = pJson.projects;
             const validIds = new Set(nextProjects.map((p) => p.id));
@@ -3220,12 +3239,45 @@ export const OpenDesignApp: React.FC<{
     return () => window.removeEventListener(LOCALE_CHANGE_EVENT, onLocaleChanged);
   }, [authMode, locale, user?.id, user?.preferredLocale]);
 
+  const refreshTrashedProjects = useCallback(async () => {
+    setTrashLoading(true);
+    try {
+      const res = await fetch('/api/projects/trash', { cache: 'no-store' });
+      if (res.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+      if (!res.ok) return;
+      const json = (await res.json().catch(() => ({}))) as {
+        projects?: ProjectRecord[];
+        trashedCount?: number;
+      };
+      if (Array.isArray(json.projects)) {
+        setTrashedProjects(json.projects);
+        setTrashedCount(
+          typeof json.trashedCount === 'number' ? json.trashedCount : json.projects.length
+        );
+      }
+    } catch {
+      // non-fatal
+    } finally {
+      setTrashLoading(false);
+    }
+  }, [handleUnauthorized]);
+
+  useEffect(() => {
+    if (activeView === 'home' && homeSection === 'trash') {
+      void refreshTrashedProjects();
+    }
+  }, [activeView, homeSection, refreshTrashedProjects]);
+
   const handleDeleteProject = useCallback(
     async (projectId: string) => {
       if (!canDeleteProject) {
         notify('当前角色为只读权限（查看者），无权删除项目');
         return;
       }
+      const deletedSnapshot = projectsRef.current.find((p) => p.id === projectId);
       const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}`, {
         method: 'DELETE',
       });
@@ -3234,6 +3286,7 @@ export const OpenDesignApp: React.FC<{
         return;
       }
       if (res.ok) {
+        const resJson = (await res.json().catch(() => ({}))) as { deletedAt?: string };
         const structSeq = ++projectListStructureSeqRef.current;
         locallyDeletedAtSeqByProjectRef.current.set(projectId, structSeq);
         locallyAddedAtSeqByProjectRef.current.delete(projectId);
@@ -3242,13 +3295,211 @@ export const OpenDesignApp: React.FC<{
         updateProjectsState((prev) => prev.filter((p) => p.id !== projectId));
         setQueuedItems((prev) => prev.filter((q) => q.projectId !== projectId));
         closeProjectTab(projectId);
-        notify('已删除项目');
+        if (deletedSnapshot) {
+          const trashedCopy: ProjectRecord = {
+            ...deletedSnapshot,
+            deletedAt: resJson.deletedAt || new Date().toISOString(),
+          };
+          setTrashedProjects((prev) => [
+            trashedCopy,
+            ...prev.filter((item) => item.id !== projectId),
+          ]);
+        }
+        setTrashedCount((prev) => prev + 1);
+        notify('已移入回收站（30 天内可恢复）');
       } else {
         const errJson = (await res.json().catch(() => ({}))) as { error?: string };
         notify(errJson.error || '删除项目失败');
       }
     },
     [canDeleteProject, closeProjectTab, handleUnauthorized, notify, updateProjectsState]
+  );
+
+  const handleRestoreProject = useCallback(
+    async (projectId: string) => {
+      if (!canWriteProject) {
+        notify('当前角色为只读权限（查看者），无权恢复项目');
+        return;
+      }
+      const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}?lite=1`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'restore',
+          ...(collabClientIdRef.current ? { collabClientId: collabClientIdRef.current } : {}),
+        }),
+      });
+      if (res.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+      const json = (await res.json().catch(() => ({}))) as {
+        project?: ProjectRecord;
+        error?: string;
+      };
+      if (res.ok && json.project) {
+        const restored = json.project;
+        const structSeq = ++projectListStructureSeqRef.current;
+        locallyAddedAtSeqByProjectRef.current.set(restored.id, structSeq);
+        locallyDeletedAtSeqByProjectRef.current.delete(restored.id);
+        setTrashedProjects((prev) => prev.filter((p) => p.id !== projectId));
+        setTrashedCount((prev) => Math.max(0, prev - 1));
+        updateProjectsState((prev) => [restored, ...prev.filter((p) => p.id !== restored.id)]);
+        notify(`已从回收站恢复「${restored.name}」`);
+      } else {
+        notify(json.error || '恢复项目失败');
+      }
+    },
+    [canWriteProject, handleUnauthorized, notify, updateProjectsState]
+  );
+
+  const handlePermanentDeleteProject = useCallback(
+    async (projectId: string) => {
+      if (!canDeleteProject) {
+        notify('当前角色为只读权限（查看者），无权删除项目');
+        return;
+      }
+      const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}?permanent=1`, {
+        method: 'DELETE',
+      });
+      if (res.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+      if (res.ok) {
+        setTrashedProjects((prev) => prev.filter((p) => p.id !== projectId));
+        setTrashedCount((prev) => Math.max(0, prev - 1));
+        notify('已彻底删除项目');
+      } else {
+        const errJson = (await res.json().catch(() => ({}))) as { error?: string };
+        notify(errJson.error || '彻底删除项目失败');
+      }
+    },
+    [canDeleteProject, handleUnauthorized, notify]
+  );
+
+  const handleEmptyTrash = useCallback(async () => {
+    if (!canDeleteProject) {
+      notify('当前角色为只读权限（查看者），无权清空回收站');
+      return;
+    }
+    const res = await fetch('/api/projects/trash', { method: 'DELETE' });
+    if (res.status === 401) {
+      handleUnauthorized();
+      return;
+    }
+    if (res.ok) {
+      const json = (await res.json().catch(() => ({}))) as { purgedCount?: number };
+      const count = typeof json.purgedCount === 'number' ? json.purgedCount : trashedProjects.length;
+      setTrashedProjects([]);
+      setTrashedCount(0);
+      notify(`已清空回收站（共清理 ${count} 个项目）`);
+    } else {
+      const errJson = (await res.json().catch(() => ({}))) as { error?: string };
+      notify(errJson.error || '清空回收站失败');
+    }
+  }, [canDeleteProject, handleUnauthorized, notify, trashedProjects.length]);
+
+  const handleUpdateProjectLifecycle = useCallback(
+    async (projectId: string, input: ProjectLifecycleDraftInput) => {
+      if (!canWriteProject) {
+        notify('当前角色为只读权限（查看者），无权修改项目状态');
+        return;
+      }
+      const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}?lite=1`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'update-lifecycle',
+          ...input,
+          ...(collabClientIdRef.current ? { collabClientId: collabClientIdRef.current } : {}),
+        }),
+      });
+      if (res.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+      const json = (await res.json().catch(() => ({}))) as {
+        project?: ProjectRecord;
+        error?: string;
+      };
+      if (res.ok && json.project) {
+        const nextProj = json.project;
+        updateProjectsState((prev) =>
+          prev.map((p) => {
+            if (p.id !== nextProj.id) return p;
+            const merged: ProjectRecord = {
+              ...p,
+              ...(nextProj.lifecycleStatus ? { lifecycleStatus: nextProj.lifecycleStatus } : {}),
+              ...(nextProj.folder ? { folder: nextProj.folder } : {}),
+              ...(nextProj.tags && nextProj.tags.length > 0 ? { tags: nextProj.tags } : {}),
+              updatedAt: nextProj.updatedAt,
+            };
+            if (!nextProj.lifecycleStatus) delete merged.lifecycleStatus;
+            if (!nextProj.folder) delete merged.folder;
+            if (!nextProj.tags || nextProj.tags.length === 0) delete merged.tags;
+            return merged;
+          })
+        );
+        notify('已更新项目状态与归档标签');
+      } else {
+        notify(json.error || '更新项目状态失败');
+      }
+    },
+    [canWriteProject, handleUnauthorized, notify, updateProjectsState]
+  );
+
+  const handleImportProjectArchive = useCallback(
+    async (rawJsonText: string) => {
+      if (!canWriteProject || importingProject) return;
+      setImportingProject(true);
+      try {
+        const res = await fetch('/api/projects/import?lite=1', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ archive: rawJsonText }),
+        });
+        if (res.status === 401) {
+          handleUnauthorized();
+          return;
+        }
+        const json = (await res.json().catch(() => ({}))) as {
+          project?: ProjectRecord;
+          importedCustomDesignSystem?: string;
+          error?: string;
+        };
+        if (res.ok && json.project) {
+          if (json.importedCustomDesignSystem) {
+            await refreshCatalog().catch(() => undefined);
+          }
+          const structSeq = ++projectListStructureSeqRef.current;
+          locallyAddedAtSeqByProjectRef.current.set(json.project.id, structSeq);
+          locallyDeletedAtSeqByProjectRef.current.delete(json.project.id);
+          lastPersistedSketchByProjectRef.current.set(
+            json.project.id,
+            json.project.sketchSceneJson || ''
+          );
+          updateProjectsState((prev) => [json.project!, ...prev]);
+          openProjectTab(json.project.id);
+          notify(`已导入项目「${json.project.name}」`);
+        } else {
+          notify(json.error || '导入项目归档失败');
+        }
+      } catch {
+        notify('网络异常，导入项目归档失败');
+      } finally {
+        setImportingProject(false);
+      }
+    },
+    [
+      canWriteProject,
+      handleUnauthorized,
+      importingProject,
+      notify,
+      openProjectTab,
+      refreshCatalog,
+      updateProjectsState,
+    ]
   );
 
   const streamingStateRef = useRef<StreamingChatState>(streaming);
@@ -6095,7 +6346,9 @@ export const OpenDesignApp: React.FC<{
     const refreshSeq = ++homeSummaryRefreshSeqRef.current;
     const structSeqAtStart = projectListStructureSeqRef.current;
     try {
-      const res = await fetch('/api/projects?lite=1&summary=1', { cache: 'no-store' });
+      const res = await fetch('/api/projects?lite=1&summary=1&includeTrashCount=1', {
+        cache: 'no-store',
+      });
       if (
         epochAtStart !== workspaceLoadEpochRef.current ||
         refreshSeq !== homeSummaryRefreshSeqRef.current
@@ -6107,13 +6360,19 @@ export const OpenDesignApp: React.FC<{
         return;
       }
       if (!res.ok) return;
-      const json = (await res.json().catch(() => null)) as { projects?: ProjectRecord[] } | null;
+      const json = (await res.json().catch(() => null)) as {
+        projects?: ProjectRecord[];
+        trashedCount?: number;
+      } | null;
       if (
         !Array.isArray(json?.projects) ||
         epochAtStart !== workspaceLoadEpochRef.current ||
         refreshSeq !== homeSummaryRefreshSeqRef.current
       ) {
         return;
+      }
+      if (typeof json.trashedCount === 'number') {
+        setTrashedCount(json.trashedCount);
       }
       const serverList = json.projects;
       let staleOpenIdsToRefresh: string[] = [];
@@ -8130,6 +8389,9 @@ export const OpenDesignApp: React.FC<{
               onCloseRail={handleCloseRail}
               section={homeSection}
               projects={projects}
+              trashedProjects={trashedProjects}
+              trashedCount={trashedCount}
+              trashLoading={trashLoading}
               catalog={catalog}
               tokensBySlug={tokensBySlug}
               isLiveModel={isLiveModel}
@@ -8147,6 +8409,12 @@ export const OpenDesignApp: React.FC<{
               onRenameProject={handleRenameProject}
               onDuplicateProject={handleDuplicateProject}
               onDeleteProject={handleDeleteProject}
+              onRestoreProject={handleRestoreProject}
+              onPermanentDeleteProject={handlePermanentDeleteProject}
+              onEmptyTrash={handleEmptyTrash}
+              onUpdateProjectLifecycle={handleUpdateProjectLifecycle}
+              onImportProjectArchive={handleImportProjectArchive}
+              importingProject={importingProject}
               onCreateFromHero={handleCreateFromHero}
               onPreviewDesignSystem={handlePreviewDesignSystemItem}
               onEditDesignSystem={handleEditDesignSystemItem}

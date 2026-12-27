@@ -12,6 +12,8 @@ import {
   Download,
   ExternalLink,
   FileCode2,
+  FileJson,
+  FileText,
   Globe,
   KeyRound,
   Layers,
@@ -60,6 +62,7 @@ import {
   type WorkspaceSummary,
 } from '@hidesign/shared';
 import { buildReactTailwindComponent, buildStandaloneInlinedHtml } from '../lib/exporters';
+import { buildStructuredPrdMarkdown } from '../lib/productSpecExporter';
 import { copyTextToClipboard } from '../lib/clipboard';
 import {
   formatDesignSystemCompactLabel,
@@ -2032,7 +2035,7 @@ export const ShareHandoffModal: React.FC<{
   const { locale, isEn, localizeNode } = useI18n();
   const isHydrating = Boolean(hydrating ?? rawProject.listSummaryOnly);
   const project = useMemo(() => normalizeProjectScreens(rawProject), [rawProject]);
-  const [tab, setTab] = useState<'share' | 'export' | 'react' | 'html' | 'tokens' | 'mcp'>('share');
+  const [tab, setTab] = useState<'share' | 'export' | 'prd' | 'react' | 'html' | 'tokens' | 'mcp'>('share');
   const [copied, setCopied] = useState<string | null>(null);
   const [shareBusy, setShareBusy] = useState(false);
   const [confirmRotate, setConfirmRotate] = useState(false);
@@ -2127,6 +2130,18 @@ export const ShareHandoffModal: React.FC<{
       dsCompactLabel,
     ]
   );
+  const prdMarkdown = useMemo(
+    () =>
+      open && !isHydrating
+        ? buildStructuredPrdMarkdown(project, {
+            tokensCss,
+            designMd,
+            designSystemLabel: dsCompactLabel,
+            locale,
+          })
+        : '',
+    [open, isHydrating, project, tokensCss, designMd, dsCompactLabel, locale]
+  );
 
   useEffect(() => {
     if (!open) return;
@@ -2161,6 +2176,9 @@ export const ShareHandoffModal: React.FC<{
   const bundleUrl = `/api/projects/${encodeURIComponent(project.id)}/export?format=interactive-bundle&locale=${encodeURIComponent(locale)}`;
   const singleHtmlUrl = `/api/projects/${encodeURIComponent(project.id)}/export?format=single-html&file=${encodeURIComponent(effectiveFilePath)}`;
   const reactUrl = `/api/projects/${encodeURIComponent(project.id)}/export?format=react-tailwind&file=${encodeURIComponent(effectiveFilePath)}`;
+  const specPdfUrl = `/api/projects/${encodeURIComponent(project.id)}/export?format=spec-pdf&locale=${encodeURIComponent(locale)}`;
+  const prdMarkdownUrl = `/api/projects/${encodeURIComponent(project.id)}/export?format=prd-markdown&locale=${encodeURIComponent(locale)}`;
+  const projectArchiveUrl = `/api/projects/${encodeURIComponent(project.id)}/export?format=hidesign-json`;
 
   const mcpPack = JSON.stringify(
     {
@@ -2330,6 +2348,7 @@ export const ShareHandoffModal: React.FC<{
               [
                 { id: 'share', label: isEn ? 'Link & Review' : '公开链接与批注' },
                 { id: 'export', label: isEn ? 'Export Bundles' : '多格式打包导出' },
+                { id: 'prd', label: isEn ? 'PRD & Spec PDF' : 'PRD & 规格 PDF' },
                 { id: 'react', label: 'React + Tailwind' },
                 { id: 'html', label: isEn ? 'HTML Source' : 'HTML 源码' },
                 { id: 'tokens', label: isEn ? 'DESIGN.md & CSS' : 'DESIGN.md & tokens.css' },
@@ -2939,7 +2958,73 @@ export const ShareHandoffModal: React.FC<{
               <div className="flex flex-col justify-between rounded-[9px] border border-black/[0.08] bg-[#faf9f6] p-4">
                 <div>
                   <Printer className="h-4 w-4 text-[#181715]" />
-                  <h3 className="mt-3 text-[13px] font-medium text-[#181715]">打印 / PDF</h3>
+                  <h3 className="mt-3 text-[13px] font-medium text-[#181715]">多页产品规格 PDF</h3>
+                  <p className="mt-1 text-[11.5px] leading-relaxed text-[#68665f]">
+                    合并产品简报、线框全图、全部页面明暗双主题视口与批注清单的带书签矢量 PDF
+                  </p>
+                </div>
+                <a
+                  href={specPdfUrl}
+                  download
+                  data-hidesign-export-spec-pdf="true"
+                  className="mt-4 inline-flex w-full items-center justify-center gap-1.5 rounded-[7px] border border-black/[0.15] bg-white py-2 text-[12px] font-medium text-[#181715] hover:bg-[#f4f3ef]"
+                >
+                  <Download className="h-3.5 w-3.5" /> 下载规格 PDF
+                </a>
+              </div>
+
+              <div className="flex flex-col justify-between rounded-[9px] border border-black/[0.08] bg-[#faf9f6] p-4">
+                <div>
+                  <FileText className="h-4 w-4 text-[#181715]" />
+                  <h3 className="mt-3 text-[13px] font-medium text-[#181715]">飞书 / Notion PRD</h3>
+                  <p className="mt-1 text-[11.5px] leading-relaxed text-[#68665f]">
+                    结构化 Markdown 需求与交互规格（含页面跳转矩阵与批注待办清单），一键粘贴至飞书文档或 Notion
+                  </p>
+                </div>
+                <div className="mt-4 flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={isHydrating || !prdMarkdown}
+                    onClick={() => copy('prd-bundle', prdMarkdown)}
+                    data-hidesign-copy-prd="true"
+                    className="inline-flex flex-1 items-center justify-center gap-1 rounded-[7px] border border-black/[0.15] bg-white px-2.5 py-2 text-[12px] font-medium text-[#181715] hover:bg-[#f4f3ef] disabled:opacity-45"
+                  >
+                    {copied === 'prd-bundle' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                    {copied === 'prd-bundle' ? '已复制' : '复制 PRD'}
+                  </button>
+                  <a
+                    href={prdMarkdownUrl}
+                    download
+                    className="inline-flex items-center justify-center gap-1 rounded-[7px] border border-black/[0.12] bg-white px-2.5 py-2 text-[12px] text-[#3d3c37] hover:bg-[#f4f3ef]"
+                    title="下载 Markdown PRD 文件"
+                  >
+                    <Download className="h-3.5 w-3.5" /> .md
+                  </a>
+                </div>
+              </div>
+
+              <div className="flex flex-col justify-between rounded-[9px] border border-black/[0.08] bg-[#faf9f6] p-4">
+                <div>
+                  <FileJson className="h-4 w-4 text-[#181715]" />
+                  <h3 className="mt-3 text-[13px] font-medium text-[#181715]">离线归档 .hidesign.json</h3>
+                  <p className="mt-1 text-[11.5px] leading-relaxed text-[#68665f]">
+                    完整导出三阶段内容、版本树、批注记录与自建设计规范，支持离线备份与跨实例一键导入
+                  </p>
+                </div>
+                <a
+                  href={projectArchiveUrl}
+                  download
+                  data-hidesign-export-archive="true"
+                  className="mt-4 inline-flex w-full items-center justify-center gap-1.5 rounded-[7px] border border-black/[0.15] bg-white py-2 text-[12px] font-medium text-[#181715] hover:bg-[#f4f3ef]"
+                >
+                  <Download className="h-3.5 w-3.5" /> 导出 .hidesign.json
+                </a>
+              </div>
+
+              <div className="flex flex-col justify-between rounded-[9px] border border-black/[0.08] bg-[#faf9f6] p-4">
+                <div>
+                  <Printer className="h-4 w-4 text-[#181715]" />
+                  <h3 className="mt-3 text-[13px] font-medium text-[#181715]">单页打印 / PDF</h3>
                   <p className="mt-1 text-[11.5px] leading-relaxed text-[#68665f]">
                     {isEn ? (
                       <>
@@ -2963,6 +3048,52 @@ export const ShareHandoffModal: React.FC<{
               </div>
             </div>
           )}
+
+          {tab === 'prd' &&
+            (isHydrating ? (
+              <div className="rounded-[9px] border border-dashed border-black/[0.12] bg-[#faf9f6] p-8 text-center text-[12.5px] text-[#68665f]">
+                正在组装产品需求与交互规格说明书...
+              </div>
+            ) : (
+              <div className="space-y-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-[9px] border border-black/[0.08] bg-[#faf9f6] px-4 py-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[12.5px] font-medium text-[#181715]">
+                      全阶段合并产品规格 PDF 与飞书 / Notion 结构化 PRD
+                    </div>
+                    <p className="mt-0.5 text-[11.5px] text-[#68665f]">
+                      自动汇总产品简报、已选方向、线框图概览、页面跳转矩阵、双主题视口与团队批注待办清单
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <a
+                      href={specPdfUrl}
+                      download
+                      className="inline-flex items-center gap-1.5 rounded-[7px] bg-[#181715] px-3 py-1.5 text-[12px] font-medium text-white hover:bg-[#2e2c29]"
+                    >
+                      <Download className="h-3.5 w-3.5" /> 下载多页规格 PDF
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => copy('prd', prdMarkdown)}
+                      className="inline-flex items-center gap-1.5 rounded-[7px] border border-black/[0.14] bg-white px-3 py-1.5 text-[12px] font-medium text-[#181715] hover:bg-[#f4f3ef]"
+                    >
+                      {copied === 'prd' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                      {copied === 'prd' ? '已复制 Markdown' : '复制飞书 / Notion PRD'}
+                    </button>
+                  </div>
+                </div>
+                <CodeBox
+                  title={`${project.slug}-prd.md`}
+                  code={prdMarkdown}
+                  copied={copied === 'prd'}
+                  onCopy={() => copy('prd', prdMarkdown)}
+                  onDownload={() =>
+                    download(`${project.slug}-prd.md`, prdMarkdown, 'text/markdown;charset=utf-8')
+                  }
+                />
+              </div>
+            ))}
 
           {tab === 'react' &&
             (isHydratingSelectedScreen ? (

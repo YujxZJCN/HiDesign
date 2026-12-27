@@ -6,7 +6,9 @@ import {
   Check,
   ChevronDown,
   Copy,
+  Download,
   Eye,
+  Folder,
   FolderKanban,
   Globe,
   Home,
@@ -14,26 +16,33 @@ import {
   Pencil,
   Plus,
   RefreshCw,
+  RotateCcw,
   Rss,
   Search,
   SlidersHorizontal,
   SwatchBook,
+  Tag,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
 import {
+  computeTrashDaysRemaining,
   formatDesignSystemTag,
   formatProjectUpdatedAt,
   getDesignSystemSourceBadgeLabel,
   getDesignSystemSourceType,
+  getProjectLifecycleStatusLabel,
   localizeDesignSystemDescription,
+  normalizeProjectLifecycleStatus,
   normalizeProjectRename,
   pluralEn,
+  PROJECT_LIFECYCLE_STATUSES,
   sortProjects,
   type AssetCatalog,
   type DesignSystemCatalogItem,
   type DesignSystemSubscriptionRecord,
+  type ProjectLifecycleStatus,
   type ProjectRecord,
   type ProjectSortOrder,
   type ReferenceImageAttachment,
@@ -62,13 +71,35 @@ import {
   type DesignSystemSourceFilter,
 } from '../../lib/designSystemDisplay';
 
-export type HomeSection = 'home' | 'projects' | 'design-systems';
+export type HomeSection = 'home' | 'projects' | 'design-systems' | 'trash';
+
+function getLifecycleBadgeClass(status: ProjectLifecycleStatus): string {
+  switch (status) {
+    case 'in_review':
+      return 'border border-amber-200/80 bg-amber-50 text-amber-800';
+    case 'approved':
+      return 'border border-emerald-200/80 bg-emerald-50 text-emerald-800';
+    case 'archived':
+      return 'border border-black/[0.08] bg-[#efefec] text-[#666560]';
+    default:
+      return 'border border-black/[0.08] bg-[#f4f3ef] text-[#575652]';
+  }
+}
+
+export interface ProjectLifecycleDraftInput {
+  lifecycleStatus?: ProjectLifecycleStatus;
+  folder?: string | null;
+  tags?: string[] | string | null;
+}
 
 interface EntryHomeViewProps {
   railOpen: boolean;
   onCloseRail?: () => void;
   section: HomeSection;
   projects: ProjectRecord[];
+  trashedProjects?: ProjectRecord[];
+  trashedCount?: number;
+  trashLoading?: boolean;
   catalog: AssetCatalog | null;
   tokensBySlug: Record<string, string>;
   isLiveModel: boolean;
@@ -86,6 +117,15 @@ interface EntryHomeViewProps {
   onRenameProject: (projectId: string, nextName: string) => Promise<void>;
   onDuplicateProject: (projectId: string) => Promise<void>;
   onDeleteProject: (projectId: string) => Promise<void>;
+  onRestoreProject?: (projectId: string) => Promise<void>;
+  onPermanentDeleteProject?: (projectId: string) => Promise<void>;
+  onEmptyTrash?: () => Promise<void>;
+  onUpdateProjectLifecycle?: (
+    projectId: string,
+    input: ProjectLifecycleDraftInput
+  ) => Promise<void>;
+  onImportProjectArchive?: (rawJsonText: string, fileName?: string) => Promise<void>;
+  importingProject?: boolean;
   onCreateFromHero: (input: {
     prompt: string;
     stage: StageMode;
@@ -217,12 +257,16 @@ interface ProjectGridCardProps {
   tokensPending: boolean;
   isRenaming: boolean;
   isDeleting: boolean;
+  isEditingMeta: boolean;
   canWriteProject: boolean;
   canDeleteProject: boolean;
   onOpenProject: (projectId: string) => void;
   onStartRename: (projectId: string) => void;
   onCancelRename: () => void;
   onCommitRename: (projectId: string, nextName: string) => void;
+  onStartEditMeta: (projectId: string) => void;
+  onCancelEditMeta: () => void;
+  onCommitEditMeta?: (projectId: string, input: ProjectLifecycleDraftInput) => void;
   onDuplicateProject: (projectId: string) => Promise<void>;
   onRequestDelete: (projectId: string) => void;
   onCancelDelete: () => void;
@@ -238,19 +282,28 @@ const ProjectGridCard: React.FC<ProjectGridCardProps> = React.memo(({
   tokensPending,
   isRenaming,
   isDeleting,
+  isEditingMeta,
   canWriteProject,
   canDeleteProject,
   onOpenProject,
   onStartRename,
   onCancelRename,
   onCommitRename,
+  onStartEditMeta,
+  onCancelEditMeta,
+  onCommitEditMeta,
   onDuplicateProject,
   onRequestDelete,
   onCancelDelete,
   onConfirmDelete,
 }) => {
-  const { locale, isEn, localizeNode } = useI18n();
+  const { locale, isEn, tx, localizeNode } = useI18n();
   const [renameDraft, setRenameDraft] = useState(proj.name);
+  const effectiveStatus = normalizeProjectLifecycleStatus(proj.lifecycleStatus);
+  const statusLabel = getProjectLifecycleStatusLabel(effectiveStatus, locale);
+  const [statusDraft, setStatusDraft] = useState<ProjectLifecycleStatus>(effectiveStatus);
+  const [folderDraft, setFolderDraft] = useState<string>(proj.folder || '');
+  const [tagsDraft, setTagsDraft] = useState<string>((proj.tags || []).join(', '));
   const modifiedMeta = useMemo(
     () => formatProjectUpdatedAt(proj.updatedAt, locale, nowMs),
     [proj.updatedAt, locale, nowMs]
@@ -261,6 +314,14 @@ const ProjectGridCard: React.FC<ProjectGridCardProps> = React.memo(({
       setRenameDraft(proj.name);
     }
   }, [isRenaming, proj.name]);
+
+  useEffect(() => {
+    if (isEditingMeta) {
+      setStatusDraft(normalizeProjectLifecycleStatus(proj.lifecycleStatus));
+      setFolderDraft(proj.folder || '');
+      setTagsDraft((proj.tags || []).join(', '));
+    }
+  }, [isEditingMeta, proj.lifecycleStatus, proj.folder, proj.tags]);
 
   const activeHtml = useMemo(
     () =>
@@ -274,8 +335,10 @@ const ProjectGridCard: React.FC<ProjectGridCardProps> = React.memo(({
 
   return localizeNode(
     <div
+      data-project-card-id={proj.id}
+      data-project-lifecycle={effectiveStatus}
       onClick={() => {
-        if (!isRenaming && !isDeleting) onOpenProject(proj.id);
+        if (!isRenaming && !isDeleting && !isEditingMeta) onOpenProject(proj.id);
       }}
       className="group relative cursor-pointer overflow-hidden rounded-[8px] border border-black/[0.09] bg-white transition-[border-color,box-shadow] duration-150 [contain:layout_style_paint] hover:border-black/[0.24] hover:shadow-[0_6px_18px_-8px_rgba(24,23,21,0.12)]"
     >
@@ -291,8 +354,28 @@ const ProjectGridCard: React.FC<ProjectGridCardProps> = React.memo(({
         tweaks={proj.productGraph.tweaks}
       />
 
+      {/* Lifecycle Status Pill on top-left of thumbnail */}
+      <div
+        onClick={(e) => {
+          if (canWriteProject && onCommitEditMeta) {
+            e.stopPropagation();
+            onStartEditMeta(proj.id);
+          }
+        }}
+        title={
+          canWriteProject && onCommitEditMeta
+            ? tx('点击设置项目状态、文件夹与标签', 'Click to edit status, folder & tags')
+            : statusLabel
+        }
+        className={`absolute top-2 left-2 z-20 inline-flex items-center gap-1 rounded-[5px] px-1.5 py-0.5 text-[10.5px] font-medium shadow-[0_1px_4px_rgba(20,20,19,0.08)] ${getLifecycleBadgeClass(
+          effectiveStatus
+        )}`}
+      >
+        <span>{statusLabel}</span>
+      </div>
+
       {/* Quiet Hover CRUD Actions (z-20 guarantees crisp layering above scaled iframe covers; od-hover-reveal keeps actions accessible on iPad/touch; avoids backdrop-filter GPU readbacks over scaled iframes during scroll) */}
-      {!isRenaming && !isDeleting && (canWriteProject || canDeleteProject) && (
+      {!isRenaming && !isDeleting && !isEditingMeta && (
         <div
           onClick={(e) => e.stopPropagation()}
           className="od-hover-reveal absolute top-2 right-2 z-20 flex items-center gap-1 rounded-[7px] border border-black/[0.12] bg-white/95 p-0.5 opacity-100 shadow-[0_2px_10px_rgba(20,20,19,0.12)] transition-opacity duration-150 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100"
@@ -307,6 +390,16 @@ const ProjectGridCard: React.FC<ProjectGridCardProps> = React.memo(({
               >
                 <Pencil className="h-3 w-3" />
               </button>
+              {onCommitEditMeta && (
+                <button
+                  type="button"
+                  onClick={() => onStartEditMeta(proj.id)}
+                  className="rounded-[5px] p-1 text-[#3d3d3a] hover:bg-black/[0.06] hover:text-[#141413]"
+                  title="设置状态、文件夹与标签"
+                >
+                  <Tag className="h-3 w-3" />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => void onDuplicateProject(proj.id)}
@@ -317,12 +410,21 @@ const ProjectGridCard: React.FC<ProjectGridCardProps> = React.memo(({
               </button>
             </>
           )}
+          <a
+            href={`/api/projects/${encodeURIComponent(proj.id)}/export?format=hidesign-json`}
+            download
+            onClick={(e) => e.stopPropagation()}
+            className="rounded-[5px] p-1 text-[#3d3d3a] hover:bg-black/[0.06] hover:text-[#141413]"
+            title="导出 .hidesign.json 离线归档"
+          >
+            <Download className="h-3 w-3" />
+          </a>
           {canDeleteProject && (
             <button
               type="button"
               onClick={() => onRequestDelete(proj.id)}
               className="rounded-[5px] p-1 text-[#3d3d3a] hover:bg-red-50 hover:text-red-600"
-              title="删除项目"
+              title="移入回收站"
             >
               <Trash2 className="h-3 w-3" />
             </button>
@@ -338,9 +440,9 @@ const ProjectGridCard: React.FC<ProjectGridCardProps> = React.memo(({
           >
             <span className="min-w-0 truncate text-red-700">
               {isEn ? (
-                <>Delete &ldquo;<RawText>{proj.name}</RawText>&rdquo;?</>
+                <>Move &ldquo;<RawText>{proj.name}</RawText>&rdquo; to Trash (30d)?</>
               ) : (
-                <>确认删除「<RawText>{proj.name}</RawText>」？</>
+                <>移入回收站「<RawText>{proj.name}</RawText>」（30天内可恢复）？</>
               )}
             </span>
             <div className="flex shrink-0 items-center gap-1">
@@ -349,7 +451,7 @@ const ProjectGridCard: React.FC<ProjectGridCardProps> = React.memo(({
                 onClick={() => onConfirmDelete(proj.id)}
                 className="rounded-[5px] bg-red-600 px-2 py-0.5 text-[11px] font-medium whitespace-nowrap text-white"
               >
-                删除
+                移入回收站
               </button>
               <button
                 type="button"
@@ -360,6 +462,64 @@ const ProjectGridCard: React.FC<ProjectGridCardProps> = React.memo(({
               </button>
             </div>
           </div>
+        ) : isEditingMeta && onCommitEditMeta ? (
+          <form
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={(e) => {
+              e.preventDefault();
+              onCommitEditMeta(proj.id, {
+                lifecycleStatus: statusDraft,
+                folder: folderDraft.trim() || null,
+                tags: tagsDraft.trim() || null,
+              });
+            }}
+            className="space-y-1.5 text-[11.5px]"
+          >
+            <div className="flex items-center gap-1.5">
+              <StudioSelect
+                size="xs"
+                aria-label="项目生命周期状态"
+                value={statusDraft}
+                onChange={(e) => setStatusDraft(e.target.value as ProjectLifecycleStatus)}
+                wrapperClassName="w-[104px] shrink-0 rounded-[5px] border border-black/[0.15] bg-white px-2 py-0.5 text-[11.5px] text-[#141413]"
+              >
+                <option value="draft">草稿</option>
+                <option value="in_review">评审中</option>
+                <option value="approved">已定稿</option>
+                <option value="archived">归档</option>
+              </StudioSelect>
+              <input
+                value={folderDraft}
+                onChange={(e) => setFolderDraft(e.target.value)}
+                placeholder="文件夹（选填）"
+                className="min-w-0 flex-1 rounded-[5px] border border-black/[0.15] bg-white px-2 py-0.5 text-[11.5px] text-[#141413] outline-none focus:border-black/[0.32]"
+              />
+            </div>
+            <div className="flex items-center gap-1.5">
+              <input
+                value={tagsDraft}
+                onChange={(e) => setTagsDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') onCancelEditMeta();
+                }}
+                placeholder="标签（逗号分隔，如 Q1, 移动端）"
+                className="min-w-0 flex-1 rounded-[5px] border border-black/[0.15] bg-white px-2 py-0.5 text-[11.5px] text-[#141413] outline-none focus:border-black/[0.32]"
+              />
+              <button
+                type="submit"
+                className="rounded-[5px] bg-[#141413] px-2 py-0.5 text-[11px] font-medium whitespace-nowrap text-white"
+              >
+                保存
+              </button>
+              <button
+                type="button"
+                onClick={onCancelEditMeta}
+                className="rounded-[5px] px-1.5 py-0.5 text-[11px] whitespace-nowrap text-[#666560] hover:bg-black/[0.04]"
+              >
+                取消
+              </button>
+            </div>
+          </form>
         ) : isRenaming ? (
           <form
             onClick={(e) => e.stopPropagation()}
@@ -416,6 +576,30 @@ const ProjectGridCard: React.FC<ProjectGridCardProps> = React.memo(({
             <p className="mt-1 line-clamp-2 min-h-[36px] text-[12px] text-[#666560]">
               <RawText>{proj.productGraph.brief}</RawText>
             </p>
+            {(proj.folder || (proj.tags && proj.tags.length > 0)) && (
+              <div className="mt-2 flex flex-wrap items-center gap-1">
+                {proj.folder && (
+                  <span
+                    data-i18n-raw="true"
+                    className="inline-flex max-w-[140px] items-center gap-1 truncate rounded bg-[#f4f3ef] px-1.5 py-0.5 text-[10.5px] text-[#575652]"
+                    title={proj.folder}
+                  >
+                    <Folder className="h-2.5 w-2.5 shrink-0 text-[#8e8d87]" />
+                    <span className="truncate"><RawText>{proj.folder}</RawText></span>
+                  </span>
+                )}
+                {(proj.tags || []).slice(0, 3).map((tag) => (
+                  <span
+                    key={tag}
+                    data-i18n-raw="true"
+                    className="max-w-[96px] truncate rounded bg-black/[0.04] px-1.5 py-0.5 text-[10px] text-[#666560]"
+                    title={`#${tag}`}
+                  >
+                    #<RawText>{tag}</RawText>
+                  </span>
+                ))}
+              </div>
+            )}
             {modifiedMeta.valid && (
               <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-black/[0.05] pt-2 text-[11px] text-[#8e8d87]">
                 <time
@@ -448,6 +632,28 @@ const ProjectGridCard: React.FC<ProjectGridCardProps> = React.memo(({
             <div className="mt-1 truncate text-[11.5px] text-[#666560]">
               <RawText>{proj.productGraph.brief}</RawText>
             </div>
+            {(proj.folder || (proj.tags && proj.tags.length > 0)) && (
+              <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                {proj.folder && (
+                  <span
+                    data-i18n-raw="true"
+                    className="inline-flex max-w-[120px] items-center gap-1 truncate rounded bg-[#f4f3ef] px-1.5 py-0.5 text-[10px] text-[#575652]"
+                  >
+                    <Folder className="h-2.5 w-2.5 shrink-0 text-[#8e8d87]" />
+                    <span className="truncate"><RawText>{proj.folder}</RawText></span>
+                  </span>
+                )}
+                {(proj.tags || []).slice(0, 2).map((tag) => (
+                  <span
+                    key={tag}
+                    data-i18n-raw="true"
+                    className="max-w-[84px] truncate rounded bg-black/[0.04] px-1.5 py-0.5 text-[10px] text-[#666560]"
+                  >
+                    #<RawText>{tag}</RawText>
+                  </span>
+                ))}
+              </div>
+            )}
             {(dsLabel || modifiedMeta.valid) && (
               <div className="mt-2 flex items-center justify-between gap-2 border-t border-black/[0.05] pt-1.5 text-[11px] text-[#8e8d87]">
                 {dsLabel ? (
@@ -652,6 +858,9 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
   onCloseRail,
   section,
   projects,
+  trashedProjects = [],
+  trashedCount,
+  trashLoading = false,
   catalog,
   tokensBySlug,
   isLiveModel,
@@ -669,6 +878,12 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
   onRenameProject,
   onDuplicateProject,
   onDeleteProject,
+  onRestoreProject,
+  onPermanentDeleteProject,
+  onEmptyTrash,
+  onUpdateProjectLifecycle,
+  onImportProjectArchive,
+  importingProject = false,
   onCreateFromHero,
   onPreviewDesignSystem,
   onEditDesignSystem,
@@ -742,12 +957,19 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
     }
   }
   const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [editingMetaId, setEditingMetaId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [confirmPermanentDeleteId, setConfirmPermanentDeleteId] = useState<string | null>(null);
+  const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
+  const [statusFilter, setStatusFilter] = useState<'all' | ProjectLifecycleStatus>('all');
+  const [folderFilter, setFolderFilter] = useState<string>('all');
+  const [tagFilter, setTagFilter] = useState<string>('all');
   const [dsSearch, setDsSearch] = useState('');
   const [dsCategory, setDsCategory] = useState<string>('all');
   const [dsSourceFilter, setDsSourceFilter] = useState<DesignSystemSourceFilter>('all');
   const [dsPolarityFilter, setDsPolarityFilter] = useState<DesignSystemPolarityFilter>('all');
   const heroFileRef = useRef<HTMLInputElement>(null);
+  const importArchiveFileRef = useRef<HTMLInputElement>(null);
   const mainScrollRef = useRef<HTMLElement>(null);
   const projectsRef = useRef<ProjectRecord[]>(projects);
   projectsRef.current = projects;
@@ -909,18 +1131,72 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
     [projects, projectSort, locale]
   );
 
+  const projectFacets = useMemo(() => {
+    const statusCounts: Record<ProjectLifecycleStatus, number> = {
+      draft: 0,
+      in_review: 0,
+      approved: 0,
+      archived: 0,
+    };
+    const folderCounts = new Map<string, number>();
+    const tagCounts = new Map<string, number>();
+    for (const p of projects) {
+      const st = normalizeProjectLifecycleStatus(p.lifecycleStatus);
+      statusCounts[st] += 1;
+      if (p.folder) {
+        folderCounts.set(p.folder, (folderCounts.get(p.folder) || 0) + 1);
+      }
+      if (Array.isArray(p.tags)) {
+        for (const tg of p.tags) {
+          tagCounts.set(tg, (tagCounts.get(tg) || 0) + 1);
+        }
+      }
+    }
+    return {
+      statusCounts,
+      folders: Array.from(folderCounts.entries()).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])),
+      tags: Array.from(tagCounts.entries()).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])),
+    };
+  }, [projects]);
+
+  useEffect(() => {
+    if (folderFilter !== 'all' && !projectFacets.folders.some(([f]) => f === folderFilter)) {
+      setFolderFilter('all');
+    }
+  }, [folderFilter, projectFacets.folders]);
+
+  useEffect(() => {
+    if (tagFilter !== 'all' && !projectFacets.tags.some(([tg]) => tg === tagFilter)) {
+      setTagFilter('all');
+    }
+  }, [tagFilter, projectFacets.tags]);
+
+  const effectiveTrashedCount =
+    typeof trashedCount === 'number' ? trashedCount : trashedProjects.length;
+
   const filteredProjects = useMemo(() => {
     const q = projectSearch.trim().toLowerCase();
-    const matched = !q
-      ? projects
-      : projects.filter(
-          (p) =>
-            p.name.toLowerCase().includes(q) ||
-            p.productGraph.brief.toLowerCase().includes(q) ||
-            matchesProjectDesignSystemSearch(p.productGraph.designSystemSlug, q, designSystems)
-        );
+    const matched = projects.filter((p) => {
+      if (statusFilter !== 'all' && normalizeProjectLifecycleStatus(p.lifecycleStatus) !== statusFilter) {
+        return false;
+      }
+      if (folderFilter !== 'all' && p.folder !== folderFilter) {
+        return false;
+      }
+      if (tagFilter !== 'all' && !(Array.isArray(p.tags) && p.tags.includes(tagFilter))) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        p.name.toLowerCase().includes(q) ||
+        p.productGraph.brief.toLowerCase().includes(q) ||
+        Boolean(p.folder && p.folder.toLowerCase().includes(q)) ||
+        Boolean(p.tags && p.tags.some((tg) => tg.toLowerCase().includes(q))) ||
+        matchesProjectDesignSystemSearch(p.productGraph.designSystemSlug, q, designSystems)
+      );
+    });
     return sortProjects(matched, projectSort, locale);
-  }, [projects, projectSearch, designSystems, projectSort, locale]);
+  }, [projects, projectSearch, statusFilter, folderFilter, tagFilter, designSystems, projectSort, locale]);
 
   const addHeroImages = (files: FileList | File[]) => {
     setHeroImageError(null);
@@ -979,6 +1255,8 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
   const stageLabel = getStageLabel;
 
   const handleStartRename = useCallback((projectId: string) => {
+    setEditingMetaId(null);
+    setConfirmDeleteId(null);
     setRenamingId(projectId);
   }, []);
   const handleCancelRename = useCallback(() => {
@@ -995,7 +1273,44 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
     },
     [onRenameProject]
   );
+  const handleStartEditMeta = useCallback((projectId: string) => {
+    setRenamingId(null);
+    setConfirmDeleteId(null);
+    setEditingMetaId(projectId);
+  }, []);
+  const handleCancelEditMeta = useCallback(() => {
+    setEditingMetaId(null);
+  }, []);
+  const handleCommitEditMeta = useCallback(
+    (projectId: string, input: ProjectLifecycleDraftInput) => {
+      setEditingMetaId(null);
+      if (onUpdateProjectLifecycle) {
+        void onUpdateProjectLifecycle(projectId, input);
+      }
+    },
+    [onUpdateProjectLifecycle]
+  );
+  const handleTriggerImportArchive = useCallback(() => {
+    if (!canWriteProject || !onImportProjectArchive || importingProject) return;
+    importArchiveFileRef.current?.click();
+  }, [canWriteProject, onImportProjectArchive, importingProject]);
+  const handleImportArchiveFileSelected = useCallback(
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file || !onImportProjectArchive) return;
+      try {
+        const text = await file.text();
+        await onImportProjectArchive(text, file.name);
+      } catch {
+        // Parent handler displays localized toast on invalid JSON
+      }
+    },
+    [onImportProjectArchive]
+  );
   const handleRequestDelete = useCallback((projectId: string) => {
+    setRenamingId(null);
+    setEditingMetaId(null);
     setConfirmDeleteId(projectId);
   }, []);
   const handleCancelDelete = useCallback(() => {
@@ -1036,12 +1351,16 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
         tokensPending={tokensPending}
         isRenaming={canWriteProject && renamingId === proj.id}
         isDeleting={canDeleteProject && confirmDeleteId === proj.id}
+        isEditingMeta={canWriteProject && editingMetaId === proj.id}
         canWriteProject={canWriteProject}
         canDeleteProject={canDeleteProject}
         onOpenProject={onOpenProject}
         onStartRename={handleStartRename}
         onCancelRename={handleCancelRename}
         onCommitRename={handleCommitRename}
+        onStartEditMeta={handleStartEditMeta}
+        onCancelEditMeta={handleCancelEditMeta}
+        onCommitEditMeta={onUpdateProjectLifecycle ? handleCommitEditMeta : undefined}
         onDuplicateProject={onDuplicateProject}
         onRequestDelete={handleRequestDelete}
         onCancelDelete={handleCancelDelete}
@@ -1087,6 +1406,12 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
                   label: '设计规范',
                   count: designSystems.length || 35,
                   icon: <SwatchBook className="h-3.5 w-3.5 shrink-0" />,
+                },
+                {
+                  id: 'trash',
+                  label: '回收站',
+                  ...(effectiveTrashedCount > 0 ? { count: effectiveTrashedCount } : {}),
+                  icon: <Trash2 className="h-3.5 w-3.5 shrink-0" />,
                 },
               ] as Array<{ id: HomeSection; label: string; count?: number; icon: React.ReactNode }>
             ).map((item) => (
@@ -1161,6 +1486,15 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
         data-hidesign-scroll-root="true"
         className="od-safe-pb-3 thin-scroll min-w-0 flex-1 overflow-y-auto bg-[#fcfbf9]"
       >
+        {/* Hidden `.hidesign.json` single-project archive file picker */}
+        <input
+          ref={importArchiveFileRef}
+          type="file"
+          accept=".json,application/json"
+          className="hidden"
+          onChange={(e) => void handleImportArchiveFileSelected(e)}
+        />
+
         {/* Compact Section Switcher (visible below md, or whenever left rail is collapsed such as 768px-899px iPad Portrait) */}
         <div
           data-home-section-switcher="true"
@@ -1173,6 +1507,10 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
               { id: 'home', label: '开始' },
               { id: 'projects', label: `项目 (${projects.length})` },
               { id: 'design-systems', label: `设计规范 (${designSystems.length || 35})` },
+              {
+                id: 'trash',
+                label: effectiveTrashedCount > 0 ? `回收站 (${effectiveTrashedCount})` : '回收站',
+              },
             ] as Array<{ id: HomeSection; label: string }>
           ).map((item) => (
             <button
@@ -1195,6 +1533,19 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
             <div className="w-full">
               <div className="mb-4 flex items-center justify-between gap-2">
                 <h1 className="studio-title text-[21px] sm:text-[24px]">新建项目</h1>
+                {canWriteProject && onImportProjectArchive && (
+                  <button
+                    type="button"
+                    data-hidesign-import-archive="home"
+                    disabled={importingProject}
+                    onClick={handleTriggerImportArchive}
+                    className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[7px] border border-black/[0.12] bg-white px-3 text-[12px] font-medium text-[#181715] transition hover:border-black/[0.28] hover:bg-[#faf9f6] disabled:opacity-45"
+                    title="导入离线备份的 .hidesign.json 项目归档文件"
+                  >
+                    <Upload className="h-3.5 w-3.5 shrink-0 text-[#57554e]" />
+                    <span>{importingProject ? '导入中...' : '导入项目'}</span>
+                  </button>
+                )}
               </div>
 
               <form
@@ -1613,6 +1964,18 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
                 <span className="font-mono text-[12px] text-[#8e8c84]">{projects.length}</span>
               </div>
               <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+                {canWriteProject && onImportProjectArchive && (
+                  <button
+                    type="button"
+                    data-hidesign-import-archive="projects"
+                    disabled={importingProject}
+                    onClick={handleTriggerImportArchive}
+                    className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[7px] border border-black/[0.12] bg-white px-3 text-[12px] font-medium text-[#181715] transition hover:border-black/[0.28] hover:bg-[#faf9f6] disabled:opacity-45"
+                  >
+                    <Upload className="h-3.5 w-3.5 shrink-0 text-[#57554e]" />
+                    <span>{importingProject ? '导入中...' : '导入 .hidesign.json'}</span>
+                  </button>
+                )}
                 <StudioSelect
                   size="xs"
                   data-hidesign-project-sort="projects"
@@ -1630,19 +1993,125 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
                   <input
                     value={projectSearch}
                     onChange={(e) => setProjectSearch(e.target.value)}
-                    placeholder="搜索项目名称或规范..."
+                    placeholder="搜索名称、文件夹、标签或规范..."
                     className="h-8 w-full rounded-[7px] border border-black/[0.09] bg-[#f8f8f7] pr-3 pl-8 text-[12px] text-[#141413] outline-none focus:border-black/[0.28] focus:bg-white"
                   />
                 </div>
               </div>
             </div>
+
+            {/* Lifecycle Status, Folder & Tag Filters */}
+            {projects.length > 0 && (
+              <div className="mt-4 space-y-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setStatusFilter('all')}
+                    className={`rounded-[6px] px-2.5 py-1 text-[11.5px] transition ${
+                      statusFilter === 'all'
+                        ? 'bg-[#141413] font-medium text-white'
+                        : 'bg-[#f4f3ef] text-[#575652] hover:bg-black/[0.08] hover:text-[#141413]'
+                    }`}
+                  >
+                    全部状态 ({projects.length})
+                  </button>
+                  {PROJECT_LIFECYCLE_STATUSES.map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      data-project-status-filter={st}
+                      onClick={() => setStatusFilter((prev) => (prev === st ? 'all' : st))}
+                      className={`rounded-[6px] px-2.5 py-1 text-[11.5px] transition ${
+                        statusFilter === st
+                          ? 'bg-[#141413] font-medium text-white'
+                          : 'bg-[#f4f3ef] text-[#575652] hover:bg-black/[0.08] hover:text-[#141413]'
+                      }`}
+                    >
+                      {getProjectLifecycleStatusLabel(st, locale)} ({projectFacets.statusCounts[st]})
+                    </button>
+                  ))}
+                </div>
+
+                {(projectFacets.folders.length > 0 || projectFacets.tags.length > 0) && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {projectFacets.folders.map(([folderName, count]) => (
+                      <button
+                        key={`folder:${folderName}`}
+                        type="button"
+                        onClick={() =>
+                          setFolderFilter((prev) => (prev === folderName ? 'all' : folderName))
+                        }
+                        className={`inline-flex items-center gap-1 rounded-[6px] px-2 py-0.5 text-[11px] transition ${
+                          folderFilter === folderName
+                            ? 'bg-[#181715] font-medium text-white'
+                            : 'border border-black/[0.09] bg-white text-[#575652] hover:border-black/[0.25]'
+                        }`}
+                      >
+                        <Folder className="h-3 w-3 shrink-0" />
+                        <span data-i18n-raw="true"><RawText>{folderName}</RawText></span>
+                        <span className="opacity-70">({count})</span>
+                      </button>
+                    ))}
+                    {projectFacets.tags.map(([tagName, count]) => (
+                      <button
+                        key={`tag:${tagName}`}
+                        type="button"
+                        onClick={() => setTagFilter((prev) => (prev === tagName ? 'all' : tagName))}
+                        className={`inline-flex items-center gap-0.5 rounded-[6px] px-2 py-0.5 text-[11px] transition ${
+                          tagFilter === tagName
+                            ? 'bg-[#181715] font-medium text-white'
+                            : 'border border-black/[0.08] bg-[#faf9f6] text-[#666560] hover:border-black/[0.22]'
+                        }`}
+                      >
+                        <span data-i18n-raw="true">#<RawText>{tagName}</RawText></span>
+                        <span className="opacity-70">({count})</span>
+                      </button>
+                    ))}
+                    {(statusFilter !== 'all' || folderFilter !== 'all' || tagFilter !== 'all') && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStatusFilter('all');
+                          setFolderFilter('all');
+                          setTagFilter('all');
+                        }}
+                        className="px-1.5 py-0.5 text-[11px] text-[#68665f] underline underline-offset-2 hover:text-[#181715]"
+                      >
+                        清除筛选
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
             {filteredProjects.length === 0 ? (
-              projectSearch.trim() ? (
+              projectSearch.trim() || statusFilter !== 'all' || folderFilter !== 'all' || tagFilter !== 'all' ? (
                 <div className="mt-8 rounded-[10px] border border-dashed border-black/[0.1] bg-[#fafaf9] px-6 py-12 text-center text-[12.5px] text-[#666560]">
-                  {isEn ? (
-                    <>No projects matching &ldquo;<RawText>{projectSearch.trim()}</RawText>&rdquo;</>
-                  ) : (
-                    <>没有找到与「<RawText>{projectSearch.trim()}</RawText>」匹配的项目</>
+                  <div>
+                    {projectSearch.trim() ? (
+                      isEn ? (
+                        <>No projects matching &ldquo;<RawText>{projectSearch.trim()}</RawText>&rdquo;</>
+                      ) : (
+                        <>没有找到与「<RawText>{projectSearch.trim()}</RawText>」匹配的项目</>
+                      )
+                    ) : (
+                      '当前筛选条件下暂无匹配项目'
+                    )}
+                  </div>
+                  {(statusFilter !== 'all' || folderFilter !== 'all' || tagFilter !== 'all' || projectSearch.trim()) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProjectSearch('');
+                        setStatusFilter('all');
+                        setFolderFilter('all');
+                        setTagFilter('all');
+                      }}
+                      className="mt-2.5 rounded-[6px] border border-black/[0.12] bg-white px-3 py-1 text-[11.5px] text-[#181715] hover:border-black/[0.28]"
+                    >
+                      重置筛选条件
+                    </button>
                   )}
                 </div>
               ) : (
@@ -1950,6 +2419,180 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
                 />
               ))}
             </div>
+            )}
+          </div>
+        )}
+
+        {section === 'trash' && (
+          <div className="mx-auto max-w-[1000px] px-4 py-6 sm:px-8 sm:py-9" data-hidesign-trash-section="true">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-black/[0.06] pb-5">
+              <div className="flex items-center gap-2">
+                <h1 className="studio-title text-[22px]">回收站</h1>
+                <span className="font-mono text-[12px] text-[#8e8c84]">
+                  {trashedProjects.length}
+                </span>
+              </div>
+              {canDeleteProject && onEmptyTrash && trashedProjects.length > 0 && (
+                !confirmEmptyTrash ? (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmEmptyTrash(true)}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-[7px] border border-red-200 bg-white px-3 text-[12px] font-medium text-red-700 transition hover:bg-red-50"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>清空回收站</span>
+                  </button>
+                ) : (
+                  <div className="inline-flex items-center gap-1.5 rounded-[7px] border border-red-200 bg-red-50 px-2.5 py-1 text-[11.5px] text-red-800">
+                    <span>
+                      {isEn
+                        ? `Permanently purge all ${trashedProjects.length} project(s)?`
+                        : `确认彻底清除全部 ${trashedProjects.length} 个项目？`}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmEmptyTrash(false);
+                        void onEmptyTrash();
+                      }}
+                      className="rounded bg-red-600 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-red-700"
+                    >
+                      彻底清空
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmEmptyTrash(false)}
+                      className="rounded px-1.5 py-0.5 text-[11px] text-[#666560] hover:bg-black/[0.05]"
+                    >
+                      取消
+                    </button>
+                  </div>
+                )
+              )}
+            </div>
+
+            <div className="mt-4 rounded-[8px] border border-black/[0.08] bg-[#faf9f6] px-3.5 py-2.5 text-[11.5px] text-[#57554e]">
+              移入回收站的项目将在 30 天后自动彻底清理；处于回收站期间，公开分享链接将自动隐藏停用。
+            </div>
+
+            {trashLoading ? (
+              <div className="mt-8 rounded-[10px] border border-dashed border-black/[0.1] bg-[#fafaf9] px-6 py-12 text-center text-[12.5px] text-[#8e8c84]">
+                正在读取回收站项目...
+              </div>
+            ) : trashedProjects.length === 0 ? (
+              <div className="mt-8 rounded-[10px] border border-dashed border-black/[0.1] bg-[#fafaf9] px-6 py-12 text-center">
+                <div className="text-[13px] font-medium text-[#141413]">回收站为空</div>
+                <p className="mt-1 text-[12px] text-[#8e8c84]">
+                  最近 30 天内没有被移入回收站的项目。
+                </p>
+              </div>
+            ) : (
+              <div className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                {trashedProjects.map((proj) => {
+                  const daysLeft = computeTrashDaysRemaining(proj.deletedAt, nowMs);
+                  const isConfirmPerm = confirmPermanentDeleteId === proj.id;
+                  const dsSlug = (proj.productGraph.designSystemSlug || '').trim();
+                  const activeHtml =
+                    (proj.activeScreenFilePath && proj.files[proj.activeScreenFilePath]) ||
+                    proj.files['index.html'] ||
+                    Object.values(proj.files)[0] ||
+                    '';
+                  return (
+                    <div
+                      key={proj.id}
+                      data-trashed-project-id={proj.id}
+                      className="flex flex-col justify-between overflow-hidden rounded-[8px] border border-black/[0.09] bg-white"
+                    >
+                      <div className="relative opacity-85">
+                        <ProjectThumbnailCover
+                          data-i18n-raw="true"
+                          activeStage={proj.activeStage}
+                          html={activeHtml}
+                          title={proj.name}
+                          sketchSceneJson={proj.sketchSceneJson}
+                          productGraph={proj.productGraph}
+                          tokensCss={dsSlug ? tokensBySlug[dsSlug] : undefined}
+                          tokensPending={false}
+                          tweaks={proj.productGraph.tweaks}
+                        />
+                        <span className="absolute top-2 left-2 z-20 rounded-[5px] border border-amber-200 bg-amber-50/95 px-1.5 py-0.5 text-[10.5px] font-medium text-amber-900">
+                          {isEn
+                            ? `${daysLeft} ${pluralEn(daysLeft, 'day', 'days')} left`
+                            : `剩余 ${daysLeft} 天清理`}
+                        </span>
+                      </div>
+                      <div className="flex flex-1 flex-col justify-between px-3.5 py-3">
+                        <div>
+                          <div
+                            data-i18n-raw="true"
+                            className="truncate text-[13.5px] font-medium text-[#141413]"
+                            title={proj.name}
+                          >
+                            <RawText>{proj.name}</RawText>
+                          </div>
+                          <p className="mt-1 line-clamp-2 text-[12px] text-[#666560]">
+                            <RawText>{proj.productGraph.brief}</RawText>
+                          </p>
+                        </div>
+
+                        <div className="mt-3 border-t border-black/[0.06] pt-2.5">
+                          {isConfirmPerm ? (
+                            <div className="flex items-center justify-between gap-2 text-[11.5px]">
+                              <span className="truncate text-red-700">不可恢复，确认彻底删除？</span>
+                              <div className="flex shrink-0 items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setConfirmPermanentDeleteId(null);
+                                    if (onPermanentDeleteProject) {
+                                      void onPermanentDeleteProject(proj.id);
+                                    }
+                                  }}
+                                  className="rounded-[5px] bg-red-600 px-2 py-0.5 text-[11px] font-medium text-white"
+                                >
+                                  彻底删除
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmPermanentDeleteId(null)}
+                                  className="rounded-[5px] px-1.5 py-0.5 text-[11px] text-[#666560] hover:bg-black/[0.04]"
+                                >
+                                  取消
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="flex items-center justify-between gap-2">
+                              {canWriteProject && onRestoreProject ? (
+                                <button
+                                  type="button"
+                                  onClick={() => void onRestoreProject(proj.id)}
+                                  className="inline-flex flex-1 items-center justify-center gap-1 rounded-[6px] bg-[#141413] px-2.5 py-1 text-[11.5px] font-medium text-white hover:bg-[#2b2b28]"
+                                >
+                                  <RotateCcw className="h-3 w-3" />
+                                  <span>恢复项目</span>
+                                </button>
+                              ) : (
+                                <span />
+                              )}
+                              {canDeleteProject && onPermanentDeleteProject && (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmPermanentDeleteId(proj.id)}
+                                  className="inline-flex items-center justify-center gap-1 rounded-[6px] border border-black/[0.12] bg-white px-2.5 py-1 text-[11.5px] text-[#575652] hover:border-red-200 hover:bg-red-50 hover:text-red-700"
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                  <span>彻底删除</span>
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             )}
           </div>
         )}

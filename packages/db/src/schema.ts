@@ -168,3 +168,36 @@ export const notifications = pgTable('notifications', {
   readAt: timestamp('read_at'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
+
+export const personalAccessTokens = pgTable('personal_access_tokens', {
+  id: text('id').primaryKey(),
+  tokenHash: text('token_hash').notNull().unique(),
+  tokenPrefix: text('token_prefix').notNull(),
+  name: text('name').notNull(),
+  userId: text('user_id').notNull(),
+  workspaceId: text('workspace_id').notNull().default('ws-demo'),
+  scopesJson: jsonb('scopes_json').notNull().default(['read']),
+  lastUsedAt: timestamp('last_used_at'),
+  expiresAt: timestamp('expires_at'),
+  revokedAt: timestamp('revoked_at'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const workspaceBrandAssets = pgTable('workspace_brand_assets', {
+  id: text('id').primaryKey(),
+  workspaceId: text('workspace_id').notNull().default('ws-demo'),
+  kind: text('kind').notNull(), // 'logo' | 'image' | 'font'
+  name: text('name').notNull(),
+  slug: text('slug').notNull(),
+  mimeType: text('mime_type').notNull(),
+  byteSize: integer('byte_size').notNull().default(0),
+  fontFamily: text('font_family'),
+  fontWeight: text('font_weight'),
+  fontStyle: text('font_style'),
+  dataUrl: text('data_url').notNull(),
+  createdByUserId: text('created_by_user_id'),
+  createdByName: text('created_by_name'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+

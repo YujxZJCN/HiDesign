@@ -10,13 +10,18 @@ import {
   getAuthMode,
   getProjectById,
   getUserUnreadNotificationCount,
+  isProjectTrashed,
   resolveRequestUser,
+  restoreTrashedProject,
+  softDeleteProject,
   updateProjectAtomic,
+  updateProjectLifecycleMetadata,
   updateProjectShareSettings,
 } from '@hidesign/db';
 import {
   applyProjectPatch,
   isViewNavigationOnlyProjectPatch,
+  normalizeProjectLifecycleStatus,
   resolveRequestUiLocale,
   stripHistoricalVersionContent,
   type ApplyProjectPatchMergeSummary,
@@ -119,12 +124,13 @@ export async function PUT(
     if (!parsedPatch.ok) {
       return parsedPatch.response;
     }
-    // Share slugs and share security controls are strictly server-managed via POST action="update-share"
+    // Share slugs, share security controls, and soft-delete state are strictly server-managed
     const {
       shareSlug: _ignoreShareSlug,
       shareConfig: _ignoreShareConfig,
+      deletedAt: _ignoreDeletedAt,
       ...safePatch
-    } = parsedPatch.data;
+    } = parsedPatch.data as ProjectPatchPayload & { shareConfig?: unknown; deletedAt?: unknown };
     const senderClientId =
       typeof safePatch.collabClientId === 'string'
         ? safePatch.collabClientId.trim().slice(0, 80) || undefined
@@ -153,11 +159,16 @@ export async function PUT(
       : [];
     let wasSuperseded = false;
     let wasNoopViewPatch = false;
+    let wasTrashed = false;
     const isViewOnlyPatch = isViewNavigationOnlyProjectPatch(safePatch);
     const saved = await updateProjectAtomic(
       id,
       user.workspaceId,
       (existing) => {
+        if (isProjectTrashed(existing)) {
+          wasTrashed = true;
+          return existing;
+        }
         if (clientSeqKey && (incomingSeq !== undefined || supersededSeqs.length > 0)) {
           const supSet = getSupersededSeqSet(clientSeqKey, true)!;
           if (incomingSeq !== undefined && supSet.has(incomingSeq)) {
@@ -196,7 +207,7 @@ export async function PUT(
       },
       { preserveUpdatedAt: isViewOnlyPatch }
     );
-    if (!saved) {
+    if (!saved || wasTrashed) {
       return NextResponse.json({ error: 'Project not found' }, { status: 404 });
     }
     if (wasSuperseded) {
@@ -282,6 +293,9 @@ export async function POST(
       expiresAt?: string | null;
       allowComments?: boolean;
       exposeInternalComments?: boolean;
+      lifecycleStatus?: unknown;
+      folder?: string | null;
+      tags?: string[] | string | null;
       collabClientId?: string;
       locale?: unknown;
     }>(request, {
@@ -308,9 +322,63 @@ export async function POST(
         { status: 201 }
       );
     }
+    if (body.action === 'restore') {
+      const denied = checkWorkspacePermission(user, 'project:write', request);
+      if (denied) return denied;
+      const restored = await restoreTrashedProject(id, user.workspaceId);
+      if (!restored) return NextResponse.json({ error: 'Project not found' }, { status: 404 });
+      const cleanRestored = sanitizeWorkspaceProjectShareSecrets(restored);
+      publishCollabProjectUpdate({
+        workspaceId: user.workspaceId,
+        projectId: cleanRestored.id,
+        senderClientId,
+        senderUserId: user.id,
+        senderUserName: user.name,
+        updatedAt: cleanRestored.updatedAt,
+        changedKeys: ['deletedAt'],
+        project: cleanRestored,
+      });
+      return NextResponse.json({
+        project: lite ? stripHistoricalVersionContent(cleanRestored) : cleanRestored,
+      });
+    }
+    if (body.action === 'update-lifecycle') {
+      const denied = checkWorkspacePermission(user, 'project:write', request);
+      if (denied) return denied;
+      const activeExisting = await getProjectById(id, user.workspaceId);
+      if (!activeExisting) {
+        return NextResponse.json({ error: 'Project not found' }, { status: 404 });
+      }
+      const updated = await updateProjectLifecycleMetadata(id, user.workspaceId, {
+        ...(body.lifecycleStatus !== undefined
+          ? { lifecycleStatus: normalizeProjectLifecycleStatus(body.lifecycleStatus) }
+          : {}),
+        ...(body.folder !== undefined ? { folder: body.folder } : {}),
+        ...(body.tags !== undefined ? { tags: body.tags } : {}),
+      });
+      if (!updated) return NextResponse.json({ error: 'Project not found' }, { status: 404 });
+      const cleanUpdated = sanitizeWorkspaceProjectShareSecrets(updated);
+      publishCollabProjectUpdate({
+        workspaceId: user.workspaceId,
+        projectId: cleanUpdated.id,
+        senderClientId,
+        senderUserId: user.id,
+        senderUserName: user.name,
+        updatedAt: cleanUpdated.updatedAt,
+        changedKeys: ['lifecycleStatus', 'folder', 'tags'],
+        project: cleanUpdated,
+      });
+      return NextResponse.json({
+        project: lite ? stripHistoricalVersionContent(cleanUpdated) : cleanUpdated,
+      });
+    }
     if (body.action === 'update-share') {
       const denied = checkWorkspacePermission(user, 'project:share', request);
       if (denied) return denied;
+      const activeExisting = await getProjectById(id, user.workspaceId);
+      if (!activeExisting) {
+        return NextResponse.json({ error: 'Project not found' }, { status: 404 });
+      }
       let updated;
       try {
         updated = await updateProjectShareSettings(id, user.workspaceId, {
@@ -361,12 +429,32 @@ export async function DELETE(
     const denied = checkWorkspacePermission(user, 'project:delete', request);
     if (denied) return denied;
     const { id } = await context.params;
+    const url = new URL(request.url);
+    const permanent = url.searchParams.get('permanent') === '1';
+
     await cancelProjectAgentRuns(id, user.workspaceId).catch(() => 0);
     cancelProjectTensionShuffleJobs(id, user.workspaceId);
-    const ok = await deleteProject(id, user.workspaceId);
-    if (!ok) {
-      return NextResponse.json({ error: 'Project not found' }, { status: 404 });
+
+    let deletedAt: string | undefined;
+    if (permanent) {
+      const ok = await deleteProject(id, user.workspaceId);
+      if (!ok) {
+        return NextResponse.json({ error: 'Project not found' }, { status: 404 });
+      }
+    } else {
+      const existing = await getProjectById(id, user.workspaceId, { includeTrashed: true });
+      if (!existing) {
+        return NextResponse.json({ error: 'Project not found' }, { status: 404 });
+      }
+      const trashed = isProjectTrashed(existing)
+        ? existing
+        : await softDeleteProject(id, user.workspaceId);
+      if (!trashed) {
+        return NextResponse.json({ error: 'Project not found' }, { status: 404 });
+      }
+      deletedAt = trashed.deletedAt || undefined;
     }
+
     const notifCleanup = await deleteProjectNotifications(id, user.workspaceId).catch(() => ({
       removedCount: 0,
       affectedUserIds: [],
@@ -387,7 +475,12 @@ export async function DELETE(
       projectId: id,
       senderUserId: user.id,
     });
-    return NextResponse.json({ ok: true, id });
+    return NextResponse.json({
+      ok: true,
+      id,
+      permanent,
+      ...(deletedAt ? { deletedAt } : {}),
+    });
   } catch (err) {
     return NextResponse.json({ error: String(err) }, { status: 500 });
   }
