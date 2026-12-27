@@ -920,6 +920,12 @@ const ZH_TO_EN_PATTERNS: readonly PatternRule[] = [
   [/^替换品牌图片\s*\((.+)\)$/, (_m, n) => `Replace brand image (${n})`],
   [/^插入品牌资产\s*\((.+)\)$/, (_m, n) => `Insert brand asset (${n})`],
 
+  // --- P1-B3 Dynamic Rules (PATs & Live MCP Version Snapshots) ---
+  [/^当前空间最多保留\s*(\d+)\s*个有效个人访问令牌$/, (_m, n) => `You can keep up to ${pluralEn(n, 'active Personal Access Token')} per workspace`],
+  [/^个人访问令牌\s*·\s*MCP \/ API\s*\((\d+)\)$/, (_m, n) => `Personal Access Tokens · MCP / API (${n})`],
+  [/^MCP 远程写回\s*\((.+)\)$/, (_m, fp) => `MCP remote sync (${fp})`],
+  [/^MCP 节点修补\s*\((.+)\)$/, (_m, id) => `MCP element patch (${id})`],
+
   // --- Broad Catch-All Suffix / Prefix Rules (MUST stay last so specific rules are never shadowed) ---
   [/^移除\s+(.+)$/, (_m, m) => `Remove ${trSub(m)}`],
   [/^(.+?)规范$/, (_m, p) => {
@@ -1416,6 +1422,8 @@ const SYSTEM_VERSION_PATTERNS: readonly PatternRule[] = [
     (_m, rest) => `Direct edit: ${rest.split(/\s*\+\s*/).map(localizeDirectEditPart).join(' + ')}`,
   ],
   [/^手写源码更新\s*\((.+)\)$/, (_m, fp) => `Manual HTML edit (${fp})`],
+  [/^MCP 远程写回\s*\((.+)\)$/, (_m, fp) => `MCP remote sync (${fp})`],
+  [/^MCP 节点修补\s*\((.+)\)$/, (_m, id) => `MCP element patch (${id})`],
   [/^手动编辑前自动备份[（(](.+?)[）)]$/, (_m, t) => `Auto-backup before manual edit (${localizeBackupTargetName(t)})`],
   [/^Auto-backup before manual edit \((首页|草图)\)$/, (_m, t) => `Auto-backup before manual edit (${localizeBackupTargetName(t)})`],
   [/^覆盖前自动备份[（(](.+?)[）)]$/, (_m, t) => `Auto-backup before overwrite (${localizeBackupTargetName(t)})`],

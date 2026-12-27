@@ -27,6 +27,7 @@ import {
   Terminal,
   Trash2,
   User,
+  Wand2,
   X,
 } from 'lucide-react';
 import {
@@ -63,6 +64,10 @@ import {
   type WorkspaceSummary,
 } from '@hidesign/shared';
 import { buildReactTailwindComponent, buildStandaloneInlinedHtml } from '../lib/exporters';
+import {
+  buildInteractiveNextJsScreen,
+  buildInteractiveVue3Sfc,
+} from '../lib/interactiveCodeExporter';
 import { buildStructuredPrdMarkdown } from '../lib/productSpecExporter';
 import { copyTextToClipboard } from '../lib/clipboard';
 import {
@@ -2033,10 +2038,17 @@ export const ShareHandoffModal: React.FC<{
   onSelectScreenFile,
   onFocusComment,
 }) => {
-  const { locale, isEn, localizeNode } = useI18n();
+  const { locale, isEn, t, localizeNode } = useI18n();
   const isHydrating = Boolean(hydrating ?? rawProject.listSummaryOnly);
   const project = useMemo(() => normalizeProjectScreens(rawProject), [rawProject]);
-  const [tab, setTab] = useState<'share' | 'export' | 'prd' | 'react' | 'html' | 'tokens' | 'mcp'>('share');
+  const [tab, setTab] = useState<'share' | 'export' | 'prd' | 'react' | 'vue' | 'html' | 'tokens' | 'mcp'>('share');
+  const [reactCodeMode, setReactCodeMode] = useState<'nextjs' | 'standalone'>('nextjs');
+  const [aiTranspiling, setAiTranspiling] = useState(false);
+  const [aiOverrideByKey, setAiOverrideByKey] = useState<Record<string, string>>({});
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [mintedPatToken, setMintedPatToken] = useState<string | null>(null);
+  const [patMintBusy, setPatMintBusy] = useState(false);
+  const [patMintError, setPatMintError] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const [shareBusy, setShareBusy] = useState(false);
   const [confirmRotate, setConfirmRotate] = useState(false);
@@ -2131,6 +2143,31 @@ export const ShareHandoffModal: React.FC<{
       dsCompactLabel,
     ]
   );
+  const nextJsScreen = useMemo(
+    () =>
+      open && (tab === 'react' || tab === 'export') && activeHtml.trim()
+        ? buildInteractiveNextJsScreen({
+            project,
+            filePath: effectiveFilePath,
+            tokensCss,
+            designSystemLabel: dsCompactLabel,
+          })
+        : null,
+    [open, tab, project, effectiveFilePath, activeHtml, tokensCss, dsCompactLabel]
+  );
+  const vue3Screen = useMemo(
+    () =>
+      open && (tab === 'vue' || tab === 'export') && activeHtml.trim()
+        ? buildInteractiveVue3Sfc({
+            project,
+            filePath: effectiveFilePath,
+            tokensCss,
+            designSystemLabel: dsCompactLabel,
+            standaloneStyles: true,
+          })
+        : null,
+    [open, tab, project, effectiveFilePath, activeHtml, tokensCss, dsCompactLabel]
+  );
   const prdMarkdown = useMemo(
     () =>
       open && !isHydrating
@@ -2196,10 +2233,97 @@ export const ShareHandoffModal: React.FC<{
   const bundleUrl = `/api/projects/${encodeURIComponent(project.id)}/export?format=interactive-bundle&locale=${encodeURIComponent(locale)}`;
   const singleHtmlUrl = `/api/projects/${encodeURIComponent(project.id)}/export?format=single-html&file=${encodeURIComponent(effectiveFilePath)}`;
   const reactUrl = `/api/projects/${encodeURIComponent(project.id)}/export?format=react-tailwind&file=${encodeURIComponent(effectiveFilePath)}`;
+  const nextJsZipUrl = `/api/projects/${encodeURIComponent(project.id)}/export?format=nextjs-zip`;
+  const vue3ZipUrl = `/api/projects/${encodeURIComponent(project.id)}/export?format=vue3-zip`;
   const specPdfUrl = `/api/projects/${encodeURIComponent(project.id)}/export?format=spec-pdf&locale=${encodeURIComponent(locale)}`;
   const prdMarkdownUrl = `/api/projects/${encodeURIComponent(project.id)}/export?format=prd-markdown&locale=${encodeURIComponent(locale)}`;
   const projectArchiveUrl = `/api/projects/${encodeURIComponent(project.id)}/export?format=hidesign-json`;
   const dtcgTokensUrl = `/api/projects/${encodeURIComponent(project.id)}/export?format=dtcg-tokens`;
+  const liveMcpEndpointUrl =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}/api/mcp`
+      : 'http://localhost:3000/api/mcp';
+  const displayPatForSnippet = mintedPatToken || 'hd_pat_<YOUR_PERSONAL_ACCESS_TOKEN>';
+  const cursorMcpConfigJson = JSON.stringify(
+    {
+      mcpServers: {
+        hidesign: {
+          type: 'http',
+          url: liveMcpEndpointUrl,
+          headers: {
+            Authorization: `Bearer ${displayPatForSnippet}`,
+          },
+        },
+      },
+    },
+    null,
+    2
+  );
+  const claudeMcpCliCmd = `claude mcp add --transport http hidesign "${liveMcpEndpointUrl}" --header "Authorization: Bearer ${displayPatForSnippet}"`;
+
+  const handleRunAiTranspile = async (framework: 'react-nextjs' | 'vue3') => {
+    setAiError(null);
+    setAiTranspiling(true);
+    try {
+      const res = await fetch(
+        `/api/projects/${encodeURIComponent(project.id)}/export/ai-transpile`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ framework, filePath: effectiveFilePath }),
+        }
+      );
+      const json = (await res.json().catch(() => ({}))) as {
+        code?: string;
+        usedAi?: boolean;
+        error?: string;
+      };
+      if (!res.ok || !json.code) {
+        setAiError(json.error || 'AI 组件化转译失败');
+        return;
+      }
+      if (!json.usedAi) {
+        setAiError('当前尚未配置在线模型或本地 CLI，已展示确定性 AST 状态机转译结果');
+      }
+      setAiOverrideByKey((prev) => ({
+        ...prev,
+        [`${framework}::${effectiveFilePath}`]: json.code!,
+      }));
+    } catch {
+      setAiError('网络异常，AI 组件化转译失败');
+    } finally {
+      setAiTranspiling(false);
+    }
+  };
+
+  const handleMintQuickMcpPat = async () => {
+    setPatMintError(null);
+    setPatMintBusy(true);
+    try {
+      const res = await fetch('/api/settings/pats', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: `MCP Handoff (${project.name.slice(0, 28)})`,
+          scopes: canShareProject ? ['read', 'write'] : ['read'],
+          expiresInDays: 90,
+        }),
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        token?: string;
+        error?: string;
+      };
+      if (!res.ok || !json.token) {
+        setPatMintError(json.error || '生成个人访问令牌失败');
+        return;
+      }
+      setMintedPatToken(json.token);
+    } catch {
+      setPatMintError('网络异常，生成个人访问令牌失败');
+    } finally {
+      setPatMintBusy(false);
+    }
+  };
 
   const mcpPack = JSON.stringify(
     {
@@ -2370,7 +2494,8 @@ export const ShareHandoffModal: React.FC<{
                 { id: 'share', label: isEn ? 'Link & Review' : '公开链接与批注' },
                 { id: 'export', label: isEn ? 'Export Bundles' : '多格式打包导出' },
                 { id: 'prd', label: isEn ? 'PRD & Spec PDF' : 'PRD & 规格 PDF' },
-                { id: 'react', label: 'React + Tailwind' },
+                { id: 'react', label: 'React / Next.js' },
+                { id: 'vue', label: 'Vue 3 SFC' },
                 { id: 'html', label: isEn ? 'HTML Source' : 'HTML 源码' },
                 { id: 'tokens', label: isEn ? 'DESIGN.md & CSS' : 'DESIGN.md & tokens.css' },
                 { id: 'mcp', label: 'MCP 清单' },
@@ -2390,7 +2515,7 @@ export const ShareHandoffModal: React.FC<{
             ))}
           </div>
 
-          {screenCount > 0 && (tab === 'export' || tab === 'react' || tab === 'html') && (
+          {screenCount > 0 && (tab === 'export' || tab === 'react' || tab === 'vue' || tab === 'html') && (
             <div className="relative inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[6px] border border-black/[0.1] bg-white px-2.5 py-1 text-[11.5px] text-[#181715] hover:border-black/[0.22]">
               <span className="text-[#8a8880]">{isEn ? 'Screen:' : '目标页面:'}</span>
               <span className="max-w-[148px] truncate font-medium">
@@ -2924,6 +3049,54 @@ export const ShareHandoffModal: React.FC<{
 
               <div className="flex flex-col justify-between rounded-[9px] border border-black/[0.08] bg-[#faf9f6] p-4">
                 <div>
+                  <Layers className="h-4 w-4 text-[#181715]" />
+                  <h3 className="mt-3 text-[13px] font-medium text-[#181715]">Next.js 15 交互工程</h3>
+                  <p className="mt-1 text-[11.5px] leading-relaxed text-[#68665f]">
+                    真实 useState 状态机、拆分子组件、共享 Store 与 App Router 多页路由工程包
+                  </p>
+                </div>
+                {hasExportableHtml ? (
+                  <a
+                    href={nextJsZipUrl}
+                    download
+                    data-hidesign-export-nextjs-zip="true"
+                    className="mt-4 inline-flex w-full items-center justify-center gap-1.5 rounded-[7px] border border-black/[0.15] bg-white py-2 text-[12px] font-medium text-[#181715] hover:bg-[#f4f3ef]"
+                  >
+                    <Download className="h-3.5 w-3.5" /> 下载 Next.js ZIP
+                  </a>
+                ) : (
+                  <span className="mt-4 inline-flex w-full cursor-not-allowed items-center justify-center gap-1.5 rounded-[7px] border border-black/[0.08] bg-[#f4f3ef] py-2 text-[12px] text-[#8e8c84]">
+                    暂无页面可导出
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-col justify-between rounded-[9px] border border-black/[0.08] bg-[#faf9f6] p-4">
+                <div>
+                  <Layers className="h-4 w-4 text-[#181715]" />
+                  <h3 className="mt-3 text-[13px] font-medium text-[#181715]">Vue 3 交互工程</h3>
+                  <p className="mt-1 text-[11.5px] leading-relaxed text-[#68665f]">
+                    Vue 3 &lt;script setup lang=&quot;ts&quot;&gt; 单文件组件、ref/v-model 状态与 Vue Router 4 工程包
+                  </p>
+                </div>
+                {hasExportableHtml ? (
+                  <a
+                    href={vue3ZipUrl}
+                    download
+                    data-hidesign-export-vue3-zip="true"
+                    className="mt-4 inline-flex w-full items-center justify-center gap-1.5 rounded-[7px] border border-black/[0.15] bg-white py-2 text-[12px] font-medium text-[#181715] hover:bg-[#f4f3ef]"
+                  >
+                    <Download className="h-3.5 w-3.5" /> 下载 Vue 3 ZIP
+                  </a>
+                ) : (
+                  <span className="mt-4 inline-flex w-full cursor-not-allowed items-center justify-center gap-1.5 rounded-[7px] border border-black/[0.08] bg-[#f4f3ef] py-2 text-[12px] text-[#8e8c84]">
+                    暂无页面可导出
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-col justify-between rounded-[9px] border border-black/[0.08] bg-[#faf9f6] p-4">
+                <div>
                   <Code2 className="h-4 w-4 text-[#181715]" />
                   <h3 className="mt-3 text-[13px] font-medium text-[#181715]">React + Tailwind</h3>
                   <p className="mt-1 text-[11.5px] leading-relaxed text-[#68665f]">
@@ -3140,19 +3313,195 @@ export const ShareHandoffModal: React.FC<{
                 正在加载页面源码...
               </div>
             ) : hasExportableHtml ? (
-              <CodeBox
-                title={`${project.slug}-${effectiveFilePath.replace(/\.html$/i, '')}.tsx`}
-                code={reactTsx}
-                copied={copied === 'react'}
-                onCopy={() => copy('react', reactTsx)}
-                onDownload={() =>
-                  download(
-                    `${project.slug}-${effectiveFilePath.replace(/\.html$/i, '')}.tsx`,
-                    reactTsx,
-                    'text/typescript'
-                  )
-                }
-              />
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
+                  <div className="inline-flex rounded-[6px] border border-black/[0.08] bg-[#f4f3ef] p-0.5 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => setReactCodeMode('nextjs')}
+                      className={`rounded-[5px] px-2.5 py-0.5 transition ${
+                        reactCodeMode === 'nextjs'
+                          ? 'bg-white font-medium text-[#181715] shadow-xs'
+                          : 'text-[#68665f] hover:text-[#181715]'
+                      }`}
+                    >
+                      Next.js 15 交互组件
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setReactCodeMode('standalone')}
+                      className={`rounded-[5px] px-2.5 py-0.5 transition ${
+                        reactCodeMode === 'standalone'
+                          ? 'bg-white font-medium text-[#181715] shadow-xs'
+                          : 'text-[#68665f] hover:text-[#181715]'
+                      }`}
+                    >
+                      React 单文件组件
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={aiTranspiling}
+                      onClick={() => void handleRunAiTranspile('react-nextjs')}
+                      className="inline-flex items-center gap-1 rounded-[6px] border border-black/[0.14] bg-white px-2.5 py-1 text-[11px] font-medium text-[#181715] hover:bg-[#f4f3ef] disabled:opacity-45"
+                    >
+                      {aiTranspiling ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <Wand2 className="h-3 w-3" />
+                      )}
+                      <span>{aiTranspiling ? 'AI 组件化中...' : 'AI 深度组件化重构'}</span>
+                    </button>
+                    <a
+                      href={nextJsZipUrl}
+                      download
+                      className="inline-flex items-center gap-1 rounded-[6px] bg-[#181715] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#2e2c29]"
+                    >
+                      <Download className="h-3 w-3" /> Next.js ZIP
+                    </a>
+                  </div>
+                </div>
+                {aiError && (
+                  <div className="rounded-[7px] border border-amber-200 bg-amber-50 px-3 py-1.5 text-[11.5px] text-amber-900">
+                    {t(aiError)}
+                  </div>
+                )}
+                {reactCodeMode === 'nextjs' && nextJsScreen ? (
+                  <div className="space-y-3">
+                    <CodeBox
+                      title={nextJsScreen.pagePath}
+                      code={
+                        aiOverrideByKey[`react-nextjs::${effectiveFilePath}`] ||
+                        nextJsScreen.pageTsx
+                      }
+                      copied={copied === 'nextjs-page'}
+                      onCopy={() =>
+                        copy(
+                          'nextjs-page',
+                          aiOverrideByKey[`react-nextjs::${effectiveFilePath}`] ||
+                            nextJsScreen.pageTsx
+                        )
+                      }
+                      onDownload={() =>
+                        download(
+                          `${project.slug}-${effectiveFilePath.replace(/\.html$/i, '')}-page.tsx`,
+                          aiOverrideByKey[`react-nextjs::${effectiveFilePath}`] ||
+                            nextJsScreen.pageTsx,
+                          'text/typescript'
+                        )
+                      }
+                    />
+                    {nextJsScreen.childComponents.map((child) => (
+                      <CodeBox
+                        key={child.path}
+                        title={child.path}
+                        code={child.code}
+                        copied={copied === child.path}
+                        onCopy={() => copy(child.path, child.code)}
+                        onDownload={() =>
+                          download(`${child.componentName}.tsx`, child.code, 'text/typescript')
+                        }
+                      />
+                    ))}
+                  </div>
+                ) : (
+                  <CodeBox
+                    title={`${project.slug}-${effectiveFilePath.replace(/\.html$/i, '')}.tsx`}
+                    code={reactTsx}
+                    copied={copied === 'react'}
+                    onCopy={() => copy('react', reactTsx)}
+                    onDownload={() =>
+                      download(
+                        `${project.slug}-${effectiveFilePath.replace(/\.html$/i, '')}.tsx`,
+                        reactTsx,
+                        'text/typescript'
+                      )
+                    }
+                  />
+                )}
+              </div>
+            ) : (
+              <div className="rounded-[9px] border border-dashed border-black/[0.12] bg-[#faf9f6] p-8 text-center text-[12.5px] text-[#68665f]">
+                暂无原型页面，请先在「3 原型」生成后再导出。
+              </div>
+            ))}
+
+          {tab === 'vue' &&
+            (isHydratingSelectedScreen ? (
+              <div className="rounded-[9px] border border-dashed border-black/[0.12] bg-[#faf9f6] p-8 text-center text-[12.5px] text-[#68665f]">
+                正在加载页面源码...
+              </div>
+            ) : hasExportableHtml && vue3Screen ? (
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
+                  <span className="text-[#68665f]">
+                    Vue 3 &lt;script setup lang=&quot;ts&quot;&gt; 交互组件（含真实 ref / v-model / v-if 与子组件拆分）
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={aiTranspiling}
+                      onClick={() => void handleRunAiTranspile('vue3')}
+                      className="inline-flex items-center gap-1 rounded-[6px] border border-black/[0.14] bg-white px-2.5 py-1 text-[11px] font-medium text-[#181715] hover:bg-[#f4f3ef] disabled:opacity-45"
+                    >
+                      {aiTranspiling ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <Wand2 className="h-3 w-3" />
+                      )}
+                      <span>{aiTranspiling ? 'AI 组件化中...' : 'AI 深度组件化重构'}</span>
+                    </button>
+                    <a
+                      href={vue3ZipUrl}
+                      download
+                      className="inline-flex items-center gap-1 rounded-[6px] bg-[#181715] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#2e2c29]"
+                    >
+                      <Download className="h-3 w-3" /> Vue 3 ZIP
+                    </a>
+                  </div>
+                </div>
+                {aiError && (
+                  <div className="rounded-[7px] border border-amber-200 bg-amber-50 px-3 py-1.5 text-[11.5px] text-amber-900">
+                    {t(aiError)}
+                  </div>
+                )}
+                <CodeBox
+                  title={vue3Screen.viewPath}
+                  code={
+                    aiOverrideByKey[`vue3::${effectiveFilePath}`] ||
+                    vue3Screen.sfcCode
+                  }
+                  copied={copied === 'vue3-sfc'}
+                  onCopy={() =>
+                    copy(
+                      'vue3-sfc',
+                      aiOverrideByKey[`vue3::${effectiveFilePath}`] ||
+                        vue3Screen.sfcCode
+                    )
+                  }
+                  onDownload={() =>
+                    download(
+                      `${project.slug}-${effectiveFilePath.replace(/\.html$/i, '')}.vue`,
+                      aiOverrideByKey[`vue3::${effectiveFilePath}`] ||
+                        vue3Screen.sfcCode,
+                      'text/plain;charset=utf-8'
+                    )
+                  }
+                />
+                {vue3Screen.childComponents.map((child) => (
+                  <CodeBox
+                    key={child.path}
+                    title={child.path}
+                    code={child.code}
+                    copied={copied === child.path}
+                    onCopy={() => copy(child.path, child.code)}
+                    onDownload={() =>
+                      download(`${child.componentName}.vue`, child.code, 'text/plain;charset=utf-8')
+                    }
+                  />
+                ))}
+              </div>
             ) : (
               <div className="rounded-[9px] border border-dashed border-black/[0.12] bg-[#faf9f6] p-8 text-center text-[12.5px] text-[#68665f]">
                 暂无原型页面，请先在「3 原型」生成后再导出。
@@ -3265,13 +3614,90 @@ export const ShareHandoffModal: React.FC<{
                 正在加载完整工程清单...
               </div>
             ) : (
-              <CodeBox
-                title="hidesign-handoff.mcp.json"
-                code={mcpPack}
-                copied={copied === 'mcp'}
-                onCopy={() => copy('mcp', mcpPack)}
-                onDownload={() => download('hidesign-handoff.mcp.json', mcpPack, 'application/json')}
-              />
+              <div className="space-y-4">
+                <div className="rounded-[9px] border border-black/[0.09] bg-[#faf9f6] p-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 text-[13px] font-medium text-[#181715]">
+                        <Terminal className="h-4 w-4 text-[#181715]" />
+                        <span>在线实时 /api/mcp Handoff Server（PAT 鉴权）</span>
+                      </div>
+                      <p className="mt-1 text-[11.5px] leading-relaxed text-[#68665f]">
+                        支持 Cursor、Claude Code 与 Windsurf 通过 Streamable HTTP MCP 实时拉取最新设计规范 Token、页面带 ID 的 DOM 结构、未解决批注与审查意见，并直接写回原型源码。
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={patMintBusy}
+                      data-hidesign-mint-mcp-pat="true"
+                      onClick={() => void handleMintQuickMcpPat()}
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-[7px] bg-[#181715] px-3 py-1.5 text-[11.5px] font-medium text-white hover:bg-[#2e2c29] disabled:opacity-45"
+                    >
+                      {patMintBusy ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <KeyRound className="h-3.5 w-3.5" />
+                      )}
+                      <span>{patMintBusy ? '生成中...' : '一键生成 MCP 令牌 (PAT)'}</span>
+                    </button>
+                  </div>
+
+                  {patMintError && (
+                    <div className="mt-2.5 rounded-[6px] border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11.5px] text-red-700">
+                      {t(patMintError)}
+                    </div>
+                  )}
+
+                  {mintedPatToken && (
+                    <div className="mt-3 rounded-[7px] border border-emerald-200 bg-emerald-50/90 p-2.5 text-[11.5px] text-emerald-950">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-medium">
+                          新令牌仅展示一次，已自动填入下方配置（也可在右上角账户安全中随时撤销）：
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => copy('minted-pat', mintedPatToken)}
+                          className="inline-flex items-center gap-1 rounded bg-emerald-800 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-emerald-900"
+                        >
+                          {copied === 'minted-pat' ? (
+                            <Check className="h-3 w-3" />
+                          ) : (
+                            <Copy className="h-3 w-3" />
+                          )}
+                          <span>{copied === 'minted-pat' ? '已复制令牌' : '复制令牌'}</span>
+                        </button>
+                      </div>
+                      <code className="mt-1 block break-all font-mono text-[11px] text-emerald-900">
+                        <RawText>{mintedPatToken}</RawText>
+                      </code>
+                    </div>
+                  )}
+                </div>
+
+                <CodeBox
+                  title=".cursor/mcp.json (Cursor / Windsurf / Claude Desktop)"
+                  code={cursorMcpConfigJson}
+                  copied={copied === 'cursor-mcp'}
+                  onCopy={() => copy('cursor-mcp', cursorMcpConfigJson)}
+                  onDownload={() => download('mcp.json', cursorMcpConfigJson, 'application/json')}
+                />
+
+                <CodeBox
+                  title="Claude Code CLI"
+                  code={claudeMcpCliCmd}
+                  copied={copied === 'claude-mcp-cli'}
+                  onCopy={() => copy('claude-mcp-cli', claudeMcpCliCmd)}
+                  onDownload={() => download('connect-hidesign-mcp.txt', `${claudeMcpCliCmd}\n`, 'text/plain;charset=utf-8')}
+                />
+
+                <CodeBox
+                  title="hidesign-handoff.mcp.json (Offline Snapshot)"
+                  code={mcpPack}
+                  copied={copied === 'mcp'}
+                  onCopy={() => copy('mcp', mcpPack)}
+                  onDownload={() => download('hidesign-handoff.mcp.json', mcpPack, 'application/json')}
+                />
+              </div>
             ))}
         </div>
       </div>

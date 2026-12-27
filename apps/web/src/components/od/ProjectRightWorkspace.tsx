@@ -13,6 +13,7 @@ import {
   ChevronDown,
   ChevronRight,
   Code2,
+  Columns2,
   Copy,
   Eye,
   FileCode2,
@@ -173,6 +174,7 @@ import {
 import { RawText, translateUiText, useI18n } from '../../lib/i18n';
 
 const LazyPrototypeFlowCanvas = React.lazy(() => import('./PrototypeFlowCanvas'));
+const LazyCodeMirrorHtmlEditor = React.lazy(() => import('./LazyCodeMirrorHtmlEditor'));
 
 interface PendingPinDraft {
   elementId: string;
@@ -1652,7 +1654,23 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
   const [showFiles, setShowFiles] = useState(defaultShowFiles);
   const [inspectMetaFile, setInspectMetaFile] = useState<'DESIGN.md' | 'tokens.css' | 'sketch.json' | null>(null);
   const [showCode, setShowCode] = useState(defaultShowCode);
+  const [codeSplitMode, setCodeSplitMode] = useState(true);
+  const [cmClientMounted, setCmClientMounted] = useState(false);
+  const [codeFocusOdRequest, setCodeFocusOdRequest] = useState<{
+    odId: string;
+    seq: number;
+  } | null>(null);
+  const [codeSearchSeq, setCodeSearchSeq] = useState(0);
+  const [codeCursorElement, setCodeCursorElement] = useState<{
+    odId: string;
+    tagName: string;
+    line: number;
+  } | null>(null);
   const [codeDraft, setCodeDraft] = useState(rawHtml);
+
+  useEffect(() => {
+    setCmClientMounted(true);
+  }, []);
   const [deckMode, setDeckMode] = useState(false);
   const [addingScreen, setAddingScreen] = useState(false);
   const [newScreenTitle, setNewScreenTitle] = useState('');
@@ -2034,6 +2052,9 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
   const needsAnchorTrackingRef = useRef(needsAnchorTracking);
   needsAnchorTrackingRef.current = needsAnchorTracking;
 
+  const effectiveIframeInspectMode =
+    (canWriteProject && editMode) || Boolean(showCode && codeSplitMode && hasPrototypeFiles);
+
   // Keep latest state in refs for iframe onLoad sync & cache-miss initialization without recreating srcdoc
   const syncStateRef = useRef({
     locale,
@@ -2042,7 +2063,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     viewState,
     themePolarity,
     effectivePolarity: themeInfo.effectivePolarity,
-    editMode: canWriteProject ? editMode : false,
+    editMode: effectiveIframeInspectMode,
     selectedEditTargetId: canWriteProject && editMode ? (selectedEditTarget?.id ?? null) : null,
     commentMode,
     activeFilePath,
@@ -2057,7 +2078,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     viewState,
     themePolarity,
     effectivePolarity: themeInfo.effectivePolarity,
-    editMode: canWriteProject ? editMode : false,
+    editMode: effectiveIframeInspectMode,
     selectedEditTargetId: canWriteProject && editMode ? (selectedEditTarget?.id ?? null) : null,
     commentMode,
     activeFilePath,
@@ -3263,10 +3284,9 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
   }, [viewState, broadcastToPreviewFrames]);
 
   useEffect(() => {
-    const effectiveEditMode = canWriteProject && editMode;
-    broadcastToPreviewFrames({ type: 'od-edit-mode', enabled: effectiveEditMode });
-    if (!effectiveEditMode) setSelectedEditTarget(null);
-  }, [canWriteProject, editMode, broadcastToPreviewFrames]);
+    broadcastToPreviewFrames({ type: 'od-edit-mode', enabled: effectiveIframeInspectMode });
+    if (!(canWriteProject && editMode)) setSelectedEditTarget(null);
+  }, [canWriteProject, editMode, effectiveIframeInspectMode, broadcastToPreviewFrames]);
 
   useEffect(() => {
     broadcastToPreviewFrames({ type: 'HIDESIGN_COMMENT_MODE', enabled: commentMode });
@@ -4538,8 +4558,14 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
         return;
       }
       if (msg.type === 'od-edit-select' && msg.target) {
-        if (!state.canWriteProject) return;
         if (typeof msg.target.id === 'string') latestTargetsById.set(msg.target.id, msg.target);
+        if (state.showCode && typeof msg.target.id === 'string') {
+          setCodeFocusOdRequest((prev) => ({
+            odId: msg.target.id,
+            seq: (prev?.seq || 0) + 1,
+          }));
+        }
+        if (!state.canWriteProject) return;
         setSelectedEditTarget(msg.target);
         setSelectedEditIds(
           Array.isArray(msg.selectedIds) && msg.selectedIds.length > 0
@@ -9474,70 +9500,24 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                     onCreateBrokenLinkScreen={onCreateBrokenLinkScreen}
                   />
                 </React.Suspense>
-              ) : showCode ? (
+              ) : isHydratingTargetScreen ? (
+                <div className="flex h-full flex-col items-center justify-center bg-[#fafaf9] px-8 text-center">
+                  <div className="inline-flex items-center gap-2 text-[12.5px] text-[#68665f]">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-[#57554e]" />
+                    <span>正在加载页面...</span>
+                  </div>
+                </div>
+              ) : showCode && !hasPrototypeFiles ? (
                 <div className="flex h-full flex-col bg-[#171717]">
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#202020] px-4 py-2 text-[12px] text-zinc-200">
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono">{activeFilePath}</span>
-                      {!canWriteProject && (
-                        <span
-                          data-code-readonly-badge="true"
-                          className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-zinc-300"
-                        >
-                          只读
-                        </span>
-                      )}
-                      {canWriteProject && codeDraft !== rawHtml && (
-                        <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] text-amber-300">
-                          未保存
-                        </span>
-                      )}
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      {canWriteProject && codeDraft !== rawHtml && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            codeSyncRef.current.baseHtml = rawHtml;
-                            setCodeDraft(rawHtml);
-                          }}
-                          className="rounded-[5px] bg-white/10 px-2.5 py-1 text-[11px] text-zinc-300 hover:bg-white/15"
-                        >
-                          放弃修改
-                        </button>
-                      )}
-                      {canWriteProject && (
-                        <button
-                          type="button"
-                          disabled={codeDraft === rawHtml}
-                          onClick={() => {
-                            commitWithHistory(
-                              codeDraft,
-                              isEn
-                                ? `Manual HTML edit (${activeFilePath})`
-                                : `手写源码更新 (${activeFilePath})`,
-                              codeSyncRef.current.baseHtml
-                            );
-                            setEditNotice(
-                              isEn
-                                ? `Saved HTML (${activeFilePath})`
-                                : `已保存源码 (${activeFilePath})`
-                            );
-                            setTimeout(() => setEditNotice(null), 2000);
-                          }}
-                          className="inline-flex items-center gap-1 rounded-[5px] bg-white px-2.5 py-1 text-[11px] font-medium text-[#141413] disabled:opacity-40"
-                        >
-                          <Save className="h-3 w-3" /> 保存并应用 (⌘S)
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={requestCloseCodeEditor}
-                        className="rounded-[5px] bg-white/10 px-2.5 py-1 text-[11px] text-zinc-200 hover:bg-white/15"
-                      >
-                        返回画布
-                      </button>
-                    </div>
+                    <span className="font-mono">{activeFilePath}</span>
+                    <button
+                      type="button"
+                      onClick={requestCloseCodeEditor}
+                      className="rounded-[5px] bg-white/10 px-2.5 py-1 text-[11px] text-zinc-200 hover:bg-white/15"
+                    >
+                      返回画布
+                    </button>
                   </div>
                   <textarea
                     ref={codeTextareaRef}
@@ -9551,13 +9531,6 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                     spellCheck={false}
                     className="thin-scroll flex-1 resize-none bg-[#171717] p-4 font-mono text-[11.5px] leading-relaxed text-[#e5e5e5] outline-none"
                   />
-                </div>
-              ) : isHydratingTargetScreen ? (
-                <div className="flex h-full flex-col items-center justify-center bg-[#fafaf9] px-8 text-center">
-                  <div className="inline-flex items-center gap-2 text-[12.5px] text-[#68665f]">
-                    <Loader2 className="h-3.5 w-3.5 animate-spin text-[#57554e]" />
-                    <span>正在加载页面...</span>
-                  </div>
                 </div>
               ) : !hasPrototypeFiles && activeStreamingShellSrcDoc && streamingHtmlPreview ? (
                 <div
@@ -9792,6 +9765,210 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                   </div>
                 </div>
               ) : (
+                <div
+                  data-hidesign-code-canvas-stage="true"
+                  className="flex h-full w-full min-h-0 flex-col lg:flex-row"
+                >
+                  {showCode && (
+                    <div
+                      data-hidesign-code-split-pane="true"
+                      className={`flex min-h-0 flex-col bg-[#171717] ${
+                        codeSplitMode
+                          ? 'h-1/2 w-full border-b border-white/10 lg:h-full lg:w-[50%] lg:border-r lg:border-b-0'
+                          : 'h-full w-full'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#202020] px-3.5 py-2 text-[12px] text-zinc-200">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span className="font-mono">
+                            <RawText>{activeFilePath}</RawText>
+                          </span>
+                          {!canWriteProject && (
+                            <span
+                              data-code-readonly-badge="true"
+                              className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-zinc-300"
+                            >
+                              只读
+                            </span>
+                          )}
+                          {canWriteProject && codeDraft !== rawHtml && (
+                            <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] text-amber-300">
+                              未保存
+                            </span>
+                          )}
+                          {codeCursorElement && (
+                            <span
+                              data-i18n-raw="true"
+                              data-code-cursor-locator={codeCursorElement.odId}
+                              className="hidden max-w-[200px] truncate rounded bg-white/[0.08] px-1.5 py-0.5 font-mono text-[10px] text-amber-200/90 sm:inline-block"
+                              title={`data-od-id="${codeCursorElement.odId}"`}
+                            >
+                              <RawText>
+                                {`<${codeCursorElement.tagName}> · ${codeCursorElement.odId} · Ln ${codeCursorElement.line}`}
+                              </RawText>
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            aria-pressed={codeSplitMode}
+                            data-code-split-toggle="true"
+                            onClick={() => setCodeSplitMode((v) => !v)}
+                            className={`inline-flex items-center gap-1 rounded-[5px] px-2 py-1 text-[11px] transition ${
+                              codeSplitMode
+                                ? 'bg-amber-400/20 font-medium text-amber-200 ring-1 ring-inset ring-amber-400/35'
+                                : 'bg-white/10 text-zinc-300 hover:bg-white/15'
+                            }`}
+                            title="开启源码与画布分屏双向定位（点击画布跳源码，移动光标高亮画布）"
+                          >
+                            <Columns2 className="h-3 w-3" />
+                            <span>分屏联动</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setCodeSearchSeq((s) => s + 1)}
+                            className="inline-flex items-center gap-1 rounded-[5px] bg-white/10 px-2 py-1 text-[11px] text-zinc-300 hover:bg-white/15"
+                            title="搜索与替换 (⌘F)"
+                          >
+                            <Search className="h-3 w-3" />
+                            <span>查找</span>
+                          </button>
+                          {canWriteProject && codeDraft !== rawHtml && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                codeSyncRef.current.baseHtml = rawHtml;
+                                setCodeDraft(rawHtml);
+                              }}
+                              className="rounded-[5px] bg-white/10 px-2.5 py-1 text-[11px] text-zinc-300 hover:bg-white/15"
+                            >
+                              放弃修改
+                            </button>
+                          )}
+                          {canWriteProject && (
+                            <button
+                              type="button"
+                              disabled={codeDraft === rawHtml}
+                              onClick={() => {
+                                commitWithHistory(
+                                  codeDraft,
+                                  isEn
+                                    ? `Manual HTML edit (${activeFilePath})`
+                                    : `手写源码更新 (${activeFilePath})`,
+                                  codeSyncRef.current.baseHtml
+                                );
+                                setEditNotice(
+                                  isEn
+                                    ? `Saved HTML (${activeFilePath})`
+                                    : `已保存源码 (${activeFilePath})`
+                                );
+                                setTimeout(() => setEditNotice(null), 2000);
+                              }}
+                              className="inline-flex items-center gap-1 rounded-[5px] bg-white px-2.5 py-1 text-[11px] font-medium text-[#141413] disabled:opacity-40"
+                            >
+                              <Save className="h-3 w-3" /> 保存并应用 (⌘S)
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={requestCloseCodeEditor}
+                            className="rounded-[5px] bg-white/10 px-2.5 py-1 text-[11px] text-zinc-200 hover:bg-white/15"
+                          >
+                            返回画布
+                          </button>
+                        </div>
+                      </div>
+
+                      {cmClientMounted ? (
+                        <React.Suspense
+                          fallback={
+                            <textarea
+                              ref={codeTextareaRef}
+                              data-i18n-raw="true"
+                              value={canWriteProject ? codeDraft : rawHtml}
+                              readOnly={!canWriteProject || isHydratingTargetScreen}
+                              data-code-editor-readonly={!canWriteProject ? 'true' : undefined}
+                              onChange={(e) => {
+                                if (canWriteProject && !isHydratingTargetScreen) {
+                                  setCodeDraft(e.target.value);
+                                }
+                              }}
+                              spellCheck={false}
+                              className="thin-scroll flex-1 resize-none bg-[#171717] p-4 font-mono text-[11.5px] leading-relaxed text-[#e5e5e5] outline-none"
+                            />
+                          }
+                        >
+                          <LazyCodeMirrorHtmlEditor
+                            value={canWriteProject ? codeDraft : rawHtml}
+                            readOnly={!canWriteProject || isHydratingTargetScreen}
+                            onChange={(nextVal) => {
+                              if (canWriteProject && !isHydratingTargetScreen) {
+                                setCodeDraft(nextVal);
+                              }
+                            }}
+                            onSaveShortcut={() => {
+                              if (!canWriteProject || codeDraft === rawHtml) return;
+                              commitWithHistory(
+                                codeDraft,
+                                isEn
+                                  ? `Manual HTML edit (${activeFilePath})`
+                                  : `手写源码更新 (${activeFilePath})`,
+                                codeSyncRef.current.baseHtml
+                              );
+                              setEditNotice(
+                                isEn
+                                  ? `Saved HTML (${activeFilePath})`
+                                  : `已保存源码 (${activeFilePath})`
+                              );
+                              setTimeout(() => setEditNotice(null), 2000);
+                            }}
+                            focusOdRequest={codeFocusOdRequest}
+                            openSearchSeq={codeSearchSeq}
+                            onCursorElementChange={(hit) => {
+                              setCodeCursorElement(hit);
+                              if (codeSplitMode && hit?.odId) {
+                                iframeRef.current?.contentWindow?.postMessage(
+                                  {
+                                    type: 'od-edit-selected-target',
+                                    id: hit.odId,
+                                    emitSelect: false,
+                                    scrollIntoView: true,
+                                  },
+                                  '*'
+                                );
+                              }
+                            }}
+                          />
+                        </React.Suspense>
+                      ) : (
+                        <textarea
+                          ref={codeTextareaRef}
+                          data-i18n-raw="true"
+                          value={canWriteProject ? codeDraft : rawHtml}
+                          readOnly={!canWriteProject || isHydratingTargetScreen}
+                          data-code-editor-readonly={!canWriteProject ? 'true' : undefined}
+                          onChange={(e) => {
+                            if (canWriteProject && !isHydratingTargetScreen) {
+                              setCodeDraft(e.target.value);
+                            }
+                          }}
+                          spellCheck={false}
+                          className="thin-scroll flex-1 resize-none bg-[#171717] p-4 font-mono text-[11.5px] leading-relaxed text-[#e5e5e5] outline-none"
+                        />
+                      )}
+                    </div>
+                  )}
+
+                  <div
+                    className={
+                      showCode
+                        ? codeSplitMode
+                          ? 'relative h-1/2 min-w-0 flex-1 bg-white lg:h-full'
+                          : 'hidden'
+                        : 'relative h-full w-full min-w-0 flex-1'
+                    }
+                  >
                 <PreviewDrawOverlay
                   active={canWriteProject && drawOverlayOpen}
                   floatingContainerRef={previewStageRef}
@@ -9923,6 +10100,8 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                     </div>
                   )}
                 </PreviewDrawOverlay>
+                  </div>
+                </div>
               )}
               </div>
 

@@ -280,10 +280,14 @@ export function resolveServerApiBodyLimitBytes(pathname, method = 'POST') {
   ) {
     return 64 * 1024;
   }
-  if (pathname === '/api/assets/import' || pathname === '/api/assets/extract-url') {
+  if (
+    pathname === '/api/assets/import' ||
+    pathname === '/api/assets/extract-url' ||
+    pathname === '/api/mcp'
+  ) {
     return 5 * 1024 * 1024;
   }
-  if (pathname === '/api/assets') {
+  if (pathname === '/api/assets' || pathname === '/api/workspace/brand-assets') {
     return 8 * 1024 * 1024;
   }
   if (/^\/api\/projects\/[^/]+\/(?:comments|shuffle-tension)$/.test(pathname)) {

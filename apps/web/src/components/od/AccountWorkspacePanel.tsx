@@ -34,6 +34,7 @@ import {
   WORKSPACE_ROLE_DESCRIPTIONS,
   type AuthUser,
   type ByokVaultStatus,
+  type PersonalAccessTokenSummary,
   type UsageSummaryRecord,
   type UserSessionInfo,
   type WorkspaceInviteInfo,
@@ -147,6 +148,14 @@ export const AccountWorkspacePanel: React.FC<AccountWorkspacePanelProps> = ({
   const [sessions, setSessions] = useState<UserSessionInfo[]>([]);
   const [sessionsLoading, setSessionsLoading] = useState(false);
   const [sessionsBusy, setSessionsBusy] = useState(false);
+  const [pats, setPats] = useState<PersonalAccessTokenSummary[]>([]);
+  const [patsLoading, setPatsLoading] = useState(false);
+  const [patNameDraft, setPatNameDraft] = useState('');
+  const [patScopeDraft, setPatScopeDraft] = useState<'read' | 'write'>('write');
+  const [patExpiryDaysDraft, setPatExpiryDaysDraft] = useState<string>('90');
+  const [patBusy, setPatBusy] = useState(false);
+  const [newlyCreatedPat, setNewlyCreatedPat] = useState<string | null>(null);
+  const [copiedPat, setCopiedPat] = useState(false);
   const [logoutBusy, setLogoutBusy] = useState(false);
   const [showDeleteAccount, setShowDeleteAccount] = useState(false);
   const [deleteAccountPassword, setDeleteAccountPassword] = useState('');
@@ -316,6 +325,92 @@ export const AccountWorkspacePanel: React.FC<AccountWorkspacePanelProps> = ({
     }
   }, [isProxySso]);
 
+  const fetchPersonalAccessTokens = useCallback(async () => {
+    setPatsLoading(true);
+    try {
+      const res = await fetch('/api/settings/pats', { cache: 'no-store' });
+      if (res.status === 401) {
+        onUnauthorizedRef.current?.();
+        return;
+      }
+      if (res.ok) {
+        const json = (await res.json().catch(() => ({}))) as {
+          tokens?: PersonalAccessTokenSummary[];
+        };
+        if (Array.isArray(json.tokens)) setPats(json.tokens);
+      }
+    } finally {
+      setPatsLoading(false);
+    }
+  }, []);
+
+  const handleCreatePat = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = patNameDraft.trim();
+    if (!cleanName) return;
+    clearFeedback();
+    setPatBusy(true);
+    try {
+      const canWriteCurrentWs = hasWorkspacePermission(user.role, 'project:write', {
+        isWorkspaceOwner: user.isWorkspaceOwner,
+      });
+      const scopes = patScopeDraft === 'write' && canWriteCurrentWs ? ['read', 'write'] : ['read'];
+      const expiresInDays =
+        patExpiryDaysDraft === 'never' ? null : Number(patExpiryDaysDraft) || 90;
+      const res = await fetch('/api/settings/pats', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: cleanName,
+          scopes,
+          expiresInDays,
+        }),
+      });
+      if (res.status === 401) {
+        onUnauthorizedRef.current?.();
+        return;
+      }
+      const json = (await res.json().catch(() => ({}))) as {
+        token?: string;
+        summary?: PersonalAccessTokenSummary;
+        error?: string;
+      };
+      if (!res.ok || !json.token || !json.summary) {
+        setBannerError(json.error || '生成个人访问令牌失败');
+        return;
+      }
+      setNewlyCreatedPat(json.token);
+      setPatNameDraft('');
+      setPats((prev) => [json.summary!, ...prev.filter((p) => p.id !== json.summary!.id)]);
+    } finally {
+      setPatBusy(false);
+    }
+  };
+
+  const handleRevokePat = async (patId: string) => {
+    clearFeedback();
+    setPatBusy(true);
+    try {
+      const res = await fetch(`/api/settings/pats/${encodeURIComponent(patId)}`, {
+        method: 'DELETE',
+      });
+      if (res.status === 401) {
+        onUnauthorizedRef.current?.();
+        return;
+      }
+      if (!res.ok) {
+        const json = (await res.json().catch(() => ({}))) as { error?: string };
+        setBannerError(json.error || '撤销个人访问令牌失败');
+        return;
+      }
+      setPats((prev) =>
+        prev.map((p) => (p.id === patId ? { ...p, revokedAt: new Date().toISOString() } : p))
+      );
+    } finally {
+      setPatBusy(false);
+    }
+  };
+
   useEffect(() => {
     if (!open) {
       lastFetchedMembersWsRef.current = null;
@@ -330,6 +425,7 @@ export const AccountWorkspacePanel: React.FC<AccountWorkspacePanelProps> = ({
       setCurrentPassword('');
       setNewPassword('');
       setConfirmNewPassword('');
+      setNewlyCreatedPat(null);
       return;
     }
     clearFeedback();
@@ -354,6 +450,7 @@ export const AccountWorkspacePanel: React.FC<AccountWorkspacePanelProps> = ({
       });
     } else if (tab === 'account') {
       void fetchSessions();
+      void fetchPersonalAccessTokens();
     }
   }, [
     open,
@@ -367,6 +464,7 @@ export const AccountWorkspacePanel: React.FC<AccountWorkspacePanelProps> = ({
     membersRefreshSeq,
     fetchMembersAndInvites,
     fetchSessions,
+    fetchPersonalAccessTokens,
   ]);
 
   // ---------- Workspace Actions ----------
@@ -2010,6 +2108,135 @@ export const AccountWorkspacePanel: React.FC<AccountWorkspacePanelProps> = ({
                   </div>
                 ))}
               </div>
+            )}
+          </div>
+
+          {/* Personal Access Tokens (Live MCP / API) */}
+          <div
+            data-hidesign-pats-section="true"
+            className="space-y-2.5 rounded-[8px] border border-black/[0.08] bg-[#faf9f6] p-3"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <div className="font-medium text-[#181715]">
+                  个人访问令牌 · MCP / API ({pats.filter((p) => !p.revokedAt).length})
+                </div>
+                <div className="text-[11px] text-[#8a8880]">
+                  用于 Cursor、Claude Code 与 Windsurf 连接 /api/mcp 实时读取规范 Token 并写回原型
+                </div>
+              </div>
+            </div>
+
+            <form onSubmit={handleCreatePat} className="flex flex-wrap items-center gap-2">
+              <input
+                value={patNameDraft}
+                onChange={(e) => setPatNameDraft(e.target.value)}
+                maxLength={64}
+                placeholder="令牌名称（如 Cursor MacBook）"
+                className="min-w-[150px] flex-1 rounded-[7px] border border-black/[0.1] bg-white px-2.5 py-1.5 text-[11.5px] outline-none focus:border-black/[0.3]"
+              />
+              <StudioSelect
+                size="sm"
+                aria-label="令牌访问权限"
+                value={patScopeDraft}
+                onChange={(e) => setPatScopeDraft(e.target.value as 'read' | 'write')}
+                wrapperClassName="w-[112px]"
+                className="rounded-[7px] border border-black/[0.1] bg-white px-2 py-1.5 text-[11.5px]"
+              >
+                <option value="write">读写 (MCP)</option>
+                <option value="read">仅只读</option>
+              </StudioSelect>
+              <StudioSelect
+                size="sm"
+                aria-label="令牌有效期"
+                value={patExpiryDaysDraft}
+                onChange={(e) => setPatExpiryDaysDraft(e.target.value)}
+                wrapperClassName="w-[108px]"
+                className="rounded-[7px] border border-black/[0.1] bg-white px-2 py-1.5 text-[11.5px]"
+              >
+                <option value="30">30 天有效</option>
+                <option value="90">90 天有效</option>
+                <option value="never">长期有效</option>
+              </StudioSelect>
+              <button
+                type="submit"
+                disabled={patBusy || !patNameDraft.trim()}
+                className="inline-flex shrink-0 items-center gap-1 rounded-[7px] bg-[#181715] px-2.5 py-1.5 text-[11.5px] font-medium text-white hover:bg-[#2e2c29] disabled:opacity-40"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>生成令牌</span>
+              </button>
+            </form>
+
+            {newlyCreatedPat && (
+              <div className="rounded-[7px] border border-emerald-200 bg-emerald-50 p-2.5 text-[11px] text-emerald-950">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-medium">请立即复制保存，关闭后将不再显示完整明文：</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void copyTextToClipboard(newlyCreatedPat);
+                      setCopiedPat(true);
+                      setTimeout(() => setCopiedPat(false), 1600);
+                    }}
+                    className="inline-flex items-center gap-1 rounded bg-emerald-800 px-2 py-0.5 text-[10.5px] font-medium text-white hover:bg-emerald-900"
+                  >
+                    {copiedPat ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                    <span>{copiedPat ? '已复制' : '复制'}</span>
+                  </button>
+                </div>
+                <code className="mt-1 block break-all font-mono text-[10.5px] text-emerald-900">
+                  <RawText>{newlyCreatedPat}</RawText>
+                </code>
+              </div>
+            )}
+
+            {patsLoading ? (
+              <div className="py-1.5 text-[11px] text-[#8a8880]">读取令牌列表中...</div>
+            ) : (
+              pats.filter((p) => !p.revokedAt).length > 0 && (
+                <div className="thin-scroll -mx-1 max-h-[150px] space-y-1.5 overflow-y-auto p-1">
+                  {pats
+                    .filter((p) => !p.revokedAt)
+                    .map((p) => (
+                      <div
+                        key={p.id}
+                        className="flex items-center justify-between gap-2 rounded-[6px] border border-black/[0.07] bg-white px-2.5 py-1.5 text-[11px]"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="truncate font-medium text-[#181715]">
+                              <RawText>{p.name}</RawText>
+                            </span>
+                            <code className="font-mono text-[10px] text-[#68665f]">
+                              <RawText>{p.tokenPrefix}</RawText>
+                            </code>
+                            <span className="rounded bg-black/[0.05] px-1.5 py-0.5 text-[10px] text-[#57554e]">
+                              {p.scopes.includes('write') ? '读写' : '只读'}
+                            </span>
+                          </div>
+                          <div className="text-[10px] text-[#8a8880]">
+                            {isEn
+                              ? `${p.expiresAt ? `Expires ${formatShortDate(p.expiresAt, 'en')}` : 'Never expires'}${
+                                  p.lastUsedAt ? ` · Last used ${formatShortDate(p.lastUsedAt, 'en')}` : ''
+                                }`
+                              : `${p.expiresAt ? `截止 ${formatShortDate(p.expiresAt)}` : '长期有效'}${
+                                  p.lastUsedAt ? ` · 最近使用 ${formatShortDate(p.lastUsedAt)}` : ''
+                                }`}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={patBusy}
+                          onClick={() => void handleRevokePat(p.id)}
+                          className="shrink-0 rounded px-2 py-0.5 text-[10.5px] text-red-600 hover:bg-red-50"
+                        >
+                          撤销
+                        </button>
+                      </div>
+                    ))}
+                </div>
+              )
             )}
           </div>
 

@@ -3045,4 +3045,76 @@ export const ZH_TO_EN_EXACT: Readonly<Record<string, string>> = {
   '插入的组件必须包含有效的 HTML 元素。': 'Inserted component must contain a valid HTML element.',
   '当前元素不支持内部插入子组件，请选择前插或后插。':
     'This element cannot contain child components — choose Before or After instead.',
+
+  // --- P1-B3: FE Handoff (Interactive Next.js & Vue 3 Export, CodeMirror 6 Split-View, Live /api/mcp & PATs) ---
+  '分屏联动': 'Split Sync',
+  '开启源码与画布分屏双向定位（点击画布跳源码，移动光标高亮画布）':
+    'Split Code + Canvas bidirectional locator (click canvas to jump to code; move cursor to highlight on canvas)',
+  '查找': 'Find',
+  '搜索与替换 (⌘F)': 'Find & Replace (⌘F)',
+  '在线 MCP': 'Live MCP',
+  'Next.js 15 交互工程': 'Next.js 15 Interactive App',
+  '真实 useState 状态机、拆分子组件、共享 Store 与 App Router 多页路由工程包':
+    'Interactive Next.js App Router scaffold with real useState state machines, typed child components & shared Store',
+  '下载 Next.js ZIP': 'Download Next.js ZIP',
+  'Vue 3 交互工程': 'Vue 3 Interactive App',
+  'Vue 3 <script setup lang="ts"> 单文件组件、ref/v-model 状态与 Vue Router 4 工程包':
+    'Interactive Vue 3 <script setup lang="ts"> SFC scaffold with ref/v-model state & Vue Router 4',
+  '下载 Vue 3 ZIP': 'Download Vue 3 ZIP',
+  'Next.js 15 交互组件': 'Next.js 15 Interactive',
+  'React 单文件组件': 'Single-File React TSX',
+  'AI 组件化中...': 'AI Componentizing...',
+  'AI 深度组件化重构': 'AI Componentize',
+  'Vue 3 <script setup lang="ts"> 交互组件（含真实 ref / v-model / v-if 与子组件拆分）':
+    'Vue 3 <script setup lang="ts"> interactive SFC (with real ref / v-model / v-if state & decomposed child components)',
+  'AI 组件化转译失败': 'AI componentization failed',
+  '网络异常，AI 组件化转译失败': 'Network error during AI componentization',
+  '当前尚未配置在线模型或本地 CLI，已展示确定性 AST 状态机转译结果':
+    'No live model or Local CLI configured — showing deterministic AST state-machine compilation',
+  'AI 组件化转译请求过于频繁，请稍后再试':
+    'Too many AI componentization requests — please try again shortly',
+  '无效的 AI 组件化转译请求数据': 'Invalid AI componentization request payload',
+  '当前项目暂无可转译的原型页面': 'No prototype screens available to transpile yet',
+  '在线实时 /api/mcp Handoff Server（PAT 鉴权）':
+    'Live /api/mcp Handoff Server (PAT-Authenticated)',
+  '支持 Cursor、Claude Code 与 Windsurf 通过 Streamable HTTP MCP 实时拉取最新设计规范 Token、页面带 ID 的 DOM 结构、未解决批注与审查意见，并直接写回原型源码。':
+    'Connect Cursor, Claude Code, or Windsurf via Streamable HTTP MCP to read live Design Tokens, stamped DOM trees, open comments & critiques, and write updates back to HiDesign.',
+  '一键生成 MCP 令牌 (PAT)': 'Generate MCP Token (PAT)',
+  '新令牌仅展示一次，已自动填入下方配置（也可在右上角账户安全中随时撤销）：':
+    'Shown once only and pre-filled below (revoke anytime under Account & Security):',
+  '已复制令牌': 'Copied Token',
+  '复制令牌': 'Copy Token',
+  '生成个人访问令牌失败': 'Failed to create Personal Access Token',
+  '网络异常，生成个人访问令牌失败': 'Network error while creating Personal Access Token',
+  '撤销个人访问令牌失败': 'Failed to revoke Personal Access Token',
+  '缺少创建个人访问令牌的用户身份': 'Missing authenticated user identity for Personal Access Token',
+  '请填写个人访问令牌名称': 'Please enter a Personal Access Token name',
+  '创建令牌过于频繁，请稍后再试': 'Too many token creation requests — please try again shortly',
+  '无效的个人访问令牌请求数据': 'Invalid Personal Access Token request payload',
+  '当前只读角色仅可创建只读（read）权限的个人访问令牌':
+    'Read-only workspace roles can only create "read"-scoped Personal Access Tokens',
+  '未找到该个人访问令牌或已撤销': 'Personal Access Token not found or already revoked',
+  '缺少有效的个人访问令牌（Authorization: Bearer hd_pat_...）':
+    'Missing valid Personal Access Token (Authorization: Bearer hd_pat_...)',
+  '个人访问令牌无效、已过期或已被撤销':
+    'Personal Access Token is invalid, expired, or revoked',
+  '当前个人访问令牌仅具备只读（read）权限，请使用包含写入（write）权限的令牌执行修改。':
+    'This Personal Access Token only has "read" scope. Use a token with "write" scope to modify projects.',
+  '您的空间角色为只读（查看者），无权修改项目内容。':
+    'Your workspace role is read-only (Viewer) and cannot modify projects.',
+  'MCP 请求过于频繁，请稍后重试': 'Too many MCP requests — please retry shortly',
+  '无效的 MCP JSON-RPC 请求体': 'Invalid MCP JSON-RPC request payload',
+  '用于 Cursor、Claude Code 与 Windsurf 连接 /api/mcp 实时读取规范 Token 并写回原型':
+    'Used by Cursor, Claude Code & Windsurf to connect to /api/mcp for live tokens & two-way prototype sync',
+  '令牌名称（如 Cursor MacBook）': 'Token name (e.g. Cursor MacBook)',
+  '令牌访问权限': 'Token access scope',
+  '读写 (MCP)': 'Read & Write',
+  '仅只读': 'Read Only',
+  '令牌有效期': 'Token expiration',
+  '90 天有效': '90 days',
+  '生成令牌': 'Generate Token',
+  '请立即复制保存，关闭后将不再显示完整明文：':
+    'Copy and save this token now — it will not be shown in plaintext again:',
+  '读取令牌列表中...': 'Loading tokens...',
+  '读写': 'Read/Write',
 };

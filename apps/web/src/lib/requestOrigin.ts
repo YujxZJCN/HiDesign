@@ -126,6 +126,22 @@ export function verifySameOriginWriteRequest(
     return { allowed: true };
   }
 
+  // `/api/mcp` authenticates exclusively via explicit Personal Access Token headers (`hd_pat_...`)
+  // and never reads ambient browser session cookies, so non-browser / IDE webview clients
+  // (e.g. Cursor, Claude Code, Windsurf) carrying a PAT header are exempt from cookie CSRF checks.
+  try {
+    const pathname = new URL(request.url).pathname;
+    if (pathname === '/api/mcp') {
+      const patHdr = request.headers.get('x-hidesign-pat')?.trim() || '';
+      const authHdr = request.headers.get('authorization')?.trim() || '';
+      if (patHdr.startsWith('hd_pat_') || /^Bearer\s+hd_pat_/i.test(authHdr)) {
+        return { allowed: true };
+      }
+    }
+  } catch {
+    // fall through to standard origin checks
+  }
+
   const allowedHosts = new Set<string>();
   const { host: trustedHost } = resolveTrustedRequestHost(request, env);
   if (trustedHost) {

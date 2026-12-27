@@ -39,10 +39,14 @@ export function resolveApiBodyLimitBytes(pathname: string, method = 'POST'): num
   ) {
     return API_BODY_LIMIT_AUTH_BYTES;
   }
-  if (pathname === '/api/assets/import' || pathname === '/api/assets/extract-url') {
+  if (
+    pathname === '/api/assets/import' ||
+    pathname === '/api/assets/extract-url' ||
+    pathname === '/api/mcp'
+  ) {
     return API_BODY_LIMIT_IMPORT_BYTES;
   }
-  if (pathname === '/api/assets') {
+  if (pathname === '/api/assets' || pathname === '/api/workspace/brand-assets') {
     return API_BODY_LIMIT_ASSETS_BYTES;
   }
   if (/^\/api\/projects\/[^/]+\/(?:comments|shuffle-tension)$/.test(pathname)) {

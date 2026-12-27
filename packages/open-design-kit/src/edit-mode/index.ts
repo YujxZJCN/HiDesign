@@ -17,4 +17,5 @@ export {
 } from './bridge';
 export * from './source-patches';
 export * from './figmaSvg';
+export * from './codeLocator';
 export * from './inject';

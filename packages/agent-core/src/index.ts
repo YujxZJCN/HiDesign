@@ -1,4 +1,5 @@
 export * from './assetsLoader';
+export * from './codeComponentizer';
 export * from './designSystemImport';
 export {
   fetchRemoteDesignSystemSource,
