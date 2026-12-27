@@ -92,8 +92,9 @@ function extractDomOutline(stampedHtml: string): Array<{
   textPreview?: string;
 }> {
   const cleaned = stampedHtml
-    .replace(/<script\b[\s\S]*?<\/script>/gi, '')
-    .replace(/<style\b[\s\S]*?<\/style>/gi, '');
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<script\b[\s\S]*?<\/script\s*>/gi, '')
+    .replace(/<style\b[\s\S]*?<\/style\s*>/gi, '');
   const outline: Array<{
     odId: string;
     tagName: string;
@@ -103,18 +104,20 @@ function extractDomOutline(stampedHtml: string): Array<{
     stateView?: string;
     textPreview?: string;
   }> = [];
-  const tagRe = /<([a-zA-Z][a-zA-Z0-9:-]*)\b([^>]*?\bdata-od-id="([^"]+)"[^>]*)>/g;
+  const tagRe = /<([a-zA-Z][a-zA-Z0-9:-]*)(\s(?:[^>"']|"[^"]*"|'[^']*')*)?\s*\/?>/g;
   let m: RegExpExecArray | null;
   while ((m = tagRe.exec(cleaned)) !== null && outline.length < 250) {
     const tagName = m[1].toLowerCase();
     const attrs = m[2] || '';
-    const odId = m[3];
-    const readAttr = (name: string): string | undefined => {
-      const re = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i');
-      const am = re.exec(attrs);
-      const v = (am?.[1] ?? am?.[2] ?? '').trim();
-      return v || undefined;
-    };
+    const attrMap = new Map<string, string>();
+    const attrScanRe = /([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+    let am: RegExpExecArray | null;
+    while ((am = attrScanRe.exec(attrs)) !== null) {
+      attrMap.set(am[1]!.toLowerCase(), (am[2] ?? am[3] ?? am[4] ?? '').trim());
+    }
+    const odId = attrMap.get('data-od-id');
+    if (!odId) continue;
+    const readAttr = (name: string): string | undefined => attrMap.get(name.toLowerCase()) || undefined;
     const afterIdx = tagRe.lastIndex;
     const nextTagIdx = cleaned.indexOf('<', afterIdx);
     const rawDirectText =
@@ -132,6 +135,78 @@ function extractDomOutline(stampedHtml: string): Array<{
     });
   }
   return outline;
+}
+
+function splitMcpCssDeclarations(rawStyle: string): string[] {
+  const out: string[] = [];
+  let cur = '';
+  let quote: '"' | "'" | null = null;
+  let escaped = false;
+  let parenDepth = 0;
+  for (let i = 0; i < rawStyle.length; i += 1) {
+    const ch = rawStyle[i]!;
+    if (escaped) {
+      cur += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\') {
+      cur += ch;
+      escaped = true;
+      continue;
+    }
+    if (quote) {
+      cur += ch;
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '/' && rawStyle[i + 1] === '*') {
+      const endComment = rawStyle.indexOf('*/', i + 2);
+      if (endComment < 0) break;
+      i = endComment + 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      cur += ch;
+      continue;
+    }
+    if (ch === '(') {
+      parenDepth += 1;
+      cur += ch;
+      continue;
+    }
+    if (ch === ')') {
+      parenDepth = Math.max(0, parenDepth - 1);
+      cur += ch;
+      continue;
+    }
+    if (ch === ';' && parenDepth === 0) {
+      if (cur.trim()) out.push(cur);
+      cur = '';
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur.trim()) out.push(cur);
+  return out;
+}
+
+function isDangerousUriValue(rawVal: string): boolean {
+  const decoded = rawVal
+    .replace(/&#x([0-9a-f]+);?/gi, (_m, hex: string) =>
+      String.fromCodePoint(Math.min(0x10ffff, parseInt(hex, 16) || 0))
+    )
+    .replace(/&#([0-9]+);?/g, (_m, dec: string) =>
+      String.fromCodePoint(Math.min(0x10ffff, parseInt(dec, 10) || 0))
+    )
+    .replace(/[\0-\x20]+/g, '')
+    .toLowerCase();
+  return (
+    decoded.startsWith('javascript:') ||
+    decoded.startsWith('vbscript:') ||
+    decoded.startsWith('data:text/html')
+  );
 }
 
 /**
@@ -154,41 +229,87 @@ function applyServerElementPatchByOdId(
   if (!targetOdId) {
     return { ok: false, error: 'Missing target data-od-id' };
   }
-  const escapedId = targetOdId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const openTagRe = new RegExp(
-    `<([a-zA-Z][a-zA-Z0-9:-]*)\\b([^>]*?\\bdata-od-id="${escapedId}"[^>]*?)(\\/?)>`,
-    'i'
-  );
-  const openMatch = openTagRe.exec(stamped);
+
+  const readParsedAttr = (rawAttrs: string, targetNameLower: string): string | null => {
+    const attrScanRe = /([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+    let am: RegExpExecArray | null;
+    while ((am = attrScanRe.exec(rawAttrs)) !== null) {
+      if (am[1]!.toLowerCase() === targetNameLower) {
+        return am[2] ?? am[3] ?? am[4] ?? '';
+      }
+    }
+    return null;
+  };
+
+  const openTokenRe =
+    /<!--[\s\S]*?-->|<script\b(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?<\/script\s*>|<style\b(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?<\/style\s*>|<([a-zA-Z][a-zA-Z0-9:-]*)(\s(?:[^>"']|"[^"]*"|'[^']*')*)?\s*(\/?)>/gi;
+  let openMatch: {
+    full: string;
+    tagName: string;
+    attrPart: string;
+    selfClose: string;
+    index: number;
+  } | null = null;
+  let tm: RegExpExecArray | null;
+  while ((tm = openTokenRe.exec(stamped)) !== null) {
+    if (!tm[1]) continue;
+    const attrs = tm[2] || '';
+    if ((readParsedAttr(attrs, 'data-od-id') || '').trim() === targetOdId) {
+      openMatch = {
+        full: tm[0],
+        tagName: tm[1],
+        attrPart: attrs,
+        selfClose: tm[3] || '',
+        index: tm.index,
+      };
+      break;
+    }
+  }
   if (!openMatch) {
     return { ok: false, error: `Element data-od-id="${targetOdId}" not found in screen HTML` };
   }
 
-  const fullOpenTag = openMatch[0];
-  const tagName = openMatch[1];
+  const fullOpenTag = openMatch.full;
+  const tagName = openMatch.tagName;
   const tagLower = tagName.toLowerCase();
-  let attrPart = openMatch[2];
-  const selfClose = openMatch[3];
+  let attrPart = openMatch.attrPart;
+  const selfClose = openMatch.selfClose;
   const openStart = openMatch.index;
   const openEnd = openStart + fullOpenTag.length;
 
-  const isVoid =
-    selfClose === '/' ||
-    new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr']).has(
-      tagLower
-    );
+  const voidTags = new Set([
+    'area',
+    'base',
+    'br',
+    'col',
+    'embed',
+    'hr',
+    'img',
+    'input',
+    'link',
+    'meta',
+    'source',
+    'track',
+    'wbr',
+  ]);
+  const isVoid = selfClose === '/' || voidTags.has(tagLower);
 
-  // Locate matching closing tag if non-void
+  // Locate matching closing tag if non-void (quote- and comment/script/style-aware)
   let closeStart = openEnd;
   let closeEnd = openEnd;
   if (!isVoid) {
-    const tagScanRe = new RegExp(`<(/?)${tagName}\\b[^>]*?>`, 'gi');
+    const escTag = tagName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const tagScanRe = new RegExp(
+      `<!--[\\s\\S]*?-->|<script\\b(?:[^>"']|"[^"]*"|'[^']*')*>[\\s\\S]*?<\\/script\\s*>|<style\\b(?:[^>"']|"[^"]*"|'[^']*')*>[\\s\\S]*?<\\/style\\s*>|<(/?)(${escTag})\\b(?:\\s(?:[^>"']|"[^"]*"|'[^']*')*)?\\s*(/?)>`,
+      'gi'
+    );
     tagScanRe.lastIndex = openEnd;
     let depth = 1;
     let sm: RegExpExecArray | null;
     while ((sm = tagScanRe.exec(stamped)) !== null) {
+      if (!sm[2]) continue;
       const isClosing = sm[1] === '/';
-      const isSelf = sm[0].endsWith('/>');
+      const isSelf = sm[3] === '/' || voidTags.has(sm[2].toLowerCase());
       if (isClosing) {
         depth -= 1;
         if (depth === 0) {
@@ -203,19 +324,21 @@ function applyServerElementPatchByOdId(
   }
 
   const setOrRemoveAttr = (attrsStr: string, attrName: string, val: string | null): string => {
-    const escAttr = attrName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const attrRe = new RegExp(`\\s+${escAttr}\\s*=\\s*(?:"[^"]*"|'[^']*'|[^\\s>]+)`, 'i');
-    const stripped = attrsStr.replace(attrRe, '');
+    const targetLower = attrName.toLowerCase();
+    const stripped = attrsStr.replace(
+      /(\s+)([^\s=/>]+)(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?/g,
+      (fullAttr, _ws: string, existingName: string) =>
+        existingName.toLowerCase() === targetLower ? '' : fullAttr
+    );
     if (val === null) return stripped;
     const safeVal = String(val).replace(/"/g, '&quot;');
     return `${stripped} ${attrName}="${safeVal}"`;
   };
 
   if (input.styles && typeof input.styles === 'object') {
-    const styleMatch = /\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrPart);
-    const curStyleRaw = styleMatch?.[1] ?? styleMatch?.[2] ?? '';
+    const curStyleRaw = readParsedAttr(attrPart, 'style') ?? '';
     const styleMap = new Map<string, string>();
-    for (const seg of curStyleRaw.split(';')) {
+    for (const seg of splitMcpCssDeclarations(curStyleRaw)) {
       const colonIdx = seg.indexOf(':');
       if (colonIdx > 0) {
         const k = seg.slice(0, colonIdx).trim();
@@ -238,9 +361,24 @@ function applyServerElementPatchByOdId(
   }
 
   if (input.attributes && typeof input.attributes === 'object') {
+    const uriAttrs = new Set(['href', 'xlink:href', 'src', 'action', 'formaction']);
     for (const [attrName, attrVal] of Object.entries(input.attributes)) {
       const cleanName = attrName.trim();
-      if (!cleanName || /^on[a-z]/i.test(cleanName) || cleanName.toLowerCase() === 'data-od-id') {
+      const lowerName = cleanName.toLowerCase();
+      if (
+        !cleanName ||
+        /^on[a-z]/i.test(cleanName) ||
+        lowerName === 'data-od-id' ||
+        lowerName === 'srcdoc'
+      ) {
+        continue;
+      }
+      if (
+        attrVal !== null &&
+        attrVal !== undefined &&
+        uriAttrs.has(lowerName) &&
+        isDangerousUriValue(String(attrVal))
+      ) {
         continue;
       }
       attrPart = setOrRemoveAttr(
@@ -273,7 +411,20 @@ function applyServerElementPatchByOdId(
     const cleanInsert = input.insertHtml.html
       .replace(/<script\b[\s\S]*?<\/script\s*>/gi, '')
       .replace(/<\/?script\b[^>]*\/?>/gi, '')
-      .replace(/\son[a-z0-9_-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s/>]+)/gi, '')
+      .replace(
+        /(\s+|["'])on[a-z0-9_-]+\s*=\s*(?:"[^"]*"|'[^']*'|(?:[^\s/>]|\/(?!\s*>))+)/gi,
+        (_m, lead: string) => (lead === '"' || lead === "'" ? lead : '')
+      )
+      .replace(
+        /(\s+|["'])((?:xlink:)?href|src|action|formaction)\s*=\s*(?:"([^"]*)"|'([^']*)'|((?:[^\s/>]|\/(?!\s*>))+))/gi,
+        (fullAttr, lead: string, _name: string, dq?: string, sq?: string, uq?: string) => {
+          const val = dq ?? sq ?? uq ?? '';
+          if (isDangerousUriValue(val)) {
+            return lead === '"' || lead === "'" ? lead : '';
+          }
+          return fullAttr;
+        }
+      )
       .trim();
     if (cleanInsert) {
       if (input.insertHtml.position === 'before') {
@@ -722,7 +873,17 @@ async function handleMcpRpcRequest(
       });
     }
 
-    const targetFp = screenFp || resolveEntryScreenFilePath(proj);
+    const decodedScreenFp = (() => {
+      if (!screenFp) return '';
+      try {
+        return decodeURIComponent(screenFp);
+      } catch {
+        return screenFp;
+      }
+    })();
+    const targetFp = decodedScreenFp
+      ? normalizeScreenFilePath(decodedScreenFp) || decodedScreenFp
+      : resolveEntryScreenFilePath(proj);
     const html = proj.files[targetFp];
     if (html === undefined) {
       return rpcError(id, -32004, `Screen not found: ${targetFp}`);

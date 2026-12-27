@@ -78,15 +78,144 @@ function wrapTextLines(text: string, maxCharsPerLine: number): string[] {
   return out.slice(0, 12);
 }
 
+function isDangerousSvgUri(rawVal: string | undefined): boolean {
+  if (!rawVal) return false;
+  const decoded = rawVal
+    .replace(/&#x([0-9a-f]+);?/gi, (_m, hex: string) =>
+      String.fromCodePoint(Math.min(0x10ffff, parseInt(hex, 16) || 0))
+    )
+    .replace(/&#([0-9]+);?/g, (_m, dec: string) =>
+      String.fromCodePoint(Math.min(0x10ffff, parseInt(dec, 10) || 0))
+    )
+    .replace(/&colon;/gi, ':')
+    .replace(/&tab;|&newline;/gi, '')
+    .replace(/[\0-\x20]+/g, '')
+    .toLowerCase();
+  return (
+    decoded.startsWith('javascript:') ||
+    decoded.startsWith('vbscript:') ||
+    decoded.startsWith('data:text/html')
+  );
+}
+
+const SVG_URI_ATTRS = new Set([
+  'href',
+  'xlink:href',
+  'src',
+  'action',
+  'formaction',
+  'to',
+  'from',
+  'values',
+]);
+
 function sanitizeSvgMarkupFragment(raw: string): string {
-  return String(raw ?? '')
+  const src = String(raw ?? '')
     .replace(/<script\b[\s\S]*?<\/script\s*>/gi, '')
     .replace(/<\/?script\b[^>]*\/?>/gi, '')
-    .replace(/\s+on[a-z0-9_-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s/>]+)/gi, '')
-    .replace(
-      /\s+(?:xlink:)?href\s*=\s*(?:"\s*javascript:[^"]*"|'\s*javascript:[^']*'|\s*javascript:[^\s/>]+)/gi,
-      ''
-    );
+    .replace(/<iframe\b[\s\S]*?<\/iframe\s*>/gi, '')
+    .replace(/<\/?iframe\b[^>]*\/?>/gi, '');
+
+  let out = '';
+  let i = 0;
+  const n = src.length;
+  while (i < n) {
+    const lt = src.indexOf('<', i);
+    if (lt < 0) {
+      out += src.slice(i);
+      break;
+    }
+    out += src.slice(i, lt);
+    if (src.startsWith('<!--', lt)) {
+      const endC = src.indexOf('-->', lt + 4);
+      if (endC < 0) break;
+      out += src.slice(lt, endC + 3);
+      i = endC + 3;
+      continue;
+    }
+    const afterLt = src[lt + 1] || '';
+    if (afterLt === '/' || afterLt === '!' || afterLt === '?') {
+      const gt = src.indexOf('>', lt + 2);
+      if (gt < 0) break;
+      out += src.slice(lt, gt + 1);
+      i = gt + 1;
+      continue;
+    }
+    const nameMatch = /^<([a-zA-Z][a-zA-Z0-9:-]*)/.exec(src.slice(lt));
+    if (!nameMatch) {
+      out += '<';
+      i = lt + 1;
+      continue;
+    }
+    const tagName = nameMatch[1]!;
+    let p = lt + nameMatch[0].length;
+    const keptAttrs: string[] = [];
+    let selfClose = false;
+    while (p < n) {
+      while (p < n && /\s/.test(src[p]!)) p += 1;
+      if (p >= n) break;
+      if (src[p] === '>') {
+        p += 1;
+        break;
+      }
+      if (src[p] === '/') {
+        let look = p + 1;
+        while (look < n && /\s/.test(src[look]!)) look += 1;
+        if (src[look] === '>') {
+          selfClose = true;
+          p = look + 1;
+          break;
+        }
+      }
+      const attrStart = p;
+      while (p < n && !/[\s=/>"']/.test(src[p]!)) p += 1;
+      if (p === attrStart) {
+        p += 1;
+        continue;
+      }
+      const attrName = src.slice(attrStart, p);
+      const lowerAttr = attrName.toLowerCase();
+      let wsAfterName = p;
+      while (wsAfterName < n && /\s/.test(src[wsAfterName]!)) wsAfterName += 1;
+      let attrVal = '';
+      let rawAttrText = attrName;
+      if (src[wsAfterName] === '=') {
+        p = wsAfterName + 1;
+        while (p < n && /\s/.test(src[p]!)) p += 1;
+        const q = src[p];
+        if (q === '"' || q === "'") {
+          const closeQ = src.indexOf(q, p + 1);
+          if (closeQ < 0) {
+            attrVal = src.slice(p + 1);
+            p = n;
+          } else {
+            attrVal = src.slice(p + 1, closeQ);
+            p = closeQ + 1;
+          }
+          rawAttrText = `${attrName}=${q}${attrVal}${q}`;
+        } else {
+          const valStart = p;
+          while (p < n && !/\s|>/.test(src[p]!)) {
+            if (src[p] === '/') {
+              let look = p + 1;
+              while (look < n && /\s/.test(src[look]!)) look += 1;
+              if (src[look] === '>') break;
+            }
+            p += 1;
+          }
+          attrVal = src.slice(valStart, p);
+          rawAttrText = `${attrName}="${escapeXml(attrVal)}"`;
+        }
+      }
+      if (/^on[a-z0-9_-]/i.test(lowerAttr)) continue;
+      if (SVG_URI_ATTRS.has(lowerAttr) && isDangerousSvgUri(attrVal)) continue;
+      keptAttrs.push(rawAttrText);
+    }
+    const attrBlock = keptAttrs.length > 0 ? ` ${keptAttrs.join(' ')}` : '';
+    out += `<${tagName}${attrBlock}${selfClose ? ' />' : '>'}`;
+    i = p;
+  }
+  return out;
 }
 
 /**
@@ -214,7 +343,7 @@ export function buildFigmaPasteableSvgFromTarget(
 
   // 2. Image content (`<img>`)
   const imgSrc = target.fields?.src;
-  const safeImgSrc = imgSrc && !/^\s*javascript:/i.test(imgSrc) ? imgSrc : '';
+  const safeImgSrc = imgSrc && !isDangerousSvgUri(imgSrc) ? imgSrc : '';
   if ((target.kind === 'image' || target.tagName.toLowerCase() === 'img') && safeImgSrc) {
     const clipId = `figma-clip-${escapeXml(target.id.replace(/[^a-zA-Z0-9_-]/g, '')) || 'img'}`;
     if (radius > 0) {
