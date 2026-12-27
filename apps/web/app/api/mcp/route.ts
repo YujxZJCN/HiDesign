@@ -1,0 +1,1218 @@
+import { NextResponse } from 'next/server';
+import { checkRateLimit, loadDesignSystemBundle } from '@hidesign/agent-core';
+import {
+  authenticatePersonalAccessToken,
+  extractPatFromRequestHeaders,
+  getProjectById,
+  listProjects,
+  saveProject,
+  type AuthenticatedPatResult,
+} from '@hidesign/db';
+import { stampSourceIds } from '@hidesign/open-design-kit/edit-mode';
+import {
+  analyzePrototypeFlowGraph,
+  buildW3cDtcgTokensDocument,
+  ensureSnapshotBeforeOverwrite,
+  getArtifactVersionKey,
+  hasWorkspacePermission,
+  normalizeProjectScreens,
+  normalizeScreenFilePath,
+  resolveActiveBranchName,
+  resolveEntryScreenFilePath,
+  resolveParentVersionId,
+  resolveRequestUiLocale,
+  type ArtifactVersionRecord,
+  type ProjectRecord,
+  type UiLocale,
+} from '@hidesign/shared';
+import { localizeRequestError } from '../../../src/lib/authz';
+import {
+  publishCollabCommentUpdate,
+  publishCollabProjectUpdate,
+} from '../../../src/lib/collabHub';
+import {
+  API_BODY_LIMIT_IMPORT_BYTES,
+  readJsonBodyWithLimit,
+} from '../../../src/lib/requestBodyLimit';
+
+export const dynamic = 'force-dynamic';
+
+const MCP_PROTOCOL_VERSION = '2025-03-26';
+
+const CORS_HEADERS: Record<string, string> = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-HiDesign-PAT, X-HiDesign-Locale',
+  'Cache-Control': 'no-store',
+};
+
+interface JsonRpcRequest {
+  jsonrpc?: string;
+  id?: string | number | null;
+  method?: string;
+  params?: Record<string, unknown>;
+}
+
+interface JsonRpcResponse {
+  jsonrpc: '2.0';
+  id: string | number | null;
+  result?: unknown;
+  error?: {
+    code: number;
+    message: string;
+    data?: unknown;
+  };
+}
+
+function rpcOk(id: string | number | null, result: unknown): JsonRpcResponse {
+  return { jsonrpc: '2.0', id, result };
+}
+
+function rpcError(
+  id: string | number | null,
+  code: number,
+  message: string,
+  data?: unknown
+): JsonRpcResponse {
+  return {
+    jsonrpc: '2.0',
+    id,
+    error: data !== undefined ? { code, message, data } : { code, message },
+  };
+}
+
+function extractDomOutline(stampedHtml: string): Array<{
+  odId: string;
+  tagName: string;
+  id?: string;
+  className?: string;
+  navTarget?: string;
+  stateView?: string;
+  textPreview?: string;
+}> {
+  const cleaned = stampedHtml
+    .replace(/<script\b[\s\S]*?<\/script>/gi, '')
+    .replace(/<style\b[\s\S]*?<\/style>/gi, '');
+  const outline: Array<{
+    odId: string;
+    tagName: string;
+    id?: string;
+    className?: string;
+    navTarget?: string;
+    stateView?: string;
+    textPreview?: string;
+  }> = [];
+  const tagRe = /<([a-zA-Z][a-zA-Z0-9:-]*)\b([^>]*?\bdata-od-id="([^"]+)"[^>]*)>/g;
+  let m: RegExpExecArray | null;
+  while ((m = tagRe.exec(cleaned)) !== null && outline.length < 250) {
+    const tagName = m[1].toLowerCase();
+    const attrs = m[2] || '';
+    const odId = m[3];
+    const readAttr = (name: string): string | undefined => {
+      const re = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i');
+      const am = re.exec(attrs);
+      const v = (am?.[1] ?? am?.[2] ?? '').trim();
+      return v || undefined;
+    };
+    const afterIdx = tagRe.lastIndex;
+    const nextTagIdx = cleaned.indexOf('<', afterIdx);
+    const rawDirectText =
+      nextTagIdx > afterIdx
+        ? cleaned.slice(afterIdx, nextTagIdx).replace(/\s+/g, ' ').trim().slice(0, 80)
+        : '';
+    outline.push({
+      odId,
+      tagName,
+      ...(readAttr('id') ? { id: readAttr('id') } : {}),
+      ...(readAttr('class') ? { className: readAttr('class') } : {}),
+      ...(readAttr('data-nav-target') ? { navTarget: readAttr('data-nav-target') } : {}),
+      ...(readAttr('data-state-view') ? { stateView: readAttr('data-state-view') } : {}),
+      ...(rawDirectText ? { textPreview: rawDirectText } : {}),
+    });
+  }
+  return outline;
+}
+
+/**
+ * Pure-Node server-safe element patcher by `data-od-id` supporting `set-text`, `set-style`,
+ * `set-attribute`, `remove-attribute`, and `insert-html` (`before` | `after` | `inside`)
+ * without requiring browser `DOMParser`.
+ */
+function applyServerElementPatchByOdId(
+  rawHtml: string,
+  input: {
+    odId: string;
+    text?: string;
+    styles?: Record<string, string>;
+    attributes?: Record<string, string | null>;
+    insertHtml?: { position: 'before' | 'after' | 'inside'; html: string };
+  }
+): { ok: true; html: string } | { ok: false; error: string } {
+  const stamped = stampSourceIds(rawHtml);
+  const targetOdId = (input.odId || '').trim();
+  if (!targetOdId) {
+    return { ok: false, error: 'Missing target data-od-id' };
+  }
+  const escapedId = targetOdId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const openTagRe = new RegExp(
+    `<([a-zA-Z][a-zA-Z0-9:-]*)\\b([^>]*?\\bdata-od-id="${escapedId}"[^>]*?)(\\/?)>`,
+    'i'
+  );
+  const openMatch = openTagRe.exec(stamped);
+  if (!openMatch) {
+    return { ok: false, error: `Element data-od-id="${targetOdId}" not found in screen HTML` };
+  }
+
+  const fullOpenTag = openMatch[0];
+  const tagName = openMatch[1];
+  const tagLower = tagName.toLowerCase();
+  let attrPart = openMatch[2];
+  const selfClose = openMatch[3];
+  const openStart = openMatch.index;
+  const openEnd = openStart + fullOpenTag.length;
+
+  const isVoid =
+    selfClose === '/' ||
+    new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr']).has(
+      tagLower
+    );
+
+  // Locate matching closing tag if non-void
+  let closeStart = openEnd;
+  let closeEnd = openEnd;
+  if (!isVoid) {
+    const tagScanRe = new RegExp(`<(/?)${tagName}\\b[^>]*?>`, 'gi');
+    tagScanRe.lastIndex = openEnd;
+    let depth = 1;
+    let sm: RegExpExecArray | null;
+    while ((sm = tagScanRe.exec(stamped)) !== null) {
+      const isClosing = sm[1] === '/';
+      const isSelf = sm[0].endsWith('/>');
+      if (isClosing) {
+        depth -= 1;
+        if (depth === 0) {
+          closeStart = sm.index;
+          closeEnd = sm.index + sm[0].length;
+          break;
+        }
+      } else if (!isSelf) {
+        depth += 1;
+      }
+    }
+  }
+
+  const setOrRemoveAttr = (attrsStr: string, attrName: string, val: string | null): string => {
+    const escAttr = attrName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const attrRe = new RegExp(`\\s+${escAttr}\\s*=\\s*(?:"[^"]*"|'[^']*'|[^\\s>]+)`, 'i');
+    const stripped = attrsStr.replace(attrRe, '');
+    if (val === null) return stripped;
+    const safeVal = String(val).replace(/"/g, '&quot;');
+    return `${stripped} ${attrName}="${safeVal}"`;
+  };
+
+  if (input.styles && typeof input.styles === 'object') {
+    const styleMatch = /\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrPart);
+    const curStyleRaw = styleMatch?.[1] ?? styleMatch?.[2] ?? '';
+    const styleMap = new Map<string, string>();
+    for (const seg of curStyleRaw.split(';')) {
+      const colonIdx = seg.indexOf(':');
+      if (colonIdx > 0) {
+        const k = seg.slice(0, colonIdx).trim();
+        const v = seg.slice(colonIdx + 1).trim();
+        if (k && v) styleMap.set(k, v);
+      }
+    }
+    for (const [rawKey, rawVal] of Object.entries(input.styles)) {
+      const kebab = rawKey.startsWith('--')
+        ? rawKey
+        : rawKey.replace(/[A-Z]/g, (ch) => `-${ch.toLowerCase()}`);
+      const trimmedVal = String(rawVal ?? '').trim();
+      if (!trimmedVal) styleMap.delete(kebab);
+      else styleMap.set(kebab, trimmedVal);
+    }
+    const nextStyle = Array.from(styleMap.entries())
+      .map(([k, v]) => `${k}: ${v}`)
+      .join('; ');
+    attrPart = setOrRemoveAttr(attrPart, 'style', nextStyle || null);
+  }
+
+  if (input.attributes && typeof input.attributes === 'object') {
+    for (const [attrName, attrVal] of Object.entries(input.attributes)) {
+      const cleanName = attrName.trim();
+      if (!cleanName || /^on[a-z]/i.test(cleanName) || cleanName.toLowerCase() === 'data-od-id') {
+        continue;
+      }
+      attrPart = setOrRemoveAttr(
+        attrPart,
+        cleanName,
+        attrVal === null || attrVal === undefined ? null : String(attrVal)
+      );
+    }
+  }
+
+  const rebuiltOpenTag = `<${tagName}${attrPart}${selfClose ? ' /' : ''}>`;
+  let innerContent = !isVoid ? stamped.slice(openEnd, closeStart) : '';
+  const closeTagStr = !isVoid ? stamped.slice(closeStart, closeEnd) : '';
+
+  if (typeof input.text === 'string') {
+    if (isVoid) {
+      return { ok: false, error: `Void element <${tagLower}> cannot contain text content` };
+    }
+    const escapedText = input.text
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+    innerContent = escapedText;
+  }
+
+  let prefix = stamped.slice(0, openStart);
+  let suffix = stamped.slice(closeEnd);
+
+  if (input.insertHtml && typeof input.insertHtml.html === 'string') {
+    const cleanInsert = input.insertHtml.html
+      .replace(/<script\b[\s\S]*?<\/script>/gi, '')
+      .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+      .trim();
+    if (cleanInsert) {
+      if (input.insertHtml.position === 'before') {
+        prefix = `${prefix}${cleanInsert}\n`;
+      } else if (input.insertHtml.position === 'after') {
+        suffix = `\n${cleanInsert}${suffix}`;
+      } else if (input.insertHtml.position === 'inside') {
+        if (isVoid) {
+          return { ok: false, error: `Void element <${tagLower}> does not support inside insertion` };
+        }
+        innerContent = `${innerContent}\n${cleanInsert}`;
+      }
+    }
+  }
+
+  const mergedHtml = stampSourceIds(
+    isVoid
+      ? `${prefix}${rebuiltOpenTag}${suffix}`
+      : `${prefix}${rebuiltOpenTag}${innerContent}${closeTagStr}${suffix}`
+  );
+  return { ok: true, html: mergedHtml };
+}
+
+const MCP_TOOLS = [
+  {
+    name: 'list_projects',
+    description:
+      'List all active (non-trashed) HiDesign projects in the authenticated workspace with lifecycle status, screens, and open feedback counts.',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'get_project_handoff',
+    description:
+      'Read complete product & frontend handoff specification for a project: brief, active direction, screens, navigation flow graph, broken links, unresolved canvas comments, and open design critiques.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string', description: 'HiDesign project ID' },
+      },
+      required: ['projectId'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'get_design_tokens',
+    description:
+      'Read the active Design System tokens.css, DESIGN.md specification, and W3C DTCG 2025.10 (.tokens.json) document for a project.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string', description: 'HiDesign project ID' },
+      },
+      required: ['projectId'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'get_screen_dom',
+    description:
+      'Read the live HTML source (stamped with stable data-od-id locators) and DOM element outline for a specific prototype screen.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string', description: 'HiDesign project ID' },
+        filePath: {
+          type: 'string',
+          description: 'Screen HTML file path (e.g. "index.html", defaults to entry screen)',
+        },
+      },
+      required: ['projectId'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'update_screen_html',
+    description:
+      'Write updated HTML source back to a prototype screen (requires PAT "write" scope). Automatically creates a pre-overwrite Version Tree backup and live-syncs connected browser studios.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string', description: 'HiDesign project ID' },
+        filePath: { type: 'string', description: 'Target screen HTML file path (e.g. "index.html")' },
+        html: { type: 'string', description: 'Complete HTML5 document source for the screen' },
+        title: { type: 'string', description: 'Optional display title if creating a new screen' },
+        summary: { type: 'string', description: 'Optional version snapshot commit summary' },
+      },
+      required: ['projectId', 'filePath', 'html'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'patch_screen_element',
+    description:
+      'Patch a specific DOM element by its data-od-id locator (text, inline styles, attributes, or insertHtml) without rewriting the full file (requires PAT "write" scope).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string', description: 'HiDesign project ID' },
+        filePath: { type: 'string', description: 'Target screen HTML file path (defaults to entry screen)' },
+        odId: { type: 'string', description: 'Target element data-od-id attribute value' },
+        text: { type: 'string', description: 'Optional replacement inner text' },
+        styles: {
+          type: 'object',
+          description: 'Optional CSS style properties to set or clear (empty string removes)',
+          additionalProperties: { type: 'string' },
+        },
+        attributes: {
+          type: 'object',
+          description: 'Optional HTML attributes to set or remove (null removes)',
+          additionalProperties: { type: ['string', 'null'] },
+        },
+        insertHtml: {
+          type: 'object',
+          properties: {
+            position: { type: 'string', enum: ['before', 'after', 'inside'] },
+            html: { type: 'string' },
+          },
+          required: ['position', 'html'],
+        },
+        summary: { type: 'string', description: 'Optional version snapshot summary' },
+      },
+      required: ['projectId', 'odId'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'resolve_review_feedback',
+    description:
+      'Mark canvas review comments and/or design review critique items as resolved after addressing them in code (requires PAT "write" scope).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string', description: 'HiDesign project ID' },
+        commentIds: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Canvas comment IDs to mark resolved',
+        },
+        critiqueIds: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Design critique item IDs to mark resolved',
+        },
+      },
+      required: ['projectId'],
+      additionalProperties: false,
+    },
+  },
+];
+
+function assertWriteAuthorized(
+  auth: AuthenticatedPatResult,
+  locale: UiLocale
+): string | null {
+  if (!auth.scopes.includes('write')) {
+    return locale === 'en'
+      ? 'This Personal Access Token only has "read" scope. Create a token with "write" scope to modify projects.'
+      : '当前个人访问令牌仅具备只读（read）权限，请使用包含写入（write）权限的令牌执行修改。';
+  }
+  if (
+    !hasWorkspacePermission(auth.user.role, 'project:write', {
+      isWorkspaceOwner: auth.user.isWorkspaceOwner,
+    })
+  ) {
+    return locale === 'en'
+      ? 'Your workspace role is read-only (Viewer) and cannot modify projects.'
+      : '您的空间角色为只读（查看者），无权修改项目内容。';
+  }
+  return null;
+}
+
+async function persistScreenUpdateWithBackup(opts: {
+  project: ProjectRecord;
+  filePath: string;
+  nextHtml: string;
+  title?: string;
+  summaryLabel: string;
+  auth: AuthenticatedPatResult;
+  locale: UiLocale;
+}): Promise<ProjectRecord> {
+  const normalized: ProjectRecord = normalizeProjectScreens(opts.project);
+  const safeFp = normalizeScreenFilePath(opts.filePath) || 'index.html';
+  const now = Date.now();
+  const nowIso = new Date(now).toISOString();
+  const actorInfo = {
+    userId: opts.auth.user.id,
+    userName: opts.auth.user.name,
+    role: opts.auth.user.role,
+  };
+  const versionCreatorFields = {
+    createdByUserId: opts.auth.user.id,
+    createdByName: opts.auth.user.name,
+    createdByRole: opts.auth.user.role,
+  };
+
+  const backedUpVersions =
+    safeFp in normalized.files
+      ? ensureSnapshotBeforeOverwrite(
+          normalized,
+          { kind: 'prototype_html', filePath: safeFp },
+          nowIso,
+          actorInfo,
+          opts.locale
+        )
+      : [...(normalized.versions || [])];
+
+  const verId = `ver-mcp-${now}-${Math.random().toString(36).slice(2, 6)}`;
+  const branchName = resolveActiveBranchName(normalized, 'prototype_html', safeFp, 'main');
+  const tempForParent: ProjectRecord = {
+    ...normalized,
+    versions: backedUpVersions,
+  };
+  const newSnap: ArtifactVersionRecord = {
+    id: verId,
+    projectId: normalized.id,
+    parentVersionId: resolveParentVersionId(tempForParent, 'prototype_html', safeFp),
+    branchName,
+    stage: 'prototype',
+    kind: 'prototype_html',
+    filePath: safeFp,
+    label: opts.summaryLabel,
+    content: opts.nextHtml,
+    createdAt: nowIso,
+    ...versionCreatorFields,
+  };
+
+  const nextFiles = {
+    ...normalized.files,
+    [safeFp]: opts.nextHtml,
+  };
+  const hasScreenSpec = normalized.productGraph.screens.some((s) => s.filePath === safeFp);
+  const nextScreens = hasScreenSpec
+    ? normalized.productGraph.screens
+    : [
+        ...normalized.productGraph.screens,
+        {
+          id: `scr-mcp-${now.toString(36)}`,
+          code: String(normalized.productGraph.screens.length + 1).padStart(2, '0'),
+          title: (opts.title || safeFp.replace(/\.html$/i, '') || 'Screen').trim(),
+          filePath: safeFp,
+          route: `/${safeFp.replace(/\.html$/i, '')}`,
+          purpose: '',
+        },
+      ];
+
+  const nextProject: ProjectRecord = {
+    ...normalized,
+    files: nextFiles,
+    productGraph: {
+      ...normalized.productGraph,
+      screens: nextScreens,
+    },
+    versions: [...backedUpVersions, newSnap],
+    activeVersionByKey: {
+      ...(normalized.activeVersionByKey || {}),
+      [getArtifactVersionKey('prototype_html', safeFp)]: verId,
+    },
+  };
+  const saved = await saveProject(normalizeProjectScreens(nextProject));
+
+  publishCollabProjectUpdate({
+    workspaceId: saved.workspaceId || opts.auth.user.workspaceId,
+    projectId: saved.id,
+    senderUserId: opts.auth.user.id,
+    senderUserName: opts.auth.user.name,
+    updatedAt: saved.updatedAt,
+    changedKeys: ['files', 'productGraph', 'versions', 'activeVersionByKey'],
+    project: saved,
+  });
+
+  return saved;
+}
+
+async function handleMcpRpcRequest(
+  rpc: JsonRpcRequest,
+  auth: AuthenticatedPatResult,
+  locale: UiLocale
+): Promise<JsonRpcResponse | null> {
+  const isNotification = rpc.id === undefined;
+  const id = rpc.id ?? null;
+  const method = typeof rpc.method === 'string' ? rpc.method.trim() : '';
+
+  if (rpc.jsonrpc !== '2.0' || !method) {
+    return rpcError(id, -32600, 'Invalid JSON-RPC 2.0 request');
+  }
+
+  if (method === 'notifications/initialized' || method.startsWith('notifications/')) {
+    return isNotification ? null : rpcOk(id, {});
+  }
+
+  if (method === 'ping') {
+    return rpcOk(id, {});
+  }
+
+  if (method === 'initialize') {
+    return rpcOk(id, {
+      protocolVersion: MCP_PROTOCOL_VERSION,
+      capabilities: {
+        tools: { listChanged: false },
+        resources: { listChanged: false },
+      },
+      serverInfo: {
+        name: 'hidesign-mcp-handoff',
+        version: '0.2.2',
+      },
+      instructions:
+        'HiDesign Live MCP Handoff Server. Use list_projects, get_project_handoff, get_design_tokens, and get_screen_dom to inspect specs/tokens/DOM; use update_screen_html, patch_screen_element, and resolve_review_feedback to sync updates back to HiDesign.',
+    });
+  }
+
+  if (method === 'resources/list') {
+    const projects = await listProjects(auth.user.workspaceId);
+    const resources = [
+      {
+        uri: 'hidesign://projects',
+        name: 'Workspace Projects',
+        mimeType: 'application/json',
+        description: 'All active projects in the authenticated HiDesign workspace',
+      },
+      ...projects.slice(0, 40).flatMap((p) => [
+        {
+          uri: `hidesign://project/${p.id}/handoff`,
+          name: `${p.name} — Handoff Spec`,
+          mimeType: 'application/json',
+          description: `Product brief, screens, flow graph, and open comments/critiques for ${p.name}`,
+        },
+        {
+          uri: `hidesign://project/${p.id}/tokens`,
+          name: `${p.name} — Design Tokens (W3C DTCG)`,
+          mimeType: 'application/design-tokens+json',
+          description: `W3C DTCG 2025.10 tokens for ${p.name}`,
+        },
+      ]),
+    ];
+    return rpcOk(id, { resources });
+  }
+
+  if (method === 'resources/read') {
+    const uri = typeof rpc.params?.uri === 'string' ? rpc.params.uri.trim() : '';
+    if (uri === 'hidesign://projects') {
+      const projects = await listProjects(auth.user.workspaceId);
+      const summary = projects.map((p) => ({
+        id: p.id,
+        name: p.name,
+        slug: p.slug,
+        lifecycleStatus: p.lifecycleStatus || 'draft',
+        designSystemSlug: p.productGraph.designSystemSlug,
+        screenCount: p.productGraph.screens.length,
+        updatedAt: p.updatedAt,
+      }));
+      return rpcOk(id, {
+        contents: [
+          {
+            uri,
+            mimeType: 'application/json',
+            text: JSON.stringify(summary, null, 2),
+          },
+        ],
+      });
+    }
+
+    const projMatch = /^hidesign:\/\/project\/([^/]+)\/(handoff|tokens|screen\/(.+))$/.exec(uri);
+    if (!projMatch) {
+      return rpcError(id, -32602, `Unknown resource URI: ${uri}`);
+    }
+    const [, projId, subKind, screenFp] = projMatch;
+    const rawProj = await getProjectById(projId, auth.user.workspaceId);
+    if (!rawProj) {
+      return rpcError(id, -32004, `Project not found: ${projId}`);
+    }
+    const proj = normalizeProjectScreens(rawProj);
+
+    if (subKind === 'tokens') {
+      const ds = await loadDesignSystemBundle(proj.productGraph.designSystemSlug, proj.workspaceId);
+      const dtcg = buildW3cDtcgTokensDocument({
+        tokensCss: ds.tokensCss,
+        designSystemSlug: proj.productGraph.designSystemSlug,
+        tweaks: proj.productGraph.tweaks,
+      });
+      return rpcOk(id, {
+        contents: [
+          {
+            uri,
+            mimeType: 'application/design-tokens+json',
+            text: JSON.stringify(dtcg, null, 2),
+          },
+        ],
+      });
+    }
+
+    if (subKind === 'handoff') {
+      const flow = analyzePrototypeFlowGraph(proj);
+      const payload = {
+        id: proj.id,
+        name: proj.name,
+        brief: proj.productGraph.brief,
+        designSystemSlug: proj.productGraph.designSystemSlug,
+        screens: proj.productGraph.screens,
+        flowGraph: flow,
+        openComments: proj.comments.filter((c) => c.status === 'open'),
+        openCritiques: proj.critiques.filter((c) => !c.resolved),
+      };
+      return rpcOk(id, {
+        contents: [
+          {
+            uri,
+            mimeType: 'application/json',
+            text: JSON.stringify(payload, null, 2),
+          },
+        ],
+      });
+    }
+
+    const targetFp = screenFp || resolveEntryScreenFilePath(proj);
+    const html = proj.files[targetFp];
+    if (html === undefined) {
+      return rpcError(id, -32004, `Screen not found: ${targetFp}`);
+    }
+    return rpcOk(id, {
+      contents: [
+        {
+          uri,
+          mimeType: 'text/html',
+          text: stampSourceIds(html),
+        },
+      ],
+    });
+  }
+
+  if (method === 'tools/list') {
+    return rpcOk(id, { tools: MCP_TOOLS });
+  }
+
+  if (method === 'tools/call') {
+    const toolName = typeof rpc.params?.name === 'string' ? rpc.params.name.trim() : '';
+    const args =
+      rpc.params?.arguments && typeof rpc.params.arguments === 'object'
+        ? (rpc.params.arguments as Record<string, unknown>)
+        : {};
+
+    const toolReply = (payload: unknown, isError = false) =>
+      rpcOk(id, {
+        content: [
+          {
+            type: 'text',
+            text: typeof payload === 'string' ? payload : JSON.stringify(payload, null, 2),
+          },
+        ],
+        ...(isError ? { isError: true } : {}),
+      });
+
+    if (toolName === 'list_projects') {
+      const projects = await listProjects(auth.user.workspaceId);
+      return toolReply({
+        workspaceId: auth.user.workspaceId,
+        workspaceName: auth.user.workspaceName,
+        projects: projects.map((p) => {
+          const norm = normalizeProjectScreens(p);
+          return {
+            id: norm.id,
+            name: norm.name,
+            slug: norm.slug,
+            lifecycleStatus: norm.lifecycleStatus || 'draft',
+            folder: norm.folder || null,
+            tags: norm.tags || [],
+            activeStage: norm.activeStage,
+            designSystemSlug: norm.productGraph.designSystemSlug,
+            entryFilePath: resolveEntryScreenFilePath(norm),
+            screens: norm.productGraph.screens.map((s) => ({
+              code: s.code,
+              title: s.title,
+              filePath: s.filePath,
+              route: s.route,
+            })),
+            openCommentCount: norm.comments.filter((c) => c.status === 'open').length,
+            openCritiqueCount: norm.critiques.filter((c) => !c.resolved).length,
+            updatedAt: norm.updatedAt,
+          };
+        }),
+      });
+    }
+
+    if (toolName === 'get_project_handoff') {
+      const projectId = typeof args.projectId === 'string' ? args.projectId.trim() : '';
+      if (!projectId) return rpcError(id, -32602, 'Missing required argument: projectId');
+      const rawProj = await getProjectById(projectId, auth.user.workspaceId);
+      if (!rawProj) return toolReply(`Project not found: ${projectId}`, true);
+      const proj = normalizeProjectScreens(rawProj);
+      const activeDirection = proj.productGraph.tensionCards.find(
+        (t) => t.id === proj.productGraph.activeTensionId
+      );
+      const flow = analyzePrototypeFlowGraph(proj);
+      return toolReply({
+        protocol: 'hidesign-handoff/v2-live-mcp',
+        project: {
+          id: proj.id,
+          name: proj.name,
+          slug: proj.slug,
+          lifecycleStatus: proj.lifecycleStatus || 'draft',
+          folder: proj.folder || null,
+          tags: proj.tags || [],
+          brief: proj.productGraph.brief,
+          activeDirection: activeDirection || null,
+          designSystemSlug: proj.productGraph.designSystemSlug,
+          tweaks: proj.productGraph.tweaks,
+          entryFilePath: resolveEntryScreenFilePath(proj),
+        },
+        screens: proj.productGraph.screens,
+        navigationFlow: {
+          edges: flow.edges,
+          brokenLinkCount: flow.brokenLinkCount,
+        },
+        openComments: proj.comments
+          .filter((c) => c.status === 'open')
+          .map((c) => ({
+            id: c.id,
+            filePath: c.filePath,
+            elementId: c.elementId,
+            elementLabel: c.elementLabel,
+            author: c.author,
+            body: c.body,
+            createdAt: c.createdAt,
+          })),
+        openCritiques: proj.critiques
+          .filter((c) => !c.resolved)
+          .map((c) => ({
+            id: c.id,
+            stage: c.stage || 'prototype',
+            filePath: c.filePath,
+            severity: c.severity,
+            personaName: c.personaName,
+            personaRole: c.personaRole,
+            title: c.title,
+            comment: c.comment,
+            fixPrompt: c.fixPrompt,
+          })),
+      });
+    }
+
+    if (toolName === 'get_design_tokens') {
+      const projectId = typeof args.projectId === 'string' ? args.projectId.trim() : '';
+      if (!projectId) return rpcError(id, -32602, 'Missing required argument: projectId');
+      const rawProj = await getProjectById(projectId, auth.user.workspaceId);
+      if (!rawProj) return toolReply(`Project not found: ${projectId}`, true);
+      const ds = await loadDesignSystemBundle(
+        rawProj.productGraph.designSystemSlug,
+        rawProj.workspaceId
+      );
+      const dtcg = buildW3cDtcgTokensDocument({
+        tokensCss: ds.tokensCss,
+        designSystemSlug: rawProj.productGraph.designSystemSlug,
+        tweaks: rawProj.productGraph.tweaks,
+      });
+      return toolReply({
+        designSystemSlug: rawProj.productGraph.designSystemSlug,
+        isCustom: ds.isCustom,
+        tokensCss: ds.tokensCss,
+        designMd: ds.designMd,
+        dtcgTokens: dtcg,
+      });
+    }
+
+    if (toolName === 'get_screen_dom') {
+      const projectId = typeof args.projectId === 'string' ? args.projectId.trim() : '';
+      if (!projectId) return rpcError(id, -32602, 'Missing required argument: projectId');
+      const rawProj = await getProjectById(projectId, auth.user.workspaceId);
+      if (!rawProj) return toolReply(`Project not found: ${projectId}`, true);
+      const proj = normalizeProjectScreens(rawProj);
+      const requestedFp =
+        typeof args.filePath === 'string' && args.filePath.trim()
+          ? normalizeScreenFilePath(args.filePath.trim()) || args.filePath.trim()
+          : resolveEntryScreenFilePath(proj);
+      const rawHtml = proj.files[requestedFp];
+      if (rawHtml === undefined) {
+        return toolReply(
+          `Screen "${requestedFp}" not found. Available screens: ${Object.keys(proj.files).join(', ')}`,
+          true
+        );
+      }
+      const stampedHtml = stampSourceIds(rawHtml);
+      return toolReply({
+        projectId: proj.id,
+        filePath: requestedFp,
+        stampedHtml,
+        domOutline: extractDomOutline(stampedHtml),
+      });
+    }
+
+    if (toolName === 'update_screen_html') {
+      const deniedMsg = assertWriteAuthorized(auth, locale);
+      if (deniedMsg) return rpcError(id, -32003, deniedMsg);
+
+      const projectId = typeof args.projectId === 'string' ? args.projectId.trim() : '';
+      const rawFp = typeof args.filePath === 'string' ? args.filePath.trim() : '';
+      const nextHtml = typeof args.html === 'string' ? args.html : '';
+      if (!projectId || !rawFp || !nextHtml.trim()) {
+        return rpcError(id, -32602, 'projectId, filePath, and non-empty html are required');
+      }
+      const rawProj = await getProjectById(projectId, auth.user.workspaceId);
+      if (!rawProj) return toolReply(`Project not found: ${projectId}`, true);
+
+      const safeFp = normalizeScreenFilePath(rawFp) || 'index.html';
+      const stampedNext = stampSourceIds(nextHtml);
+      const customSummary =
+        typeof args.summary === 'string' && args.summary.trim()
+          ? args.summary.trim().slice(0, 120)
+          : locale === 'en'
+            ? `MCP remote sync (${safeFp})`
+            : `MCP 远程写回 (${safeFp})`;
+
+      const saved = await persistScreenUpdateWithBackup({
+        project: rawProj,
+        filePath: safeFp,
+        nextHtml: stampedNext,
+        title: typeof args.title === 'string' ? args.title : undefined,
+        summaryLabel: customSummary,
+        auth,
+        locale,
+      });
+
+      return toolReply({
+        ok: true,
+        projectId: saved.id,
+        filePath: safeFp,
+        updatedAt: saved.updatedAt,
+        versionCount: saved.versions.length,
+      });
+    }
+
+    if (toolName === 'patch_screen_element') {
+      const deniedMsg = assertWriteAuthorized(auth, locale);
+      if (deniedMsg) return rpcError(id, -32003, deniedMsg);
+
+      const projectId = typeof args.projectId === 'string' ? args.projectId.trim() : '';
+      const odId = typeof args.odId === 'string' ? args.odId.trim() : '';
+      if (!projectId || !odId) {
+        return rpcError(id, -32602, 'projectId and odId are required');
+      }
+      const rawProj = await getProjectById(projectId, auth.user.workspaceId);
+      if (!rawProj) return toolReply(`Project not found: ${projectId}`, true);
+      const proj = normalizeProjectScreens(rawProj);
+      const targetFp =
+        typeof args.filePath === 'string' && args.filePath.trim()
+          ? normalizeScreenFilePath(args.filePath.trim()) || args.filePath.trim()
+          : resolveEntryScreenFilePath(proj);
+      const curHtml = proj.files[targetFp];
+      if (curHtml === undefined) {
+        return toolReply(`Screen "${targetFp}" not found`, true);
+      }
+
+      const patched = applyServerElementPatchByOdId(curHtml, {
+        odId,
+        text: typeof args.text === 'string' ? args.text : undefined,
+        styles:
+          args.styles && typeof args.styles === 'object'
+            ? (args.styles as Record<string, string>)
+            : undefined,
+        attributes:
+          args.attributes && typeof args.attributes === 'object'
+            ? (args.attributes as Record<string, string | null>)
+            : undefined,
+        insertHtml:
+          args.insertHtml &&
+          typeof args.insertHtml === 'object' &&
+          typeof (args.insertHtml as any).html === 'string'
+            ? {
+                position:
+                  (args.insertHtml as any).position === 'before' ||
+                  (args.insertHtml as any).position === 'inside'
+                    ? (args.insertHtml as any).position
+                    : 'after',
+                html: (args.insertHtml as any).html,
+              }
+            : undefined,
+      });
+
+      if (!patched.ok) {
+        return toolReply(patched.error, true);
+      }
+
+      const summaryLabel =
+        typeof args.summary === 'string' && args.summary.trim()
+          ? args.summary.trim().slice(0, 120)
+          : locale === 'en'
+            ? `MCP element patch (${odId})`
+            : `MCP 节点修补 (${odId})`;
+
+      const saved = await persistScreenUpdateWithBackup({
+        project: proj,
+        filePath: targetFp,
+        nextHtml: patched.html,
+        summaryLabel,
+        auth,
+        locale,
+      });
+
+      return toolReply({
+        ok: true,
+        projectId: saved.id,
+        filePath: targetFp,
+        odId,
+        updatedAt: saved.updatedAt,
+      });
+    }
+
+    if (toolName === 'resolve_review_feedback') {
+      const deniedMsg = assertWriteAuthorized(auth, locale);
+      if (deniedMsg) return rpcError(id, -32003, deniedMsg);
+
+      const projectId = typeof args.projectId === 'string' ? args.projectId.trim() : '';
+      if (!projectId) return rpcError(id, -32602, 'Missing required argument: projectId');
+      const rawProj = await getProjectById(projectId, auth.user.workspaceId);
+      if (!rawProj) return toolReply(`Project not found: ${projectId}`, true);
+
+      const commentIdSet = new Set(
+        Array.isArray(args.commentIds)
+          ? args.commentIds.filter((x): x is string => typeof x === 'string' && Boolean(x.trim()))
+          : []
+      );
+      const critiqueIdSet = new Set(
+        Array.isArray(args.critiqueIds)
+          ? args.critiqueIds.filter((x): x is string => typeof x === 'string' && Boolean(x.trim()))
+          : []
+      );
+
+      let resolvedComments = 0;
+      let resolvedCritiques = 0;
+
+      const nextComments = rawProj.comments.map((c) => {
+        if (commentIdSet.has(c.id) && c.status !== 'resolved_by_agent') {
+          resolvedComments += 1;
+          return { ...c, status: 'resolved_by_agent' as const };
+        }
+        return c;
+      });
+      const nextCritiques = rawProj.critiques.map((cr) => {
+        if (critiqueIdSet.has(cr.id) && !cr.resolved) {
+          resolvedCritiques += 1;
+          return { ...cr, resolved: true };
+        }
+        return cr;
+      });
+
+      const saved = await saveProject({
+        ...rawProj,
+        comments: nextComments,
+        critiques: nextCritiques,
+      });
+
+      if (resolvedComments > 0) {
+        publishCollabCommentUpdate({
+          workspaceId: saved.workspaceId || auth.user.workspaceId,
+          projectId: saved.id,
+          senderUserId: auth.user.id,
+          senderUserName: auth.user.name,
+          comments: saved.comments,
+          updatedAt: saved.updatedAt,
+        });
+      }
+      if (resolvedCritiques > 0 || resolvedComments > 0) {
+        publishCollabProjectUpdate({
+          workspaceId: saved.workspaceId || auth.user.workspaceId,
+          projectId: saved.id,
+          senderUserId: auth.user.id,
+          senderUserName: auth.user.name,
+          updatedAt: saved.updatedAt,
+          changedKeys: [
+            ...(resolvedComments > 0 ? ['comments'] : []),
+            ...(resolvedCritiques > 0 ? ['critiques'] : []),
+          ],
+          project: saved,
+        });
+      }
+
+      return toolReply({
+        ok: true,
+        projectId: saved.id,
+        resolvedComments,
+        resolvedCritiques,
+      });
+    }
+
+    return rpcError(id, -32601, `Unknown MCP tool: ${toolName}`);
+  }
+
+  return rpcError(id, -32601, `Method not found: ${method}`);
+}
+
+export async function OPTIONS() {
+  return new Response(null, { status: 204, headers: CORS_HEADERS });
+}
+
+export async function GET(request: Request) {
+  const rawPat = extractPatFromRequestHeaders(request.headers);
+  if (!rawPat) {
+    return NextResponse.json(
+      {
+        error: localizeRequestError(
+          request,
+          '缺少有效的个人访问令牌（Authorization: Bearer hd_pat_...）'
+        ),
+        protocol: 'mcp-streamable-http',
+        protocolVersion: MCP_PROTOCOL_VERSION,
+      },
+      {
+        status: 401,
+        headers: {
+          ...CORS_HEADERS,
+          'WWW-Authenticate': 'Bearer realm="HiDesign MCP Handoff"',
+        },
+      }
+    );
+  }
+  const authed = await authenticatePersonalAccessToken(rawPat);
+  if (!authed) {
+    return NextResponse.json(
+      {
+        error: localizeRequestError(request, '个人访问令牌无效、已过期或已被撤销'),
+      },
+      {
+        status: 401,
+        headers: {
+          ...CORS_HEADERS,
+          'WWW-Authenticate': 'Bearer realm="HiDesign MCP Handoff", error="invalid_token"',
+        },
+      }
+    );
+  }
+
+  return NextResponse.json(
+    {
+      ok: true,
+      protocol: 'mcp-streamable-http',
+      protocolVersion: MCP_PROTOCOL_VERSION,
+      serverInfo: {
+        name: 'hidesign-mcp-handoff',
+        version: '0.2.2',
+      },
+      workspace: {
+        id: authed.user.workspaceId,
+        name: authed.user.workspaceName,
+        role: authed.user.role,
+      },
+      scopes: authed.scopes,
+      tools: MCP_TOOLS.map((t) => t.name),
+    },
+    { headers: CORS_HEADERS }
+  );
+}
+
+export async function POST(request: Request) {
+  const locale = resolveRequestUiLocale(request.headers);
+  const rawPat = extractPatFromRequestHeaders(request.headers);
+  if (!rawPat) {
+    return NextResponse.json(
+      {
+        jsonrpc: '2.0',
+        id: null,
+        error: {
+          code: -32001,
+          message: localizeRequestError(
+            request,
+            '缺少有效的个人访问令牌（Authorization: Bearer hd_pat_...）'
+          ),
+        },
+      },
+      {
+        status: 401,
+        headers: {
+          ...CORS_HEADERS,
+          'WWW-Authenticate': 'Bearer realm="HiDesign MCP Handoff"',
+        },
+      }
+    );
+  }
+
+  const authed = await authenticatePersonalAccessToken(rawPat);
+  if (!authed) {
+    return NextResponse.json(
+      {
+        jsonrpc: '2.0',
+        id: null,
+        error: {
+          code: -32001,
+          message: localizeRequestError(request, '个人访问令牌无效、已过期或已被撤销'),
+        },
+      },
+      {
+        status: 401,
+        headers: {
+          ...CORS_HEADERS,
+          'WWW-Authenticate': 'Bearer realm="HiDesign MCP Handoff", error="invalid_token"',
+        },
+      }
+    );
+  }
+
+  const rl = await checkRateLimit(`mcp-rpc:${authed.pat.id}`, 180, 60_000);
+  if (!rl.allowed) {
+    return NextResponse.json(
+      rpcError(
+        null,
+        -32029,
+        localizeRequestError(request, 'MCP 请求过于频繁，请稍后重试')
+      ),
+      { status: 429, headers: CORS_HEADERS }
+    );
+  }
+
+  const parsed = await readJsonBodyWithLimit<JsonRpcRequest | JsonRpcRequest[]>(request, {
+    maxBytes: API_BODY_LIMIT_IMPORT_BYTES,
+    invalidBodyError: '无效的 MCP JSON-RPC 请求体',
+  });
+  if (!parsed.ok) return parsed.response;
+
+  const payload = parsed.data;
+  if (Array.isArray(payload)) {
+    if (payload.length === 0) {
+      return NextResponse.json(rpcError(null, -32600, 'Empty JSON-RPC batch'), {
+        status: 400,
+        headers: CORS_HEADERS,
+      });
+    }
+    const responses: JsonRpcResponse[] = [];
+    for (const item of payload.slice(0, 32)) {
+      const res = await handleMcpRpcRequest(item, authed, locale);
+      if (res) responses.push(res);
+    }
+    if (responses.length === 0) {
+      return new Response(null, { status: 202, headers: CORS_HEADERS });
+    }
+    return NextResponse.json(responses, { headers: CORS_HEADERS });
+  }
+
+  const singleRes = await handleMcpRpcRequest(payload, authed, locale);
+  if (!singleRes) {
+    return new Response(null, { status: 202, headers: CORS_HEADERS });
+  }
+  return NextResponse.json(singleRes, { headers: CORS_HEADERS });
+}

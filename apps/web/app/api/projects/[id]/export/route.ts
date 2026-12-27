@@ -17,6 +17,12 @@ import {
   buildZipArchive,
 } from '../../../../../src/lib/exporters';
 import {
+  buildInteractiveNextJsBundle,
+  buildInteractiveNextJsScreen,
+  buildInteractiveVue3Bundle,
+  buildInteractiveVue3Sfc,
+} from '../../../../../src/lib/interactiveCodeExporter';
+import {
   buildHiDesignProjectArchiveJson,
   buildMergedProductSpecDocument,
   buildStructuredPrdMarkdown,
@@ -95,6 +101,83 @@ export async function GET(
           : {
               'Content-Disposition': `attachment; filename="${safeSlug}-${screenBase.replace(/[^a-zA-Z0-9._-]/g, '_')}.tsx"`,
             }),
+      },
+    });
+  }
+
+  if (format === 'nextjs-page') {
+    const compiled = buildInteractiveNextJsScreen({
+      project,
+      filePath: targetFile,
+      tokensCss: dsBundle.tokensCss,
+      designSystemLabel: dsHeaderLabel,
+    });
+    const screenBase = targetFile.replace(/\.html$/i, '') || 'index';
+    const inline = url.searchParams.get('preview') === '1';
+    return new Response(compiled.pageTsx, {
+      headers: {
+        'Content-Type': 'text/plain; charset=utf-8',
+        ...(inline
+          ? {}
+          : {
+              'Content-Disposition': `attachment; filename="${safeSlug}-${screenBase.replace(/[^a-zA-Z0-9._-]/g, '_')}-page.tsx"`,
+            }),
+      },
+    });
+  }
+
+  if (format === 'nextjs-zip') {
+    const nextEntries = buildInteractiveNextJsBundle({
+      project,
+      tokensCss: dsBundle.tokensCss,
+      designSystemLabel: dsHeaderLabel,
+    });
+    const nextZip = buildZipArchive(nextEntries, {
+      deflateRaw: (raw) => new Uint8Array(deflateRawSync(raw)),
+    });
+    return new Response(Buffer.from(nextZip), {
+      headers: {
+        'Content-Type': 'application/zip',
+        'Content-Disposition': `attachment; filename="${safeSlug}-nextjs-app.zip"`,
+      },
+    });
+  }
+
+  if (format === 'vue3-sfc') {
+    const compiled = buildInteractiveVue3Sfc({
+      project,
+      filePath: targetFile,
+      tokensCss: dsBundle.tokensCss,
+      designSystemLabel: dsHeaderLabel,
+      standaloneStyles: true,
+    });
+    const screenBase = targetFile.replace(/\.html$/i, '') || 'index';
+    const inline = url.searchParams.get('preview') === '1';
+    return new Response(compiled.sfcCode, {
+      headers: {
+        'Content-Type': 'text/plain; charset=utf-8',
+        ...(inline
+          ? {}
+          : {
+              'Content-Disposition': `attachment; filename="${safeSlug}-${screenBase.replace(/[^a-zA-Z0-9._-]/g, '_')}.vue"`,
+            }),
+      },
+    });
+  }
+
+  if (format === 'vue3-zip') {
+    const vueEntries = buildInteractiveVue3Bundle({
+      project,
+      tokensCss: dsBundle.tokensCss,
+      designSystemLabel: dsHeaderLabel,
+    });
+    const vueZip = buildZipArchive(vueEntries, {
+      deflateRaw: (raw) => new Uint8Array(deflateRawSync(raw)),
+    });
+    return new Response(Buffer.from(vueZip), {
+      headers: {
+        'Content-Type': 'application/zip',
+        'Content-Disposition': `attachment; filename="${safeSlug}-vue3-app.zip"`,
       },
     });
   }
@@ -249,6 +332,16 @@ export async function GET(
         projectSlug: project.slug,
         entryBaseName,
         hasMultiPageRouter: orderedFiles.length >= 2,
+      }),
+      ...buildInteractiveNextJsBundle({
+        project,
+        tokensCss: dsBundle.tokensCss,
+        designSystemLabel: dsHeaderLabel,
+      }),
+      ...buildInteractiveVue3Bundle({
+        project,
+        tokensCss: dsBundle.tokensCss,
+        designSystemLabel: dsHeaderLabel,
       })
     );
   }

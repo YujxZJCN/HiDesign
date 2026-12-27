@@ -43,6 +43,10 @@ import { hashPasswordAsync, sha256Token, timingSafeEqualStrings, verifyPasswordA
 import { deleteBrandAssetsByWorkspace } from './brandAssets';
 import { deleteCustomDsByWorkspace } from './customDesignSystems';
 import { deleteDsSubscriptionsByWorkspace } from './designSystemSubscriptions';
+import {
+  deletePersonalAccessTokensByUser,
+  deletePersonalAccessTokensByWorkspace,
+} from './personalAccessTokens';
 import { getPgDb } from './pgClient';
 import { deleteProjectsByWorkspace, getProjectCountsByWorkspace } from './repository';
 import * as schema from './schema';
@@ -206,6 +210,7 @@ export async function cascadeCleanupWorkspaceData(workspaceId: string): Promise<
     deleteCustomDsByWorkspace(workspaceId).catch(() => 0),
     deleteDsSubscriptionsByWorkspace(workspaceId).catch(() => 0),
     deleteBrandAssetsByWorkspace(workspaceId).catch(() => 0),
+    deletePersonalAccessTokensByWorkspace(workspaceId).catch(() => 0),
     deleteWorkspaceByokSecret(workspaceId).catch(() => undefined),
     deleteWorkspaceUsage(workspaceId).catch(() => 0),
     deleteWorkspaceNotifications(workspaceId).catch(() => 0),
@@ -2981,7 +2986,10 @@ export async function deleteUserAccount(
     if (input.onBeforeCleanup && deletedWorkspaceIds.length > 0) {
       await input.onBeforeCleanup(deletedWorkspaceIds);
     }
-    await Promise.all(deletedWorkspaceIds.map((wsId) => cascadeCleanupWorkspaceData(wsId)));
+    await Promise.all([
+      deletePersonalAccessTokensByUser(user.id).catch(() => 0),
+      ...deletedWorkspaceIds.map((wsId) => cascadeCleanupWorkspaceData(wsId)),
+    ]);
     return { deletedWorkspaceIds };
   }
 
@@ -3056,6 +3064,7 @@ export async function deleteUserAccount(
   }
   await Promise.all([
     deleteUserNotifications(user.id).catch(() => 0),
+    deletePersonalAccessTokensByUser(user.id).catch(() => 0),
     ...deletedWorkspaceIds.map((wsId) => cascadeCleanupWorkspaceData(wsId)),
   ]);
   return { deletedWorkspaceIds };
