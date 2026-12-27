@@ -3003,6 +3003,34 @@ export const PATCH_SKETCH_ELEMENTS_PARAMETERS = z.object({
     .describe('Set true when this patch incorporates pending upstream Stage 1 (Idea) changes'),
 });
 
+export function buildGenerateWireframeSketchParameters(locale: UiLocale = 'zh') {
+  const isEn = locale === 'en';
+  return GENERATE_WIREFRAME_SKETCH_PARAMETERS.extend({
+    label: z
+      .string()
+      .default(isEn ? 'Wireframe sketch' : '线框草图')
+      .describe(
+        isEn
+          ? 'Short English label describing this wireframe'
+          : 'Short Chinese label describing this wireframe'
+      ),
+  });
+}
+
+export function buildPatchSketchElementsParameters(locale: UiLocale = 'zh') {
+  const isEn = locale === 'en';
+  return PATCH_SKETCH_ELEMENTS_PARAMETERS.extend({
+    label: z
+      .string()
+      .default(isEn ? 'Localized wireframe refinement' : '局部精修线框')
+      .describe(
+        isEn
+          ? 'Short English version snapshot label describing this localized wireframe patch'
+          : 'Short Chinese version snapshot label describing this localized wireframe patch'
+      ),
+  });
+}
+
 export interface PatchSketchElementUpdateItem extends AgentSketchInputElement {
   id: string;
 }
@@ -4108,6 +4136,7 @@ export async function streamCloudDesignAgent(
       onActivity?.();
     }
   };
+  const runLocale = normalizeUiLocale(request.locale);
   // Strictly require a real configured cloud LLM or authorized local CLI — never fabricate mock output.
   const initialResolvedModel: ResolvedModelTarget | null = resolvedModelOverride
     ? { kind: 'cloud', ...resolvedModelOverride }
@@ -4116,12 +4145,15 @@ export async function streamCloudDesignAgent(
     if (isLocalCliProvider(request.byok?.provider)) {
       const policy = getLocalCliAccessPolicy();
       if (!policy.allowed) {
-        throw new Error(
-          `${policy.reason || '当前环境已禁用本地 CLI 接入'}｜请在右上角「模型配置」中切换云端 API 或启用本地 CLI 环境变量。`
-        );
+        const rawErr = `${policy.reason || '当前环境已禁用本地 CLI 接入'}｜请在右上角「模型配置」中切换云端 API 或启用本地 CLI 环境变量。`;
+        throw new Error(runLocale === 'en' ? translateUiText(rawErr, 'en') : rawErr);
       }
     }
-    throw new ModelNotConfiguredError();
+    throw new ModelNotConfiguredError(
+      runLocale === 'en'
+        ? translateUiText(MODEL_NOT_CONFIGURED_MESSAGE, 'en')
+        : MODEL_NOT_CONFIGURED_MESSAGE
+    );
   }
   let resolvedModel: ResolvedModelTarget = initialResolvedModel;
   const resolvedFailoverQueue: ResolvedModelTarget[] = [];
@@ -4178,7 +4210,6 @@ export async function streamCloudDesignAgent(
   let latestCatalogForResponse: AssetCatalog | undefined;
   const createdDesignSystems: DesignSystemCatalogItem[] = [];
 
-  const runLocale = normalizeUiLocale(request.locale);
   const localizeStepText = (txt: string): string =>
     runLocale === 'en' ? translateUiText(normalizeLegacyIdeaTraceLabel(txt), 'en') : txt;
 
@@ -4968,11 +4999,19 @@ export async function streamCloudDesignAgent(
               category: z
                 .string()
                 .nullish()
-                .describe('Canonical category label: AI 与开发 | 效率与企业 | 金融与商业 | 消费与内容 | 设计与出版 | 极简与结构 | 质感与先锋 | 品牌定制 (or custom short label)'),
+                .describe(
+                  runLocale === 'en'
+                    ? 'Canonical category label: AI & Dev | Enterprise & SaaS | Fintech & Commerce | Consumer & Content | Design & Publishing | Minimal & Structural | Avant-Garde & Craft | Custom Brand (or custom short label)'
+                    : 'Canonical category label: AI 与开发 | 效率与企业 | 金融与商业 | 消费与内容 | 设计与出版 | 极简与结构 | 质感与先锋 | 品牌定制 (or custom short label)'
+                ),
               description: z
                 .string()
                 .nullish()
-                .describe('1–2 sentence Chinese description of the palette mood, typography, and visual tone'),
+                .describe(
+                  runLocale === 'en'
+                    ? '1–2 sentence English description of the palette mood, typography, and visual tone'
+                    : '1–2 sentence Chinese description of the palette mood, typography, and visual tone'
+                ),
               styleMood: z
                 .string()
                 .nullish()
@@ -5019,7 +5058,11 @@ export async function streamCloudDesignAgent(
               designMd: z
                 .string()
                 .nullish()
-                .describe('Complete practical Chinese DESIGN.md specification detailing color tokens (--bg, --surface, --fg, --muted, --accent), typography scale, radii, core controls, and states'),
+                .describe(
+                  runLocale === 'en'
+                    ? 'Complete practical English DESIGN.md specification detailing color tokens (--bg, --surface, --fg, --muted, --accent), typography scale, radii, core controls, and states'
+                    : 'Complete practical Chinese DESIGN.md specification detailing color tokens (--bg, --surface, --fg, --muted, --accent), typography scale, radii, core controls, and states'
+                ),
               applyToProject: z
                 .boolean()
                 .nullish()
@@ -5140,7 +5183,7 @@ export async function streamCloudDesignAgent(
           generate_wireframe_sketch: tool({
             description:
               `Architect a custom freeform low-fidelity wireframe directly on the Excalidraw Sketch canvas. Supports native Excalidraw styling (strokeStyle dashed/dotted/solid, strokeWidth, fillStyle hachure/cross-hatch/solid, roughness, fontFamily hand/sans/mono, textAlign, verticalAlign, textColor, opacity, multi-point polylines/arrows), up to ${MAX_AGENT_SKETCH_ELEMENTS} elements per call, and mode="append" to add extra screens/annotations without overwriting existing elements.`,
-            parameters: GENERATE_WIREFRAME_SKETCH_PARAMETERS,
+            parameters: buildGenerateWireframeSketchParameters(runLocale),
             execute: async ({ label, mode = 'replace', syncedWithUpstream, elements: rawElements }) => {
               const isAppend = mode === 'append';
               return runToolStep(
@@ -5260,7 +5303,7 @@ export async function streamCloudDesignAgent(
           patch_sketch_elements: tool({
             description:
               'Targeted localized update, deletion, addition, or freehand stroke normalization on the Stage 2 Excalidraw wireframe canvas without overwriting unselected elements. Always prefer this tool over generate_wireframe_sketch(mode="replace") when selectedElementIds exist or when refining specific regions of an existing wireframe.',
-            parameters: PATCH_SKETCH_ELEMENTS_PARAMETERS,
+            parameters: buildPatchSketchElementsParameters(runLocale),
             execute: async ({
               label,
               removeIds,
@@ -5756,7 +5799,14 @@ export async function streamCloudDesignAgent(
               'Delete an existing HTML prototype screen (cannot delete the last remaining screen). Automatically cleans up its comments and screen metadata.',
             parameters: z.object({
               filePath: z.string().describe('Target screen filename to delete e.g. legacy.html'),
-              reason: z.string().optional().describe('Short Chinese reason for deleting this screen'),
+              reason: z
+                .string()
+                .optional()
+                .describe(
+                  runLocale === 'en'
+                    ? 'Short English reason for deleting this screen'
+                    : 'Short Chinese reason for deleting this screen'
+                ),
             }),
             execute: async ({ filePath: rawFilePath, reason }) => {
               const filePath = normalizeScreenFilePath(rawFilePath) || rawFilePath;
@@ -5814,7 +5864,14 @@ export async function streamCloudDesignAgent(
                 .string()
                 .optional()
                 .describe('Optional new relative .html filename e.g. detail.html'),
-              newTitle: z.string().optional().describe('Optional new Chinese display title'),
+              newTitle: z
+                .string()
+                .optional()
+                .describe(
+                  runLocale === 'en'
+                    ? 'Optional new English display title'
+                    : 'Optional new Chinese display title'
+                ),
               newPurpose: z.string().optional().describe('Optional updated page purpose summary'),
             }),
             execute: async ({ filePath: rawFilePath, newFilePath, newTitle, newPurpose }) => {
@@ -6159,12 +6216,42 @@ export async function streamCloudDesignAgent(
                     .string()
                     .optional()
                     .describe('Optional target section/feature ID (Stage 1) or sketch element/frame ID (Stage 2)'),
-                  personaName: z.string(),
-                  personaRole: z.string(),
+                  personaName: z
+                    .string()
+                    .describe(
+                      runLocale === 'en'
+                        ? 'Reviewer persona name in English (e.g. "Maya Lin")'
+                        : '审查角色姓名（如「林可」）'
+                    ),
+                  personaRole: z
+                    .string()
+                    .describe(
+                      runLocale === 'en'
+                        ? 'Concise English review focus / role (e.g. "Accessibility & Keyboard Audit")'
+                        : '简洁中文审查视角或角色（如「无障碍与键盘操作审计」）'
+                    ),
                   severity: z.enum(['insight', 'warning', 'opportunity']),
-                  title: z.string(),
-                  comment: z.string(),
-                  fixPrompt: z.string(),
+                  title: z
+                    .string()
+                    .describe(
+                      runLocale === 'en'
+                        ? 'Concise actionable finding title in English'
+                        : '简明可执行的中文审查项标题'
+                    ),
+                  comment: z
+                    .string()
+                    .describe(
+                      runLocale === 'en'
+                        ? 'Concrete diagnosis in English'
+                        : '具体问题诊断说明（中文）'
+                    ),
+                  fixPrompt: z
+                    .string()
+                    .describe(
+                      runLocale === 'en'
+                        ? 'Concrete English instruction to fix this finding'
+                        : '可直接用于修复该问题的具体中文指令'
+                    ),
                 })
               ),
             }),

@@ -206,7 +206,25 @@ const ZH_TO_EN_PATTERNS: readonly PatternRule[] = [
   [/^规整手绘\s*\((\d+)\)$/, (_m, n) => `Tidy Freedraw (${n})`],
   [/^规整手绘线框[（(](\d+)\s*处笔迹[）)]$/, (_m, n) => `Tidied ${pluralEn(n, 'freehand stroke')}`],
   [/^已将\s*(\d+)\s*处手绘笔迹规整为对齐线框$/, (_m, n) => `Normalized ${pluralEn(n, 'freehand stroke')} into aligned wireframe shapes`],
-  [/^局部精修线框[（(](.+?)[）)]$/, (_m, detail) => `Refined wireframe (${trSub(detail)})`],
+  [/^局部精修线框[（(](.+?)[）)]$/, (_m, detail) => {
+    const parts = detail
+      .split(/[、，,]\s*/)
+      .map((seg) => {
+        const s = seg.trim();
+        const upd = /^更新\s*(\d+)$/.exec(s);
+        if (upd) return `${upd[1]} updated`;
+        const add = /^新增\s*(\d+)$/.exec(s);
+        if (add) return `+${add[1]} added`;
+        const rem = /^移除\s*(\d+)$/.exec(s);
+        if (rem) return `-${rem[1]} removed`;
+        const tidy = /^规整手绘\s*(\d+)$/.exec(s);
+        if (tidy) return `${tidy[1]} tidied`;
+        const tot = /^共\s*(\d+)\s*个?元素$/.exec(s);
+        if (tot) return `${tot[1]} total`;
+        return trSub(s);
+      });
+    return `Refined wireframe (${parts.join(', ')})`;
+  }],
   [/^首帧自检发现\s*(\d+)\s*项体验\/可访问性问题，正在自动修补\s*(.+)$/, (_m, n, fp) => `Auto-healing ${pluralEn(n, 'first-frame runtime / a11y / 390px layout issue')} in ${fp}`],
   [/^从最新原型[（(](\d+)\s*个页面[）)]逆向同步简报与功能清单$/, (_m, n) => `Reverse-sync product brief & feature checklist from ${pluralEn(n, 'prototype screen')}`],
   [/^从最新原型[（(](\d+)\s*个页面[）)]逆向同步线框流转结构$/, (_m, n) => `Reverse-sync wireframe flow from ${pluralEn(n, 'prototype screen')}`],
@@ -255,15 +273,11 @@ const ZH_TO_EN_PATTERNS: readonly PatternRule[] = [
   [/^(.+?)色值格式无效\s*[（(]支持\s*(.+?)[）)]$/, (_m, l) => `Invalid ${trSub(l).toLowerCase()} color format (supports #RGB / #RRGGBB, rgb()/rgba(), hsl(), or oklch())`],
   [/^将\s+(.+?)\s+设为主强调色$/, (_m, hex) => `Set ${hex} as primary accent`],
   [/^提炼自\s+(.+?)\s+的视觉规范$/, (_m, host) => `Visual design system extracted from ${host}`],
-  [/^导入来源：(.+?)(?:[（(](.+?)[）)])?$/, (_m, fmt, host) => `Imported from: ${trSub(fmt)}${host ? ` (${host})` : ''}`],
+  [/^导入来源：(.+?)(?:[（(](.+?)[）)])?$/, (_m, fmt, host) => `Imported from: ${fmt === '外部规范' ? 'External spec' : trSub(fmt)}${host ? ` (${host})` : ''}`],
   [/^(.+?)\s+视觉(?:与组件)?设计规范$/, (_m, name) => `${name} visual design system`],
   [/^切换或预览设计规范\s*[（(](.+)[）)]$/, (_m, s) => `Switch or preview design system (${s})`],
   [/^复制「(.+)」为自建规范$/, (_m, s) => `Clone "${s}" as custom system`],
   [/^(.+?)\s*·\s*自建$/, (_m, s) => `${trSub(s)} · Custom`],
-  [/^(.+?)规范$/, (_m, p) => {
-    const tp = trSub(p);
-    return tp !== p ? `${tp} System` : `${p} System`;
-  }],
   [/^(.+?)\s*[（(]副本(?:\s*(\d+))?[）)]$/, (_m, name, n) => `${name} (Copy${n ? ` ${n}` : ''})`],
   [/^(.+?)\s+副本$/, (_m, name) => `${name} (Copy)`],
   [/^方案-([0-9a-zA-Z_-]+)$/, (_m, n) => `branch-${n}`],
@@ -276,7 +290,6 @@ const ZH_TO_EN_PATTERNS: readonly PatternRule[] = [
   [/^已启用本地 CLI：(.+)$/, (_m, p) => `Enabled Local CLI: ${trSub(p)}`],
   [/^已保存模型配置：(.+)$/, (_m, p) => `Saved model settings: ${p}`],
   [/^已切换模型：(.+)$/, (_m, m) => `Switched model: ${trSub(m)}`],
-  [/^移除\s+(.+)$/, (_m, m) => `Remove ${trSub(m)}`],
   [/^空间：(.+)$/, (_m, w) => `Workspace: ${w}`],
   [/^当前空间：(.+)$/, (_m, w) => `Current workspace: ${w}`],
   [/^切换空间：(.+)$/, (_m, w) => `Switch Workspace: ${w}`],
@@ -354,9 +367,10 @@ const ZH_TO_EN_PATTERNS: readonly PatternRule[] = [
   [/^已同步全部订阅（新增\s*(\d+)\s*·\s*更新\s*(\d+)）$/, (_m, c, u) => `Synced all subscriptions (+${c} added · ${u} updated)`],
   [/^已同步订阅（新增\s*(\d+)\s*·\s*更新\s*(\d+)\s*·\s*(\d+)\s*个源失败）$/, (_m, c, u, f) => `Synced subscriptions (+${c} added · ${u} updated · ${f} failed)`],
   [/^已完成全部订阅同步（(\d+)\/(\d+)\s*个订阅源成功）$/, (_m, ok, total) => `Completed feed sync (${ok}/${total} succeeded)`],
-  [/^已订阅：(.+)$/, (_m, s) => `Subscribed: ${s}`],
-  [/^来自订阅源：(.+)$/, (_m, s) => `From subscription: ${s}`],
+  [/^已订阅：(.+)$/, (_m, s) => `Subscribed: ${s === '远程订阅' ? 'Remote feed' : trSub(s)}`],
+  [/^来自订阅源：(.+)$/, (_m, s) => `From subscription: ${s === '远程订阅' ? 'Remote feed' : trSub(s)}`],
   [/^提炼自网站：(.+)$/, (_m, s) => `Extracted from: ${s}`],
+  [/^已载入三阶段交互示范「(.+?)」$/, (_m, n) => `Loaded 3-stage interactive showcase "${n}"`],
   [/^已恢复版本「(.+?)」（原内容已自动备份）$/, (_m, l) => `Restored "${localizeSystemVersionLabel(l, 'en')}" (previous canvas backed up)`],
   [/^已恢复版本「(.+?)」$/, (_m, l) => `Restored "${localizeSystemVersionLabel(l, 'en')}"`],
   [/^已找回页面「(.+?)」$/, (_m, l) => `Recovered screen "${l}"`],
@@ -656,7 +670,7 @@ const ZH_TO_EN_PATTERNS: readonly PatternRule[] = [
   [/^目标网址访问失败[（(]HTTP\s*(\d+)[）)]，请确认页面可公开访问$/, (_m, s) => `Failed to access target URL (HTTP ${s}) — ensure the page is publicly accessible`],
   [/^请求(.+?)超时[（(]>(.+?)s[）)]，请检查网络或地址是否可访问$/, (_m, _l, s) => `Request timed out (>${s}s) — check your network or verify the URL is reachable`],
   [/^无法连接(.+?)[（(]网络请求失败(?:[：:](.+?))?[）)]，请检查网络连接或地址是否可访问$/, (_m, _l, d) => `Unable to connect${d ? ` (${d})` : ''} — check your network or verify the URL`],
-  [/^(.+?)(?:指向|域名解析到了)受限的(.+?)，已拦截（SSRF 防护）$/, (_m, _l, r) => `URL resolved to a restricted network range (${r}) and was blocked (SSRF protection)`],
+  [/^(.+?)(?:指向|域名解析到了)受限的(.+?)，已拦截（SSRF 防护）$/, (_m, _l, r) => `URL resolved to a restricted network range (${trSub(r)}) and was blocked (SSRF protection)`],
   [/^受保护部署模式下不允许(.+?)指向(.+?)（SSRF 防护）$/, () => `Private or loopback endpoints are blocked in protected deployment mode (SSRF protection)`],
   [/^当前鉴权模式未开启多账号管理，无法执行(.+)$/, () => `Multi-user account mode is not enabled for this action`],
   [/^仅已登录的(?:团队|本地)账号(?:会话)?可执行(.+)$/, () => `Please sign in with a workspace account to perform this action`],
@@ -730,6 +744,32 @@ const ZH_TO_EN_PATTERNS: readonly PatternRule[] = [
         : 'Sync prototype with latest sketch',
   ],
   [
+    /^按最新草图\s*[（(](\d+)\s*个?元素[）)]\s*同步更新(?:可交互)?原型$/,
+    (_m, n) => `Sync prototype from latest wireframe (${pluralEn(n, 'element')})`,
+  ],
+  [
+    /^按最新想法与草图\s*[（(](\d+)\s*个?元素[）)]\s*同步更新(?:可交互)?原型$/,
+    (_m, n) => `Sync prototype from latest Brief & wireframe (${pluralEn(n, 'element')})`,
+  ],
+  [
+    /^按最新想法\s*[（(](.+?)[）)]\s*同步更新草图$/,
+    (_m, ch) =>
+      `Sync wireframe from updated Brief (${ch.split(/[、，,]\s*/).map((x) => trSub(x.trim())).join(', ')})`,
+  ],
+  [
+    /^按最新想法\s*[（(](.+?)[）)]\s*同步更新(?:可交互)?原型$/,
+    (_m, ch) =>
+      `Sync prototype from updated Brief (${ch.split(/[、，,]\s*/).map((x) => trSub(x.trim())).join(', ')})`,
+  ],
+  [
+    /^确认决策[：:]\s*(.+)$/,
+    (_m, list) => `Confirmed selection: ${list.replace(/、/g, ', ')}`,
+  ],
+  [
+    /^针对原型圈选区域进行局部修改[：:]\s*([\s\S]+)$/,
+    (_m, note) => `Apply targeted changes to the annotated prototype region: ${note}`,
+  ],
+  [
     /^按「(.+?)」生成(?:低保真)?线框草图$/,
     (_m, cfg) => `Generate low-fidelity wireframe (${trSub(cfg)})`,
   ],
@@ -784,6 +824,62 @@ const ZH_TO_EN_PATTERNS: readonly PatternRule[] = [
   [/^检测到\s*(.+?)，背景漂浮发光色块属于典型 AI 落地页装饰套路。$/, (_m, b) => `Detected ${b}; floating blurred glow blobs are a generic AI landing-page cliché.`],
   [/^在设计变量外发现了\s*(\d+)\s*种不同的硬编码色值，可能未遵循当前设计规范。$/, (_m, n) => `Found ${n} distinct hardcoded hex colors outside :root design tokens.`],
   [/^正文内联样式中出现\s*(\d+)\s*次 var\(--accent\)，会削弱主视觉焦点。$/, (_m, n) => `var(--accent) used ${n} times in inline styles, diluting visual hierarchy.`],
+
+  // --- Extended Full-Stack URL Guard, Import, Vault, Mailer & Agent Runtime Diagnostics ---
+  [
+    /^提示：当前模型「(.+?)」不支持图片输入，已自动降级为纯文本与 DOM 结构上下文处理.*$/,
+    (_m, m) =>
+      `Note: Active model "${m}" does not support image input — automatically downgraded to text & DOM context (switch to a vision-capable model in "Model Settings" for multimodal input).`,
+  ],
+  [
+    /^提示：上游模型「(.+?)」拒绝了图片输入，已自动降级为纯文本与 DOM 结构上下文重试。$/,
+    (_m, m) =>
+      `Note: Upstream model "${m}" rejected image input — automatically retried with text & DOM structure context.`,
+  ],
+  [
+    /^部分工具调用因输出截断未完成[（(](.+?)[）)]$/,
+    (_m, tools) => `Some tool calls were truncated before completion (${tools})`,
+  ],
+  [
+    /^(.+?)｜请在右上角「模型配置」中切换云端 API 或启用本地 CLI 环境变量。$/,
+    (_m, r) => `${trSub(r)} — open "Model Settings" at top-right to switch to a Cloud API or enable Local CLI.`,
+  ],
+  [/^请在终端运行\s+`(.+?)`\s+完成授权登录$/, (_m, cmd) => `Run \`${cmd}\` in your terminal to sign in`],
+  [/^尚未登录\s+(.+)$/, (_m, cli) => `Not signed in to ${cli}`],
+  [/^请输入有效的(.+)$/, (_m, l) => `Please enter a valid ${trSub(l)}`],
+  [/^(.+?)格式不正确，请填写完整的 http\(s\):\/\/ 地址$/, (_m, l) => `Invalid ${trSub(l)} format — enter a full http(s):// URL`],
+  [/^(.+?)仅支持 http:\/\/ 或 https:\/\/ 协议$/, (_m, l) => `${trSub(l)} only supports http:// or https:// protocols`],
+  [/^(.+?)不允许包含内嵌账号或密码凭据$/, (_m, l) => `${trSub(l)} must not contain embedded username or password credentials`],
+  [/^(.+?)缺少有效主机名$/, (_m, l) => `${trSub(l)} is missing a valid hostname`],
+  [/^(.+?)指向云元数据地址，已出于安全原因拦截（SSRF 防护）$/, () => `URL points to a cloud metadata endpoint and was blocked (SSRF protection)`],
+  [/^受保护部署模式下不允许(.+?)使用单标签内网服务名（SSRF 防护）$/, () => `Single-label internal hostnames are blocked in protected deployment mode (SSRF protection)`],
+  [/^(.+?)未通过安全校验$/, (_m, l) => `${trSub(l)} failed security validation`],
+  [/^(.+?)域名解析到了本机或透明代理网关保留地址，已拦截（SSRF 防护）$/, () => `Hostname resolved to a loopback or reserved proxy address and was blocked (SSRF protection)`],
+  [/^(.+?)重定向次数过多，已拦截（SSRF 防护）$/, () => `Too many redirects — request blocked (SSRF protection)`],
+  [/^(.+?)返回了无效的重定向目标，已拦截（SSRF 防护）$/, () => `Invalid redirect target — request blocked (SSRF protection)`],
+  [/^跳过无法拉取的引用文件\s+(.+)$/, (_m, ref) => `Skipped unreachable referenced file ${ref}`],
+  [/^目录包含\s*(\d+)\s*个子目录，已按上限扫描前\s*(\d+)\s*个$/, (_m, tot, max) => `Directory contains ${tot} subdirectories — scanned first ${max} (limit)`],
+  [/^跳过格式异常的 resolver 文件\s+(.+)$/, (_m, p) => `Skipped malformed resolver file ${p}`],
+  [/^无头浏览器提前退出\s*\(code=(.+)\)$/, (_m, c) => `Headless browser exited prematurely (code=${c})`],
+  [/^指定的历史版本快照不存在\s*\((.+)\)$/, (_m, id) => `Specified historical version snapshot does not exist (${id})`],
+  [/^SMTP 连接超时\s*\((.+)\)$/, (_m, hp) => `SMTP connection timed out (${hp})`],
+  [/^SMTP 错误\s*\((.+?)\):\s*(.+)$/, (_m, c, d) => `SMTP error (${c}): ${d}`],
+  [/^SMTP 握手失败\s*\((.+?)\):\s*(.+)$/, (_m, c, d) => `SMTP handshake failed (${c}): ${d}`],
+  [/^SMTP STARTTLS 握手超时\s*\((.+)\)$/, (_m, hp) => `SMTP STARTTLS handshake timed out (${hp})`],
+  [/^SMTP 投递失败\s*\((.+?)\):\s*(.+)$/, (_m, c, d) => `SMTP delivery failed (${c}): ${d}`],
+  [/^Resend 邮件发送失败\s*\((.+?)\):\s*(.+)$/, (_m, c, d) => `Resend email delivery failed (${c}): ${d}`],
+  [
+    /^无法使用旧密钥（或默认本地开发密钥）解密现有保险箱密文[（(](.+?)[）)]。如曾使用自定义旧密钥，请设置 HIDESIGN_OLD_ENCRYPTION_KEY。$/,
+    (_m, d) =>
+      `Unable to decrypt existing vault ciphertext with old key (${d}). Set HIDESIGN_OLD_ENCRYPTION_KEY if a custom key was previously used.`,
+  ],
+
+  // --- Broad Catch-All Suffix / Prefix Rules (MUST stay last so specific rules are never shadowed) ---
+  [/^移除\s+(.+)$/, (_m, m) => `Remove ${trSub(m)}`],
+  [/^(.+?)规范$/, (_m, p) => {
+    const tp = trSub(p);
+    return tp !== p ? `${tp} System` : `${p} System`;
+  }],
 ];
 
 const KEY_VALUE_PREFIXES: ReadonlyArray<[string, string]> = [
@@ -1215,6 +1311,9 @@ const SYSTEM_VERSION_EXACT_MAP: Readonly<Record<string, string>> = {
   '将当前多页流程合并为单页 SPA': 'Merge multi-page flow into single-page SPA',
   '将当前单页 SPA 拆分为多页面流程': 'Split single-page SPA into multi-page flow',
   '执行设计规范与质感走查': 'Run design system & craft critique',
+  '执行「1 想法」需求与功能边界走查': 'Run Stage 1 requirement & scope completeness review',
+  '执行「2 草图」交互流转与状态覆盖走查': 'Run Stage 2 wireframe flow & state coverage review',
+  '局部精修线框': 'Localized wireframe refinement',
 };
 
 const SYSTEM_VERSION_PATTERNS: readonly PatternRule[] = [
@@ -1241,10 +1340,17 @@ const SYSTEM_VERSION_PATTERNS: readonly PatternRule[] = [
   [/^草图快照\s*[（(](\d+)\s*个?元素[）)]$/, (_m, n) => `Wireframe snapshot (${pluralEn(n, 'element')})`],
   [/^绘制线框草图\s*[（(](\d+)\s*个?元素[）)]$/, (_m, n) => `Wireframe sketch (${pluralEn(n, 'element')})`],
   [/^追加线框元素\s*[（(]\+(\d+)(?:，共\s*(\d+)\s*个)?[）)]$/, (_m, a, tot) => tot ? `Appended wireframe elements (+${a}, ${tot} total)` : `Appended wireframe elements (+${a})`],
+  [/^规整手绘线框[（(](\d+)\s*处笔迹[）)]$/, (_m, n) => `Tidied ${pluralEn(n, 'freehand stroke')}`],
+  [/^局部精修线框[（(](.+?)[）)]$/, (m) => translateUiText(m, 'en')],
+  [/^按最新想法\s*[（(](.+?)[）)]\s*同步更新(?:草图|(?:可交互)?原型)$/, (m) => translateUiText(m, 'en')],
+  [/^从最新原型[（(](\d+)\s*个页面[）)]逆向同步.+$/, (m) => translateUiText(m, 'en')],
+  [/^首帧自检发现\s*(\d+)\s*项.+$/, (m) => translateUiText(m, 'en')],
   [/^按「(.+?)」生成(?:低保真)?线框草图$/, (_m, cfg) => `Generate low-fidelity wireframe (${translateUiText(cfg, 'en')})`],
   [/^按草图\s*[（(](\d+)\s*(?:屏|页|个?画框)[）)]\s*生成(?:可交互)?原型$/, (_m, n) => `Build interactive prototype from sketch (${pluralEn(n, 'screen')})`],
   [/^按草图\s*[（(](\d+)\s*个?元素[）)]\s*生成(?:可交互)?原型$/, (_m, n) => `Build interactive prototype from sketch (${pluralEn(n, 'element')})`],
   [/^按最新草图(?:\s*[（(](\d+)\s*(?:屏|页)[）)])?\s*同步更新(?:可交互)?原型$/, (_m, n) => n ? `Sync prototype with latest sketch (${pluralEn(n, 'screen')})` : 'Sync prototype with latest sketch'],
+  [/^按最新草图\s*[（(](\d+)\s*个?元素[）)]\s*同步更新(?:可交互)?原型$/, (_m, n) => `Sync prototype from latest wireframe (${pluralEn(n, 'element')})`],
+  [/^按最新想法与草图\s*[（(](\d+)\s*个?元素[）)]\s*同步更新(?:可交互)?原型$/, (_m, n) => `Sync prototype from latest Brief & wireframe (${pluralEn(n, 'element')})`],
   [/^(?:空白初始页|新建空白页|新建页面)\s*[（(](.+?)[）)]$/, (_m, t) => `New page (${localizeBackupTargetName(t)})`],
   [/^自动填充新建页面「(.+?)」[（(](.+?)[）)]$/, (_m, t, fp) => `Auto-build new page "${t}" (${fp})`],
   [/^自动修复\s+(.+?)\s+运行时报错$/, (_m, fp) => `Auto-fix runtime error in ${fp}`],

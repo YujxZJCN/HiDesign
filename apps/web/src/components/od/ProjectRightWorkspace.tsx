@@ -6268,7 +6268,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                       aria-labelledby={ideaDesignMdButtonId}
                       className="thin-scroll max-h-56 overflow-auto border-t border-black/[0.06] bg-white p-4 font-mono text-[11px] leading-relaxed text-[#3d3d3a]"
                     >
-                      {designMd ? <RawText>{designMd.slice(0, 3200)}</RawText> : '加载中...'}
+                      {designMd ? <RawText>{designMd.slice(0, 3200)}</RawText> : tx('加载中...', 'Loading...')}
                     </pre>
                   )}
                 </div>
@@ -9194,7 +9194,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                         : inspectMetaFile === 'tokens.css'
                           ? tokensCss
                           : isHydratingSummary && !project.sketchSceneJson
-                            ? '/* 正在加载草图数据... */'
+                            ? tx('/* 正在加载草图数据... */', '/* Loading sketch data... */')
                             : project.sketchSceneJson}
                     </code>
                   </pre>

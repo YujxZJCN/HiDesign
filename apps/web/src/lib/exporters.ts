@@ -820,7 +820,10 @@ export function buildReactTailwindComponent(opts: {
   const bodyClasses = (bodyClassMatch?.[1] ?? bodyClassMatch?.[2] ?? '').trim();
   const bodyHtml = bodyMatch ? bodyMatch[2] : opts.html;
   const { jsx: jsxBody, strippedScriptCount, strippedHandlers } = htmlFragmentToJsx(bodyHtml);
-  const dsHeaderLabel = (opts.designSystemLabel?.trim() || opts.designSystemSlug).replace(/\*\//g, '* /');
+  const dsHeaderLabel = (opts.designSystemLabel?.trim() || opts.designSystemSlug || 'default').replace(
+    /\*\//g,
+    '* /'
+  );
 
   const themeAttrs = getHtmlThemeAttributes(opts.tweaks, opts.tokensCss);
   const combinedCss = [

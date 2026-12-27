@@ -482,7 +482,10 @@ export const I18nProvider: React.FC<I18nProviderProps> = ({
           setCatalogRevision((r) => r + 1);
           commitSwitch();
         })
-        .catch(() => undefined);
+        .catch(() => {
+          if (switchSeqRef.current !== seq) return;
+          commitSwitch();
+        });
       return;
     }
     commitSwitch();
