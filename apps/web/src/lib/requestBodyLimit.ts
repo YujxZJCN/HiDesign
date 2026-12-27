@@ -35,7 +35,8 @@ export function resolveApiBodyLimitBytes(pathname: string, method = 'POST'): num
     pathname.startsWith('/api/settings/') ||
     pathname.startsWith('/api/notifications') ||
     pathname === '/api/collab/ticket' ||
-    pathname === '/api/assets/subscriptions'
+    pathname === '/api/assets/subscriptions' ||
+    /^\/api\/projects\/[^/]+\/export\/ai-transpile$/.test(pathname)
   ) {
     return API_BODY_LIMIT_AUTH_BYTES;
   }

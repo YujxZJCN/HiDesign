@@ -298,6 +298,7 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
       : '*';
   return `<script data-od-edit-bridge>(function(){
   var enabled = ${JSON.stringify(enabled)};
+  var inspectOnly = false;
   var PARENT_ORIGIN = ${JSON.stringify(safeParentOrigin)};
   function postToParent(payload){
     if (!window.parent || window.parent === window || typeof window.parent.postMessage !== 'function') return;
@@ -1359,6 +1360,7 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
   function renderSelectedChromeRect(layer, rect){
     if (!rect) return;
     renderBoxRect(layer, rect, 'selected');
+    if (inspectOnly) return;
     var points = [
       [rect.x, rect.y],
       [rect.x + rect.width / 2, rect.y],
@@ -1641,7 +1643,7 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
     var el = findById(id);
     if (el) {
       el.setAttribute('data-od-edit-selected', 'true');
-      if (isTouchDraggableElement(el)) {
+      if (!inspectOnly && isTouchDraggableElement(el)) {
         el.setAttribute('data-od-edit-touch-draggable', 'true');
       }
     }
@@ -2632,7 +2634,13 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
     if (!ev.data) return;
     if (ev.data.type === 'od-edit-mode') {
       enabled = !!ev.data.enabled;
+      inspectOnly = !!ev.data.inspectOnly;
       document.documentElement.toggleAttribute('data-od-edit-mode', enabled);
+      document.documentElement.toggleAttribute('data-od-inspect-only', enabled && inspectOnly);
+      if (inspectOnly) {
+        cancelActiveDrag(false);
+        finishActiveTextEdit(false, true);
+      }
       if (!enabled) {
         if (resizeTargetsTimer) {
           clearTimeout(resizeTargetsTimer);
@@ -3043,7 +3051,7 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
     return false;
   }
   document.addEventListener('pointerdown', function(ev){
-    if (!enabled || activeTextEdit) return;
+    if (!enabled || inspectOnly || activeTextEdit) return;
     lastPointerType = String(ev.pointerType || '');
     clearTouchDblTapSuppression();
     if (justDraggedTimer) {
@@ -3231,7 +3239,7 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
     }
     if (activeTextEdit && activeTextEdit.el !== el) finishActiveTextEdit(true);
     var selectedTarget = targetFrom(el, true);
-    if (ev.shiftKey && selectedTargetId) {
+    if (!inspectOnly && ev.shiftKey && selectedTargetId) {
       toggleMultiSelectedTarget(selectedTarget.id);
       var primaryEl = selectedTargetId ? findById(selectedTargetId) : el;
       var primaryTarget = primaryEl ? targetFrom(primaryEl, true) : selectedTarget;
@@ -3251,7 +3259,7 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
     });
   }, true);
   document.addEventListener('dblclick', function(ev){
-    if (!enabled) return;
+    if (!enabled || inspectOnly) return;
     if (suppressNextDblClickAfterTouchDblTap) {
       var activeDblSuppress = Date.now() <= touchDblTapSuppressUntil;
       clearTouchDblTapSuppression();
@@ -3271,7 +3279,7 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
     triggerInlineEditOrDrillDown(el, ev);
   }, true);
   window.addEventListener('keydown', function(ev){
-    if (!enabled) return;
+    if (!enabled || inspectOnly) return;
     if (ev.isComposing || ev.keyCode === 229) return;
     var key = String(ev.key || '');
     var lower = key.toLowerCase();
@@ -3563,7 +3571,7 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
     cancelActiveDrag(true);
   });
   document.addEventListener('dragover', function(ev){
-    if (!enabled || !ev.dataTransfer) return;
+    if (!enabled || inspectOnly || !ev.dataTransfer) return;
     var types = ev.dataTransfer.types ? Array.prototype.slice.call(ev.dataTransfer.types) : [];
     if (types.indexOf('application/x-hidesign-component') === -1) return;
     ev.preventDefault();
@@ -3572,7 +3580,7 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
     if (el) scheduleHoverUpdate(el, false);
   }, true);
   document.addEventListener('drop', function(ev){
-    if (!enabled || !ev.dataTransfer) return;
+    if (!enabled || inspectOnly || !ev.dataTransfer) return;
     var rawPayload = '';
     try {
       rawPayload = ev.dataTransfer.getData('application/x-hidesign-component');

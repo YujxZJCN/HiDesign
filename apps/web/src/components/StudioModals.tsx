@@ -2075,6 +2075,11 @@ export const ShareHandoffModal: React.FC<{
       setTab('share');
       setConfirmRotate(false);
       setPasscodeDraft('');
+      setAiError(null);
+      setPatMintError(null);
+      if (projectChanged) {
+        setMintedPatToken(null);
+      }
     }
     if (justOpened || projectChanged || (finishedHydrating && !userPickedFileRef.current)) {
       setSelectedFilePath(
@@ -2170,7 +2175,7 @@ export const ShareHandoffModal: React.FC<{
   );
   const prdMarkdown = useMemo(
     () =>
-      open && !isHydrating
+      open && !isHydrating && (tab === 'export' || tab === 'prd')
         ? buildStructuredPrdMarkdown(project, {
             tokensCss,
             designMd,
@@ -2178,7 +2183,7 @@ export const ShareHandoffModal: React.FC<{
             locale,
           })
         : '',
-    [open, isHydrating, project, tokensCss, designMd, dsCompactLabel, locale]
+    [open, isHydrating, tab, project, tokensCss, designMd, dsCompactLabel, locale]
   );
   const dtcgTokensJson = useMemo(
     () =>
@@ -2199,6 +2204,20 @@ export const ShareHandoffModal: React.FC<{
       project.productGraph.tweaks,
     ]
   );
+
+  useEffect(() => {
+    setAiError(null);
+  }, [tab, effectiveFilePath]);
+
+  const activeHtmlSig = useMemo(() => {
+    let h = 5381;
+    for (let i = 0; i < activeHtml.length; i += 1) {
+      h = ((h << 5) + h) ^ activeHtml.charCodeAt(i);
+    }
+    return `${activeHtml.length}:${(h >>> 0).toString(16)}`;
+  }, [activeHtml]);
+  const reactAiCacheKey = `${project.id}::react-nextjs::${effectiveFilePath}::${activeHtmlSig}`;
+  const vueAiCacheKey = `${project.id}::vue3::${effectiveFilePath}::${activeHtmlSig}`;
 
   useEffect(() => {
     if (!open) return;
@@ -2287,7 +2306,7 @@ export const ShareHandoffModal: React.FC<{
       }
       setAiOverrideByKey((prev) => ({
         ...prev,
-        [`${framework}::${effectiveFilePath}`]: json.code!,
+        [`${project.id}::${framework}::${effectiveFilePath}::${activeHtmlSig}`]: json.code!,
       }));
     } catch {
       setAiError('网络异常，AI 组件化转译失败');
@@ -3372,21 +3391,21 @@ export const ShareHandoffModal: React.FC<{
                     <CodeBox
                       title={nextJsScreen.pagePath}
                       code={
-                        aiOverrideByKey[`react-nextjs::${effectiveFilePath}`] ||
+                        aiOverrideByKey[reactAiCacheKey] ||
                         nextJsScreen.pageTsx
                       }
                       copied={copied === 'nextjs-page'}
                       onCopy={() =>
                         copy(
                           'nextjs-page',
-                          aiOverrideByKey[`react-nextjs::${effectiveFilePath}`] ||
+                          aiOverrideByKey[reactAiCacheKey] ||
                             nextJsScreen.pageTsx
                         )
                       }
                       onDownload={() =>
                         download(
                           `${project.slug}-${effectiveFilePath.replace(/\.html$/i, '')}-page.tsx`,
-                          aiOverrideByKey[`react-nextjs::${effectiveFilePath}`] ||
+                          aiOverrideByKey[reactAiCacheKey] ||
                             nextJsScreen.pageTsx,
                           'text/typescript'
                         )
@@ -3469,21 +3488,21 @@ export const ShareHandoffModal: React.FC<{
                 <CodeBox
                   title={vue3Screen.viewPath}
                   code={
-                    aiOverrideByKey[`vue3::${effectiveFilePath}`] ||
+                    aiOverrideByKey[vueAiCacheKey] ||
                     vue3Screen.sfcCode
                   }
                   copied={copied === 'vue3-sfc'}
                   onCopy={() =>
                     copy(
                       'vue3-sfc',
-                      aiOverrideByKey[`vue3::${effectiveFilePath}`] ||
+                      aiOverrideByKey[vueAiCacheKey] ||
                         vue3Screen.sfcCode
                     )
                   }
                   onDownload={() =>
                     download(
                       `${project.slug}-${effectiveFilePath.replace(/\.html$/i, '')}.vue`,
-                      aiOverrideByKey[`vue3::${effectiveFilePath}`] ||
+                      aiOverrideByKey[vueAiCacheKey] ||
                         vue3Screen.sfcCode,
                       'text/plain;charset=utf-8'
                     )

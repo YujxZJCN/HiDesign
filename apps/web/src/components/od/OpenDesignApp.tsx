@@ -165,27 +165,68 @@ import {
   shouldAutoRasterizeSketchForRun,
 } from '../../lib/sketchRasterizer';
 import type { ProjectWorkspaceBootstrap } from '../../lib/workspaceBootstrapTypes';
-import {
-  CreateDesignSystemModal,
-  DesignSystemPreviewModal,
-  type DesignSystemModalTab,
-} from './DesignSystemModals';
-import {
-  DesignSystemSubscriptionsModal,
-  ExtractUrlDesignSystemModal,
-  ImportDesignSystemModal,
-} from './DesignSystemAcquireModals';
-import {
-  AuthModal,
-  CritiqueDrawer,
-  ModelSettingsModal,
-  ShareHandoffModal,
-} from '../StudioModals';
+import type { DesignSystemModalTab } from './DesignSystemModals';
 
 const ProjectRightWorkspace = dynamic<ProjectRightWorkspaceProps>(
   () => import('./ProjectRightWorkspace').then((mod) => mod.ProjectRightWorkspace),
   { ssr: true }
 );
+
+const DesignSystemPreviewModal = dynamic<
+  React.ComponentProps<typeof import('./DesignSystemModals').DesignSystemPreviewModal>
+>(() => import('./DesignSystemModals').then((mod) => mod.DesignSystemPreviewModal), {
+  ssr: false,
+});
+
+const CreateDesignSystemModal = dynamic<
+  React.ComponentProps<typeof import('./DesignSystemModals').CreateDesignSystemModal>
+>(() => import('./DesignSystemModals').then((mod) => mod.CreateDesignSystemModal), {
+  ssr: false,
+});
+
+const ExtractUrlDesignSystemModal = dynamic<
+  React.ComponentProps<typeof import('./DesignSystemAcquireModals').ExtractUrlDesignSystemModal>
+>(() => import('./DesignSystemAcquireModals').then((mod) => mod.ExtractUrlDesignSystemModal), {
+  ssr: false,
+});
+
+const ImportDesignSystemModal = dynamic<
+  React.ComponentProps<typeof import('./DesignSystemAcquireModals').ImportDesignSystemModal>
+>(() => import('./DesignSystemAcquireModals').then((mod) => mod.ImportDesignSystemModal), {
+  ssr: false,
+});
+
+const DesignSystemSubscriptionsModal = dynamic<
+  React.ComponentProps<
+    typeof import('./DesignSystemAcquireModals').DesignSystemSubscriptionsModal
+  >
+>(
+  () => import('./DesignSystemAcquireModals').then((mod) => mod.DesignSystemSubscriptionsModal),
+  { ssr: false }
+);
+
+const ModelSettingsModal = dynamic<
+  React.ComponentProps<typeof import('../StudioModals').ModelSettingsModal>
+>(() => import('../StudioModals').then((mod) => mod.ModelSettingsModal), {
+  ssr: false,
+});
+
+const AuthModal = dynamic<React.ComponentProps<typeof import('../StudioModals').AuthModal>>(
+  () => import('../StudioModals').then((mod) => mod.AuthModal),
+  { ssr: false }
+);
+
+const ShareHandoffModal = dynamic<
+  React.ComponentProps<typeof import('../StudioModals').ShareHandoffModal>
+>(() => import('../StudioModals').then((mod) => mod.ShareHandoffModal), {
+  ssr: false,
+});
+
+const CritiqueDrawer = dynamic<
+  React.ComponentProps<typeof import('../StudioModals').CritiqueDrawer>
+>(() => import('../StudioModals').then((mod) => mod.CritiqueDrawer), {
+  ssr: false,
+});
 
 const VersionTreeModal = dynamic<VersionTreeModalProps>(
   () => import('./VersionTreeModal').then((mod) => mod.VersionTreeModal),
@@ -1986,6 +2027,30 @@ export const OpenDesignApp: React.FC<{
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  // Replay any pre-hydration Cmd/Ctrl+K or Home rail section click captured while chunks streamed
+  useEffect(() => {
+    const win = window as Window & {
+      __odEarlyQueue?: { cmdK?: boolean; section?: string | null };
+      __odDisposeEarlyQueue?: () => void;
+    };
+    const queued = win.__odEarlyQueue;
+    win.__odDisposeEarlyQueue?.();
+    win.__odEarlyQueue = undefined;
+    if (!queued) return;
+    if (
+      queued.section === 'home' ||
+      queued.section === 'projects' ||
+      queued.section === 'design-systems' ||
+      queued.section === 'trash'
+    ) {
+      setHomeSection(queued.section);
+    }
+    if (queued.cmdK && !(authRequired && !user)) {
+      setCmdOpen(true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Global Cmd/Ctrl+K Command Palette shortcut (disabled while locked behind AuthModal)
@@ -8923,265 +8988,279 @@ export const OpenDesignApp: React.FC<{
             }
           />
 
-          <ModelSettingsModal
-            open={modelModalOpen}
-            config={byok}
-            vaultStatus={vaultStatus}
-            usage={usage}
-            onUsageChange={setUsage}
-            canManageVault={canManageVault}
-            userRoleLabel={getWorkspaceRoleLabel(user?.role, roleCtx, locale)}
-            onSaveVault={handleSaveVault}
-            onSelectSavedModel={handleSelectSavedModel}
-            onDeleteSavedModel={handleDeleteSavedModel}
-            onUpdateModelRouting={handleUpdateModelRouting}
-            onClearVault={handleClearVault}
-            onRequireAuth={handleOpenAuth}
-            onClose={() => {
-              setModelModalOpen(false);
-              if (vaultStatus.configured) {
-                setByok({
-                  provider: vaultStatus.provider || DEFAULT_BYOK.provider,
-                  model: vaultStatus.model || DEFAULT_BYOK.model,
-                  baseUrl: vaultStatus.baseUrl || '',
-                  apiKey: '',
-                  visionSupported: vaultStatus.visionOverride,
-                });
-              }
-            }}
-          />
-
-          <AuthModal
-            open={authModalOpen}
-            user={user}
-            workspaces={workspaces}
-            membersRefreshSeq={membersRefreshSeq}
-            authMode={authMode}
-            authRequired={authRequired}
-            authCapabilities={authCapabilities}
-            onAuthed={(nextUser) => {
-              setUser(nextUser);
-              resetTokenFetchState();
-              setTokensBySlug({});
-              notify(
-                authMode === 'password'
-                  ? '已解锁工作空间'
-                  : `已登录「${nextUser.workspaceName}」`
-              );
-              void loadWorkspaceData();
-            }}
-            onWorkspaceSync={handleWorkspaceSync}
-            onProfileUpdated={(nextUser) => {
-              setUser(nextUser);
-              setWorkspaceMembers((prev) =>
-                prev.map((m) =>
-                  m.userId === nextUser.id
-                    ? { ...m, name: nextUser.name, avatarUrl: nextUser.avatarUrl }
-                    : m
-                )
-              );
-              notify('个人资料已更新');
-            }}
-            onLogout={async () => {
-              await fetch('/api/auth/logout', { method: 'POST' });
-              clearWorkspaceSessionState({
-                openAuthModal: authRequired,
-                notifyMessage: authMode === 'password' ? '已锁定工作空间' : '已退出登录',
-              });
-              await loadWorkspaceData();
-            }}
-            onAccountDeleted={async () => {
-              clearWorkspaceSessionState({
-                openAuthModal: authRequired,
-                notifyMessage: '账号已永久注销',
-              });
-              await loadWorkspaceData();
-            }}
-            onUnauthorized={handleUnauthorized}
-            onClose={() => {
-              setAuthModalOpen(false);
-              if (authMode === 'accounts' && user && !user.isGuest) {
-                setMembersRefreshSeq((s) => s + 1);
-              }
-            }}
-          />
-
-          <DesignSystemPreviewModal
-            open={Boolean(previewDsState)}
-            item={previewDsState?.item || null}
-            initialTab={previewDsState?.initialTab || 'specimen'}
-            actionLabel={
-              visibleActiveProject
-                ? tx('应用到当前项目', 'Apply to Current Project')
-                : tx('选中此设计规范', 'Select Design System')
-            }
-            canWriteDesignSystem={canWriteDesignSystem}
-            canApply={canWriteProject}
-            onApply={(item) => {
-              if (visibleActiveProject) {
-                applyDesignSystemToActive(item.slug, item.name);
-              } else {
-                handleSelectHeroDs(item.slug);
-                setHomeSection('home');
-                notify(`已选中「${item.name}」`);
-              }
-            }}
-            onUpdated={(updated, nextCatalog, nextBundle) => {
-              if (nextCatalog) {
-                setCatalog(nextCatalog);
-              } else {
-                void refreshCatalog();
-              }
-              setPreviewDsState((curr) => (curr ? { ...curr, item: updated } : null));
-              if (nextBundle) {
-                if (activeDsSlugRef.current === updated.slug) {
-                  bundleFetchSeqRef.current += 1;
-                  setDesignBundle({
-                    designMd: nextBundle.designMd,
-                    tokensCss: nextBundle.tokensCss,
+          {modelModalOpen && (
+            <ModelSettingsModal
+              open={modelModalOpen}
+              config={byok}
+              vaultStatus={vaultStatus}
+              usage={usage}
+              onUsageChange={setUsage}
+              canManageVault={canManageVault}
+              userRoleLabel={getWorkspaceRoleLabel(user?.role, roleCtx, locale)}
+              onSaveVault={handleSaveVault}
+              onSelectSavedModel={handleSelectSavedModel}
+              onDeleteSavedModel={handleDeleteSavedModel}
+              onUpdateModelRouting={handleUpdateModelRouting}
+              onClearVault={handleClearVault}
+              onRequireAuth={handleOpenAuth}
+              onClose={() => {
+                setModelModalOpen(false);
+                if (vaultStatus.configured) {
+                  setByok({
+                    provider: vaultStatus.provider || DEFAULT_BYOK.provider,
+                    model: vaultStatus.model || DEFAULT_BYOK.model,
+                    baseUrl: vaultStatus.baseUrl || '',
+                    apiKey: '',
+                    visionSupported: vaultStatus.visionOverride,
                   });
                 }
-                const normalizedSlug = updated.slug.trim();
+              }}
+            />
+          )}
+
+          {authModalOpen && (
+            <AuthModal
+              open={authModalOpen}
+              user={user}
+              workspaces={workspaces}
+              membersRefreshSeq={membersRefreshSeq}
+              authMode={authMode}
+              authRequired={authRequired}
+              authCapabilities={authCapabilities}
+              onAuthed={(nextUser) => {
+                setUser(nextUser);
+                resetTokenFetchState();
+                setTokensBySlug({});
+                notify(
+                  authMode === 'password'
+                    ? '已解锁工作空间'
+                    : `已登录「${nextUser.workspaceName}」`
+                );
+                void loadWorkspaceData();
+              }}
+              onWorkspaceSync={handleWorkspaceSync}
+              onProfileUpdated={(nextUser) => {
+                setUser(nextUser);
+                setWorkspaceMembers((prev) =>
+                  prev.map((m) =>
+                    m.userId === nextUser.id
+                      ? { ...m, name: nextUser.name, avatarUrl: nextUser.avatarUrl }
+                      : m
+                  )
+                );
+                notify('个人资料已更新');
+              }}
+              onLogout={async () => {
+                await fetch('/api/auth/logout', { method: 'POST' });
+                clearWorkspaceSessionState({
+                  openAuthModal: authRequired,
+                  notifyMessage: authMode === 'password' ? '已锁定工作空间' : '已退出登录',
+                });
+                await loadWorkspaceData();
+              }}
+              onAccountDeleted={async () => {
+                clearWorkspaceSessionState({
+                  openAuthModal: authRequired,
+                  notifyMessage: '账号已永久注销',
+                });
+                await loadWorkspaceData();
+              }}
+              onUnauthorized={handleUnauthorized}
+              onClose={() => {
+                setAuthModalOpen(false);
+                if (authMode === 'accounts' && user && !user.isGuest) {
+                  setMembersRefreshSeq((s) => s + 1);
+                }
+              }}
+            />
+          )}
+
+          {Boolean(previewDsState) && (
+            <DesignSystemPreviewModal
+              open={Boolean(previewDsState)}
+              item={previewDsState?.item || null}
+              initialTab={previewDsState?.initialTab || 'specimen'}
+              actionLabel={
+                visibleActiveProject
+                  ? tx('应用到当前项目', 'Apply to Current Project')
+                  : tx('选中此设计规范', 'Select Design System')
+              }
+              canWriteDesignSystem={canWriteDesignSystem}
+              canApply={canWriteProject}
+              onApply={(item) => {
+                if (visibleActiveProject) {
+                  applyDesignSystemToActive(item.slug, item.name);
+                } else {
+                  handleSelectHeroDs(item.slug);
+                  setHomeSection('home');
+                  notify(`已选中「${item.name}」`);
+                }
+              }}
+              onUpdated={(updated, nextCatalog, nextBundle) => {
+                if (nextCatalog) {
+                  setCatalog(nextCatalog);
+                } else {
+                  void refreshCatalog();
+                }
+                setPreviewDsState((curr) => (curr ? { ...curr, item: updated } : null));
+                if (nextBundle) {
+                  if (activeDsSlugRef.current === updated.slug) {
+                    bundleFetchSeqRef.current += 1;
+                    setDesignBundle({
+                      designMd: nextBundle.designMd,
+                      tokensCss: nextBundle.tokensCss,
+                    });
+                  }
+                  const normalizedSlug = updated.slug.trim();
+                  if (normalizedSlug) {
+                    setTokensBySlug((prev) =>
+                      Object.prototype.hasOwnProperty.call(prev, normalizedSlug) &&
+                      prev[normalizedSlug] === nextBundle.tokensCss
+                        ? prev
+                        : { ...prev, [normalizedSlug]: nextBundle.tokensCss }
+                    );
+                  }
+                } else {
+                  void fetchDesignSystemBundle(updated.slug, {
+                    forceActive: activeDsSlugRef.current === updated.slug,
+                  });
+                }
+                notify(`已保存自定义规范「${updated.name}」`);
+              }}
+              onDuplicated={(created, nextCatalog) => {
+                if (nextCatalog) {
+                  setCatalog(nextCatalog);
+                } else {
+                  void refreshCatalog();
+                }
+                setPreviewDsState({ item: created, initialTab: 'edit' });
+                notify(`已复制为自建规范「${created.name}」`);
+              }}
+              onDeleted={(slug, nextCatalog) => {
+                if (nextCatalog) {
+                  setCatalog(nextCatalog);
+                } else {
+                  void refreshCatalog();
+                }
+                const normalizedSlug = slug.trim();
                 if (normalizedSlug) {
                   setTokensBySlug((prev) =>
                     Object.prototype.hasOwnProperty.call(prev, normalizedSlug) &&
-                    prev[normalizedSlug] === nextBundle.tokensCss
+                    prev[normalizedSlug] === ''
                       ? prev
-                      : { ...prev, [normalizedSlug]: nextBundle.tokensCss }
+                      : { ...prev, [normalizedSlug]: '' }
                   );
                 }
-              } else {
-                void fetchDesignSystemBundle(updated.slug, {
-                  forceActive: activeDsSlugRef.current === updated.slug,
-                });
-              }
-              notify(`已保存自定义规范「${updated.name}」`);
-            }}
-            onDuplicated={(created, nextCatalog) => {
-              if (nextCatalog) {
-                setCatalog(nextCatalog);
-              } else {
-                void refreshCatalog();
-              }
-              setPreviewDsState({ item: created, initialTab: 'edit' });
-              notify(`已复制为自建规范「${created.name}」`);
-            }}
-            onDeleted={(slug, nextCatalog) => {
-              if (nextCatalog) {
-                setCatalog(nextCatalog);
-              } else {
-                void refreshCatalog();
-              }
-              const normalizedSlug = slug.trim();
-              if (normalizedSlug) {
-                setTokensBySlug((prev) =>
-                  Object.prototype.hasOwnProperty.call(prev, normalizedSlug) &&
-                  prev[normalizedSlug] === ''
-                    ? prev
-                    : { ...prev, [normalizedSlug]: '' }
-                );
-              }
-              if (activeProject?.productGraph.designSystemSlug === slug) {
-                applyDesignSystemToActive('vercel', 'Vercel');
-              }
-              if (heroSelectedDs === slug) {
-                setHeroSelectedDs('claude');
-                setHeroDsLocked(false);
-              }
-              notify('已删除自定义设计规范');
-            }}
-            onRequireAuth={handleOpenAuth}
-            onClose={() => setPreviewDsState(null)}
-          />
+                if (activeProject?.productGraph.designSystemSlug === slug) {
+                  applyDesignSystemToActive('vercel', 'Vercel');
+                }
+                if (heroSelectedDs === slug) {
+                  setHeroSelectedDs('claude');
+                  setHeroDsLocked(false);
+                }
+                notify('已删除自定义设计规范');
+              }}
+              onRequireAuth={handleOpenAuth}
+              onClose={() => setPreviewDsState(null)}
+            />
+          )}
 
-          <CreateDesignSystemModal
-            open={createDsOpen}
-            byok={canManageVault ? byok : undefined}
-            onCreated={(item, nextCatalog) => {
-              if (nextCatalog) {
-                setCatalog(nextCatalog);
-              } else {
-                void refreshCatalog();
-              }
-              if (visibleActiveProject) {
-                applyDesignSystemToActive(item.slug, item.name);
-              } else {
-                handleSelectHeroDs(item.slug);
-              }
-              openDesignSystemModal(item, 'specimen');
-              notify(`已生成品牌设计规范「${item.name}」`);
-            }}
-            onRequireAuth={handleOpenAuth}
-            onClose={() => setCreateDsOpen(false)}
-          />
-
-          <ExtractUrlDesignSystemModal
-            open={extractUrlDsOpen}
-            byok={canManageVault ? byok : undefined}
-            isLiveModel={isLiveModel}
-            applyActionLabel={
-              visibleActiveProject
-                ? tx('保存并应用到当前项目', 'Save & Apply to Project')
-                : tx('保存到规范库', 'Save to Library')
-            }
-            onCreated={(item, nextCatalog) => {
-              if (nextCatalog) {
-                setCatalog(nextCatalog);
-              } else {
-                void refreshCatalog();
-              }
-              if (visibleActiveProject) {
-                applyDesignSystemToActive(item.slug, item.name);
-              } else {
-                handleSelectHeroDs(item.slug);
-              }
-              openDesignSystemModal(item, 'specimen');
-              notify(`已从网址提炼设计规范「${item.name}」`);
-            }}
-            onRequireAuth={handleOpenAuth}
-            onClose={() => setExtractUrlDsOpen(false)}
-          />
-
-          <ImportDesignSystemModal
-            open={importDsOpen}
-            onImported={(items, nextCatalog) => {
-              if (nextCatalog) {
-                setCatalog(nextCatalog);
-              } else {
-                void refreshCatalog();
-              }
-              const first = items[0];
-              if (first) {
-                if (visibleActiveProject) {
-                  applyDesignSystemToActive(first.slug, first.name);
+          {createDsOpen && (
+            <CreateDesignSystemModal
+              open={createDsOpen}
+              byok={canManageVault ? byok : undefined}
+              onCreated={(item, nextCatalog) => {
+                if (nextCatalog) {
+                  setCatalog(nextCatalog);
                 } else {
-                  handleSelectHeroDs(first.slug);
+                  void refreshCatalog();
                 }
-                if (items.length === 1) {
-                  openDesignSystemModal(first, 'specimen');
+                if (visibleActiveProject) {
+                  applyDesignSystemToActive(item.slug, item.name);
+                } else {
+                  handleSelectHeroDs(item.slug);
                 }
-              }
-              notify(
-                items.length === 1 && first
-                  ? `已导入设计规范「${first.name}」`
-                  : `已批量导入 ${items.length} 套设计规范`
-              );
-            }}
-            onRequireAuth={handleOpenAuth}
-            onClose={() => setImportDsOpen(false)}
-          />
+                openDesignSystemModal(item, 'specimen');
+                notify(`已生成品牌设计规范「${item.name}」`);
+              }}
+              onRequireAuth={handleOpenAuth}
+              onClose={() => setCreateDsOpen(false)}
+            />
+          )}
 
-          <DesignSystemSubscriptionsModal
-            open={subscriptionsModalOpen}
-            subscriptions={dsSubscriptions}
-            canWriteDesignSystem={canWriteDesignSystem}
-            onSubscriptionsChanged={(nextSubs, nextCatalog, notice) => {
-              handleSubscriptionsChanged(nextSubs, nextCatalog);
-              if (notice) notify(notice);
-            }}
-            onRequireAuth={handleOpenAuth}
-            onClose={() => setSubscriptionsModalOpen(false)}
-          />
+          {extractUrlDsOpen && (
+            <ExtractUrlDesignSystemModal
+              open={extractUrlDsOpen}
+              byok={canManageVault ? byok : undefined}
+              isLiveModel={isLiveModel}
+              applyActionLabel={
+                visibleActiveProject
+                  ? tx('保存并应用到当前项目', 'Save & Apply to Project')
+                  : tx('保存到规范库', 'Save to Library')
+              }
+              onCreated={(item, nextCatalog) => {
+                if (nextCatalog) {
+                  setCatalog(nextCatalog);
+                } else {
+                  void refreshCatalog();
+                }
+                if (visibleActiveProject) {
+                  applyDesignSystemToActive(item.slug, item.name);
+                } else {
+                  handleSelectHeroDs(item.slug);
+                }
+                openDesignSystemModal(item, 'specimen');
+                notify(`已从网址提炼设计规范「${item.name}」`);
+              }}
+              onRequireAuth={handleOpenAuth}
+              onClose={() => setExtractUrlDsOpen(false)}
+            />
+          )}
+
+          {importDsOpen && (
+            <ImportDesignSystemModal
+              open={importDsOpen}
+              onImported={(items, nextCatalog) => {
+                if (nextCatalog) {
+                  setCatalog(nextCatalog);
+                } else {
+                  void refreshCatalog();
+                }
+                const first = items[0];
+                if (first) {
+                  if (visibleActiveProject) {
+                    applyDesignSystemToActive(first.slug, first.name);
+                  } else {
+                    handleSelectHeroDs(first.slug);
+                  }
+                  if (items.length === 1) {
+                    openDesignSystemModal(first, 'specimen');
+                  }
+                }
+                notify(
+                  items.length === 1 && first
+                    ? `已导入设计规范「${first.name}」`
+                    : `已批量导入 ${items.length} 套设计规范`
+                );
+              }}
+              onRequireAuth={handleOpenAuth}
+              onClose={() => setImportDsOpen(false)}
+            />
+          )}
+
+          {subscriptionsModalOpen && (
+            <DesignSystemSubscriptionsModal
+              open={subscriptionsModalOpen}
+              subscriptions={dsSubscriptions}
+              canWriteDesignSystem={canWriteDesignSystem}
+              onSubscriptionsChanged={(nextSubs, nextCatalog, notice) => {
+                handleSubscriptionsChanged(nextSubs, nextCatalog);
+                if (notice) notify(notice);
+              }}
+              onRequireAuth={handleOpenAuth}
+              onClose={() => setSubscriptionsModalOpen(false)}
+            />
+          )}
 
           {brandAssetsModalState.open && (
             <BrandAssetsModal
@@ -9198,61 +9277,64 @@ export const OpenDesignApp: React.FC<{
 
           {activeProject && (
             <>
-              <ShareHandoffModal
-                open={shareModalOpen}
-                project={activeProject}
-                hydrating={Boolean(activeProject.listSummaryOnly)}
-                designSystem={
-                  findDesignSystemBySlug(
-                    activeProject.productGraph.designSystemSlug,
-                    catalog?.designSystems
-                  ) || null
-                }
-                designMd={designBundle.designMd}
-                tokensCss={designBundle.tokensCss}
-                agentBusy={streaming.active}
-                canShareProject={canShareProject}
-                canManageComments={canManageComments}
-                currentUserId={user?.id}
-                onClose={() => setShareModalOpen(false)}
-                onDigestComments={handleDigestComments}
-                onUpdateShareSettings={(input) =>
-                  handleUpdateShareSettings(activeProject.id, input)
-                }
-                onResolveComment={(cid, resolved) => {
-                  void handleResolveComment(cid, resolved);
-                }}
-                onDeleteComment={(cid) => {
-                  void handleDeleteComment(cid);
-                }}
-                onSelectScreenFile={(filePath) => {
-                  setMobilePane('canvas');
-                  void mutateAndPersistProject(activeProject.id, (latest) => ({
-                    ...latest,
-                    activeStage: 'prototype',
-                    activeScreenFilePath: filePath,
-                  }));
-                }}
-                onFocusComment={(cmt) => {
-                  const targetFile =
-                    (cmt.filePath && cmt.filePath in (activeProject.files || {})
-                      ? cmt.filePath
-                      : undefined) ||
-                    cmt.filePath ||
-                    activeProject.activeScreenFilePath ||
-                    'index.html';
-                  setMobilePane('canvas');
-                  void mutateAndPersistProject(activeProject.id, (latest) => ({
-                    ...latest,
-                    activeStage: 'prototype',
-                    activeScreenFilePath: targetFile,
-                  }));
-                  setFocusCommentId(cmt.id);
-                }}
-              />
+              {shareModalOpen && (
+                <ShareHandoffModal
+                  open={shareModalOpen}
+                  project={activeProject}
+                  hydrating={Boolean(activeProject.listSummaryOnly)}
+                  designSystem={
+                    findDesignSystemBySlug(
+                      activeProject.productGraph.designSystemSlug,
+                      catalog?.designSystems
+                    ) || null
+                  }
+                  designMd={designBundle.designMd}
+                  tokensCss={designBundle.tokensCss}
+                  agentBusy={streaming.active}
+                  canShareProject={canShareProject}
+                  canManageComments={canManageComments}
+                  currentUserId={user?.id}
+                  onClose={() => setShareModalOpen(false)}
+                  onDigestComments={handleDigestComments}
+                  onUpdateShareSettings={(input) =>
+                    handleUpdateShareSettings(activeProject.id, input)
+                  }
+                  onResolveComment={(cid, resolved) => {
+                    void handleResolveComment(cid, resolved);
+                  }}
+                  onDeleteComment={(cid) => {
+                    void handleDeleteComment(cid);
+                  }}
+                  onSelectScreenFile={(filePath) => {
+                    setMobilePane('canvas');
+                    void mutateAndPersistProject(activeProject.id, (latest) => ({
+                      ...latest,
+                      activeStage: 'prototype',
+                      activeScreenFilePath: filePath,
+                    }));
+                  }}
+                  onFocusComment={(cmt) => {
+                    const targetFile =
+                      (cmt.filePath && cmt.filePath in (activeProject.files || {})
+                        ? cmt.filePath
+                        : undefined) ||
+                      cmt.filePath ||
+                      activeProject.activeScreenFilePath ||
+                      'index.html';
+                    setMobilePane('canvas');
+                    void mutateAndPersistProject(activeProject.id, (latest) => ({
+                      ...latest,
+                      activeStage: 'prototype',
+                      activeScreenFilePath: targetFile,
+                    }));
+                    setFocusCommentId(cmt.id);
+                  }}
+                />
+              )}
 
-              <CritiqueDrawer
-                open={critiqueOpen}
+              {critiqueOpen && (
+                <CritiqueDrawer
+                  open={critiqueOpen}
                 hydrating={Boolean(activeProject.listSummaryOnly)}
                 critiques={activeProject.critiques}
                 activeStage={stage}
@@ -9522,9 +9604,11 @@ export const OpenDesignApp: React.FC<{
                   notify('已清空已处理的审查记录');
                 }}
               />
+              )}
 
-              <VersionTreeModal
-                open={versionsOpen}
+              {versionsOpen && (
+                <VersionTreeModal
+                  open={versionsOpen}
                 projectId={activeProject.id}
                 hydrating={Boolean(activeProject.listSummaryOnly)}
                 projectName={activeProject.name}
@@ -10265,8 +10349,11 @@ export const OpenDesignApp: React.FC<{
                   return ok;
                 }}
               />
+              )}
             </>
           )}
+
+          <EarlyInteractionCaptureScript />
 
           {toast && (
             <div
@@ -10311,4 +10398,12 @@ const PROJECT_PREPAINT_HTML = {
 
 const ProjectPrepaintScripts = React.memo(function ProjectPrepaintScripts() {
   return <script dangerouslySetInnerHTML={PROJECT_PREPAINT_HTML} />;
+});
+
+const EARLY_INTERACTION_CAPTURE_HTML = {
+  __html: `(function(){try{if(window.__odEarlyHydrated)return;var s={cmdK:false,section:null};window.__odEarlyQueue=s;function onKey(e){if((e.metaKey||e.ctrlKey)&&String(e.key||'').toLowerCase()==='k'){e.preventDefault();s.cmdK=!s.cmdK;}}function onClick(e){var t=e&&e.target&&e.target.closest?e.target.closest('[data-home-nav-section]'):null;if(t){var sec=t.getAttribute('data-home-nav-section');if(sec)s.section=sec;}}window.addEventListener('keydown',onKey);document.addEventListener('click',onClick,true);window.__odDisposeEarlyQueue=function(){window.__odEarlyHydrated=true;window.removeEventListener('keydown',onKey);document.removeEventListener('click',onClick,true);};}catch(_){}})();`,
+};
+
+const EarlyInteractionCaptureScript = React.memo(function EarlyInteractionCaptureScript() {
+  return <script dangerouslySetInnerHTML={EARLY_INTERACTION_CAPTURE_HTML} />;
 });

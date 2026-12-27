@@ -121,7 +121,8 @@ function toCamelCase(raw: string, fallback = 'field'): string {
 
 export function screenFilePathToRoute(filePath: string, entryFilePath = 'index.html'): string {
   const clean = (filePath || '').trim();
-  if (!clean || clean === entryFilePath || clean === 'index.html') {
+  const effectiveEntry = (entryFilePath || '').trim() || 'index.html';
+  if (!clean || clean === effectiveEntry) {
     return '/';
   }
   const slug = clean
@@ -130,7 +131,7 @@ export function screenFilePathToRoute(filePath: string, entryFilePath = 'index.h
     .replace(/[^a-zA-Z0-9/_-]+/g, '-')
     .replace(/-+/g, '-')
     .replace(/(^-|-$)/g, '');
-  return slug ? `/${slug}` : '/';
+  return slug ? `/${slug}` : '/index';
 }
 
 function resolveInternalRouteTarget(

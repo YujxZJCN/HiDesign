@@ -325,6 +325,15 @@ export const AccountWorkspacePanel: React.FC<AccountWorkspacePanelProps> = ({
     }
   }, [isProxySso]);
 
+  const canWriteCurrentWorkspace = hasWorkspacePermission(user.role, 'project:write', {
+    isWorkspaceOwner: user.isWorkspaceOwner,
+  });
+
+  useEffect(() => {
+    setNewlyCreatedPat(null);
+    setCopiedPat(false);
+  }, [user.workspaceId]);
+
   const fetchPersonalAccessTokens = useCallback(async () => {
     setPatsLoading(true);
     try {
@@ -2138,12 +2147,13 @@ export const AccountWorkspacePanel: React.FC<AccountWorkspacePanelProps> = ({
               <StudioSelect
                 size="sm"
                 aria-label="令牌访问权限"
-                value={patScopeDraft}
+                value={canWriteCurrentWorkspace ? patScopeDraft : 'read'}
+                disabled={!canWriteCurrentWorkspace}
                 onChange={(e) => setPatScopeDraft(e.target.value as 'read' | 'write')}
                 wrapperClassName="w-[112px]"
                 className="rounded-[7px] border border-black/[0.1] bg-white px-2 py-1.5 text-[11.5px]"
               >
-                <option value="write">读写 (MCP)</option>
+                {canWriteCurrentWorkspace && <option value="write">读写 (MCP)</option>}
                 <option value="read">仅只读</option>
               </StudioSelect>
               <StudioSelect

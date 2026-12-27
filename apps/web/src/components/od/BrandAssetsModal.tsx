@@ -314,7 +314,7 @@ export const BrandAssetsModal: React.FC<BrandAssetsModalProps> = ({
                           }}
                           className="text-[22px] leading-tight text-[#181715]"
                         >
-                          Aa 永 0123
+                          {isEn ? 'Aa Bb 0123' : 'Aa 永 0123'}
                         </div>
                         <div className="mt-1 font-mono text-[10px] text-[#8a8880]">
                           <RawText>{asset.fontFamily || asset.name}</RawText> · woff2

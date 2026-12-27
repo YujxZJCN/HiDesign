@@ -675,8 +675,8 @@ async function handleMcpRpcRequest(
         designSystemSlug: proj.productGraph.designSystemSlug,
         screens: proj.productGraph.screens,
         flowGraph: flow,
-        openComments: proj.comments.filter((c) => c.status === 'open'),
-        openCritiques: proj.critiques.filter((c) => !c.resolved),
+        openComments: (proj.comments || []).filter((c) => c.status === 'open'),
+        openCritiques: (proj.critiques || []).filter((c) => !c.resolved),
       };
       return rpcOk(id, {
         contents: [
@@ -750,8 +750,8 @@ async function handleMcpRpcRequest(
               filePath: s.filePath,
               route: s.route,
             })),
-            openCommentCount: norm.comments.filter((c) => c.status === 'open').length,
-            openCritiqueCount: norm.critiques.filter((c) => !c.resolved).length,
+            openCommentCount: (norm.comments || []).filter((c) => c.status === 'open').length,
+            openCritiqueCount: (norm.critiques || []).filter((c) => !c.resolved).length,
             updatedAt: norm.updatedAt,
           };
         }),
@@ -764,7 +764,7 @@ async function handleMcpRpcRequest(
       const rawProj = await getProjectById(projectId, auth.user.workspaceId);
       if (!rawProj) return toolReply(`Project not found: ${projectId}`, true);
       const proj = normalizeProjectScreens(rawProj);
-      const activeDirection = proj.productGraph.tensionCards.find(
+      const activeDirection = (proj.productGraph.tensionCards || []).find(
         (t) => t.id === proj.productGraph.activeTensionId
       );
       const flow = analyzePrototypeFlowGraph(proj);
@@ -788,7 +788,7 @@ async function handleMcpRpcRequest(
           edges: flow.edges,
           brokenLinkCount: flow.brokenLinkCount,
         },
-        openComments: proj.comments
+        openComments: (proj.comments || [])
           .filter((c) => c.status === 'open')
           .map((c) => ({
             id: c.id,
@@ -799,7 +799,7 @@ async function handleMcpRpcRequest(
             body: c.body,
             createdAt: c.createdAt,
           })),
-        openCritiques: proj.critiques
+        openCritiques: (proj.critiques || [])
           .filter((c) => !c.resolved)
           .map((c) => ({
             id: c.id,
@@ -1004,14 +1004,14 @@ async function handleMcpRpcRequest(
       let resolvedComments = 0;
       let resolvedCritiques = 0;
 
-      const nextComments = rawProj.comments.map((c) => {
+      const nextComments = (rawProj.comments || []).map((c) => {
         if (commentIdSet.has(c.id) && c.status !== 'resolved_by_agent') {
           resolvedComments += 1;
           return { ...c, status: 'resolved_by_agent' as const };
         }
         return c;
       });
-      const nextCritiques = rawProj.critiques.map((cr) => {
+      const nextCritiques = (rawProj.critiques || []).map((cr) => {
         if (critiqueIdSet.has(cr.id) && !cr.resolved) {
           resolvedCritiques += 1;
           return { ...cr, resolved: true };
@@ -1187,11 +1187,30 @@ export async function POST(request: Request) {
 
   const parsed = await readJsonBodyWithLimit<JsonRpcRequest | JsonRpcRequest[]>(request, {
     maxBytes: API_BODY_LIMIT_IMPORT_BYTES,
+    requireObject: false,
     invalidBodyError: '无效的 MCP JSON-RPC 请求体',
   });
-  if (!parsed.ok) return parsed.response;
+  if (!parsed.ok) {
+    if (parsed.status === 413) {
+      const body413 = await parsed.response.json().catch(() => ({
+        error: localizeRequestError(request, '请求体超出大小限制'),
+        code: 'PAYLOAD_TOO_LARGE',
+      }));
+      return NextResponse.json(body413, { status: 413, headers: CORS_HEADERS });
+    }
+    return NextResponse.json(
+      rpcError(null, -32700, localizeRequestError(request, '无效的 MCP JSON-RPC 请求体')),
+      { status: 400, headers: CORS_HEADERS }
+    );
+  }
 
   const payload = parsed.data;
+  if (!payload || typeof payload !== 'object') {
+    return NextResponse.json(rpcError(null, -32600, 'Invalid JSON-RPC 2.0 request'), {
+      status: 400,
+      headers: CORS_HEADERS,
+    });
+  }
   if (Array.isArray(payload)) {
     if (payload.length === 0) {
       return NextResponse.json(rpcError(null, -32600, 'Empty JSON-RPC batch'), {
@@ -1201,6 +1220,10 @@ export async function POST(request: Request) {
     }
     const responses: JsonRpcResponse[] = [];
     for (const item of payload.slice(0, 32)) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) {
+        responses.push(rpcError(null, -32600, 'Invalid JSON-RPC 2.0 request'));
+        continue;
+      }
       const res = await handleMcpRpcRequest(item, authed, locale);
       if (res) responses.push(res);
     }

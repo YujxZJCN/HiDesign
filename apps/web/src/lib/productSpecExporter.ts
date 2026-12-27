@@ -275,13 +275,57 @@ function escapeMdTableCell(raw: string): string {
  * and Notion, covering Product Brief, Selected Direction, Scope Decisions, Wireframe summary,
  * Screen Inventory & Navigation Matrix, Broken-Link Audit, Design Tokens, and Actionable Checklists.
  */
+function coerceSafeProjectShape(rawProject: ProjectRecord): ProjectRecord {
+  const base = normalizeProjectScreens(rawProject);
+  const rawGraph = (base.productGraph || {}) as ProjectRecord['productGraph'] & {
+    designTensions?: ProjectRecord['productGraph']['tensionCards'];
+  };
+  const tensionCards = Array.isArray(rawGraph.tensionCards)
+    ? rawGraph.tensionCards
+    : Array.isArray(rawGraph.designTensions)
+      ? rawGraph.designTensions
+      : [];
+  const genuiSurfaces = Array.isArray(rawGraph.genuiSurfaces) ? rawGraph.genuiSurfaces : [];
+  const screens = Array.isArray(rawGraph.screens) ? rawGraph.screens : [];
+  const comments = Array.isArray(base.comments) ? base.comments : [];
+  const critiques = Array.isArray(base.critiques) ? base.critiques : [];
+  const versions = Array.isArray(base.versions) ? base.versions : [];
+  const messages = Array.isArray(base.messages) ? base.messages : [];
+  const files = base.files && typeof base.files === 'object' ? base.files : {};
+  return {
+    ...base,
+    files,
+    comments,
+    critiques,
+    versions,
+    messages,
+    productGraph: {
+      ...rawGraph,
+      brief: typeof rawGraph.brief === 'string' ? rawGraph.brief : '',
+      activeTensionId: typeof rawGraph.activeTensionId === 'string' ? rawGraph.activeTensionId : '',
+      designSystemSlug: rawGraph.designSystemSlug || 'claude',
+      wireframeTemplateSlug: rawGraph.wireframeTemplateSlug || 'wireframe-sketch',
+      prototypeTemplateSlug: rawGraph.prototypeTemplateSlug || 'web-prototype',
+      tweaks: {
+        densityScale: 1,
+        fontMood: 'design-system',
+        darkMode: false,
+        ...((rawGraph.tweaks as Partial<ProjectRecord['productGraph']['tweaks']> | undefined) || {}),
+      },
+      tensionCards,
+      genuiSurfaces,
+      screens,
+    },
+  };
+}
+
 export function buildStructuredPrdMarkdown(
   rawProject: ProjectRecord,
   opts: ProductSpecBuildOptions
 ): string {
   const locale: UiLocale = opts.locale === 'en' ? 'en' : 'zh';
   const isEn = locale === 'en';
-  const project = normalizeProjectScreens(rawProject);
+  const project = coerceSafeProjectShape(rawProject);
   const statusLabel = getProjectLifecycleStatusLabel(project.lifecycleStatus, locale);
   const dsLabel = opts.designSystemLabel || project.productGraph.designSystemSlug || 'claude';
   const sketchSummary = summarizeSketchSceneForPrd(project.sketchSceneJson);
@@ -570,7 +614,7 @@ export function buildMergedProductSpecDocument(
 ): MergedProductSpecDocument {
   const locale: UiLocale = opts.locale === 'en' ? 'en' : 'zh';
   const isEn = locale === 'en';
-  const project = normalizeProjectScreens(rawProject);
+  const project = coerceSafeProjectShape(rawProject);
   const statusLabel = getProjectLifecycleStatusLabel(project.lifecycleStatus, locale);
   const dsLabel = opts.designSystemLabel || project.productGraph.designSystemSlug || 'claude';
   const entryScreen = resolveEntryScreenFilePath(project);
@@ -1144,7 +1188,7 @@ export function buildHiDesignProjectArchiveJson(
     customDesignSystem?: HiDesignEmbeddedCustomDesignSystem;
   }
 ): string {
-  const normalized = normalizeProjectScreens(rawProject);
+  const normalized = coerceSafeProjectShape(rawProject);
   const {
     workspaceId: _ignoreWs,
     deletedAt: _ignoreDeletedAt,
