@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import crypto from 'node:crypto';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -61,6 +62,35 @@ function isAllowedPdfResourceUrl(rawUrl: string): boolean {
   } catch {
     return false;
   }
+}
+
+const VIRTUAL_PDF_ORIGIN = 'https://hidesign-pdf.invalid';
+const VIRTUAL_PDF_ROOT_DOC_URL = `${VIRTUAL_PDF_ORIGIN}/__spec_document.html`;
+
+function deduplicateLargeInlineBase64Assets(rawHtml: string): {
+  html: string;
+  virtualAssets: Map<string, { mime: string; b64: string }>;
+} {
+  const virtualAssets = new Map<string, { mime: string; b64: string }>();
+  if (!rawHtml || rawHtml.length < 32_768) {
+    return { html: rawHtml || '', virtualAssets };
+  }
+  const urlByHash = new Map<string, string>();
+  const html = rawHtml.replace(
+    /data:([a-zA-Z0-9.+/-]+);base64,([A-Za-z0-9+/=]{16384,})/g,
+    (_full, rawMime: string, b64: string) => {
+      const mime = rawMime.trim().toLowerCase() || 'application/octet-stream';
+      const digest = crypto.createHash('sha256').update(mime).update(':').update(b64).digest('hex').slice(0, 28);
+      let url = urlByHash.get(digest);
+      if (!url) {
+        url = `${VIRTUAL_PDF_ORIGIN}/__asset_${digest}`;
+        urlByHash.set(digest, url);
+        virtualAssets.set(url, { mime, b64 });
+      }
+      return url;
+    }
+  );
+  return { html, virtualAssets };
 }
 
 function escapeHeaderHtml(text: string): string {
@@ -211,6 +241,13 @@ async function renderHtmlViaHeadlessChromiumPdf(
         .catch(() => undefined),
     ]);
 
+    // Deduplicate large repeated Base64 data URIs (e.g. multi-MB .woff2 brand fonts across
+    // 2 * N_screens light/dark <iframe srcdoc="..."> viewports) and serve the root document via
+    // synthetic HTTPS origin so Chromium allocates a valid SiteInstance (`has_site_ == true`)
+    // without crashing OOPIF sandboxed `srcdoc` child frames on `about:blank`.
+    const { html: dedupedHtml, virtualAssets } = deduplicateLargeInlineBase64Assets(opts.html);
+    const rootDocBodyB64 = Buffer.from(dedupedHtml, 'utf8').toString('base64');
+
     // Strict SSRF + local-file lockdown during PDF rendering
     let browserLevelFetch = true;
     try {
@@ -226,6 +263,46 @@ async function renderHtmlViaHeadlessChromiumPdf(
       const requestId = String(params.requestId || '');
       const req = (params.request || {}) as { url?: string };
       const reqUrl = String(req.url || '');
+      if (reqUrl === VIRTUAL_PDF_ROOT_DOC_URL) {
+        void cdp
+          ?.send(
+            'Fetch.fulfillRequest',
+            {
+              requestId,
+              responseCode: 200,
+              responseHeaders: [
+                { name: 'Content-Type', value: 'text/html; charset=utf-8' },
+                { name: 'Cache-Control', value: 'no-store' },
+              ],
+              body: rootDocBodyB64,
+            },
+            replySid,
+            4_000
+          )
+          .catch(() => undefined);
+        return;
+      }
+      const virtualAsset = virtualAssets.get(reqUrl);
+      if (virtualAsset) {
+        void cdp
+          ?.send(
+            'Fetch.fulfillRequest',
+            {
+              requestId,
+              responseCode: 200,
+              responseHeaders: [
+                { name: 'Content-Type', value: virtualAsset.mime },
+                { name: 'Access-Control-Allow-Origin', value: '*' },
+                { name: 'Cache-Control', value: 'public, max-age=31536000, immutable' },
+              ],
+              body: virtualAsset.b64,
+            },
+            replySid,
+            5_000
+          )
+          .catch(() => undefined);
+        return;
+      }
       if (isAllowedPdfResourceUrl(reqUrl)) {
         void cdp
           ?.send('Fetch.continueRequest', { requestId }, replySid, 2_000)
@@ -244,19 +321,14 @@ async function renderHtmlViaHeadlessChromiumPdf(
       void cdp?.send('Page.handleJavaScriptDialog', { accept: false }, sessionId, 1_500).catch(() => undefined);
     });
 
-    const frameTreeRes = await cdp.send('Page.getFrameTree', {}, sessionId, 3_000);
-    const rootFrameId = String(
-      (frameTreeRes.frameTree as { frame?: { id?: string } } | undefined)?.frame?.id || targetId
-    );
-
     await cdp.send(
-      'Page.setDocumentContent',
-      { frameId: rootFrameId, html: opts.html },
+      'Page.navigate',
+      { url: VIRTUAL_PDF_ROOT_DOC_URL },
       sessionId,
       Math.min(8_000, remaining())
     );
 
-    // Settle fonts and any embedded srcdoc prototype screen frames
+    // Settle root document load, fonts, and any embedded srcdoc prototype screen frames
     await cdp
       .send(
         'Runtime.evaluate',
@@ -265,6 +337,12 @@ async function renderHtmlViaHeadlessChromiumPdf(
           returnByValue: true,
           expression: `(async () => {
             try {
+              if (document.readyState !== 'complete') {
+                await new Promise(resolve => {
+                  window.addEventListener('load', () => resolve(true), { once: true });
+                  setTimeout(() => resolve(false), 3200);
+                });
+              }
               if (document.fonts && document.fonts.ready) {
                 await Promise.race([document.fonts.ready, new Promise(r => setTimeout(r, 1500))]);
               }

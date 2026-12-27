@@ -4,22 +4,25 @@ import {
   assertSafeByokBaseUrl,
   checkRateLimit,
   formatModelErrorForUser,
+  getLocalCliAccessPolicy,
   loadDesignSystemBundle,
+  normalizeExplicitCliModel,
   resolveModelRuntime,
   type TranspileTargetFramework,
 } from '@hidesign/agent-core';
 import {
-  getPersistentWorkspaceUsage,
   getProjectById,
   getWorkspaceByokConfig,
   listWorkspaceBrandAssets,
-  recordPersistentWorkspaceUsage,
+  recordIncrementalWorkspaceTokens,
+  releaseReservedWorkspaceRunQuota,
+  reservePersistentWorkspaceRunQuota,
   resolveRequestUser,
 } from '@hidesign/db';
 import {
   buildBrandAssetsFontFaceCss,
   dehydrateBrandAssetDataUrlsForPrompt,
-  isDailyRunQuotaExceeded,
+  formatBrandAssetsForAgentPrompt,
   isLocalCliProvider,
   normalizeProjectScreens,
   rehydrateBrandAssetUrisInHtml,
@@ -105,7 +108,7 @@ export async function POST(
     const runtimeTokensCss = [dsBundle.tokensCss, brandFontCss].filter(Boolean).join('\n');
     const dsLabel = formatDesignSystemCompactLabel(project.productGraph.designSystemSlug);
 
-    const baseline =
+    const fullBaseline =
       framework === 'vue3'
         ? buildInteractiveVue3Sfc({
             project,
@@ -121,10 +124,51 @@ export async function POST(
             designSystemLabel: dsLabel,
           }).pageTsx;
 
+    // Prompt baseline excludes raw Base64 `.woff2` @font-face rules so the 14 KB prompt budget
+    // is never consumed or sliced mid-Base64 by binary font payloads.
+    const promptBaseline =
+      framework === 'vue3' && brandFontCss
+        ? buildInteractiveVue3Sfc({
+            project,
+            filePath: targetFile,
+            tokensCss: dsBundle.tokensCss,
+            designSystemLabel: dsLabel,
+            standaloneStyles: true,
+          }).sfcCode
+        : fullBaseline;
+
     const effectiveByok =
       body.byok && (isLocalCliProvider(body.byok.provider) || body.byok.apiKey?.trim())
         ? body.byok
         : await getWorkspaceByokConfig(user.workspaceId);
+
+    if (effectiveByok && isLocalCliProvider(effectiveByok.provider)) {
+      const cliPolicy = getLocalCliAccessPolicy();
+      if (!cliPolicy.allowed) {
+        return NextResponse.json(
+          {
+            error: localizeRequestError(
+              request,
+              cliPolicy.reason || '当前环境已禁用本地 CLI 接入'
+            ),
+          },
+          { status: 403 }
+        );
+      }
+      try {
+        normalizeExplicitCliModel(effectiveByok.model);
+      } catch (cliModelErr) {
+        return NextResponse.json(
+          {
+            error: localizeRequestError(
+              request,
+              cliModelErr instanceof Error ? cliModelErr.message : '无效的本地 CLI 模型名称'
+            ),
+          },
+          { status: 400 }
+        );
+      }
+    }
 
     if (
       effectiveByok &&
@@ -146,48 +190,89 @@ export async function POST(
       }
     }
 
-    if (resolveModelRuntime(effectiveByok)) {
-      const usage = await getPersistentWorkspaceUsage(user.workspaceId);
-      if (isDailyRunQuotaExceeded(usage)) {
-        return NextResponse.json(
-          {
-            error: localizeRequestError(
-              request,
-              `已达到今日额度上限 (${usage.dailyRunLimit} 次)`
-            ),
-          },
-          { status: 429 }
-        );
-      }
+    if (!resolveModelRuntime(effectiveByok)) {
+      return NextResponse.json({
+        framework,
+        filePath: targetFile,
+        usedAi: false,
+        code: fullBaseline,
+        childComponents: [],
+      });
+    }
+
+    const reservation = await reservePersistentWorkspaceRunQuota(user.workspaceId);
+    if (!reservation.allowed) {
+      return NextResponse.json(
+        {
+          error: localizeRequestError(
+            request,
+            `已达到今日额度上限 (${reservation.usage.dailyRunLimit} 次)`
+          ),
+        },
+        { status: 429 }
+      );
     }
 
     const dehydratedHtml = dehydrateBrandAssetDataUrlsForPrompt(rawHtml, brandAssets);
-    const dehydratedBaseline = dehydrateBrandAssetDataUrlsForPrompt(baseline, brandAssets);
-    const result = await aiComponentizePrototypeScreen({
-      framework,
-      projectName: project.name,
-      filePath: targetFile,
-      rawHtml: dehydratedHtml,
-      tokensCss: dsBundle.tokensCss,
-      deterministicBaselineCode: dehydratedBaseline,
-      byok: effectiveByok,
-      locale: reqLocale,
-      signal: request.signal,
-    });
-    const rehydratedCode = rehydrateBrandAssetUrisInHtml(result.code, brandAssets);
+    const dehydratedBaseline = dehydrateBrandAssetDataUrlsForPrompt(promptBaseline, brandAssets);
+    const brandPromptSummary = formatBrandAssetsForAgentPrompt(brandAssets);
+    const promptTokensContext = [dsBundle.tokensCss, brandPromptSummary]
+      .filter(Boolean)
+      .join('\n\n');
+
+    let result;
+    try {
+      result = await aiComponentizePrototypeScreen({
+        framework,
+        projectName: project.name,
+        filePath: targetFile,
+        rawHtml: dehydratedHtml,
+        tokensCss: promptTokensContext,
+        deterministicBaselineCode: dehydratedBaseline,
+        byok: effectiveByok,
+        locale: reqLocale,
+        signal: request.signal,
+      });
+    } catch (aiErr) {
+      await releaseReservedWorkspaceRunQuota(user.workspaceId).catch(() => undefined);
+      throw aiErr;
+    }
+
+    if (!result.usedAi) {
+      await releaseReservedWorkspaceRunQuota(user.workspaceId).catch(() => undefined);
+      return NextResponse.json({
+        framework,
+        filePath: targetFile,
+        usedAi: false,
+        code: fullBaseline,
+        childComponents: [],
+      });
+    }
+
+    await recordIncrementalWorkspaceTokens(user.workspaceId, result.estimatedTokens).catch(
+      () => undefined
+    );
+
+    let rehydratedCode = rehydrateBrandAssetUrisInHtml(result.code, brandAssets);
+    if (framework === 'vue3' && brandFontCss && !rehydratedCode.includes('@font-face')) {
+      if (/<style\b[^>]*>/i.test(rehydratedCode)) {
+        rehydratedCode = rehydratedCode.replace(
+          /<style\b[^>]*>/i,
+          (tag) => `${tag}\n${brandFontCss}`
+        );
+      } else {
+        rehydratedCode = `${rehydratedCode.trimEnd()}\n\n<style>\n${brandFontCss}\n</style>\n`;
+      }
+    }
     const rehydratedChildren = result.childComponents.map((c) => ({
       ...c,
       code: rehydrateBrandAssetUrisInHtml(c.code, brandAssets),
     }));
 
-    if (result.usedAi) {
-      await recordPersistentWorkspaceUsage(user.workspaceId, result.estimatedTokens);
-    }
-
     return NextResponse.json({
       framework,
       filePath: targetFile,
-      usedAi: result.usedAi,
+      usedAi: true,
       code: rehydratedCode,
       childComponents: rehydratedChildren,
     });

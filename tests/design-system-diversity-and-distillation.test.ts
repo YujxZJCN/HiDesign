@@ -23,7 +23,10 @@ import {
   buildShuffleTensionPrompt,
   parseShuffledTensionCardJson,
 } from '../packages/agent-core/src/tensionShuffle.ts';
-import { createNewProject } from '../packages/db/src/repository.ts';
+import {
+  createNewProject,
+  flushPendingProjectStoreWrites,
+} from '../packages/db/src/repository.ts';
 import {
   isDarkHexColor,
   mergeAgentResultIntoLatestProject,
@@ -555,9 +558,10 @@ test('Item 1A + Item 2: End-to-end Stage 1 streamCloudDesignAgent omits unlocked
     assert.equal(capturedCreateSystem.includes('Anthropic Near Black'), false);
     assert.match(capturedCreateSystem, /creating a brand-new design system/i);
   } finally {
+    await flushPendingProjectStoreWrites(tmpDir).catch(() => undefined);
     if (prevDataDir === undefined) delete process.env.HIDESIGN_DATA_DIR;
     else process.env.HIDESIGN_DATA_DIR = prevDataDir;
-    await fs.rm(tmpDir, { recursive: true, force: true });
+    await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 }).catch(() => undefined);
   }
 });
 
@@ -847,9 +851,10 @@ test('Item 3: Built-in top-20 catalog rebalances dark/light-crisp/warm polarity 
     assert.equal(lockedJson.project.productGraph.designSystemSlug, 'claude');
     assert.equal(lockedJson.project.productGraph.designSystemLocked, true);
   } finally {
+    await flushPendingProjectStoreWrites(tmpDir).catch(() => undefined);
     if (prevDir === undefined) delete process.env.HIDESIGN_DATA_DIR;
     else process.env.HIDESIGN_DATA_DIR = prevDir;
-    await fs.rm(tmpDir, { recursive: true, force: true });
+    await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 }).catch(() => undefined);
   }
 });
 

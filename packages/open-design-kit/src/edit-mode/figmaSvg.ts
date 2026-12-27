@@ -9,12 +9,60 @@ function escapeXml(raw: string): string {
     .replace(/'/g, '&apos;');
 }
 
+function resolveCssVarValue(
+  raw: string | undefined,
+  tokenValues?: Record<string, string>
+): string {
+  if (!raw) return '';
+  let cur = String(raw).trim();
+  if (!cur || !/\bvar\(/i.test(cur)) return cur;
+  for (let depth = 0; depth < 6; depth += 1) {
+    let changed = false;
+    cur = cur.replace(
+      /var\(\s*(--[a-zA-Z0-9_-]+)\s*(?:,\s*([^()]+(?:\([^()]*\)[^()]*)*))?\)/gi,
+      (full, varName: string, inlineFallback?: string) => {
+        const bare = varName.replace(/^--/, '');
+        const mapped = tokenValues?.[varName] ?? tokenValues?.[bare];
+        if (mapped && mapped.trim()) {
+          changed = true;
+          return mapped.trim();
+        }
+        if (inlineFallback && inlineFallback.trim()) {
+          changed = true;
+          return inlineFallback.trim();
+        }
+        return full;
+      }
+    );
+    if (!changed || !/\bvar\(/i.test(cur)) break;
+  }
+  return cur.trim();
+}
+
+function resolveEffectiveCssProp(
+  primaryRaw: string | undefined,
+  computedRaw: string | undefined,
+  tokenValues?: Record<string, string>
+): string {
+  const resolvedPrimary = resolveCssVarValue(primaryRaw, tokenValues);
+  if (resolvedPrimary && !/\bvar\(/i.test(resolvedPrimary)) {
+    return resolvedPrimary;
+  }
+  const resolvedComputed = resolveCssVarValue(computedRaw, tokenValues);
+  if (resolvedComputed && !/\bvar\(/i.test(resolvedComputed)) {
+    return resolvedComputed;
+  }
+  return resolvedPrimary || resolvedComputed || '';
+}
+
 function parsePx(raw: string | undefined, fallback = 0): number {
   if (!raw) return fallback;
-  const m = String(raw).trim().match(/^(-?\d+(?:\.\d+)?)/);
+  const m = String(raw).trim().match(/^(-?\d+(?:\.\d+)?)\s*(px|rem|em)?/i);
   if (!m) return fallback;
   const n = Number(m[1]);
-  return Number.isFinite(n) ? n : fallback;
+  if (!Number.isFinite(n)) return fallback;
+  const unit = (m[2] || 'px').toLowerCase();
+  return unit === 'rem' || unit === 'em' ? n * 16 : n;
 }
 
 function isVisibleColor(raw: string | undefined): boolean {
@@ -225,7 +273,8 @@ function sanitizeSvgMarkupFragment(raw: string): string {
  */
 export function buildFigmaPasteableSvgFromTarget(
   target: ManualEditTarget,
-  overrideStyles?: Partial<ManualEditStyles>
+  overrideStyles?: Partial<ManualEditStyles>,
+  tokenValues?: Record<string, string>
 ): string {
   const cs = target.computedSummary;
   const merged = {
@@ -233,58 +282,92 @@ export function buildFigmaPasteableSvgFromTarget(
     ...(overrideStyles || {}),
   };
 
-  const width = Math.max(24, Math.round(target.rect?.width || parsePx(merged.width, 240)));
-  const height = Math.max(24, Math.round(target.rect?.height || parsePx(merged.height, 64)));
+  const width = Math.max(
+    24,
+    Math.round(target.rect?.width || parsePx(resolveCssVarValue(merged.width, tokenValues), 240))
+  );
+  const height = Math.max(
+    24,
+    Math.round(target.rect?.height || parsePx(resolveCssVarValue(merged.height, tokenValues), 64))
+  );
 
-  const rawBg = merged.backgroundColor || cs?.backgroundColor || '';
-  const rawBgImage = (merged as Record<string, string | undefined>).backgroundImage || '';
+  const rawBg = resolveEffectiveCssProp(merged.backgroundColor, cs?.backgroundColor, tokenValues);
+  const rawBgImage = resolveCssVarValue(
+    (merged as Record<string, string | undefined>).backgroundImage || '',
+    tokenValues
+  );
   const gradStops = (() => {
     const gm = /linear-gradient\(([^)]+)\)/i.exec(rawBgImage);
     if (!gm) return null;
     const colors = gm[1].match(/#[0-9a-f]{3,8}\b|rgba?\([^)]+\)|hsla?\([^)]+\)/gi);
     return colors && colors.length >= 2 ? colors.slice(0, 4) : null;
   })();
-  const hasBg = Boolean(gradStops) || isVisibleColor(rawBg);
+  const hasBg = Boolean(gradStops) || (isVisibleColor(rawBg) && !/^var\(/i.test(rawBg));
   const gradId = `hd-grad-${escapeXml(target.id.replace(/[^a-zA-Z0-9_-]/g, '')) || 'bg'}`;
   const bgPaint = gradStops ? `url(#${gradId})` : normalizeSvgPaint(rawBg, '#ffffff');
 
-  const rawBorderColor = merged.borderColor || cs?.borderColor || '';
+  const rawBorderColor = resolveEffectiveCssProp(merged.borderColor, cs?.borderColor, tokenValues);
   const borderWidth = Math.max(
-    parsePx(merged.borderTopWidth, 0),
-    parsePx(merged.borderRightWidth, 0),
-    parsePx(merged.borderBottomWidth, 0),
-    parsePx(merged.borderLeftWidth, 0),
-    isVisibleColor(rawBorderColor) && merged.borderStyle !== 'none' ? 1 : 0
+    parsePx(resolveCssVarValue(merged.borderTopWidth, tokenValues), 0),
+    parsePx(resolveCssVarValue(merged.borderRightWidth, tokenValues), 0),
+    parsePx(resolveCssVarValue(merged.borderBottomWidth, tokenValues), 0),
+    parsePx(resolveCssVarValue(merged.borderLeftWidth, tokenValues), 0),
+    isVisibleColor(rawBorderColor) && !/^var\(/i.test(rawBorderColor) && merged.borderStyle !== 'none'
+      ? 1
+      : 0
   );
-  const hasBorder = borderWidth > 0 && isVisibleColor(rawBorderColor);
+  const hasBorder =
+    borderWidth > 0 && isVisibleColor(rawBorderColor) && !/^var\(/i.test(rawBorderColor);
   const borderPaint = normalizeSvgPaint(rawBorderColor, '#d4d3ce');
 
   const radius = Math.max(
     0,
     Math.min(
       Math.min(width, height) / 2,
-      parsePx(merged.borderRadius || cs?.borderRadius, 0)
+      parsePx(resolveEffectiveCssProp(merged.borderRadius, cs?.borderRadius, tokenValues), 0)
     )
   );
   const opacityNum = (() => {
-    const rawOp = merged.opacity;
+    const rawOp = resolveCssVarValue(merged.opacity, tokenValues);
     if (!rawOp) return 1;
     const n = Number(rawOp);
     return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 1;
   })();
 
-  const textColor = normalizeSvgPaint(merged.color || cs?.color, '#181715');
-  const fontSize = Math.max(9, Math.min(96, parsePx(merged.fontSize || cs?.fontSize, 14)));
-  const fontWeight = (merged.fontWeight || cs?.fontWeight || '400').trim() || '400';
-  const rawFontFamily = (merged.fontFamily || cs?.fontFamily || 'Inter, -apple-system, sans-serif')
+  const textColor = normalizeSvgPaint(
+    resolveEffectiveCssProp(merged.color, cs?.color, tokenValues),
+    '#181715'
+  );
+  const fontSize = Math.max(
+    9,
+    Math.min(96, parsePx(resolveEffectiveCssProp(merged.fontSize, cs?.fontSize, tokenValues), 14))
+  );
+  const fontWeight =
+    resolveEffectiveCssProp(merged.fontWeight, cs?.fontWeight, tokenValues) || '400';
+  const rawFontFamily = (
+    resolveEffectiveCssProp(merged.fontFamily, cs?.fontFamily, tokenValues) ||
+    'Inter, -apple-system, sans-serif'
+  )
     .replace(/"/g, "'")
     .trim();
   const fontFamily = /^var\(/i.test(rawFontFamily)
     ? 'Inter, -apple-system, sans-serif'
     : rawFontFamily;
 
-  const padLeft = Math.max(8, parsePx(merged.paddingLeft || merged.padding || cs?.padding, 12));
-  const padTop = Math.max(6, parsePx(merged.paddingTop || merged.padding || cs?.padding, 10));
+  const padLeft = Math.max(
+    8,
+    parsePx(
+      resolveEffectiveCssProp(merged.paddingLeft || merged.padding, cs?.padding, tokenValues),
+      12
+    )
+  );
+  const padTop = Math.max(
+    6,
+    parsePx(
+      resolveEffectiveCssProp(merged.paddingTop || merged.padding, cs?.padding, tokenValues),
+      10
+    )
+  );
   const textAlign = (merged.textAlign || 'left').toLowerCase();
 
   // If the selected target itself is an inline `<svg>`, normalize and emit it directly with inline paint

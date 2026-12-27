@@ -2059,6 +2059,7 @@ export const ShareHandoffModal: React.FC<{
   >({});
   const [aiError, setAiError] = useState<string | null>(null);
   const [mintedPatToken, setMintedPatToken] = useState<string | null>(null);
+  const [mintedPatId, setMintedPatId] = useState<string | null>(null);
   const [patMintBusy, setPatMintBusy] = useState(false);
   const [patMintError, setPatMintError] = useState<string | null>(null);
   const [mcpPats, setMcpPats] = useState<PersonalAccessTokenSummary[]>([]);
@@ -2094,6 +2095,7 @@ export const ShareHandoffModal: React.FC<{
       setPatMintError(null);
       if (projectChanged) {
         setMintedPatToken(null);
+        setMintedPatId(null);
       }
     }
     if (justOpened || projectChanged || (finishedHydrating && !userPickedFileRef.current)) {
@@ -2425,6 +2427,7 @@ export const ShareHandoffModal: React.FC<{
         return;
       }
       setMintedPatToken(json.token);
+      setMintedPatId(json.summary?.id || null);
       if (json.summary) {
         setMcpPats((prev) => [json.summary!, ...prev.filter((p) => p.id !== json.summary!.id)]);
       }
@@ -2450,6 +2453,10 @@ export const ShareHandoffModal: React.FC<{
       setMcpPats((prev) =>
         prev.map((p) => (p.id === patId ? { ...p, revokedAt: new Date().toISOString() } : p))
       );
+      if (mintedPatId === patId) {
+        setMintedPatToken(null);
+        setMintedPatId(null);
+      }
     } catch {
       setPatMintError('撤销个人访问令牌失败');
     } finally {
