@@ -80,10 +80,15 @@ test('Root package.json, package-lock.json, all @hidesign/* workspace manifests,
     );
   }
 
-  const [cliRunnerSrc, mcpServerSrc] = await Promise.all([
-    fs.readFile(path.join(REPO_ROOT, 'packages/agent-core/src/localCliRunner.ts'), 'utf8'),
-    fs.readFile(path.join(REPO_ROOT, 'packages/agent-core/src/localMcpServer.ts'), 'utf8'),
-  ]);
+  const [cliRunnerSrc, mcpServerSrc, webMcpSrc, specExporterSrc, readmeEn, readmeZh] =
+    await Promise.all([
+      fs.readFile(path.join(REPO_ROOT, 'packages/agent-core/src/localCliRunner.ts'), 'utf8'),
+      fs.readFile(path.join(REPO_ROOT, 'packages/agent-core/src/localMcpServer.ts'), 'utf8'),
+      fs.readFile(path.join(REPO_ROOT, 'apps/web/app/api/mcp/route.ts'), 'utf8'),
+      fs.readFile(path.join(REPO_ROOT, 'apps/web/src/lib/productSpecExporter.ts'), 'utf8'),
+      fs.readFile(path.join(REPO_ROOT, 'README.md'), 'utf8'),
+      fs.readFile(path.join(REPO_ROOT, 'README.zh-CN.md'), 'utf8'),
+    ]);
   assert.ok(
     cliRunnerSrc.includes(
       `clientInfo: { name: 'hidesign', title: 'HiDesign', version: '${rootPkg.version}' }`
@@ -96,6 +101,27 @@ test('Root package.json, package-lock.json, all @hidesign/* workspace manifests,
       `name:\\s*'hidesign-local-mcp',[\\s\\S]{0,80}?version:\\s*'${rootPkg.version.replaceAll('.', '\\.')}'`
     ),
     `localMcpServer.ts serverInfo.version must match ${rootPkg.version}`
+  );
+  const handoffMatches = [
+    ...webMcpSrc.matchAll(/name:\s*'hidesign-mcp-handoff',[\s\S]{0,80}?version:\s*'([^']+)'/g),
+  ].map((m) => m[1]);
+  assert.equal(handoffMatches.length, 2, 'Expected 2 hidesign-mcp-handoff serverInfo blocks');
+  assert.deepEqual(
+    handoffMatches,
+    [rootPkg.version, rootPkg.version],
+    `apps/web/app/api/mcp/route.ts serverInfo.version must match ${rootPkg.version}`
+  );
+  assert.ok(
+    specExporterSrc.includes(`appVersion: opts?.appVersion || '${rootPkg.version}'`),
+    `productSpecExporter.ts default appVersion must match ${rootPkg.version}`
+  );
+  assert.ok(
+    readmeEn.includes(`:\`${rootPkg.version}\``) || readmeEn.includes(`:${rootPkg.version}\``),
+    `README.md Docker version pin example must reference :${rootPkg.version}`
+  );
+  assert.ok(
+    readmeZh.includes(`:${rootPkg.version}\``),
+    `README.zh-CN.md Docker version pin example must reference :${rootPkg.version}`
   );
 
   // Verify the reconciler's self-check and verify-workspace pass directly on the repository
@@ -251,6 +277,61 @@ test('ghcr-reconcile.py enforces semver resolution, full manifest+lockfile+MCP p
     );
     assert.notEqual(driftedMcpRes.status, 0);
     assert.match(driftedMcpRes.stderr, /localMcpServer\.ts/);
+
+    // Historical tags without online /api/mcp or productSpecExporter.ts remain backward-compatible
+    await fs.copyFile(
+      path.join(REPO_ROOT, 'packages/agent-core/src/localMcpServer.ts'),
+      path.join(fakeRepo, 'packages/agent-core/src/localMcpServer.ts')
+    );
+    const historicalPassRes = spawnSync(
+      'python3',
+      [RECONCILE_SCRIPT, 'verify-workspace', '--repo-root', fakeRepo, '--expected-version', rootVersion],
+      { encoding: 'utf8' }
+    );
+    assert.equal(historicalPassRes.status, 0, historicalPassRes.stderr);
+
+    // Drift online /api/mcp serverInfo.version -> must fail closed when present
+    await fs.mkdir(path.join(fakeRepo, 'apps/web/app/api/mcp'), { recursive: true });
+    await fs.mkdir(path.join(fakeRepo, 'apps/web/src/lib'), { recursive: true });
+    await fs.copyFile(
+      path.join(REPO_ROOT, 'apps/web/src/lib/productSpecExporter.ts'),
+      path.join(fakeRepo, 'apps/web/src/lib/productSpecExporter.ts')
+    );
+    const webMcpDrifted = (
+      await fs.readFile(path.join(REPO_ROOT, 'apps/web/app/api/mcp/route.ts'), 'utf8')
+    ).replace(`version: '${rootVersion}'`, "version: '0.0.2'");
+    await fs.writeFile(path.join(fakeRepo, 'apps/web/app/api/mcp/route.ts'), webMcpDrifted, 'utf8');
+    const driftedWebMcpRes = spawnSync(
+      'python3',
+      [RECONCILE_SCRIPT, 'verify-workspace', '--repo-root', fakeRepo, '--expected-version', rootVersion],
+      { encoding: 'utf8' }
+    );
+    assert.notEqual(driftedWebMcpRes.status, 0);
+    assert.match(driftedWebMcpRes.stderr, /api\/mcp\/route\.ts/);
+
+    // Restore /api/mcp, drift productSpecExporter.ts default appVersion -> must fail closed
+    await fs.copyFile(
+      path.join(REPO_ROOT, 'apps/web/app/api/mcp/route.ts'),
+      path.join(fakeRepo, 'apps/web/app/api/mcp/route.ts')
+    );
+    const specDrifted = (
+      await fs.readFile(path.join(REPO_ROOT, 'apps/web/src/lib/productSpecExporter.ts'), 'utf8')
+    ).replace(
+      `appVersion: opts?.appVersion || '${rootVersion}'`,
+      "appVersion: opts?.appVersion || '0.0.2'"
+    );
+    await fs.writeFile(
+      path.join(fakeRepo, 'apps/web/src/lib/productSpecExporter.ts'),
+      specDrifted,
+      'utf8'
+    );
+    const driftedSpecRes = spawnSync(
+      'python3',
+      [RECONCILE_SCRIPT, 'verify-workspace', '--repo-root', fakeRepo, '--expected-version', rootVersion],
+      { encoding: 'utf8' }
+    );
+    assert.notEqual(driftedSpecRes.status, 0);
+    assert.match(driftedSpecRes.stderr, /productSpecExporter\.ts/);
 
     // 3. image-state: complete vs repair vs immutable tag identity conflict
     const shaA = 'a'.repeat(40);

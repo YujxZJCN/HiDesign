@@ -794,7 +794,7 @@ async function createWarmCodexSession(params: {
           jsonrpc: '2.0',
           id: initId,
           method: 'initialize',
-          params: { clientInfo: { name: 'hidesign', title: 'HiDesign', version: '0.2.2' } },
+          params: { clientInfo: { name: 'hidesign', title: 'HiDesign', version: '0.3.0' } },
         })}\n`
       );
     });
