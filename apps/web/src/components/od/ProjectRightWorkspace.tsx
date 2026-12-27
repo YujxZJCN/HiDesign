@@ -151,7 +151,6 @@ import {
   type WorkspaceBrandAssetRecord,
   type WorkspaceMemberInfo,
 } from '@hidesign/shared';
-import { ManualEditPanel } from './ManualEditPanel';
 import { CommentBodyWithMentions, MentionTextarea } from './MentionTextarea';
 import { InfoTip } from './InfoTip';
 import type { DesignSystemModalTab } from './DesignSystemModals';
@@ -173,6 +172,9 @@ import {
 } from '../../lib/designSystemDisplay';
 import { RawText, translateUiText, useI18n } from '../../lib/i18n';
 
+const LazyManualEditPanel = React.lazy(() =>
+  import('./ManualEditPanel').then((mod) => ({ default: mod.ManualEditPanel }))
+);
 const LazyPrototypeFlowCanvas = React.lazy(() => import('./PrototypeFlowCanvas'));
 const LazyCodeMirrorHtmlEditor = React.lazy(() => import('./LazyCodeMirrorHtmlEditor'));
 
@@ -2052,8 +2054,10 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
   const needsAnchorTrackingRef = useRef(needsAnchorTracking);
   needsAnchorTrackingRef.current = needsAnchorTracking;
 
+  const isIframeDirectEditWritable = Boolean(canWriteProject && editMode);
   const effectiveIframeInspectMode =
-    (canWriteProject && editMode) || Boolean(showCode && codeSplitMode && hasPrototypeFiles);
+    isIframeDirectEditWritable || Boolean(showCode && codeSplitMode && hasPrototypeFiles);
+  const isIframeInspectOnly = effectiveIframeInspectMode && !isIframeDirectEditWritable;
 
   // Keep latest state in refs for iframe onLoad sync & cache-miss initialization without recreating srcdoc
   const syncStateRef = useRef({
@@ -2064,6 +2068,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     themePolarity,
     effectivePolarity: themeInfo.effectivePolarity,
     editMode: effectiveIframeInspectMode,
+    inspectOnly: isIframeInspectOnly,
     selectedEditTargetId: canWriteProject && editMode ? (selectedEditTarget?.id ?? null) : null,
     commentMode,
     activeFilePath,
@@ -2079,6 +2084,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     themePolarity,
     effectivePolarity: themeInfo.effectivePolarity,
     editMode: effectiveIframeInspectMode,
+    inspectOnly: isIframeInspectOnly,
     selectedEditTargetId: canWriteProject && editMode ? (selectedEditTarget?.id ?? null) : null,
     commentMode,
     activeFilePath,
@@ -2506,7 +2512,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       );
     }
     win.postMessage({ type: 'HIDESIGN_SET_STATE', mode: s.viewState }, '*');
-    win.postMessage({ type: 'od-edit-mode', enabled: s.editMode }, '*');
+    win.postMessage({ type: 'od-edit-mode', enabled: s.editMode, inspectOnly: s.inspectOnly }, '*');
     if (s.editMode && s.selectedEditTargetId) {
       win.postMessage(
         { type: 'od-edit-selected-target', id: s.selectedEditTargetId, emitSelect: true },
@@ -2820,14 +2826,16 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       }
     >
   >(new Map());
+  const isPreviewCanvasHidden =
+    (showCode && !codeSplitMode) || flowCanvasMode || Boolean(inspectMetaFile);
   const iframeReloadRevByFileRef = useRef<Map<string, number>>(new Map());
   const warmSrcDocProjectIdRef = useRef<string>(project.id);
   const warmSrcDocPopstateRef = useRef<number>(popstateEpoch);
   useEffect(() => {
-    if (stage !== 'prototype' || showCode || Boolean(inspectMetaFile)) {
+    if (stage !== 'prototype' || isPreviewCanvasHidden) {
       inPlaceSyncedByFileRef.current.clear();
     }
-  }, [stage, showCode, inspectMetaFile]);
+  }, [stage, isPreviewCanvasHidden]);
   const warmSrcDocs = useMemo(() => {
     const out: Record<string, { srcDoc: string; hash: string; reloadRev: number }> = {};
     const cache = warmSrcDocCacheRef.current;
@@ -2844,7 +2852,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       cache.clear();
       inPlaceMap.clear();
     }
-    if (stage !== 'prototype' || showCode || Boolean(inspectMetaFile)) {
+    if (stage !== 'prototype' || isPreviewCanvasHidden) {
       cache.clear();
       inPlaceMap.clear();
       return out;
@@ -2888,7 +2896,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
         !isCurrentActive ||
         (entry.storeRev === curStoreRev && entry.query === curQuery && entry.hashFrag === curHash);
 
-      const inPlace = !showCode && !inspectMetaFile ? inPlaceMap.get(fp) : undefined;
+      const inPlace = !isPreviewCanvasHidden ? inPlaceMap.get(fp) : undefined;
       if (inPlace) {
         if (inPlace.html === html && iframeMapRef.current.has(fp) && isEnvFresh(inPlace)) {
           out[fp] = { srcDoc: inPlace.srcDoc, hash: inPlace.hash, reloadRev: inPlace.reloadRev };
@@ -2964,8 +2972,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     project.files,
     rawHtml,
     stampedHtml,
-    showCode,
-    inspectMetaFile,
+    isPreviewCanvasHidden,
     deckMode,
     agentBusy,
     popstateEpoch,
@@ -2974,13 +2981,13 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
 
   // Whenever active screen switches among already-warm iframes, update iframeRef & sync runtime in 0ms
   useEffect(() => {
-    if (stage !== 'prototype' || showCode || inspectMetaFile || !hasPrototypeFiles) return;
+    if (stage !== 'prototype' || isPreviewCanvasHidden || !hasPrototypeFiles) return;
     const el = iframeMapRef.current.get(activeFilePath) || null;
     iframeRef.current = el;
     if (el?.contentWindow) {
       syncIframeRuntime(el.contentWindow, activeFilePath);
     }
-  }, [stage, showCode, inspectMetaFile, hasPrototypeFiles, activeFilePath, syncIframeRuntime]);
+  }, [stage, isPreviewCanvasHidden, hasPrototypeFiles, activeFilePath, syncIframeRuntime]);
 
   // Broadcast live design system tokens, tweaks, theme polarity, view state, and UI locale to ALL warm iframes + Deck
   useEffect(() => {
@@ -3284,9 +3291,19 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
   }, [viewState, broadcastToPreviewFrames]);
 
   useEffect(() => {
-    broadcastToPreviewFrames({ type: 'od-edit-mode', enabled: effectiveIframeInspectMode });
+    broadcastToPreviewFrames({
+      type: 'od-edit-mode',
+      enabled: effectiveIframeInspectMode,
+      inspectOnly: isIframeInspectOnly,
+    });
     if (!(canWriteProject && editMode)) setSelectedEditTarget(null);
-  }, [canWriteProject, editMode, effectiveIframeInspectMode, broadcastToPreviewFrames]);
+  }, [
+    canWriteProject,
+    editMode,
+    effectiveIframeInspectMode,
+    isIframeInspectOnly,
+    broadcastToPreviewFrames,
+  ]);
 
   useEffect(() => {
     broadcastToPreviewFrames({ type: 'HIDESIGN_COMMENT_MODE', enabled: commentMode });
@@ -3331,7 +3348,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
   // Flush queued comment anchor scroll when switching to an already-warm or SSR-hydrated screen iframe
   // (display:none -> block), while keeping pendingAnchorScrollRef alive until onLoad/expiry for cold iframes!
   useEffect(() => {
-    if (stage !== 'prototype' || showCode || Boolean(inspectMetaFile)) return;
+    if (stage !== 'prototype' || isPreviewCanvasHidden) return;
     const queued = pendingAnchorScrollRef.current;
     if (!queued || queued.filePath !== activeFilePath) return;
     if (Date.now() > queued.expiresAt) {
@@ -3359,7 +3376,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       window.cancelAnimationFrame(rafId);
       window.clearTimeout(timerId);
     };
-  }, [stage, activeFilePath, showCode, inspectMetaFile]);
+  }, [stage, activeFilePath, isPreviewCanvasHidden]);
 
   // Undo / Redo helpers (ref-synced + 3-way collab merge safe)
   const fileKey = `${project.id}:${activeFilePath}`;
@@ -4580,7 +4597,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
         return;
       }
       if (msg.type === 'od-edit-text-session') {
-        if (!state.canWriteProject) return;
+        if (!state.canWriteProject || !state.editMode) return;
         if (msg.active) {
           if (inlineSaveTimerRef.current) {
             clearTimeout(inlineSaveTimerRef.current);
@@ -4645,7 +4662,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
         return;
       }
       if (msg.type === 'od-edit-text-input') {
-        if (!state.canWriteProject) return;
+        if (!state.canWriteProject || !state.editMode) return;
         const curSession = inlineTextSessionRef.current;
         if (!curSession || curSession.id !== msg.id || curSession.segmentIndex !== msg.segmentIndex) {
           const matchedTarget = lookupTargetForId(msg.id, state.selectedEditTarget);
@@ -4700,6 +4717,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       }
       if (msg.type === 'od-edit-text-commit') {
         if (!state.canWriteProject) return;
+        if (!state.editMode) return;
         if (inlineSaveTimerRef.current) {
           clearTimeout(inlineSaveTimerRef.current);
           inlineSaveTimerRef.current = null;
@@ -4736,6 +4754,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       }
       if (msg.type === 'od-edit-drag-commit') {
         if (!state.canWriteProject) return;
+        if (!state.editMode) return;
         const matchedTarget = lookupTargetForId(msg.id, state.selectedEditTarget);
         state.applyEditPatchToSource(
           {
@@ -4754,7 +4773,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
         return;
       }
       if (msg.type === 'od-edit-history-hotkey') {
-        if (!state.canWriteProject) return;
+        if (!state.canWriteProject || !state.editMode) return;
         if (msg.action === 'redo') state.handleRedo();
         else state.handleUndo();
         return;
@@ -9418,7 +9437,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                 className={`relative flex min-h-0 w-full flex-1 flex-col overflow-hidden rounded-[8px] border border-black/[0.08] bg-white shadow-[0_1px_3px_rgba(20,20,19,0.04)] transition-[max-width] ${effectiveFrameWidthClass}`}
               >
               {inspectMetaFile ? (
-                <div className="flex h-full flex-col">
+                <div className="flex h-full min-h-0 flex-1 flex-col">
                   <div className="flex items-center justify-between border-b border-black/[0.06] bg-[#fafaf9] px-4 py-2 text-[12px]">
                     <span className="font-mono font-medium text-[#141413]">{inspectMetaFile}</span>
                     <div className="flex items-center gap-2.5">
@@ -9477,7 +9496,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
               ) : flowCanvasMode && hasPrototypeFiles ? (
                 <React.Suspense
                   fallback={
-                    <div className="flex h-full items-center justify-center bg-[#f6f5f2] text-[12.5px] text-[#68665f]">
+                    <div className="flex h-full min-h-0 flex-1 items-center justify-center bg-[#f6f5f2] text-[12.5px] text-[#68665f]">
                       {t('正在载入全景交互流画布...')}
                     </div>
                   }
@@ -9501,14 +9520,14 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                   />
                 </React.Suspense>
               ) : isHydratingTargetScreen ? (
-                <div className="flex h-full flex-col items-center justify-center bg-[#fafaf9] px-8 text-center">
+                <div className="flex h-full min-h-0 flex-1 flex-col items-center justify-center bg-[#fafaf9] px-8 text-center">
                   <div className="inline-flex items-center gap-2 text-[12.5px] text-[#68665f]">
                     <Loader2 className="h-3.5 w-3.5 animate-spin text-[#57554e]" />
                     <span>正在加载页面...</span>
                   </div>
                 </div>
               ) : showCode && !hasPrototypeFiles ? (
-                <div className="flex h-full flex-col bg-[#171717]">
+                <div className="flex h-full min-h-0 flex-1 flex-col bg-[#171717]">
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#202020] px-4 py-2 text-[12px] text-zinc-200">
                     <span className="font-mono">{activeFilePath}</span>
                     <button
@@ -9535,7 +9554,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
               ) : !hasPrototypeFiles && activeStreamingShellSrcDoc && streamingHtmlPreview ? (
                 <div
                   data-hidesign-streaming-preview-stage="true"
-                  className="relative h-full w-full bg-white"
+                  className="relative h-full w-full min-h-0 flex-1 bg-white"
                 >
                   <iframe
                     key={`stream-blank-${streamingHtmlPreview.toolCallId}`}
@@ -9561,7 +9580,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                   </div>
                 </div>
               ) : !hasPrototypeFiles ? (
-                <div className="thin-scroll flex h-full flex-col items-center overflow-y-auto bg-[#fafaf9] px-6 py-6 text-center sm:px-8">
+                <div className="thin-scroll flex h-full min-h-0 flex-1 flex-col items-center overflow-y-auto bg-[#fafaf9] px-6 py-6 text-center sm:px-8">
                   <div
                     data-hidesign-prototype-empty-state="true"
                     className="my-auto flex w-full max-w-[440px] flex-col items-center gap-3"
@@ -9767,7 +9786,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
               ) : (
                 <div
                   data-hidesign-code-canvas-stage="true"
-                  className="flex h-full w-full min-h-0 flex-col lg:flex-row"
+                  className="relative flex h-full w-full min-h-0 flex-1 flex-col lg:flex-row"
                 >
                   {showCode && (
                     <div
@@ -9775,7 +9794,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                       className={`flex min-h-0 flex-col bg-[#171717] ${
                         codeSplitMode
                           ? 'h-1/2 w-full border-b border-white/10 lg:h-full lg:w-[50%] lg:border-r lg:border-b-0'
-                          : 'h-full w-full'
+                          : 'h-full w-full flex-1'
                       }`}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#202020] px-3.5 py-2 text-[12px] text-zinc-200">
@@ -9964,11 +9983,12 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                     className={
                       showCode
                         ? codeSplitMode
-                          ? 'relative h-1/2 min-w-0 flex-1 bg-white lg:h-full'
+                          ? 'relative min-h-0 min-w-0 flex-1 bg-white lg:h-full'
                           : 'hidden'
-                        : 'relative h-full w-full min-w-0 flex-1'
+                        : 'relative h-full w-full min-h-0 min-w-0 flex-1'
                     }
                   >
+                  <div className="absolute inset-0">
                 <PreviewDrawOverlay
                   active={canWriteProject && drawOverlayOpen}
                   floatingContainerRef={previewStageRef}
@@ -10100,6 +10120,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                     </div>
                   )}
                 </PreviewDrawOverlay>
+                  </div>
                   </div>
                 </div>
               )}
@@ -10278,38 +10299,40 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
 
             {/* Right Panel #1: ManualEditPanel */}
             {canWriteProject && editMode && !showCode && !flowCanvasMode && !inspectMetaFile && (
-              <ManualEditPanel
-                target={selectedEditTarget}
-                selectedIds={selectedEditIds}
-                tokensCss={tokensCss}
-                componentsHtml={resolvedComponentsHtml}
-                brandAssets={brandAssets}
-                flowReorderMode={flowReorderMode}
-                onToggleFlowReorderMode={handleToggleFlowReorderMode}
-                onOpenBrandAssetsModal={
-                  onOpenBrandAssetsModal ? handleOpenBrandAssetsFromEdit : undefined
-                }
-                onNotify={onNotify}
-                contextKey={fileKey}
-                historyRev={manualEditHistoryRev}
-                onPreviewStyles={handlePreviewManualStyles}
-                onPreviewText={handlePreviewManualText}
-                onPreviewTextSegment={handlePreviewManualTextSegment}
-                onPreviewImage={handlePreviewManualImage}
-                onPreviewAttributes={handlePreviewManualAttributes}
-                onApplyPatch={applyEditPatchToSource}
-                onApplyPatches={applyEditPatchesToSource}
-                onSelectTargetById={handleSelectManualTargetById}
-                onHoverTargetById={handleHoverManualTargetById}
-                onUndo={handleUndo}
-                onRedo={handleRedo}
-                canUndo={canUndo}
-                canRedo={canRedo}
-                bottomSplitBelowLg={!chatCollapsed}
-                onRegisterFlush={handleRegisterManualEditFlush}
-                onQuoteToChat={handleQuoteManualTarget}
-                onClose={handleCloseEditMode}
-              />
+              <React.Suspense fallback={null}>
+                <LazyManualEditPanel
+                  target={selectedEditTarget}
+                  selectedIds={selectedEditIds}
+                  tokensCss={tokensCss}
+                  componentsHtml={resolvedComponentsHtml}
+                  brandAssets={brandAssets}
+                  flowReorderMode={flowReorderMode}
+                  onToggleFlowReorderMode={handleToggleFlowReorderMode}
+                  onOpenBrandAssetsModal={
+                    onOpenBrandAssetsModal ? handleOpenBrandAssetsFromEdit : undefined
+                  }
+                  onNotify={onNotify}
+                  contextKey={fileKey}
+                  historyRev={manualEditHistoryRev}
+                  onPreviewStyles={handlePreviewManualStyles}
+                  onPreviewText={handlePreviewManualText}
+                  onPreviewTextSegment={handlePreviewManualTextSegment}
+                  onPreviewImage={handlePreviewManualImage}
+                  onPreviewAttributes={handlePreviewManualAttributes}
+                  onApplyPatch={applyEditPatchToSource}
+                  onApplyPatches={applyEditPatchesToSource}
+                  onSelectTargetById={handleSelectManualTargetById}
+                  onHoverTargetById={handleHoverManualTargetById}
+                  onUndo={handleUndo}
+                  onRedo={handleRedo}
+                  canUndo={canUndo}
+                  canRedo={canRedo}
+                  bottomSplitBelowLg={!chatCollapsed}
+                  onRegisterFlush={handleRegisterManualEditFlush}
+                  onQuoteToChat={handleQuoteManualTarget}
+                  onClose={handleCloseEditMode}
+                />
+              </React.Suspense>
             )}
 
             {/* Right Panel #2: Quiet Side Tweaks Inspector (floating drawer below xl, docked at xl+) */}

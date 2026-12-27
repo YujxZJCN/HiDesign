@@ -149,12 +149,27 @@ export function buildFigmaPasteableSvgFromTarget(
 
   // If the selected target itself is an inline `<svg>`, normalize and emit it directly with inline paint
   if (target.tagName.toLowerCase() === 'svg' && /<svg\b/i.test(target.outerHtml || '')) {
-    let rawSvg = target.outerHtml.trim();
-    if (!/\bxmlns\s*=/i.test(rawSvg)) {
-      rawSvg = rawSvg.replace(/<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+    let rawSvg = target.outerHtml
+      .trim()
+      .replace(/<script\b[\s\S]*?<\/script>/gi, '')
+      .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+      .replace(
+        /\sdata-od-(?:id|edit-selected|edit-touch-draggable|runtime-id|source-path|label|edit)\s*=\s*(?:"[^"]*"|'[^']*')/gi,
+        ''
+      );
+    const rootTagMatch = /^<svg\b[^>]*>/i.exec(rawSvg);
+    const rootOpenTag = rootTagMatch ? rootTagMatch[0] : '';
+    if (!/\bxmlns\s*=/i.test(rootOpenTag)) {
+      rawSvg = rawSvg.replace(/^<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
     }
-    if (!/\bwidth\s*=/i.test(rawSvg)) {
-      rawSvg = rawSvg.replace(/<svg\b/i, `<svg width="${width}" height="${height}"`);
+    const hasRootWidth = /\bwidth\s*=/i.test(rootOpenTag);
+    const hasRootHeight = /\bheight\s*=/i.test(rootOpenTag);
+    if (!hasRootWidth && !hasRootHeight) {
+      rawSvg = rawSvg.replace(/^<svg\b/i, `<svg width="${width}" height="${height}"`);
+    } else if (!hasRootWidth) {
+      rawSvg = rawSvg.replace(/^<svg\b/i, `<svg width="${width}"`);
+    } else if (!hasRootHeight) {
+      rawSvg = rawSvg.replace(/^<svg\b/i, `<svg height="${height}"`);
     }
     return rawSvg.replace(/currentColor/g, textColor);
   }

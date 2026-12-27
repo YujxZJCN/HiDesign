@@ -276,7 +276,8 @@ export function resolveServerApiBodyLimitBytes(pathname, method = 'POST') {
     pathname.startsWith('/api/settings/') ||
     pathname.startsWith('/api/notifications') ||
     pathname === '/api/collab/ticket' ||
-    pathname === '/api/assets/subscriptions'
+    pathname === '/api/assets/subscriptions' ||
+    /^\/api\/projects\/[^/]+\/export\/ai-transpile$/.test(pathname)
   ) {
     return 64 * 1024;
   }

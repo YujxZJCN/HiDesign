@@ -1,5 +1,3 @@
-'use client';
-
 import React from 'react';
 import {
   getSketchItemCenter,
@@ -185,7 +183,7 @@ function renderSketchArrowhead(
   );
 }
 
-export const SketchSvgPatternDefs: React.FC<{ prefix: string }> = React.memo(({ prefix }) => (
+export const SketchSvgPatternDefs: React.FC<{ prefix: string }> = ({ prefix }) => (
   <defs>
     <pattern
       id={`${prefix}-hachure`}
@@ -207,7 +205,7 @@ export const SketchSvgPatternDefs: React.FC<{ prefix: string }> = React.memo(({ 
       <line x1={0} y1={0} x2={10} y2={0} stroke="rgba(24,23,21,0.11)" strokeWidth={1.1} />
     </pattern>
   </defs>
-));
+);
 SketchSvgPatternDefs.displayName = 'SketchSvgPatternDefs';
 
 export function renderSketchShapeSvg(

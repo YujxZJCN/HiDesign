@@ -334,7 +334,7 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
         )}px`,
         backgroundPosition: `${Math.round(pan.x)}px ${Math.round(pan.y)}px`,
       }}
-      className={`relative h-full w-full overflow-hidden bg-[#f6f5f2] select-none ${
+      className={`relative h-full w-full min-h-0 flex-1 overflow-hidden bg-[#f6f5f2] select-none ${
         spacePressed ? 'cursor-grab active:cursor-grabbing' : 'cursor-default'
       }`}
     >

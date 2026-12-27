@@ -1421,6 +1421,8 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
             ).map((item) => (
               <button
                 key={item.id}
+                type="button"
+                data-home-nav-section={item.id}
                 onClick={() => {
                   onChangeSection(item.id);
                   if (typeof window !== 'undefined' && window.innerWidth < 768) {
@@ -1520,6 +1522,7 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
             <button
               key={item.id}
               type="button"
+              data-home-nav-section={item.id}
               onClick={() => onChangeSection(item.id)}
               className={`rounded-[6px] px-2.5 py-1 text-[12px] whitespace-nowrap transition ${
                 section === item.id
