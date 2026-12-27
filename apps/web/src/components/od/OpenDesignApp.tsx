@@ -129,6 +129,8 @@ import {
   type UiLocale,
   type VersionActorInfo,
   type WireframeLayoutConfig,
+  type WorkspaceBrandAssetKind,
+  type WorkspaceBrandAssetRecord,
   type WorkspaceMemberInfo,
   type WorkspaceRole,
   type WorkspaceSummary,
@@ -155,6 +157,7 @@ import {
 } from './ProjectChatPane';
 import type { ProjectRightWorkspaceProps } from './ProjectRightWorkspace';
 import type { VersionTreeModalProps } from './VersionTreeModal';
+import type { BrandAssetsModalProps } from './BrandAssetsModal';
 import { preloadSketchCanvasModule } from './SketchCanvasHost';
 import { SKETCH_PREVIEW_PREPAINT_SCRIPT } from '../../lib/sketchPreviewCache';
 import {
@@ -186,6 +189,11 @@ const ProjectRightWorkspace = dynamic<ProjectRightWorkspaceProps>(
 
 const VersionTreeModal = dynamic<VersionTreeModalProps>(
   () => import('./VersionTreeModal').then((mod) => mod.VersionTreeModal),
+  { ssr: false }
+);
+
+const BrandAssetsModal = dynamic<BrandAssetsModalProps>(
+  () => import('./BrandAssetsModal').then((mod) => mod.BrandAssetsModal),
   { ssr: false }
 );
 import { CommandPaletteModal } from './CommandPaletteModal';
@@ -802,6 +810,12 @@ export const OpenDesignApp: React.FC<{
   const [subscriptionsModalOpen, setSubscriptionsModalOpen] = useState(false);
   const [dsSubscriptions, setDsSubscriptions] = useState<DesignSystemSubscriptionRecord[]>([]);
   const [syncingSubscriptions, setSyncingSubscriptions] = useState(false);
+  const [brandAssets, setBrandAssets] = useState<WorkspaceBrandAssetRecord[]>([]);
+  const [brandAssetsModalState, setBrandAssetsModalState] = useState<{
+    open: boolean;
+    activeTargetTag?: string;
+    onApplyAsset?: (asset: WorkspaceBrandAssetRecord) => void;
+  }>({ open: false });
   const autoSyncedWorkspacesRef = useRef<Set<string>>(new Set());
   const duplicatingDsRef = useRef(false);
   const [creating, setCreating] = useState(false);
@@ -1188,6 +1202,8 @@ export const OpenDesignApp: React.FC<{
       setSubscriptionsModalOpen(false);
       setDsSubscriptions([]);
       setSyncingSubscriptions(false);
+      setBrandAssets([]);
+      setBrandAssetsModalState({ open: false });
       autoSyncedWorkspacesRef.current.clear();
       syncUrlPath('/', true);
       if (opts?.openAuthModal) {
@@ -1242,6 +1258,19 @@ export const OpenDesignApp: React.FC<{
       const json = (await res.json()) as { subscriptions?: DesignSystemSubscriptionRecord[] };
       if (Array.isArray(json.subscriptions)) {
         setDsSubscriptions(json.subscriptions);
+      }
+    } catch {
+      // non-fatal
+    }
+  }, []);
+
+  const refreshBrandAssets = useCallback(async () => {
+    try {
+      const res = await fetch('/api/workspace/brand-assets', { cache: 'no-store' });
+      if (!res.ok) return;
+      const json = (await res.json()) as { assets?: WorkspaceBrandAssetRecord[] };
+      if (Array.isArray(json.assets)) {
+        setBrandAssets(json.assets);
       }
     } catch {
       // non-fatal
@@ -1333,6 +1362,15 @@ export const OpenDesignApp: React.FC<{
                 })
               : false);
           const resolvedWsKey = meJson.user?.workspaceId || 'default';
+          void fetch('/api/workspace/brand-assets', { cache: 'no-store' })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((baJson: { assets?: WorkspaceBrandAssetRecord[] } | null) => {
+              if (loadEpoch !== workspaceLoadEpochRef.current) return;
+              if (Array.isArray(baJson?.assets)) {
+                setBrandAssets(baJson.assets);
+              }
+            })
+            .catch(() => undefined);
           void fetch('/api/assets/subscriptions', { cache: 'no-store' })
             .then((r) => (r.ok ? r.json() : null))
             .then((subJson: { subscriptions?: DesignSystemSubscriptionRecord[] } | null) => {
@@ -7135,6 +7173,79 @@ export const OpenDesignApp: React.FC<{
     void refreshDesignSystemSubscriptions();
     setSubscriptionsModalOpen(true);
   }, [refreshDesignSystemSubscriptions]);
+  const handleOpenBrandAssetsModal = useCallback(
+    (opts?: {
+      activeTargetTag?: string;
+      onApplyAsset?: (asset: WorkspaceBrandAssetRecord) => void;
+    }) => {
+      void refreshBrandAssets();
+      setBrandAssetsModalState({
+        open: true,
+        activeTargetTag: opts?.activeTargetTag,
+        onApplyAsset: opts?.onApplyAsset,
+      });
+    },
+    [refreshBrandAssets]
+  );
+  const handleOpenHomeBrandAssetsModal = useCallback(() => {
+    handleOpenBrandAssetsModal();
+  }, [handleOpenBrandAssetsModal]);
+  const handleUploadBrandAsset = useCallback(
+    async (input: {
+      kind: WorkspaceBrandAssetKind;
+      name: string;
+      dataUrl: string;
+      fontFamily?: string;
+      fontWeight?: string;
+    }) => {
+      if (!canWriteDesignSystem) {
+        notify('当前角色无权上传工作空间品牌资产');
+        throw new Error('当前角色无权上传工作空间品牌资产');
+      }
+      const res = await fetch('/api/workspace/brand-assets', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(input),
+      });
+      if (res.status === 401) {
+        handleUnauthorized();
+        throw new Error('会话已失效或尚未解锁，请重新认证');
+      }
+      const json = (await res.json().catch(() => ({}))) as {
+        asset?: WorkspaceBrandAssetRecord;
+        error?: string;
+      };
+      if (!res.ok || !json.asset) {
+        const errMsg = json.error || '上传品牌资产失败';
+        throw new Error(errMsg);
+      }
+      setBrandAssets((prev) => [json.asset!, ...prev.filter((a) => a.id !== json.asset!.id)]);
+      notify(`已上传品牌资产「${json.asset.name}」`);
+    },
+    [canWriteDesignSystem, handleUnauthorized, notify]
+  );
+  const handleDeleteBrandAsset = useCallback(
+    async (assetId: string) => {
+      if (!canWriteDesignSystem) {
+        notify('当前角色无权删除工作空间品牌资产');
+        throw new Error('当前角色无权删除工作空间品牌资产');
+      }
+      const res = await fetch(`/api/workspace/brand-assets/${encodeURIComponent(assetId)}`, {
+        method: 'DELETE',
+      });
+      if (res.status === 401) {
+        handleUnauthorized();
+        throw new Error('会话已失效或尚未解锁，请重新认证');
+      }
+      if (!res.ok) {
+        const json = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(json.error || '删除品牌资产失败');
+      }
+      setBrandAssets((prev) => prev.filter((a) => a.id !== assetId));
+      notify('已删除品牌资产');
+    },
+    [canWriteDesignSystem, handleUnauthorized, notify]
+  );
   const handleSubscriptionsChanged = useCallback(
     (nextSubs: DesignSystemSubscriptionRecord[], nextCatalog?: AssetCatalog) => {
       setDsSubscriptions(nextSubs);
@@ -8423,6 +8534,8 @@ export const OpenDesignApp: React.FC<{
               onOpenExtractUrlDesignSystem={handleOpenExtractUrlDesignSystem}
               onOpenImportDesignSystem={handleOpenImportDesignSystem}
               onOpenSubscriptionsModal={handleOpenSubscriptionsModal}
+              onOpenBrandAssetsModal={handleOpenHomeBrandAssetsModal}
+              brandAssetCount={brandAssets.length}
               onSyncAllSubscriptions={handleSyncAllSubscriptions}
               subscriptions={dsSubscriptions}
               syncingSubscriptions={syncingSubscriptions}
@@ -8572,6 +8685,9 @@ export const OpenDesignApp: React.FC<{
                   catalog={catalog}
                   designMd={designBundle.designMd}
                   tokensCss={designBundle.tokensCss}
+                  brandAssets={brandAssets}
+                  onOpenBrandAssetsModal={handleOpenBrandAssetsModal}
+                  onNotify={notify}
                   saving={saving}
                   agentBusy={streaming.active}
                   agentStage={activeProjectStreaming.active ? activeProjectStreaming.stage : undefined}
@@ -9066,6 +9182,19 @@ export const OpenDesignApp: React.FC<{
             onRequireAuth={handleOpenAuth}
             onClose={() => setSubscriptionsModalOpen(false)}
           />
+
+          {brandAssetsModalState.open && (
+            <BrandAssetsModal
+              open={brandAssetsModalState.open}
+              assets={brandAssets}
+              canWrite={canWriteDesignSystem}
+              activeTargetTag={brandAssetsModalState.activeTargetTag}
+              onApplyAssetToTarget={brandAssetsModalState.onApplyAsset}
+              onUploadAsset={handleUploadBrandAsset}
+              onDeleteAsset={handleDeleteBrandAsset}
+              onClose={() => setBrandAssetsModalState({ open: false })}
+            />
+          )}
 
           {activeProject && (
             <>

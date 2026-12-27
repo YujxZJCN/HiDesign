@@ -1,38 +1,60 @@
 'use client';
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlignCenter,
   AlignLeft,
   AlignRight,
+  ArrowDown,
+  ArrowUp,
   ArrowUpLeft,
   Check,
   ChevronRight,
+  Copy,
+  Figma,
   Image as ImageIcon,
   Layers,
   Link2,
   MessageSquareQuote,
+  MoveVertical,
+  Plus,
   Redo2,
   RotateCcw,
+  Sparkles,
   Trash2,
   Type,
   Undo2,
   X,
 } from 'lucide-react';
-import type {
-  ManualEditHierarchyItem,
-  ManualEditPatch,
-  ManualEditPatchTargetMeta,
-  ManualEditStyles,
-  ManualEditTarget,
-  ManualEditTextSegment,
+import {
+  extractInsertableDsComponents,
+  extractSemanticCssTokens,
+  type WorkspaceBrandAssetRecord,
+} from '@hidesign/shared';
+import {
+  buildFigmaPasteableSvgFromTarget,
+  type ManualEditHierarchyItem,
+  type ManualEditPatch,
+  type ManualEditPatchTargetMeta,
+  type ManualEditStyles,
+  type ManualEditTarget,
+  type ManualEditTextSegment,
 } from '@hidesign/open-design-kit/edit-mode';
+import { copyTextToClipboard } from '../../lib/clipboard';
 import { InfoTip } from './InfoTip';
 import { StudioSelect } from './StudioSelect';
 import { RawText, useI18n } from '../../lib/i18n';
 
 interface ManualEditPanelProps {
   target: ManualEditTarget | null;
+  selectedIds?: string[];
+  tokensCss?: string;
+  componentsHtml?: string;
+  brandAssets?: WorkspaceBrandAssetRecord[];
+  flowReorderMode?: boolean;
+  onToggleFlowReorderMode?: (enabled: boolean) => void;
+  onOpenBrandAssetsModal?: () => void;
+  onNotify?: (msg: string) => void;
   contextKey?: string;
   historyRev?: number;
   onPreviewStyles: (id: string, styles: Partial<ManualEditStyles>) => void;
@@ -353,6 +375,7 @@ function normalizeOptionalColor(primary: string | undefined, computed: string | 
 function buildInitialStyles(target: ManualEditTarget): Partial<ManualEditStyles> {
   const cs = target.computedSummary;
   return {
+    fontFamily: target.styles.fontFamily || '',
     fontSize: target.styles.fontSize || cs?.fontSize || '14px',
     fontWeight: target.styles.fontWeight || cs?.fontWeight || '400',
     color: target.styles.color || cs?.color || '#202020',
@@ -407,6 +430,7 @@ interface ElementBaseline {
 interface PendingDraft {
   contextKey?: string;
   target: ManualEditTarget;
+  batchTargetIds?: string[];
   styles: Partial<ManualEditStyles>;
   hasTextChange: boolean;
   textVal: string;
@@ -476,6 +500,14 @@ function buildBaseline(t: ManualEditTarget): ElementBaseline {
 
 export const ManualEditPanel: React.FC<ManualEditPanelProps> = React.memo(({
   target,
+  selectedIds,
+  tokensCss = '',
+  componentsHtml = '',
+  brandAssets = [],
+  flowReorderMode = false,
+  onToggleFlowReorderMode,
+  onOpenBrandAssetsModal,
+  onNotify,
   contextKey,
   historyRev = 0,
   onPreviewStyles,
@@ -496,9 +528,24 @@ export const ManualEditPanel: React.FC<ManualEditPanelProps> = React.memo(({
   onQuoteToChat,
   onClose,
 }) => {
-  const { isEn, localizeNode } = useI18n();
+  const { locale, isEn, localizeNode } = useI18n();
   const isEnRef = useRef(isEn);
   isEnRef.current = isEn;
+  const [copiedFigmaSvg, setCopiedFigmaSvg] = useState(false);
+  const [insertPos, setInsertPos] = useState<'after' | 'inside' | 'before'>('after');
+  const semanticTokens = useMemo(() => extractSemanticCssTokens(tokensCss), [tokensCss]);
+  const insertableComponents = useMemo(
+    () => extractInsertableDsComponents(componentsHtml, locale),
+    [componentsHtml, locale]
+  );
+  const effectiveSelectedIds = useMemo(() => {
+    if (!target) return [];
+    if (selectedIds && selectedIds.length > 1) {
+      return selectedIds.includes(target.id) ? selectedIds : [...selectedIds, target.id];
+    }
+    return [target.id];
+  }, [target, selectedIds]);
+  const isMultiSelect = effectiveSelectedIds.length > 1;
   const [textVal, setTextVal] = useState(() => (target ? (target.fields?.text ?? target.text ?? '') : ''));
   const [segmentVals, setSegmentVals] = useState<Record<number, string>>(
     () => segmentsToRecord(target?.fields?.textSegments)
@@ -622,11 +669,24 @@ export const ManualEditPanel: React.FC<ManualEditPanelProps> = React.memo(({
         normalizedStyles[k] = LENGTH_STYLE_KEYS.has(k) ? normalizeCssLengthValue(rawStr) : rawStr;
         touchedStyleKeysRef.current.add(k);
       }
-      patches.push({ id: t.id, kind: 'set-style', styles: normalizedStyles, meta });
+      const idsToPatch =
+        draft.batchTargetIds && draft.batchTargetIds.length > 1 ? draft.batchTargetIds : [t.id];
+      for (const batchId of idsToPatch) {
+        patches.push({
+          id: batchId,
+          kind: 'set-style',
+          styles: normalizedStyles,
+          ...(batchId === t.id ? { meta } : {}),
+        });
+      }
       summaryParts.push(
-        isEnRef.current
-          ? `styles (${t.tagName}.${Object.keys(normalizedStyles).slice(0, 2).join('/')})`
-          : `样式 (${t.tagName}.${Object.keys(normalizedStyles).slice(0, 2).join('/')})`
+        idsToPatch.length > 1
+          ? isEnRef.current
+            ? `batch styles (${idsToPatch.length} elements)`
+            : `批量样式 (${idsToPatch.length} 个元素)`
+          : isEnRef.current
+            ? `styles (${t.tagName}.${Object.keys(normalizedStyles).slice(0, 2).join('/')})`
+            : `样式 (${t.tagName}.${Object.keys(normalizedStyles).slice(0, 2).join('/')})`
       );
     }
 
@@ -896,11 +956,13 @@ export const ManualEditPanel: React.FC<ManualEditPanelProps> = React.memo(({
       pendingRef.current.contextKey === contextKey
     ) {
       pendingRef.current.target = target;
+      pendingRef.current.batchTargetIds = effectiveSelectedIds;
       return pendingRef.current;
     }
     const created: PendingDraft = {
       contextKey,
       target,
+      batchTargetIds: effectiveSelectedIds,
       styles: {},
       hasTextChange: false,
       textVal,
@@ -942,7 +1004,9 @@ export const ManualEditPanel: React.FC<ManualEditPanelProps> = React.memo(({
       }
     }
     if (Object.keys(previewPayload).length > 0) {
-      onPreviewStyles(target.id, previewPayload);
+      for (const batchId of effectiveSelectedIds) {
+        onPreviewStyles(batchId, previewPayload);
+      }
     }
     scheduleAutoSave(immediate, source);
   };
@@ -1258,55 +1322,175 @@ export const ManualEditPanel: React.FC<ManualEditPanelProps> = React.memo(({
         </div>
       )}
 
-      {/* Quick Actions */}
-      <div className="flex flex-wrap items-center gap-1.5 border-b border-black/[0.06] bg-[#faf9f6] px-3 py-2 max-sm:py-1.5">
-        <button
-          type="button"
-          onClick={() => onQuoteToChat(target)}
-          className="flex min-w-0 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-[6px] border border-black/[0.1] bg-white px-2.5 py-1.5 text-[11px] font-medium text-[#181715] transition hover:border-black/[0.25]"
+      {/* Multi-Select Batch Edit Banner */}
+      {isMultiSelect && (
+        <div
+          data-manual-edit-multiselect="true"
+          className="flex items-center justify-between border-b border-black/[0.06] bg-amber-50/85 px-3 py-1.5 text-[11px] text-amber-950"
         >
-          <MessageSquareQuote className="h-3.5 w-3.5 shrink-0 text-[#57554e]" />
-          <span>引用到对话</span>
-        </button>
-        {Boolean(styles.transform && styles.transform !== 'none') && (
+          <span className="font-medium">
+            {isEn
+              ? `${effectiveSelectedIds.length} elements selected · Batch style edit`
+              : `已多选 ${effectiveSelectedIds.length} 个元素 · 批量改样式`}
+          </span>
+          <span className="text-[10px] text-amber-800">Shift+Click</span>
+        </div>
+      )}
+
+      {/* Quick Actions */}
+      <div className="space-y-1.5 border-b border-black/[0.06] bg-[#faf9f6] px-3 py-2 max-sm:py-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => onQuoteToChat(target)}
+            className="flex min-w-0 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-[6px] border border-black/[0.1] bg-white px-2.5 py-1.5 text-[11px] font-medium text-[#181715] transition hover:border-black/[0.25]"
+          >
+            <MessageSquareQuote className="h-3.5 w-3.5 shrink-0 text-[#57554e]" />
+            <span>引用到对话</span>
+          </button>
+          <button
+            type="button"
+            data-manual-edit-duplicate="true"
+            disabled={target.id.startsWith('od-dyn:')}
+            onClick={() => {
+              flushPendingDraft();
+              onApplyPatch(
+                { id: target.id, kind: 'duplicate-element' },
+                isEn ? `Duplicate <${target.tagName}>` : `克隆元素 <${target.tagName}>`,
+                contextKey
+              );
+            }}
+            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-[6px] border border-black/[0.1] bg-white px-2 text-[11px] text-[#3d3c37] transition hover:border-black/[0.25] hover:text-[#181715] disabled:opacity-35"
+            title="克隆当前节点 (⌘D / Ctrl+D)"
+          >
+            <Copy className="h-3 w-3" />
+            <span>克隆</span>
+          </button>
+          <button
+            type="button"
+            data-manual-edit-copy-figma-svg="true"
+            onClick={() => {
+              const svgMarkup = buildFigmaPasteableSvgFromTarget(target, styles);
+              void copyTextToClipboard(svgMarkup);
+              setCopiedFigmaSvg(true);
+              setTimeout(() => setCopiedFigmaSvg(false), 1600);
+              onNotify?.('已复制为 Figma 可粘贴内联样式 SVG');
+            }}
+            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-[6px] border border-black/[0.1] bg-white px-2 text-[11px] text-[#3d3c37] transition hover:border-black/[0.25] hover:text-[#181715]"
+            title="复制选中节点为可直接在 Figma 中 ⌘V 粘贴的内联样式矢量 SVG"
+          >
+            {copiedFigmaSvg ? (
+              <Check className="h-3 w-3 text-emerald-700" />
+            ) : (
+              <Figma className="h-3 w-3" />
+            )}
+            <span>{copiedFigmaSvg ? '已复制' : 'SVG'}</span>
+          </button>
           <button
             type="button"
             onClick={() => {
-              const baseDisplay = selectionBaselineRef.current?.inlineStyles.display ?? '';
-              applyStylePatch(
-                {
-                  transform: '',
-                  ...(styles.display === 'inline-block' && baseDisplay !== 'inline-block'
-                    ? { display: baseDisplay }
-                    : {}),
-                },
-                true
+              gestureGateRef.current?.cancelTimer();
+              pendingRef.current = null;
+              const base =
+                selectionBaselineRef.current?.id === target.id ? selectionBaselineRef.current : null;
+              onApplyPatch(
+                { id: target.id, kind: 'remove-element', meta: buildPatchMeta(target, base) },
+                isEn ? `Remove element <${target.tagName}>` : `移除元素 <${target.tagName}>`,
+                contextKey
               );
             }}
-            className="shrink-0 whitespace-nowrap rounded-[6px] border border-black/[0.1] bg-white px-2 py-1.5 text-[11px] text-[#57554e] transition hover:border-black/[0.25] hover:text-[#181715]"
-            title="清除画布拖拽偏移 (transform)"
+            className="grid h-7 w-7 shrink-0 place-items-center rounded-[6px] border border-black/[0.09] bg-white text-[#8a8880] transition hover:border-red-300 hover:bg-red-50 hover:text-red-600"
+            title="删除元素 (Delete)"
           >
-            归零位移
+            <Trash2 className="h-3.5 w-3.5" />
           </button>
+        </div>
+
+        {/* Flex/Grid Flow Sibling Reorder & Reset Translate Strip */}
+        {((target.siblingCount ?? 1) > 1 ||
+          Boolean(styles.transform && styles.transform !== 'none') ||
+          onToggleFlowReorderMode) && (
+          <div className="flex flex-wrap items-center justify-between gap-1 pt-0.5 text-[10.5px]">
+            <div className="flex items-center gap-1">
+              {(target.siblingCount ?? 1) > 1 && !target.id.startsWith('od-dyn:') && (
+                <>
+                  <button
+                    type="button"
+                    data-manual-edit-reorder="prev"
+                    disabled={(target.siblingIndex ?? 0) <= 0}
+                    onClick={() => {
+                      flushPendingDraft();
+                      onApplyPatch(
+                        { id: target.id, kind: 'reorder-sibling', direction: 'prev' },
+                        isEn ? `Move <${target.tagName}> earlier` : `同级前移 <${target.tagName}>`,
+                        contextKey
+                      );
+                    }}
+                    className="inline-flex items-center gap-0.5 rounded-[5px] border border-black/[0.1] bg-white px-1.5 py-0.5 text-[#3d3c37] hover:border-black/[0.25] disabled:opacity-35"
+                    title="在文档流（Flex / Grid）中向前移动同级顺序"
+                  >
+                    <ArrowUp className="h-2.5 w-2.5" /> 前移
+                  </button>
+                  <button
+                    type="button"
+                    data-manual-edit-reorder="next"
+                    disabled={(target.siblingIndex ?? 0) >= (target.siblingCount ?? 1) - 1}
+                    onClick={() => {
+                      flushPendingDraft();
+                      onApplyPatch(
+                        { id: target.id, kind: 'reorder-sibling', direction: 'next' },
+                        isEn ? `Move <${target.tagName}> later` : `同级后移 <${target.tagName}>`,
+                        contextKey
+                      );
+                    }}
+                    className="inline-flex items-center gap-0.5 rounded-[5px] border border-black/[0.1] bg-white px-1.5 py-0.5 text-[#3d3c37] hover:border-black/[0.25] disabled:opacity-35"
+                    title="在文档流（Flex / Grid）中向后移动同级顺序"
+                  >
+                    <ArrowDown className="h-2.5 w-2.5" /> 后移
+                  </button>
+                </>
+              )}
+              {onToggleFlowReorderMode && (
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={flowReorderMode}
+                  onClick={() => onToggleFlowReorderMode(!flowReorderMode)}
+                  className={`inline-flex items-center gap-1 rounded-[5px] border px-1.5 py-0.5 transition ${
+                    flowReorderMode
+                      ? 'border-[#181715] bg-[#181715] font-medium text-white'
+                      : 'border-black/[0.1] bg-white text-[#57554e] hover:border-black/[0.25]'
+                  }`}
+                  title="开启后在画布拖拽元素将直接交换 Flex/Grid 同级 DOM 顺序（也可按住 Alt/Option 拖拽）"
+                >
+                  <MoveVertical className="h-2.5 w-2.5" />
+                  <span>流式拖拽</span>
+                </button>
+              )}
+            </div>
+            {Boolean(styles.transform && styles.transform !== 'none') && (
+              <button
+                type="button"
+                onClick={() => {
+                  const baseDisplay = selectionBaselineRef.current?.inlineStyles.display ?? '';
+                  applyStylePatch(
+                    {
+                      transform: '',
+                      ...(styles.display === 'inline-block' && baseDisplay !== 'inline-block'
+                        ? { display: baseDisplay }
+                        : {}),
+                    },
+                    true
+                  );
+                }}
+                className="shrink-0 whitespace-nowrap rounded-[5px] border border-black/[0.1] bg-white px-1.5 py-0.5 text-[#57554e] hover:border-black/[0.25] hover:text-[#181715]"
+                title="清除画布拖拽偏移 (transform)"
+              >
+                归零位移
+              </button>
+            )}
+          </div>
         )}
-        <button
-          type="button"
-          onClick={() => {
-            gestureGateRef.current?.cancelTimer();
-            pendingRef.current = null;
-            const base =
-              selectionBaselineRef.current?.id === target.id ? selectionBaselineRef.current : null;
-            onApplyPatch(
-              { id: target.id, kind: 'remove-element', meta: buildPatchMeta(target, base) },
-              isEn ? `Remove element <${target.tagName}>` : `移除元素 <${target.tagName}>`,
-              contextKey
-            );
-          }}
-          className="grid h-7 w-7 shrink-0 place-items-center rounded-[6px] border border-black/[0.09] bg-white text-[#8a8880] transition hover:border-red-300 hover:bg-red-50 hover:text-red-600"
-          title="删除元素 (Delete)"
-        >
-          <Trash2 className="h-3.5 w-3.5" />
-        </button>
       </div>
 
       {/* Property Controls */}
@@ -1595,6 +1779,55 @@ export const ManualEditPanel: React.FC<ManualEditPanelProps> = React.memo(({
             </label>
           </div>
 
+          {(semanticTokens.fonts.length > 0 ||
+            brandAssets.some((a) => a.kind === 'font')) && (
+            <div className="space-y-1">
+              <span className="text-[11px] text-[#68665f]">设计规范与品牌字体</span>
+              <div className="flex flex-wrap gap-1">
+                {semanticTokens.fonts.slice(0, 3).map((ft) => {
+                  const active = (styles.fontFamily || '').trim() === ft.varExpr;
+                  return (
+                    <button
+                      key={ft.cssVar}
+                      type="button"
+                      data-token-font={ft.cssVar}
+                      onClick={() => updateStyle('fontFamily', active ? '' : ft.varExpr, true)}
+                      title={`${ft.varExpr} (${ft.rawValue})`}
+                      className={`rounded-[5px] border px-1.5 py-0.5 font-mono text-[10px] transition ${
+                        active
+                          ? 'border-[#181715] bg-[#181715] text-white'
+                          : 'border-black/[0.1] bg-[#faf9f6] text-[#57554e] hover:border-black/[0.25]'
+                      }`}
+                    >
+                      <RawText>{ft.cssVar}</RawText>
+                    </button>
+                  );
+                })}
+                {brandAssets
+                  .filter((a) => a.kind === 'font')
+                  .slice(0, 4)
+                  .map((fa) => {
+                    const familyExpr = `"${fa.fontFamily || fa.name}", sans-serif`;
+                    const active = (styles.fontFamily || '').includes(fa.fontFamily || fa.name);
+                    return (
+                      <button
+                        key={fa.id}
+                        type="button"
+                        onClick={() => updateStyle('fontFamily', active ? '' : familyExpr, true)}
+                        className={`rounded-[5px] border px-1.5 py-0.5 text-[10px] transition ${
+                          active
+                            ? 'border-[#181715] bg-[#181715] text-white'
+                            : 'border-black/[0.1] bg-white text-[#181715] hover:border-black/[0.25]'
+                        }`}
+                      >
+                        <RawText>{fa.fontFamily || fa.name}</RawText>
+                      </button>
+                    );
+                  })}
+              </div>
+            </div>
+          )}
+
           <label className="block space-y-1">
             <span className="text-[11px] text-[#68665f]">文字颜色</span>
             <div className="flex items-center gap-1.5 rounded-[6px] border border-black/[0.11] bg-white px-1.5 py-1">
@@ -1618,6 +1851,36 @@ export const ManualEditPanel: React.FC<ManualEditPanelProps> = React.memo(({
                 className="w-full bg-transparent font-mono text-[10.5px] outline-none"
               />
             </div>
+            {semanticTokens.colors.length > 0 && (
+              <div
+                data-token-swatch-group="color"
+                className="flex flex-wrap items-center gap-1 pt-0.5"
+              >
+                {semanticTokens.colors.slice(0, 8).map((tk) => {
+                  const isBound = (styles.color || '').trim() === tk.varExpr;
+                  return (
+                    <button
+                      key={`fg-${tk.cssVar}`}
+                      type="button"
+                      data-token-swatch={tk.varExpr}
+                      onClick={() => updateStyle('color', tk.varExpr, true)}
+                      title={`${tk.varExpr} (${tk.resolvedHex})`}
+                      className={`inline-flex items-center gap-1 rounded-[4px] border px-1 py-0.5 font-mono text-[9.5px] transition ${
+                        isBound
+                          ? 'border-[#181715] bg-[#181715] text-white'
+                          : 'border-black/[0.09] bg-[#faf9f6] text-[#57554e] hover:border-black/[0.25]'
+                      }`}
+                    >
+                      <span
+                        className="h-2.5 w-2.5 shrink-0 rounded-full border border-black/15"
+                        style={{ backgroundColor: tk.resolvedHex }}
+                      />
+                      <RawText>{tk.cssVar.replace(/^--/, '')}</RawText>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </label>
         </section>
 
@@ -1664,6 +1927,63 @@ export const ManualEditPanel: React.FC<ManualEditPanelProps> = React.memo(({
               />
             </label>
           </div>
+
+          {semanticTokens.colors.length > 0 && (
+            <div
+              data-token-swatch-group="backgroundColor"
+              className="flex flex-wrap items-center gap-1"
+            >
+              {semanticTokens.colors
+                .filter((tk) => tk.category === 'background' || tk.category === 'accent' || tk.category === 'other')
+                .slice(0, 7)
+                .map((tk) => {
+                  const isBound = (styles.backgroundColor || '').trim() === tk.varExpr;
+                  return (
+                    <button
+                      key={`bg-${tk.cssVar}`}
+                      type="button"
+                      data-token-bg-swatch={tk.varExpr}
+                      onClick={() => updateStyle('backgroundColor', tk.varExpr, true)}
+                      title={`${tk.varExpr} (${tk.resolvedHex})`}
+                      className={`inline-flex items-center gap-1 rounded-[4px] border px-1 py-0.5 font-mono text-[9.5px] transition ${
+                        isBound
+                          ? 'border-[#181715] bg-[#181715] text-white'
+                          : 'border-black/[0.09] bg-[#faf9f6] text-[#57554e] hover:border-black/[0.25]'
+                      }`}
+                    >
+                      <span
+                        className="h-2.5 w-2.5 shrink-0 rounded-full border border-black/15"
+                        style={{ backgroundColor: tk.resolvedHex }}
+                      />
+                      <RawText>{tk.cssVar.replace(/^--/, '')}</RawText>
+                    </button>
+                  );
+                })}
+            </div>
+          )}
+
+          {semanticTokens.radii.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1">
+              {semanticTokens.radii.slice(0, 4).map((rt) => {
+                const isBound = (styles.borderRadius || '').trim() === rt.varExpr;
+                return (
+                  <button
+                    key={rt.cssVar}
+                    type="button"
+                    onClick={() => updateStyle('borderRadius', rt.varExpr, true)}
+                    title={`${rt.varExpr} (${rt.rawValue})`}
+                    className={`rounded-[4px] border px-1.5 py-0.5 font-mono text-[9.5px] transition ${
+                      isBound
+                        ? 'border-[#181715] bg-[#181715] text-white'
+                        : 'border-black/[0.09] bg-[#faf9f6] text-[#57554e] hover:border-black/[0.25]'
+                    }`}
+                  >
+                    <RawText>{rt.cssVar.replace(/^--/, '')}</RawText>
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
           <div className="grid grid-cols-2 gap-2">
             <label className="space-y-1">
@@ -1715,6 +2035,35 @@ export const ManualEditPanel: React.FC<ManualEditPanelProps> = React.memo(({
               />
             </label>
           </div>
+          {semanticTokens.colors.some((tk) => tk.category === 'border' || tk.category === 'accent') && (
+            <div className="flex flex-wrap items-center gap-1">
+              {semanticTokens.colors
+                .filter((tk) => tk.category === 'border' || tk.category === 'accent')
+                .slice(0, 5)
+                .map((tk) => {
+                  const isBound = (styles.borderColor || '').trim() === tk.varExpr;
+                  return (
+                    <button
+                      key={`bd-${tk.cssVar}`}
+                      type="button"
+                      onClick={() => updateStyle('borderColor', tk.varExpr, true)}
+                      title={`${tk.varExpr} (${tk.resolvedHex})`}
+                      className={`inline-flex items-center gap-1 rounded-[4px] border px-1 py-0.5 font-mono text-[9.5px] transition ${
+                        isBound
+                          ? 'border-[#181715] bg-[#181715] text-white'
+                          : 'border-black/[0.09] bg-[#faf9f6] text-[#57554e] hover:border-black/[0.25]'
+                      }`}
+                    >
+                      <span
+                        className="h-2.5 w-2.5 shrink-0 rounded-full border border-black/15"
+                        style={{ backgroundColor: tk.resolvedHex }}
+                      />
+                      <RawText>{tk.cssVar.replace(/^--/, '')}</RawText>
+                    </button>
+                  );
+                })}
+            </div>
+          )}
         </section>
 
         {/* Spacing & Layout */}
@@ -1812,6 +2161,100 @@ export const ManualEditPanel: React.FC<ManualEditPanelProps> = React.memo(({
             </>
           )}
         </section>
+
+        {/* Design System Component Insertion & Workspace Brand Assets */}
+        {!target.id.startsWith('od-dyn:') && (
+          <section
+            data-manual-edit-components-drawer="true"
+            className="space-y-2 border-t border-black/[0.06] pt-3"
+          >
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[11px] font-medium text-[#68665f]">标准组件与品牌资产</span>
+              {onOpenBrandAssetsModal && (
+                <button
+                  type="button"
+                  onClick={onOpenBrandAssetsModal}
+                  className="inline-flex items-center gap-1 rounded-[5px] border border-black/[0.1] bg-[#faf9f6] px-1.5 py-0.5 text-[10px] font-medium text-[#181715] hover:border-black/[0.25]"
+                >
+                  <Sparkles className="h-2.5 w-2.5" />
+                  <span>资产库 ({brandAssets.length})</span>
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between gap-1.5 text-[10.5px]">
+              <span className="text-[#8a8880]">插入位置（可拖入画布）</span>
+              <div className="inline-flex rounded-[5px] border border-black/[0.09] bg-[#f4f3ef] p-0.5">
+                {(
+                  [
+                    { id: 'before', label: '前方' },
+                    { id: 'inside', label: '内部' },
+                    { id: 'after', label: '后方' },
+                  ] as const
+                ).map((pOpt) => (
+                  <button
+                    key={pOpt.id}
+                    type="button"
+                    onClick={() => setInsertPos(pOpt.id)}
+                    className={`rounded-[4px] px-1.5 py-0.5 text-[10px] transition ${
+                      insertPos === pOpt.id
+                        ? 'bg-white font-medium text-[#181715] shadow-xs'
+                        : 'text-[#68665f] hover:text-[#181715]'
+                    }`}
+                  >
+                    {pOpt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-1.5">
+              {insertableComponents.slice(0, 6).map((comp) => {
+                const compTitle = isEn ? comp.enLabel : comp.label;
+                return (
+                  <div
+                    key={comp.id}
+                    draggable
+                    onDragStart={(e) => {
+                      e.dataTransfer.setData(
+                        'application/x-hidesign-component',
+                        JSON.stringify({ html: comp.html, label: compTitle })
+                      );
+                      e.dataTransfer.effectAllowed = 'copy';
+                    }}
+                    className="flex cursor-grab items-center justify-between gap-1.5 rounded-[6px] border border-black/[0.08] bg-[#faf9f6] px-2 py-1.5 text-[11px] hover:border-black/[0.22] active:cursor-grabbing"
+                  >
+                    <span className="truncate text-[#181715]">
+                      <RawText>{compTitle}</RawText>
+                    </span>
+                    <button
+                      type="button"
+                      data-insert-ds-component={comp.id}
+                      onClick={() => {
+                        flushPendingDraft();
+                        onApplyPatch(
+                          {
+                            id: target.id,
+                            kind: 'insert-html',
+                            position: insertPos,
+                            html: comp.html,
+                          },
+                          isEn
+                            ? `Insert component (${comp.enLabel})`
+                            : `插入规范组件 (${comp.label})`,
+                          contextKey
+                        );
+                      }}
+                      className="inline-flex shrink-0 items-center gap-0.5 rounded-[4px] bg-[#181715] px-1.5 py-0.5 text-[10px] font-medium text-white hover:bg-[#2e2c29]"
+                    >
+                      <Plus className="h-2.5 w-2.5" /> 插入
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
       </div>
 
       {/* Sticky Footer: Auto-Save Status + Undo / Redo / Reset */}

@@ -133,6 +133,10 @@ export interface ManualEditTarget {
   measurements?: ManualEditMeasurement[];
   alignmentGuides?: ManualEditAlignmentGuide[];
   isLayoutContainer: boolean;
+  parentDisplay?: string;
+  parentFlexDirection?: string;
+  siblingIndex?: number;
+  siblingCount?: number;
   isHidden?: boolean;
   canEditText?: boolean;
   initialText?: string;
@@ -155,6 +159,9 @@ export type ManualEditPatch =
   | { id: string; kind: 'set-style'; styles: Partial<ManualEditStyles>; meta?: ManualEditPatchTargetMeta }
   | { id: string; kind: 'set-attributes'; attributes: Record<string, string>; meta?: ManualEditPatchTargetMeta }
   | { id: string; kind: 'set-outer-html'; html: string; meta?: ManualEditPatchTargetMeta }
+  | { id: string; kind: 'reorder-sibling'; direction: 'prev' | 'next'; steps?: number; meta?: ManualEditPatchTargetMeta }
+  | { id: string; kind: 'duplicate-element'; newId?: string; meta?: ManualEditPatchTargetMeta }
+  | { id: string; kind: 'insert-html'; position: 'before' | 'after' | 'inside'; html: string; newId?: string; meta?: ManualEditPatchTargetMeta }
   | { kind: 'set-full-source'; source: string };
 
 export interface ManualEditTargetMessage {
@@ -165,6 +172,7 @@ export interface ManualEditTargetMessage {
 export interface ManualEditSelectMessage {
   type: 'od-edit-select';
   target: ManualEditTarget;
+  selectedIds?: string[];
 }
 
 export interface ManualEditHoverMessage {
@@ -228,6 +236,33 @@ export interface ManualEditDeleteHotkeyMessage {
   id: string;
 }
 
+export interface ManualEditDuplicateHotkeyMessage {
+  type: 'od-edit-duplicate-hotkey';
+  id: string;
+}
+
+export interface ManualEditReorderCommitMessage {
+  type: 'od-edit-reorder-commit';
+  id: string;
+  direction: 'prev' | 'next';
+  steps: number;
+}
+
+export interface ManualEditDropInsertMessage {
+  type: 'od-edit-drop-insert';
+  id: string;
+  position: 'before' | 'after' | 'inside';
+  html: string;
+  label?: string;
+}
+
+export interface ManualEditFigmaSvgResultMessage {
+  type: 'od-edit-figma-svg-result';
+  requestId: string;
+  id: string;
+  svg: string;
+}
+
 export type ManualEditBridgeMessage =
   | ManualEditTargetMessage
   | ManualEditSelectMessage
@@ -239,7 +274,11 @@ export type ManualEditBridgeMessage =
   | ManualEditTextSessionMessage
   | ManualEditDragCommitMessage
   | ManualEditHistoryHotkeyMessage
-  | ManualEditDeleteHotkeyMessage;
+  | ManualEditDeleteHotkeyMessage
+  | ManualEditDuplicateHotkeyMessage
+  | ManualEditReorderCommitMessage
+  | ManualEditDropInsertMessage
+  | ManualEditFigmaSvgResultMessage;
 
 export const MANUAL_EDIT_STYLE_PROPS: readonly (keyof ManualEditStyles)[] = [
   'fontFamily', 'fontSize', 'fontWeight', 'color', 'textAlign', 'lineHeight', 'letterSpacing',

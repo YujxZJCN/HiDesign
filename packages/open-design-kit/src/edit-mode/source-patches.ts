@@ -65,6 +65,17 @@ export function applyManualEditPatch(source: string, patch: ManualEditPatch): Ma
 
   // Dynamic JS-rendered inner element (e.g. `od-dyn:od-el-12/0/1` inside `#rows` or `#libraryList`)
   if (!el) {
+    if (
+      patch.kind === 'reorder-sibling' ||
+      patch.kind === 'duplicate-element' ||
+      patch.kind === 'insert-html'
+    ) {
+      return {
+        ok: false,
+        source,
+        error: '动态脚本渲染的节点暂不支持直接调整结构，请在代码或对话中修改。',
+      };
+    }
     if (!isValidDynamicTargetInDoc(doc, patch.id)) {
       return { ok: false, source, error: `未找到目标元素：${patch.id}` };
     }
@@ -146,11 +157,33 @@ export function applyManualEditPatch(source: string, patch: ManualEditPatch): Ma
     el.remove();
     opsMap.delete(patch.id);
     pruneDynamicDescendants(opsMap, `od-dyn:${patch.id}/`);
+  } else if (patch.kind === 'reorder-sibling') {
+    const reordered = reorderEditableSibling(el, patch.direction, patch.steps ?? 1);
+    if (!reordered.ok) {
+      return { ok: false, source, error: reordered.error };
+    }
+  } else if (patch.kind === 'duplicate-element') {
+    const duplicated = duplicateEditableElement(doc, el, patch.newId);
+    if (!duplicated.ok) {
+      return { ok: false, source, error: duplicated.error };
+    }
+  } else if (patch.kind === 'insert-html') {
+    const inserted = insertEditableHtml(doc, el, patch.position, patch.html, patch.newId);
+    if (!inserted.ok) {
+      return { ok: false, source, error: inserted.error };
+    }
   }
 
   // When the document contains prototype <script> logic (e.g. boot hydration like `paintTrack()`),
-  // mirror non-remove static element edits into the runtime guard so boot scripts cannot clobber user edits.
-  if (patch.kind !== 'remove-element' && patch.id !== '__body__' && hasPrototypeScripts(doc)) {
+  // mirror non-structural static element edits into the runtime guard so boot scripts cannot clobber user edits.
+  if (
+    patch.kind !== 'remove-element' &&
+    patch.kind !== 'reorder-sibling' &&
+    patch.kind !== 'duplicate-element' &&
+    patch.kind !== 'insert-html' &&
+    patch.id !== '__body__' &&
+    hasPrototypeScripts(doc)
+  ) {
     applyPatchToRuntimeOpsMap(opsMap, patch, staticFallbackMeta);
   }
 
@@ -1550,6 +1583,202 @@ function replaceOuterHtml(doc: Document, el: Element, html: string): { ok: true 
     next.setAttribute('data-od-comment-id', el.getAttribute('data-od-comment-id') ?? '');
   }
   el.replaceWith(next);
+  return { ok: true };
+}
+
+function collectUsedOdIds(root: Element): Set<string> {
+  const used = new Set<string>();
+  const visit = (node: Element) => {
+    const id = node.getAttribute('data-od-id');
+    if (id) used.add(id);
+    for (const child of Array.from(node.children)) {
+      visit(child);
+    }
+  };
+  visit(root);
+  return used;
+}
+
+function mintFreshSubtreeOdIds(rootEl: Element, usedIds: Set<string>, preferredRootId?: string): string {
+  let seq = usedIds.size + 1;
+  const nextId = (preferred?: string): string => {
+    if (preferred && !usedIds.has(preferred)) {
+      usedIds.add(preferred);
+      return preferred;
+    }
+    while (usedIds.has(`od-el-${seq}`)) {
+      seq += 1;
+    }
+    const id = `od-el-${seq}`;
+    usedIds.add(id);
+    seq += 1;
+    return id;
+  };
+
+  let rootMintedId = '';
+  const visit = (node: Element, isRoot: boolean, insideSvg: boolean) => {
+    const tag = (node.tagName || '').toLowerCase();
+    node.removeAttribute('data-od-runtime-id');
+    node.removeAttribute('data-od-source-path');
+    node.removeAttribute('data-od-edit-selected');
+    node.removeAttribute('data-od-edit-touch-draggable');
+    node.removeAttribute('data-od-comment-id');
+    // Remove HTML `id` on cloned subtrees if colliding? Keep classes/styles intact, strip duplicate DOM `id` on clones only when handled by caller
+    if (!insideSvg && tag !== 'script' && tag !== 'style') {
+      const assigned = nextId(isRoot ? preferredRootId : undefined);
+      node.setAttribute('data-od-id', assigned);
+      if (isRoot) rootMintedId = assigned;
+    }
+    const childInSvg = insideSvg || tag === 'svg';
+    for (const child of Array.from(node.children)) {
+      visit(child, false, childInSvg);
+    }
+  };
+
+  visit(rootEl, true, false);
+  return rootMintedId;
+}
+
+function stripTranslateFromInlineStyle(el: Element): void {
+  const rawStyle = el.getAttribute('style');
+  if (!rawStyle || !/translate\(/i.test(rawStyle)) return;
+  const map = parseKebabInlineStyleAttr(rawStyle);
+  if (!map.transform) return;
+  const cleaned = map.transform
+    .replace(/translate\(\s*-?[\d.]+px\s*,\s*-?[\d.]+px\s*\)/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (cleaned && cleaned !== 'none') {
+    (el as HTMLElement).style.setProperty('transform', cleaned);
+  } else {
+    (el as HTMLElement).style.removeProperty('transform');
+  }
+}
+
+function reorderEditableSibling(
+  el: Element,
+  direction: 'prev' | 'next',
+  rawSteps = 1
+): { ok: true } | { ok: false; error: string } {
+  const parent = el.parentElement;
+  if (!parent) {
+    return { ok: false, error: '无法移动根元素顺序。' };
+  }
+  const steps = Math.max(1, Math.min(64, Math.floor(Number(rawSteps) || 1)));
+  const renderableSiblings = Array.from(parent.children).filter(
+    (c) => !isHostElement(c) && !isNonRenderableBodyChild(c)
+  );
+  const idx = renderableSiblings.indexOf(el);
+  if (idx < 0 || renderableSiblings.length <= 1) {
+    return { ok: false, error: '当前元素没有可交换位置的同级节点。' };
+  }
+  const targetIdx =
+    direction === 'prev'
+      ? Math.max(0, idx - steps)
+      : Math.min(renderableSiblings.length - 1, idx + steps);
+  if (targetIdx === idx) {
+    return { ok: false, error: direction === 'prev' ? '已位于同级首位。' : '已位于同级末尾。' };
+  }
+
+  // Strip any stale free-drag translate() so the reordered sibling flows cleanly in Flex/Grid layout
+  stripTranslateFromInlineStyle(el);
+
+  if (direction === 'prev') {
+    const anchor = renderableSiblings[targetIdx]!;
+    removeChildNodeCompat(parent, el);
+    insertBeforeNodeCompat(parent, el, anchor);
+  } else {
+    const afterTarget = renderableSiblings[targetIdx + 1] ?? null;
+    removeChildNodeCompat(parent, el);
+    insertBeforeNodeCompat(parent, el, afterTarget);
+  }
+  return { ok: true };
+}
+
+function duplicateEditableElement(
+  doc: Document,
+  el: Element,
+  preferredNewId?: string
+): { ok: true } | { ok: false; error: string } {
+  const parent = el.parentElement;
+  if (!parent || el === doc.body) {
+    return { ok: false, error: '无法克隆页面根容器。' };
+  }
+  const tpl = doc.createElement('template');
+  tpl.innerHTML = el.outerHTML;
+  const clone = Array.from(tpl.content.children)[0];
+  if (!clone) {
+    return { ok: false, error: '无法克隆当前元素结构。' };
+  }
+  if (clone.hasAttribute('id')) {
+    clone.removeAttribute('id');
+  }
+  const usedIds = collectUsedOdIds(doc.documentElement || doc.body);
+  mintFreshSubtreeOdIds(clone, usedIds, preferredNewId);
+  stripTranslateFromInlineStyle(clone);
+
+  const allChildren = Array.from(parent.children);
+  const elIdx = allChildren.indexOf(el);
+  const nextSibling = elIdx >= 0 ? allChildren[elIdx + 1] ?? null : null;
+  insertBeforeNodeCompat(parent, clone, nextSibling);
+  return { ok: true };
+}
+
+function sanitizeInsertedComponentMarkup(rawHtml: string): string {
+  return String(rawHtml || '')
+    .replace(/<script\b[\s\S]*?<\/script>/gi, '')
+    .replace(/<iframe\b[\s\S]*?<\/iframe>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .trim();
+}
+
+function insertEditableHtml(
+  doc: Document,
+  el: Element,
+  position: 'before' | 'after' | 'inside',
+  rawHtml: string,
+  preferredNewId?: string
+): { ok: true } | { ok: false; error: string } {
+  const cleanHtml = sanitizeInsertedComponentMarkup(rawHtml);
+  if (!cleanHtml) {
+    return { ok: false, error: '插入的组件 HTML 内容为空。' };
+  }
+  const tpl = doc.createElement('template');
+  tpl.innerHTML = cleanHtml;
+  const nodes = Array.from(tpl.content.children);
+  if (nodes.length === 0) {
+    return { ok: false, error: '插入的组件必须包含有效的 HTML 元素。' };
+  }
+  const usedIds = collectUsedOdIds(doc.documentElement || doc.body);
+  nodes.forEach((node, idx) => {
+    mintFreshSubtreeOdIds(node, usedIds, idx === 0 ? preferredNewId : undefined);
+  });
+
+  if (position === 'inside') {
+    const tag = (el.tagName || '').toLowerCase();
+    if (new Set(['img', 'input', 'br', 'hr', 'svg', 'textarea', 'select']).has(tag)) {
+      return { ok: false, error: '当前元素不支持内部插入子组件，请选择前插或后插。' };
+    }
+    for (const node of nodes) {
+      el.appendChild(node);
+    }
+    return { ok: true };
+  }
+
+  const parent = el.parentElement;
+  if (!parent || el === doc.body) {
+    for (const node of nodes) {
+      doc.body.appendChild(node);
+    }
+    return { ok: true };
+  }
+  const allChildren = Array.from(parent.children);
+  const elIdx = allChildren.indexOf(el);
+  const refAnchor =
+    position === 'before' ? el : elIdx >= 0 ? allChildren[elIdx + 1] ?? null : null;
+  for (const node of nodes) {
+    insertBeforeNodeCompat(parent, node, refAnchor);
+  }
   return { ok: true };
 }
 

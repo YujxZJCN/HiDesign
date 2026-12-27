@@ -42,6 +42,7 @@ import {
   applyStructuredTokensToDrafts,
   buildCustomSpecimenHtml,
   buildDesignSystemExportPackage,
+  buildW3cDtcgTokensJson,
   computeContrastOnColor,
   computeContrastRatio,
   extractStructuredTokensFromBundle,
@@ -949,6 +950,27 @@ export const DesignSystemPreviewModal: React.FC<{
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
+  const handleExportDtcgTokens = () => {
+    if (!item || !bundle) return;
+    const dtcgJson = buildW3cDtcgTokensJson({
+      tokensCss: isCustom ? draftTokensCss || bundle.tokensCss : bundle.tokensCss,
+      designSystemSlug: item.slug,
+      designSystemName: isCustom && draftForm ? draftForm.name.trim() || item.name : item.name,
+    });
+    const blob = new Blob([dtcgJson], {
+      type: 'application/design-tokens+json;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    const safeName = item.slug.replace(/[^a-zA-Z0-9._-]/g, '_') || 'design-system';
+    a.download = `${safeName}.tokens.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
   const sourceType = getDesignSystemSourceType(item);
   const sourceBadge = getDesignSystemSourceBadgeLabel(item, locale);
   const sourceHost = extractSourceDisplayHost(item.source?.url);
@@ -1074,16 +1096,28 @@ export const DesignSystemPreviewModal: React.FC<{
 
           <div className="flex shrink-0 flex-wrap items-center gap-1.5 sm:flex-nowrap sm:gap-2">
             {!confirmDelete && (
-              <button
-                type="button"
-                disabled={!bundle}
-                onClick={handleExportPackage}
-                title="导出为可分享、可重新导入或订阅的 HiDesign 规范包 (.json)"
-                className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] border border-black/[0.1] px-2.5 text-[12px] text-[#3d3c37] transition hover:border-black/[0.25] hover:text-[#181715] disabled:cursor-not-allowed disabled:opacity-45"
-              >
-                <Download className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">导出规范包</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  disabled={!bundle}
+                  onClick={handleExportDtcgTokens}
+                  title="导出标准 W3C DTCG 设计变量文件 (.tokens.json)"
+                  className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] border border-black/[0.1] px-2.5 text-[12px] text-[#3d3c37] transition hover:border-black/[0.25] hover:text-[#181715] disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">.tokens.json</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={!bundle}
+                  onClick={handleExportPackage}
+                  title="导出为可分享、可重新导入或订阅的 HiDesign 规范包 (.json)"
+                  className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] border border-black/[0.1] px-2.5 text-[12px] text-[#3d3c37] transition hover:border-black/[0.25] hover:text-[#181715] disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">导出规范包</span>
+                </button>
+              </>
             )}
             {canEditCustom && tab !== 'edit' && !confirmDelete && (
               <button

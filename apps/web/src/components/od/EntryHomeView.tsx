@@ -140,6 +140,8 @@ interface EntryHomeViewProps {
   onOpenExtractUrlDesignSystem?: () => void;
   onOpenImportDesignSystem?: () => void;
   onOpenSubscriptionsModal?: () => void;
+  onOpenBrandAssetsModal?: () => void;
+  brandAssetCount?: number;
   onSyncAllSubscriptions?: () => Promise<void> | void;
   subscriptions?: DesignSystemSubscriptionRecord[];
   syncingSubscriptions?: boolean;
@@ -892,6 +894,8 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
   onOpenExtractUrlDesignSystem,
   onOpenImportDesignSystem,
   onOpenSubscriptionsModal,
+  onOpenBrandAssetsModal,
+  brandAssetCount = 0,
   onSyncAllSubscriptions,
   subscriptions = [],
   syncingSubscriptions = false,
@@ -2176,6 +2180,22 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
                 />
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
+                {onOpenBrandAssetsModal && (
+                  <button
+                    type="button"
+                    data-hidesign-open-brand-assets="true"
+                    onClick={onOpenBrandAssetsModal}
+                    className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[7px] border border-black/[0.12] bg-white px-3 text-[12px] font-medium text-[#181715] transition hover:border-black/[0.28] hover:bg-[#faf9f6]"
+                  >
+                    <ImagePlus className="h-3.5 w-3.5 shrink-0 text-[#57554e]" />
+                    <span>品牌资产库</span>
+                    {brandAssetCount > 0 && (
+                      <span className="rounded bg-[#f4f3ef] px-1.5 py-0.5 font-mono text-[10px] text-[#57554e]">
+                        {brandAssetCount}
+                      </span>
+                    )}
+                  </button>
+                )}
                 {canWriteDesignSystem && onOpenExtractUrlDesignSystem && (
                   <button
                     type="button"

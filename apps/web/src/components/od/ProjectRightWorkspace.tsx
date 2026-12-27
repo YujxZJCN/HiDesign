@@ -50,6 +50,7 @@ import {
   Trash2,
   Undo2,
   Upload,
+  Workflow,
   X,
 } from 'lucide-react';
 import {
@@ -137,6 +138,7 @@ import {
   type ProjectCommentRecord,
   type ProjectRecord,
   type PrototypeArchitecture,
+  buildBrandAssetsFontFaceCss,
   type PrototypeConfig,
   type PrototypeViewState,
   type SketchCrdtDeltaPayload,
@@ -145,6 +147,7 @@ import {
   type TensionCard,
   type ThemePolarity,
   type WireframeLayoutConfig,
+  type WorkspaceBrandAssetRecord,
   type WorkspaceMemberInfo,
 } from '@hidesign/shared';
 import { ManualEditPanel } from './ManualEditPanel';
@@ -169,6 +172,8 @@ import {
 } from '../../lib/designSystemDisplay';
 import { RawText, translateUiText, useI18n } from '../../lib/i18n';
 
+const LazyPrototypeFlowCanvas = React.lazy(() => import('./PrototypeFlowCanvas'));
+
 interface PendingPinDraft {
   elementId: string;
   elementLabel: string;
@@ -188,6 +193,13 @@ export interface ProjectRightWorkspaceProps {
   catalog: AssetCatalog | null;
   designMd: string;
   tokensCss: string;
+  componentsHtml?: string;
+  brandAssets?: WorkspaceBrandAssetRecord[];
+  onOpenBrandAssetsModal?: (opts?: {
+    activeTargetTag?: string;
+    onApplyAsset?: (asset: WorkspaceBrandAssetRecord) => void;
+  }) => void;
+  onNotify?: (msg: string) => void;
   saving: boolean;
   agentBusy: boolean;
   agentStage?: StageMode;
@@ -1346,7 +1358,11 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
   chatCollapsed,
   catalog,
   designMd,
-  tokensCss,
+  tokensCss: rawTokensCssProp,
+  componentsHtml = '',
+  brandAssets = [],
+  onOpenBrandAssetsModal,
+  onNotify,
   saving,
   agentBusy,
   agentStage,
@@ -1448,8 +1464,18 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
   const { locale, isEn, t, tx, localizeNode } = useI18n();
   const localeRef = useRef(locale);
   localeRef.current = locale;
+  const brandFontCss = useMemo(() => buildBrandAssetsFontFaceCss(brandAssets), [brandAssets]);
+  const tokensCss = useMemo(
+    () => (brandFontCss ? `${rawTokensCssProp}\n${brandFontCss}` : rawTokensCssProp),
+    [rawTokensCssProp, brandFontCss]
+  );
   const effectiveCanWriteDs = canWriteDesignSystem ?? canWriteProject;
   const project = useMemo(() => normalizeProjectScreens(rawProjectProp), [rawProjectProp]);
+  const [lazyComponentsBySlug, setLazyComponentsBySlug] = useState<Record<string, string>>({});
+  const inFlightComponentsSlugsRef = useRef<Set<string>>(new Set());
+  const projectDsSlug = (project.productGraph.designSystemSlug || '').trim();
+  const resolvedComponentsHtml =
+    componentsHtml || (projectDsSlug ? lazyComponentsBySlug[projectDsSlug] || '' : '');
   const screens = project.productGraph.screens;
   const isHydratingSummary = Boolean(project.listSummaryOnly);
   const entryFilePath = resolveEntryScreenFilePath(project);
@@ -1567,6 +1593,44 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
   >(null);
   const [editMode, setEditMode] = useState(false);
   const [selectedEditTarget, setSelectedEditTarget] = useState<ManualEditTarget | null>(null);
+  const [selectedEditIds, setSelectedEditIds] = useState<string[]>([]);
+  const [flowReorderMode, setFlowReorderMode] = useState(false);
+  const [flowCanvasMode, setFlowCanvasMode] = useState(false);
+
+  useEffect(() => {
+    if (
+      stage !== 'prototype' ||
+      !editMode ||
+      Boolean(componentsHtml) ||
+      !projectDsSlug ||
+      Object.prototype.hasOwnProperty.call(lazyComponentsBySlug, projectDsSlug) ||
+      inFlightComponentsSlugsRef.current.has(projectDsSlug) ||
+      typeof fetch !== 'function'
+    ) {
+      return;
+    }
+    inFlightComponentsSlugsRef.current.add(projectDsSlug);
+    const controller = new AbortController();
+    fetch(`/api/assets?designSystem=${encodeURIComponent(projectDsSlug)}`, {
+      cache: 'no-store',
+      signal: controller.signal,
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json: { designSystem?: { componentsHtml?: string } } | null) => {
+        inFlightComponentsSlugsRef.current.delete(projectDsSlug);
+        const nextHtml = json?.designSystem?.componentsHtml || '';
+        setLazyComponentsBySlug((prev) =>
+          prev[projectDsSlug] === nextHtml ? prev : { ...prev, [projectDsSlug]: nextHtml }
+        );
+      })
+      .catch(() => {
+        inFlightComponentsSlugsRef.current.delete(projectDsSlug);
+      });
+    return () => {
+      controller.abort();
+      inFlightComponentsSlugsRef.current.delete(projectDsSlug);
+    };
+  }, [stage, editMode, componentsHtml, projectDsSlug, lazyComponentsBySlug]);
   const [drawOverlayOpen, setDrawOverlayOpen] = useState(false);
   const [commentMode, setCommentMode] = useState(false);
   const [showPins, setShowPins] = useState(true);
@@ -3479,6 +3543,28 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
         selectedEditTarget &&
         !showCode &&
         !inspectMetaFile &&
+        (e.metaKey || e.ctrlKey) &&
+        !e.shiftKey &&
+        !e.altKey &&
+        keyLower === 'd' &&
+        !selectedEditTarget.id.startsWith('od-dyn:')
+      ) {
+        e.preventDefault();
+        flushPendingManualEdit();
+        applyEditPatchToSource(
+          { id: selectedEditTarget.id, kind: 'duplicate-element' },
+          localeRef.current === 'en'
+            ? `Duplicate <${selectedEditTarget.tagName}>`
+            : `克隆元素 <${selectedEditTarget.tagName}>`
+        );
+        return;
+      }
+
+      if (
+        editMode &&
+        selectedEditTarget &&
+        !showCode &&
+        !inspectMetaFile &&
         !e.metaKey &&
         !e.ctrlKey &&
         !e.altKey &&
@@ -3581,6 +3667,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
 
       let currentSource = stampSourceIds(baseRaw);
       let removedSelected = false;
+      let hasStructuralPatch = false;
       const removedIds: string[] = [];
       for (const patch of patches) {
         const res = applyManualEditPatch(currentSource, patch);
@@ -3599,6 +3686,12 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
         if (patch.kind === 'remove-element') {
           removedSelected = true;
           removedIds.push(patch.id);
+        } else if (
+          patch.kind === 'reorder-sibling' ||
+          patch.kind === 'duplicate-element' ||
+          patch.kind === 'insert-html'
+        ) {
+          hasStructuralPatch = true;
         }
       }
       if (currentSource === baseRaw) return;
@@ -3608,6 +3701,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
         targetFp === activeFilePath &&
         stage === 'prototype' &&
         !showCode &&
+        !flowCanvasMode &&
         !inspectMetaFile &&
         iframeMapRef.current.has(targetFp);
 
@@ -3618,7 +3712,12 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
         for (const rmId of removedIds) {
           win?.postMessage({ type: 'od-edit-remove-element', id: rmId }, '*');
         }
-        if (!patchOpts?.fromInlineSession && win) {
+        if (hasStructuralPatch && win) {
+          win.postMessage(
+            { type: 'od-edit-sync-structural-html', html: currentSource },
+            '*'
+          );
+        } else if (!patchOpts?.fromInlineSession && win) {
           for (const patch of patches) {
             if (patch.kind === 'set-style') {
               previewStyleVerRef.current += 1;
@@ -3726,6 +3825,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       rawHtml,
       stage,
       showCode,
+      flowCanvasMode,
       inspectMetaFile,
       activeFilePath,
       commitWithHistory,
@@ -3862,6 +3962,55 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       '*'
     );
   }, []);
+  const handleToggleFlowReorderMode = useCallback((nextEnabled: boolean) => {
+    setFlowReorderMode(nextEnabled);
+    iframeRef.current?.contentWindow?.postMessage(
+      { type: 'od-edit-set-flow-reorder', enabled: nextEnabled },
+      '*'
+    );
+  }, []);
+  const handleOpenBrandAssetsFromEdit = useCallback(() => {
+    if (!onOpenBrandAssetsModal) return;
+    const curTarget = selectedEditTarget;
+    onOpenBrandAssetsModal({
+      activeTargetTag: curTarget?.tagName?.toLowerCase(),
+      onApplyAsset: (asset) => {
+        if (!curTarget) return;
+        if (asset.kind === 'font') {
+          const familyExpr = `"${asset.fontFamily || asset.name}", sans-serif`;
+          applyEditPatchToSource(
+            { id: curTarget.id, kind: 'set-style', styles: { fontFamily: familyExpr } },
+            localeRef.current === 'en'
+              ? `Apply brand font (${asset.fontFamily || asset.name})`
+              : `应用品牌字体 (${asset.fontFamily || asset.name})`
+          );
+        } else if (curTarget.tagName.toLowerCase() === 'img') {
+          applyEditPatchToSource(
+            { id: curTarget.id, kind: 'set-image', src: asset.dataUrl, alt: asset.name },
+            localeRef.current === 'en'
+              ? `Replace brand image (${asset.name})`
+              : `替换品牌图片 (${asset.name})`
+          );
+        } else {
+          const safeAlt = asset.name.replace(/"/g, '&quot;');
+          const imgHtml = `<img src="${asset.dataUrl}" alt="${safeAlt}" style="max-width: ${
+            asset.kind === 'logo' ? '140px' : '100%'
+          }; height: auto; display: block;" />`;
+          applyEditPatchToSource(
+            {
+              id: curTarget.id,
+              kind: 'insert-html',
+              position: curTarget.isLayoutContainer ? 'inside' : 'after',
+              html: imgHtml,
+            },
+            localeRef.current === 'en'
+              ? `Insert brand asset (${asset.name})`
+              : `插入品牌资产 (${asset.name})`
+          );
+        }
+      },
+    });
+  }, [onOpenBrandAssetsModal, selectedEditTarget, applyEditPatchToSource]);
   const handleQuoteManualTarget = useCallback((target: ManualEditTarget) => {
     const snippet = (target.text || target.label).slice(0, 60);
     onQuoteToChatRef.current(
@@ -4392,10 +4541,16 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
         if (!state.canWriteProject) return;
         if (typeof msg.target.id === 'string') latestTargetsById.set(msg.target.id, msg.target);
         setSelectedEditTarget(msg.target);
+        setSelectedEditIds(
+          Array.isArray(msg.selectedIds) && msg.selectedIds.length > 0
+            ? msg.selectedIds
+            : [msg.target.id]
+        );
         return;
       }
       if (msg.type === 'od-edit-background') {
         setSelectedEditTarget(null);
+        setSelectedEditIds([]);
         return;
       }
       if (msg.type === 'od-edit-text-session') {
@@ -4589,6 +4744,55 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
             syncStateRef.current.locale === 'en'
               ? `Remove element <${tagLabel}>`
               : `移除元素 <${tagLabel}>`
+          );
+        }
+        return;
+      }
+      if (msg.type === 'od-edit-duplicate-hotkey') {
+        if (!state.canWriteProject || !state.editMode) return;
+        const dupId = msg.id || state.selectedEditTarget?.id;
+        if (dupId && !dupId.startsWith('od-dyn:')) {
+          const matchedTarget = lookupTargetForId(dupId, state.selectedEditTarget);
+          const tagLabel = matchedTarget ? matchedTarget.tagName : dupId;
+          state.applyEditPatchToSource(
+            { id: dupId, kind: 'duplicate-element' },
+            syncStateRef.current.locale === 'en'
+              ? `Duplicate <${tagLabel}>`
+              : `克隆元素 <${tagLabel}>`
+          );
+        }
+        return;
+      }
+      if (msg.type === 'od-edit-reorder-commit') {
+        if (!state.canWriteProject || !state.editMode) return;
+        if (msg.id && !msg.id.startsWith('od-dyn:')) {
+          state.applyEditPatchToSource(
+            {
+              id: msg.id,
+              kind: 'reorder-sibling',
+              direction: msg.direction,
+              steps: msg.steps,
+            },
+            syncStateRef.current.locale === 'en'
+              ? `Reorder flow sibling (${msg.id})`
+              : `流式同级换序 (${msg.id})`
+          );
+        }
+        return;
+      }
+      if (msg.type === 'od-edit-drop-insert') {
+        if (!state.canWriteProject || !state.editMode) return;
+        if (msg.id && msg.html) {
+          state.applyEditPatchToSource(
+            {
+              id: msg.id,
+              kind: 'insert-html',
+              position: msg.position,
+              html: msg.html,
+            },
+            syncStateRef.current.locale === 'en'
+              ? `Drop component${msg.label ? ` (${msg.label})` : ''}`
+              : `拖入规范组件${msg.label ? ` (${msg.label})` : ''}`
           );
         }
         return;
@@ -7533,6 +7737,47 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
 
               <span className="hidden h-3.5 w-px bg-black/[0.08] sm:block" />
 
+              <button
+                type="button"
+                aria-pressed={flowCanvasMode}
+                data-hidesign-flow-canvas-toggle="true"
+                disabled={!hasPrototypeFiles}
+                onClick={() => {
+                  if (hasUnsavedCodeEdits) {
+                    setPendingCodeLeave({ kind: 'close-code' });
+                    return;
+                  }
+                  if (editMode) flushPendingManualEdit();
+                  setEditMode(false);
+                  setDrawOverlayOpen(false);
+                  setCommentMode(false);
+                  setActivePinId(null);
+                  setPendingPin(null);
+                  setShowTweaks(false);
+                  setShowCode(false);
+                  setInspectMetaFile(null);
+                  setFlowCanvasMode((v) => !v);
+                }}
+                title="多页无限缩放全景交互流画布（自动绘制跨页跳转连线与断链高亮）"
+                className={`inline-flex h-6 items-center gap-1 rounded-[5px] px-2 text-[11.5px] transition disabled:opacity-35 ${
+                  flowCanvasMode
+                    ? 'bg-[#141413] font-medium text-white'
+                    : 'text-[#575652] hover:bg-black/[0.05] hover:text-[#141413]'
+                }`}
+              >
+                <Workflow className="h-3.5 w-3.5" />
+                <span>全景流</span>
+                {linkScan && linkScan.brokenLinks.length > 0 && (
+                  <span
+                    className={`rounded px-1 font-mono text-[9.5px] ${
+                      flowCanvasMode ? 'bg-orange-500 text-white' : 'bg-orange-100 text-orange-900'
+                    }`}
+                  >
+                    !{linkScan.brokenLinks.length}
+                  </span>
+                )}
+              </button>
+
               {canWriteProject && (
                 <button
                   type="button"
@@ -7548,6 +7793,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                     if (typeof window !== 'undefined' && window.innerWidth < 768) {
                       setShowFiles(false);
                     }
+                    setFlowCanvasMode(false);
                     setDrawOverlayOpen(false);
                     setCommentMode(false);
                     setActivePinId(null);
@@ -7582,6 +7828,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                     setShowFiles(false);
                   }
                   setEditMode(false);
+                  setFlowCanvasMode(false);
                   setDrawOverlayOpen(false);
                   setShowCode(false);
                   setInspectMetaFile(null);
@@ -7620,6 +7867,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                       setShowFiles(false);
                     }
                     setEditMode(false);
+                    setFlowCanvasMode(false);
                     setCommentMode(false);
                     setActivePinId(null);
                     setPendingPin(null);
@@ -7708,6 +7956,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                     setShowFiles(false);
                   }
                   setInspectMetaFile(null);
+                  setFlowCanvasMode(false);
                   setEditMode(false);
                   setDrawOverlayOpen(false);
                   setCommentMode(false);
@@ -9199,6 +9448,32 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                     </code>
                   </pre>
                 </div>
+              ) : flowCanvasMode && hasPrototypeFiles ? (
+                <React.Suspense
+                  fallback={
+                    <div className="flex h-full items-center justify-center bg-[#f6f5f2] text-[12.5px] text-[#68665f]">
+                      {t('正在载入全景交互流画布...')}
+                    </div>
+                  }
+                >
+                  <LazyPrototypeFlowCanvas
+                    project={project}
+                    activeFilePath={activeFilePath}
+                    tokensCss={rawTokensCssProp}
+                    brandFontCss={brandFontCss}
+                    canWriteProject={canWriteProject}
+                    isLiveModel={isLiveModel}
+                    agentBusy={agentBusy}
+                    onSelectScreen={(fp, openEdit) => {
+                      setFlowCanvasMode(false);
+                      requestSwitchScreenFile(fp);
+                      if (openEdit && canWriteProject) {
+                        setEditMode(true);
+                      }
+                    }}
+                    onCreateBrokenLinkScreen={onCreateBrokenLinkScreen}
+                  />
+                </React.Suspense>
               ) : showCode ? (
                 <div className="flex h-full flex-col bg-[#171717]">
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#202020] px-4 py-2 text-[12px] text-zinc-200">
@@ -9823,9 +10098,19 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
             </div>
 
             {/* Right Panel #1: ManualEditPanel */}
-            {canWriteProject && editMode && !showCode && !inspectMetaFile && (
+            {canWriteProject && editMode && !showCode && !flowCanvasMode && !inspectMetaFile && (
               <ManualEditPanel
                 target={selectedEditTarget}
+                selectedIds={selectedEditIds}
+                tokensCss={tokensCss}
+                componentsHtml={resolvedComponentsHtml}
+                brandAssets={brandAssets}
+                flowReorderMode={flowReorderMode}
+                onToggleFlowReorderMode={handleToggleFlowReorderMode}
+                onOpenBrandAssetsModal={
+                  onOpenBrandAssetsModal ? handleOpenBrandAssetsFromEdit : undefined
+                }
+                onNotify={onNotify}
                 contextKey={fileKey}
                 historyRev={manualEditHistoryRev}
                 onPreviewStyles={handlePreviewManualStyles}

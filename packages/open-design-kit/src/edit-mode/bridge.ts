@@ -1184,6 +1184,27 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
     if (tag === 'input' || tag === 'textarea') {
       fields.placeholder = el.getAttribute('placeholder') || '';
     }
+    var pDisp = '';
+    var pFlexDir = '';
+    var sibIdx = 0;
+    var sibCount = 1;
+    if (el.parentElement) {
+      try {
+        var pcs = window.getComputedStyle ? window.getComputedStyle(el.parentElement) : null;
+        if (pcs) {
+          pDisp = pcs.display || '';
+          pFlexDir = pcs.flexDirection || '';
+        }
+      } catch (e) {}
+      var pKids = Array.prototype.slice.call(el.parentElement.children || []).filter(function(c){
+        if (!c || isHostNode(c)) return false;
+        var ct = c.tagName ? c.tagName.toLowerCase() : '';
+        return ct !== 'script' && ct !== 'style' && ct !== 'template' && ct !== 'noscript';
+      });
+      sibCount = pKids.length || 1;
+      var foundIdx = pKids.indexOf(el);
+      sibIdx = foundIdx >= 0 ? foundIdx : 0;
+    }
     return {
       id: id,
       kind: kind,
@@ -1201,6 +1222,10 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
       measurements: measurementsFor(ownRect, parentRect, siblingRects),
       alignmentGuides: alignmentGuidesFor(ownRect, parentRect),
       isLayoutContainer: isLayoutContainer(el),
+      parentDisplay: pDisp,
+      parentFlexDirection: pFlexDir,
+      siblingIndex: sibIdx,
+      siblingCount: sibCount,
       isHidden: hidden,
       canEditText: tInfo.canEdit,
       initialText: initMeta.initialText,
@@ -1232,6 +1257,8 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
   var lastHoverEl = null;
   var guidesEnabled = true;
   var selectedTargetId = null;
+  var selectedTargetIds = [];
+  var flowReorderMode = false;
   // Free drag-to-reposition state. pointerdown records a pending drag; once the
   // pointer moves past DRAG_THRESHOLD it becomes an active drag that writes an
   // inline translate() the same way the inspector writes any style, so the
@@ -1417,6 +1444,15 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
     dragGuideNodes = null;
     var layer = ensureGuidesLayer();
     var frag = document.createDocumentFragment();
+    if (selectedTargetIds && selectedTargetIds.length > 1) {
+      for (var mi = 0; mi < selectedTargetIds.length; mi++) {
+        var mid = selectedTargetIds[mi];
+        if (!mid || mid === selectedTargetId) continue;
+        var mEl = findById(mid);
+        var mRect = mEl ? rectFor(mEl) : null;
+        if (mRect) renderBoxRect(frag, mRect, 'multi');
+      }
+    }
     renderSelectedChromeRect(frag, selectedRect);
     layer.replaceChildren(frag);
   }
@@ -1600,6 +1636,7 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
   function setSelectedTarget(id){
     clearSelectedTarget();
     selectedTargetId = id || null;
+    selectedTargetIds = id ? [id] : [];
     if (!id) return;
     var el = findById(id);
     if (el) {
@@ -1609,6 +1646,87 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
       }
     }
     renderSelectedChromeForCurrent();
+  }
+  function toggleMultiSelectedTarget(id){
+    if (!id) return;
+    if (!selectedTargetIds || selectedTargetIds.length === 0) {
+      setSelectedTarget(id);
+      return;
+    }
+    var idx = selectedTargetIds.indexOf(id);
+    if (idx >= 0) {
+      if (selectedTargetIds.length === 1) return;
+      selectedTargetIds.splice(idx, 1);
+      selectedTargetId = selectedTargetIds[selectedTargetIds.length - 1] || null;
+    } else {
+      selectedTargetIds.push(id);
+      selectedTargetId = id;
+    }
+    clearSelectedTarget();
+    for (var i = 0; i < selectedTargetIds.length; i++) {
+      var mEl = findById(selectedTargetIds[i]);
+      if (mEl) {
+        mEl.setAttribute('data-od-edit-selected', 'true');
+        if (selectedTargetIds[i] === selectedTargetId && isTouchDraggableElement(mEl)) {
+          mEl.setAttribute('data-od-edit-touch-draggable', 'true');
+        }
+      }
+    }
+    renderSelectedChromeForCurrent();
+  }
+  function getRenderableSiblings(parentEl){
+    if (!parentEl || !parentEl.children) return [];
+    return Array.prototype.slice.call(parentEl.children).filter(function(c){
+      if (!c || isHostNode(c)) return false;
+      var ct = c.tagName ? c.tagName.toLowerCase() : '';
+      return ct !== 'script' && ct !== 'style' && ct !== 'template' && ct !== 'noscript';
+    });
+  }
+  function syncFullBodySourceFromHost(nextHtml, selectIdAfter){
+    if (typeof nextHtml !== 'string' || !document.body) return;
+    try {
+      var parser = typeof DOMParser !== 'undefined' ? new DOMParser() : null;
+      var parsedDoc = parser ? parser.parseFromString(nextHtml, 'text/html') : null;
+      if (!parsedDoc || !parsedDoc.body) return;
+      var hostNodes = Array.prototype.slice.call(document.body.children).filter(function(c){ return isHostNode(c); });
+      var nonHostExisting = Array.prototype.slice.call(document.body.childNodes).filter(function(n){
+        return !(n.nodeType === 1 && isHostNode(n));
+      });
+      for (var r = 0; r < nonHostExisting.length; r++) {
+        if (nonHostExisting[r].parentNode) nonHostExisting[r].parentNode.removeChild(nonHostExisting[r]);
+      }
+      var incomingNodes = Array.prototype.slice.call(parsedDoc.body.childNodes);
+      var firstHost = hostNodes[0] || null;
+      for (var j = 0; j < incomingNodes.length; j++) {
+        var inc = incomingNodes[j];
+        if (inc.nodeType === 1 && inc.tagName && inc.tagName.toLowerCase() === 'script') continue;
+        var adopted = document.importNode ? document.importNode(inc, true) : inc.cloneNode(true);
+        if (firstHost) document.body.insertBefore(adopted, firstHost);
+        else document.body.appendChild(adopted);
+      }
+      postTargets();
+      if (selectIdAfter) {
+        var nextSel = findById(selectIdAfter);
+        if (nextSel) {
+          setSelectedTarget(selectIdAfter);
+          renderSelectedChromeForCurrent();
+          postToParent({ type: 'od-edit-select', target: targetFrom(nextSel, true), selectedIds: [selectIdAfter] });
+          return;
+        }
+      }
+      if (selectedTargetId) {
+        var curSel = findById(selectedTargetId);
+        if (curSel) {
+          setSelectedTarget(selectedTargetId);
+          renderSelectedChromeForCurrent();
+          postToParent({ type: 'od-edit-select', target: targetFrom(curSel, true), selectedIds: selectedTargetIds.slice() });
+        } else {
+          setSelectedTarget(null);
+          clearGuidesLayer();
+          postToParent({ type: 'od-edit-background' });
+        }
+      }
+    } catch (e) {}
   }
   function isInteractiveControlEl(node){
     if (!node || !node.tagName) return false;
@@ -2725,6 +2843,15 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
       finishActiveTextEdit(ev.data.commit !== false);
       return;
     }
+    if (ev.data.type === 'od-edit-set-flow-reorder') {
+      flowReorderMode = !!ev.data.enabled;
+      return;
+    }
+    if (ev.data.type === 'od-edit-sync-structural-html') {
+      if (activeTextEdit) finishActiveTextEdit(false);
+      syncFullBodySourceFromHost(ev.data.html || '', ev.data.selectId || null);
+      return;
+    }
     if (ev.data.type === 'HIDESIGN_SET_STATE') {
       if (activeTextEdit) finishActiveTextEdit(true);
       cancelActiveDrag(false);
@@ -2753,6 +2880,23 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
     var drag = dragPending;
     dragPending = null;
     if (!drag.started) return;
+    if (drag.flowReorder) {
+      try {
+        if (drag.parentEl && drag.initialSiblings && drag.initialSiblings.length > 0) {
+          var anchorAfter = drag.initialSiblings[drag.initialSiblingIdx + 1] || null;
+          if (anchorAfter && anchorAfter.parentNode === drag.parentEl) {
+            drag.parentEl.insertBefore(drag.el, anchorAfter);
+          } else {
+            drag.parentEl.appendChild(drag.el);
+          }
+        }
+        if (typeof drag.el.releasePointerCapture === 'function' && drag.pointerId !== undefined) {
+          drag.el.releasePointerCapture(drag.pointerId);
+        }
+      } catch (e) {}
+      if (redrawChrome !== false && enabled) renderSelectedChromeForCurrent();
+      return;
+    }
     try {
       drag.el.style.transform = drag.origTransform;
       if (drag.bumpedDisplay) drag.el.style.display = drag.origDisplay;
@@ -2772,6 +2916,35 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
       dragRafId = 0;
     }
     if (!drag.started) return; // never moved past threshold → let click select
+    if (drag.flowReorder) {
+      try {
+        if (typeof drag.el.releasePointerCapture === 'function' && drag.pointerId !== undefined) {
+          drag.el.releasePointerCapture(drag.pointerId);
+        }
+      } catch (e) {}
+      justDragged = true;
+      if (justDraggedTimer) clearTimeout(justDraggedTimer);
+      justDraggedTimer = setTimeout(function(){
+        justDragged = false;
+        justDraggedTimer = 0;
+      }, 0);
+      if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+      if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+      var finalSiblings = getRenderableSiblings(drag.parentEl);
+      var finalIdx = finalSiblings.indexOf(drag.el);
+      var delta = finalIdx >= 0 ? (finalIdx - drag.initialSiblingIdx) : 0;
+      renderSelectedChromeForCurrent();
+      postToParent({ type: 'od-edit-select', target: targetFrom(drag.el, true), selectedIds: selectedTargetIds.slice() });
+      if (delta !== 0) {
+        postToParent({
+          type: 'od-edit-reorder-commit',
+          id: drag.id,
+          direction: delta < 0 ? 'prev' : 'next',
+          steps: Math.abs(delta)
+        });
+      }
+      return;
+    }
     var dx = (ev && typeof ev.clientX === 'number' ? ev.clientX : drag.latestX) - drag.startX;
     var dy = (ev && typeof ev.clientY === 'number' ? ev.clientY : drag.latestY) - drag.startY;
     var sx = drag.scaleX || 1;
@@ -2907,6 +3080,31 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
       touchDownCandidate = null;
     }
     var base = readTranslateBase(el);
+    var pEl = el.parentElement;
+    var pSibs = getRenderableSiblings(pEl);
+    var initSibIdx = pSibs.indexOf(el);
+    var useFlowReorder = !!(
+      !ev.shiftKey &&
+      (flowReorderMode || ev.altKey) &&
+      pEl &&
+      pSibs.length > 1 &&
+      initSibIdx >= 0 &&
+      typeof el.getAttribute === 'function' &&
+      el.getAttribute('data-od-id')
+    );
+    var isHorizontalFlow = false;
+    if (useFlowReorder && pEl && window.getComputedStyle) {
+      try {
+        var fpcs = window.getComputedStyle(pEl);
+        var fdisp = String(fpcs.display || '').toLowerCase();
+        var fdir = String(fpcs.flexDirection || '').toLowerCase();
+        if (fdisp.indexOf('flex') !== -1) {
+          isHorizontalFlow = fdir.indexOf('column') === -1;
+        } else if (fdisp.indexOf('grid') !== -1) {
+          isHorizontalFlow = true;
+        }
+      } catch (e) {}
+    }
     dragPending = {
       el: el,
       id: elId,
@@ -2926,6 +3124,11 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
       scaleY: 1,
       canProjectRect: false,
       rectDirty: false,
+      flowReorder: useFlowReorder,
+      isHorizontalFlow: isHorizontalFlow,
+      parentEl: pEl,
+      initialSiblings: useFlowReorder ? pSibs.slice() : null,
+      initialSiblingIdx: initSibIdx,
       started: false
     };
   }, true);
@@ -3028,9 +3231,24 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
     }
     if (activeTextEdit && activeTextEdit.el !== el) finishActiveTextEdit(true);
     var selectedTarget = targetFrom(el, true);
+    if (ev.shiftKey && selectedTargetId) {
+      toggleMultiSelectedTarget(selectedTarget.id);
+      var primaryEl = selectedTargetId ? findById(selectedTargetId) : el;
+      var primaryTarget = primaryEl ? targetFrom(primaryEl, true) : selectedTarget;
+      postToParent({
+        type: 'od-edit-select',
+        target: primaryTarget,
+        selectedIds: selectedTargetIds.slice()
+      });
+      return;
+    }
     setSelectedTarget(selectedTarget.id);
     renderSelectedChromeForCurrent();
-    postToParent({ type: 'od-edit-select', target: selectedTarget });
+    postToParent({
+      type: 'od-edit-select',
+      target: selectedTarget,
+      selectedIds: [selectedTarget.id]
+    });
   }, true);
   document.addEventListener('dblclick', function(ev){
     if (!enabled) return;
@@ -3079,6 +3297,12 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
     var t = ev.target;
     var inNativeField = t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
     if (inNativeField) return;
+    if (isMod && !ev.shiftKey && lower === 'd' && selectedTargetId) {
+      if (typeof ev.preventDefault === 'function') ev.preventDefault();
+      if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
+      postToParent({ type: 'od-edit-duplicate-hotkey', id: selectedTargetId });
+      return;
+    }
     if ((key === 'Delete' || key === 'Backspace') && selectedTargetId && !ev.metaKey && !ev.ctrlKey && !ev.altKey) {
       if (typeof ev.preventDefault === 'function') ev.preventDefault();
       if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
@@ -3203,6 +3427,48 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
       }
       if (dragPending.started) {
         ev.preventDefault();
+        if (dragPending.flowReorder && dragPending.parentEl) {
+          var liveSibs = getRenderableSiblings(dragPending.parentEl);
+          var curIdx = liveSibs.indexOf(dragPending.el);
+          if (curIdx >= 0) {
+            for (var si = 0; si < liveSibs.length; si++) {
+              if (si === curIdx) continue;
+              var sibEl = liveSibs[si];
+              var sibRect = sibEl.getBoundingClientRect ? sibEl.getBoundingClientRect() : null;
+              if (!sibRect || sibRect.width <= 0 || sibRect.height <= 0) continue;
+              var midX = sibRect.left + sibRect.width / 2;
+              var midY = sibRect.top + sibRect.height / 2;
+              if (dragPending.isHorizontalFlow) {
+                if (si < curIdx && ev.clientX < midX) {
+                  dragPending.parentEl.insertBefore(dragPending.el, sibEl);
+                  renderSelectedChromeForCurrent();
+                  break;
+                }
+                if (si > curIdx && ev.clientX > midX) {
+                  var afterSib = liveSibs[si + 1] || null;
+                  if (afterSib) dragPending.parentEl.insertBefore(dragPending.el, afterSib);
+                  else dragPending.parentEl.appendChild(dragPending.el);
+                  renderSelectedChromeForCurrent();
+                  break;
+                }
+              } else {
+                if (si < curIdx && ev.clientY < midY) {
+                  dragPending.parentEl.insertBefore(dragPending.el, sibEl);
+                  renderSelectedChromeForCurrent();
+                  break;
+                }
+                if (si > curIdx && ev.clientY > midY) {
+                  var afterVSib = liveSibs[si + 1] || null;
+                  if (afterVSib) dragPending.parentEl.insertBefore(dragPending.el, afterVSib);
+                  else dragPending.parentEl.appendChild(dragPending.el);
+                  renderSelectedChromeForCurrent();
+                  break;
+                }
+              }
+            }
+          }
+          return;
+        }
         if (!dragRafId) {
           dragRafId = scheduleGuideFrame(applyDragFrame);
         }
@@ -3296,6 +3562,44 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
   window.addEventListener('blur', function(){
     cancelActiveDrag(true);
   });
+  document.addEventListener('dragover', function(ev){
+    if (!enabled || !ev.dataTransfer) return;
+    var types = ev.dataTransfer.types ? Array.prototype.slice.call(ev.dataTransfer.types) : [];
+    if (types.indexOf('application/x-hidesign-component') === -1) return;
+    ev.preventDefault();
+    ev.dataTransfer.dropEffect = 'copy';
+    var el = closestTarget(ev);
+    if (el) scheduleHoverUpdate(el, false);
+  }, true);
+  document.addEventListener('drop', function(ev){
+    if (!enabled || !ev.dataTransfer) return;
+    var rawPayload = '';
+    try {
+      rawPayload = ev.dataTransfer.getData('application/x-hidesign-component');
+    } catch (e) {}
+    if (!rawPayload) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    var parsed = null;
+    try { parsed = JSON.parse(rawPayload); } catch (e) {}
+    if (!parsed || typeof parsed.html !== 'string' || !parsed.html.trim()) return;
+    var dropEl = closestTarget(ev) || (selectedTargetId ? findById(selectedTargetId) : null) || document.body;
+    var dropId = dropEl === document.body ? '__body__' : stableId(dropEl);
+    var dropTag = dropEl && dropEl.tagName ? dropEl.tagName.toLowerCase() : '';
+    var canDropInside = dropEl === document.body || (isLayoutContainer(dropEl) && dropTag !== 'button' && dropTag !== 'a');
+    var pos = canDropInside ? 'inside' : 'after';
+    if (!canDropInside && dropEl && dropEl.getBoundingClientRect) {
+      var dr = dropEl.getBoundingClientRect();
+      if (ev.clientY < dr.top + dr.height / 2) pos = 'before';
+    }
+    postToParent({
+      type: 'od-edit-drop-insert',
+      id: dropId,
+      position: pos,
+      html: parsed.html,
+      label: parsed.label || ''
+    });
+  }, true);
   function bootEditBridge(){
     postTargets();
   }
@@ -3335,6 +3639,11 @@ html[data-od-edit-mode] [data-od-editing="true"] {
 }
 [data-od-edit-guides-layer] .od-edit-guide-box-selected {
   border-style: solid;
+}
+[data-od-edit-guides-layer] .od-edit-guide-box-multi {
+  border-style: dashed;
+  border-width: 1.5px;
+  background: color-mix(in srgb, var(--selected, var(--accent, CanvasText)) 7%, transparent);
 }
 [data-od-edit-guides-layer] .od-edit-guide-handle {
   position: fixed;

@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server';
 import { loadDesignSystemBundle, renderProductSpecPdfBuffer } from '@hidesign/agent-core';
 import { getCustomDsRecord, getProjectById, resolveRequestUser } from '@hidesign/db';
 import {
+  buildW3cDtcgTokensJson,
   normalizeProjectScreens,
   resolveEntryScreenFilePath,
   resolveRequestUiLocale,
@@ -161,6 +162,21 @@ export async function GET(
     });
   }
 
+  if (format === 'dtcg-tokens') {
+    const dtcgJson = buildW3cDtcgTokensJson({
+      tokensCss: dsBundle.tokensCss,
+      designSystemSlug: project.productGraph.designSystemSlug,
+      designSystemName: dsHeaderLabel,
+      tweaks: project.productGraph.tweaks,
+    });
+    return new Response(dtcgJson, {
+      headers: {
+        'Content-Type': 'application/design-tokens+json; charset=utf-8',
+        'Content-Disposition': `attachment; filename="${safeSlug}.tokens.json"`,
+      },
+    });
+  }
+
   if (format === 'hidesign-json') {
     let customDesignSystem = undefined;
     if (dsBundle.isCustom) {
@@ -237,7 +253,18 @@ export async function GET(
     );
   }
   if (dsBundle.designMd) entries.push({ name: 'DESIGN.md', content: dsBundle.designMd });
-  if (dsBundle.tokensCss) entries.push({ name: 'tokens.css', content: dsBundle.tokensCss });
+  if (dsBundle.tokensCss) {
+    entries.push({ name: 'tokens.css', content: dsBundle.tokensCss });
+    entries.push({
+      name: 'design.tokens.json',
+      content: buildW3cDtcgTokensJson({
+        tokensCss: dsBundle.tokensCss,
+        designSystemSlug: project.productGraph.designSystemSlug,
+        designSystemName: dsHeaderLabel,
+        tweaks: project.productGraph.tweaks,
+      }),
+    });
+  }
   entries.push({
     name: 'sketch.excalidraw.json',
     content: project.sketchSceneJson || '{}',
