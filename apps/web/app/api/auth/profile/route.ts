@@ -44,6 +44,6 @@ export async function PATCH(request: Request) {
     });
     return NextResponse.json({ user: updated }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (err) {
-    return handleAuthRouteError(err, '更新个人资料失败');
+    return handleAuthRouteError(err, '更新个人资料失败', request);
   }
 }

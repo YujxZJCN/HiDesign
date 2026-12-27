@@ -3,12 +3,24 @@ import type { NotificationRecord } from './collabCrdt';
 let activeExactCatalog: Readonly<Record<string, string>> = {};
 let exactCatalogLoaded = false;
 let exactCatalogLoadPromise: Promise<Readonly<Record<string, string>>> | null = null;
+const defaultCatalogImporter = () => import('./i18nCatalog');
+let activeCatalogImporter: () => Promise<{ ZH_TO_EN_EXACT: Readonly<Record<string, string>> }> =
+  defaultCatalogImporter;
 
 export function registerEnglishExactCatalog(
   catalog: Readonly<Record<string, string>>
 ): void {
   activeExactCatalog = catalog;
-  exactCatalogLoaded = true;
+  exactCatalogLoaded = Object.keys(catalog).length > 0;
+  exactCatalogLoadPromise = null;
+}
+
+/** @internal Test-only hook to simulate offline dynamic chunk failure and subsequent recovery. */
+export function setEnglishExactCatalogImporterForTests(
+  importer: (() => Promise<{ ZH_TO_EN_EXACT: Readonly<Record<string, string>> }>) | null
+): void {
+  activeCatalogImporter = importer ?? defaultCatalogImporter;
+  exactCatalogLoadPromise = null;
 }
 
 export function isEnglishExactCatalogLoaded(): boolean {
@@ -20,7 +32,7 @@ export function ensureEnglishExactCatalogLoaded(): Promise<Readonly<Record<strin
     return Promise.resolve(activeExactCatalog);
   }
   if (!exactCatalogLoadPromise) {
-    exactCatalogLoadPromise = import('./i18nCatalog')
+    exactCatalogLoadPromise = activeCatalogImporter()
       .then((mod) => {
         registerEnglishExactCatalog(mod.ZH_TO_EN_EXACT);
         return mod.ZH_TO_EN_EXACT;
@@ -236,8 +248,8 @@ const ZH_TO_EN_PATTERNS: readonly PatternRule[] = [
   [/^我的工作空间\s*\((\d+)\)$/, (_m, n) => `My Workspaces (${n})`],
   [/^空间成员\s*[（(](\d+)[）)]$/, (_m, n) => `Members (${n})`],
   [/^全部成员\s*\((\d+)\)$/, (_m, n) => `All Members (${n})`],
-  [/^(.+?)\s*\(我\)\s*\((\d+)\)$/, (_m, name, n) => `${name} (You) (${n})`],
-  [/^(.+?)\s*\(我\)$/, (_m, name) => `${name} (You)`],
+  [/^(.+?)\s*\(我\)\s*\((\d+)\)$/, (_m, name, n) => `${formatCollaboratorDisplayName(name, 'en')} (You) (${n})`],
+  [/^(.+?)\s*\(我\)$/, (_m, name) => `${formatCollaboratorDisplayName(name, 'en')} (You)`],
   [/^(\d+)\s*位成员$/, (_m, n) => pluralEn(n, 'member')],
   [/^内部元素\s*\((\d+)\)$/, (_m, n) => `Child Elements (${n})`],
   [/^全部页面\s*[（(](\d+)(?:\s*页)?[）)]$/, (_m, n) => `All Screens (${n})`],
@@ -290,9 +302,9 @@ const ZH_TO_EN_PATTERNS: readonly PatternRule[] = [
   [/^已启用本地 CLI：(.+)$/, (_m, p) => `Enabled Local CLI: ${trSub(p)}`],
   [/^已保存模型配置：(.+)$/, (_m, p) => `Saved model settings: ${p}`],
   [/^已切换模型：(.+)$/, (_m, m) => `Switched model: ${trSub(m)}`],
-  [/^空间：(.+)$/, (_m, w) => `Workspace: ${w}`],
-  [/^当前空间：(.+)$/, (_m, w) => `Current workspace: ${w}`],
-  [/^切换空间：(.+)$/, (_m, w) => `Switch Workspace: ${w}`],
+  [/^空间：(.+)$/, (_m, w) => `Workspace: ${formatSystemWorkspaceDisplayName(w, 'en')}`],
+  [/^当前空间：(.+)$/, (_m, w) => `Current workspace: ${formatSystemWorkspaceDisplayName(w, 'en')}`],
+  [/^切换空间：(.+)$/, (_m, w) => `Switch Workspace: ${formatSystemWorkspaceDisplayName(w, 'en')}`],
   [/^(.+?)（只读模式）$/, (_m, x) => `${trSub(x)} (Read-only)`],
   [/^(.+?)（只读）$/, (_m, x) => `${trSub(x)} (Read-only)`],
   [/^(.+?)（(.+?)\s*·\s*只读模式）$/, (_m, a, b) => `${a} (${trSub(b)} · Read-only)`],
@@ -300,8 +312,8 @@ const ZH_TO_EN_PATTERNS: readonly PatternRule[] = [
   [/^当前角色[（(](.+?)[）)]无权执行此操作$/, (_m, r) => `Your current role (${trSub(r)}) does not have permission for this action`],
   [/^修改\s+(.+?)\s+的角色$/, (_m, name) => `Change role for ${name}`],
   [/^成员角色已更新为「(.+?)」$/, (_m, r) => `Member role updated to "${trSub(r)}"`],
-  [/^创建者：(.+?)（(.+?)）$/, (_m, name, role) => `Author: ${name} (${trSub(role)})`],
-  [/^创建者：(.+)$/, (_m, name) => `Author: ${name}`],
+  [/^创建者：(.+?)（(.+?)）$/, (_m, name, role) => `Author: ${formatCollaboratorDisplayName(name, 'en')} (${trSub(role)})`],
+  [/^创建者：(.+)$/, (_m, name) => `Author: ${formatCollaboratorDisplayName(name, 'en')}`],
   [/^当前有\s*(\d+)\s*位协作者同时在线[（(](.+)[）)]$/, (_m, n, mode) => `${pluralEn(n, 'collaborator')} online (${trSub(mode)})`],
 
   // --- Theme, State & Screen Tooltips ---
@@ -496,12 +508,12 @@ const ZH_TO_EN_PATTERNS: readonly PatternRule[] = [
   [/^质感自检结果未发生变化（当前 P0:\s*(\d+)，P1:\s*(\d+)）。$/, (_m, p0, p1) => `Craft audit unchanged (P0: ${p0}, P1: ${p1}).`],
   [/^设计审查清单（当前页检测到\s*(\d+)\s*项\s*P0\s*质感问题）$/, (_m, n) => `Design Critique (${pluralEn(n, 'P0 craft issue')} on active screen)`],
   [/^覆盖前自动备份[（(]草图\s*·\s*(\d+)\s*元素[）)]$/, (_m, n) => `Auto-backup before overwrite (Sketch · ${pluralEn(n, 'element')})`],
-  [/^覆盖前自动备份[（(](.+?)\s*·\s*并发改动[）)]$/, (_m, fp) => `Auto-backup before overwrite (${fp} · concurrent edit)`],
+  [/^覆盖前自动备份[（(](.+?)\s*·\s*并发改动[）)]$/, (_m, fp) => `Auto-backup before overwrite (${localizeBackupTargetName(fp)} · concurrent edit)`],
   [/^覆盖前自动备份[（(](.+?)[）)]$/, (_m, fp) => `Auto-backup before overwrite (${trSub(fp)})`],
-  [/^AI 覆盖前自动备份[（(](.+?)\s*·\s*并发改动[）)]$/, (_m, fp) => `Auto-backup before AI overwrite (${fp} · concurrent edit)`],
-  [/^删除页面前自动备份[（(](.+?)\s*·\s*并发改动[）)]$/, (_m, fp) => `Auto-backup before screen delete (${fp} · concurrent edit)`],
-  [/^删除页面前自动备份[（(](.+?)[）)]$/, (_m, fp) => `Auto-backup before screen delete (${fp})`],
-  [/^并发编辑自动备份[（(](.+?)[）)]$/, (_m, fp) => `Concurrent edit backup (${fp})`],
+  [/^AI 覆盖前自动备份[（(](.+?)\s*·\s*并发改动[）)]$/, (_m, fp) => `Auto-backup before AI overwrite (${localizeBackupTargetName(fp)} · concurrent edit)`],
+  [/^删除页面前自动备份[（(](.+?)\s*·\s*并发改动[）)]$/, (_m, fp) => `Auto-backup before screen delete (${localizeBackupTargetName(fp)} · concurrent edit)`],
+  [/^删除页面前自动备份[（(](.+?)[）)]$/, (_m, fp) => `Auto-backup before screen delete (${localizeBackupTargetName(fp)})`],
+  [/^并发编辑自动备份[（(](.+?)[）)]$/, (_m, fp) => `Concurrent edit backup (${localizeBackupTargetName(fp)})`],
   [/^恢复历史版本前自动备份[（(](.+?)[）)]$/, (_m, fp) => `Auto-backup before version restore (${trSub(fp)})`],
   [/^恢复整组快照前自动备份[（(](.+?)[）)]$/, (_m, fp) => `Auto-backup before batch restore (${trSub(fp)})`],
   [/^创建分支前自动备份[（(](.+?)[）)]$/, (_m, fp) => `Auto-backup before branching (${trSub(fp)})`],
@@ -512,9 +524,9 @@ const ZH_TO_EN_PATTERNS: readonly PatternRule[] = [
   [/^将当前画布基线切换至方案「(.+?)」$/, (_m, b) => `Switch live canvas baseline to branch "${trBranchName(b)}"`],
   [/^当前分支：(.+?)\s*·\s*点击打开版本树与快照（视觉对比、分支与回溯）$/, (_m, b) => `Active branch: ${trBranchName(b)} · Open Version History (visual diff, branches & rollback)`],
   [/^对比上一版「(.+?)」→「(.+?)」$/, (_m, a, b) => `Compare "${a}" → "${b}"`],
-  [/^历史预览\s*·\s*(.+)$/, (_m, l) => `Snapshot Preview · ${l}`],
-  [/^草图快照预览\s*·\s*(.+)$/, (_m, l) => `Sketch Snapshot · ${l}`],
-  [/^里程碑快照\s*·\s*(.+)$/, (_m, l) => `Milestone · ${l}`],
+  [/^历史预览\s*·\s*(.+)$/, (_m, l) => `Snapshot Preview · ${localizeSystemVersionLabel(l, 'en')}`],
+  [/^草图快照预览\s*·\s*(.+)$/, (_m, l) => `Sketch Snapshot · ${localizeSystemVersionLabel(l, 'en')}`],
+  [/^里程碑快照\s*·\s*(.+)$/, (_m, l) => `Milestone · ${localizeSystemVersionLabel(l, 'en')}`],
   [/^可见文案与界面标签变化\s*\((\d+)\)$/, (_m, n) => `Visible Copy & Label Changes (${n})`],
   [/^(.+?)\s*·\s*修改$/, (_m, r) => `${trSub(r)} · Updated`],
   [/^文案「(.+?)」→「(.+?)」$/, (_m, a, b) => `Copy "${a}" → "${b}"`],
@@ -554,25 +566,28 @@ const ZH_TO_EN_PATTERNS: readonly PatternRule[] = [
   [/^每个账号最多可创建\s*(\d+)\s*个工作空间$/, (_m, n) => `Each account can create up to ${n} workspaces`],
   [/^每个工作空间最多添加\s*(\d+)\s*个设计规范订阅$/, (_m, n) => `Each workspace supports up to ${n} design system subscriptions`],
   [/^单个空间最多保留\s*(\d+)\s*个有效邀请码，请先撤销旧邀请码$/, (_m, n) => `Maximum ${n} active invite codes per workspace — revoke an older code first`],
-  [/^请先转让以下共享空间的所有权或移除其他成员后再注销账号：(.+)$/, (_m, list) => `Transfer ownership or remove other members from these shared workspaces before deleting your account: ${list}`],
+  [/^请先转让以下共享空间的所有权或移除其他成员后再注销账号：(.+)$/, (_m, list) => `Transfer ownership or remove other members from these shared workspaces before deleting your account: ${list.split(/[、，,]\s*/).map((w) => formatSystemWorkspaceDisplayName(w.trim(), 'en')).join(', ')}`],
   [/^当前角色为只读权限（查看者），无权(.+)$/, (_m, act) => `Read-only Viewer role cannot perform this action (${trSub(act)})`],
   [/^请先登录工作空间后再(.+)$/, (_m, act) => `Please sign in to a workspace first (${trSub(act)})`],
   [/^请先配置模型或启用本地 CLI 后再(.+)$/, (_m, act) => `Configure a cloud model or enable Local CLI first`],
   [/^已有任务正在运行，请等待完成后再(.+)$/, () => `An AI run is currently active — please wait for it to finish`],
-  [/^(.+?)\s*尚未登录或本地授权已过期$/, (_m, cli) => `${cli} is not signed in or its local session expired`],
-  [/^(.+?)\s*尚未登录$/, (_m, cli) => `${cli} is not signed in`],
-  [/^API Key 认证失败（(.+?)\s*拒绝了当前密钥）$/, (_m, p) => `API key authentication failed (${p} rejected the key)`],
+  [/^(.+?)\s*尚未登录或本地授权已过期$/, (_m, cli) => `${trSub(cli)} is not signed in or its local session expired`],
+  [/^(.+?)\s*尚未登录$/, (_m, cli) => `${trSub(cli)} is not signed in`],
+  [/^API Key 认证失败（(.+?)\s*拒绝了当前密钥）$/, (_m, p) => `API key authentication failed (${trSub(p)} rejected the key)`],
   [/^模型「(.+?)」不存在或当前 Key 无权访问$/, (_m, m) => `Model "${m}" was not found or your key lacks access`],
   [/^当前模型「(.+?)」不支持图片输入$/, (_m, m) => `Active model "${m}" does not support image input`],
-  [/^模型账户余额不足或配额耗尽（(.+?)）$/, (_m, p) => `Insufficient balance or quota exhausted (${p})`],
+  [/^模型账户余额不足或配额耗尽（(.+?)）$/, (_m, p) => `Insufficient balance or quota exhausted (${trSub(p)})`],
   [/^上游模型服务暂时异常\s*\((.+)\)$/, (_m, code) => `Upstream model service temporarily unavailable (${code})`],
   [/^模型接口请求失败\s*\(HTTP\s*(\d+)\)$/, (_m, s) => `Model API request failed (HTTP ${s})`],
   [/^(?:保存|加载|更新|删除|创建|复制|导入|解析|网址解析|同步|批量同步|同步订阅|添加订阅|取消订阅|测试|请求|提交|换方向|复制设计规范|加载设计规范)失败\s*\((?:HTTP\s*)?(.+?)\)(?:[，,]\s*请检查网络或重新登录)?$/, (_m, code) => `Request failed (${code})`],
   [/^重连流中断：(.+?)｜请刷新页面或点击重试。$/, (_m, err) => `Stream interrupted: ${trSub(err)} — reload or click Retry.`],
+  [/^重连流中断：(.+)$/, (_m, err) => `Stream interrupted: ${trSub(err)}`],
   [/^网络连接中断：(.+?)｜请检查服务或网络状态后点击重试。$/, (_m, err) => `Connection interrupted: ${trSub(err)} — check your network and click Retry.`],
+  [/^网络连接中断：(.+)$/, (_m, err) => `Connection interrupted: ${trSub(err)}`],
   [/^重连进行中的任务失败\s*\(HTTP\s*(\d+)\)｜请点击重试继续生成。$/, (_m, s) => `Failed to reattach to running task (HTTP ${s}) — click Retry.`],
+  [/^重连进行中的任务失败\s*\(HTTP\s*(\d+)\)$/, (_m, s) => `Failed to reattach to running task (HTTP ${s})`],
   [/^(.+?)｜请打开右上角「模型配置」切换至云端 API。$/, (_m, reason) => `${trSub(reason)} — open "Model Settings" at top-right to switch to a Cloud API.`],
-  [/^请打开右上角「模型配置」检查\s*(.+?)\s*登录状态并运行连通性测试。$/, (_m, p) => `Open "Model Settings" at top-right to check ${p} sign-in status and run Test Connection.`],
+  [/^请打开右上角「模型配置」检查\s*(.+?)\s*登录状态并运行连通性测试。$/, (_m, p) => `Open "Model Settings" at top-right to check ${trSub(p)} sign-in status and run Test Connection.`],
 
   // --- Additional Dynamic Interpolated Phrases Across Modals, Critique, Workspace & Version Studio ---
   [
@@ -638,7 +653,7 @@ const ZH_TO_EN_PATTERNS: readonly PatternRule[] = [
     return `Restored batch snapshot${cleanLbl ? ` "${cleanLbl}"` : ''} (${pluralEn(n, 'screen')}${extraEn ? `, ${extraEn}` : ''})`;
   }],
   [/^(.+?)已更新完成$/, (_m, st) => `${trSub(st)} updated`],
-  [/^展开「(.+?)」的\s*(\d+)\s*次(?:连续|过程)微调$/, (_m, name, n) => `Expand ${pluralEn(n, 'grouped edit')} under "${name}"`],
+  [/^展开「(.+?)」的\s*(\d+)\s*次(?:连续|过程)微调$/, (_m, name, n) => `Expand ${pluralEn(n, 'grouped edit')} under "${localizeSystemVersionLabel(name, 'en')}"`],
   [/^收起\s*(\d+)\s*次(?:连续|过程)微调$/, (_m, n) => `Collapse ${pluralEn(n, 'grouped edit')}`],
   [/^原型页面：(.+)$/, (_m, fp) => `Screen: ${fp}`],
   [/^查看\s+(.+)$/, (_m, x) => `View ${trSub(x)}`],
@@ -657,25 +672,28 @@ const ZH_TO_EN_PATTERNS: readonly PatternRule[] = [
   [/^未在 GitHub 仓库\s+(.+?)\s+中发现可识别的设计规范文件.*$/, (_m, repo) => `No recognizable design system files found in GitHub repo ${repo}`],
   [/^已订阅该地址[（(](.+?)[）)]，.*$/, (_m, name) => `Already subscribed to this feed (${name})`],
   [/^无效的本地 CLI 模型名称[：:]「(.+?)」$/, (_m, m) => `Invalid Local CLI model ID: "${m}"`],
-  [/^(.+?)\s*执行超时\s*[（(](\d+)s[）)]$/, (_m, cli, s) => `${cli} timed out (${s}s)`],
+  [/^(.+?)\s*执行超时\s*[（(](\d+)s[）)]$/, (_m, cli, s) => `${trSub(cli)} timed out (${s}s)`],
   [/^未在系统 PATH 中找到\s+(.+?)\s+可执行文件$/, (_m, bin) => `Executable "${bin}" not found in system PATH`],
-  [/^未检测到\s+(.+?)\s+可执行文件$/, (_m, cli) => `${cli} executable not found`],
-  [/^未检测到\s+(.+?)[（(]缺少\s+`(.+?)`\s*命令[）)]$/, (_m, lbl, bin) => `${lbl} not detected (missing \`${bin}\` command)`],
+  [/^未检测到\s+(.+?)\s+可执行文件$/, (_m, cli) => `${trSub(cli)} executable not found`],
+  [/^未检测到\s+(.+?)[（(]缺少\s+`(.+?)`\s*命令[）)]$/, (_m, lbl, bin) => `${trSub(lbl)} not detected (missing \`${bin}\` command)`],
   [/^请先在本机安装对应 CLI 并确保在 PATH 中可用，完成后在终端运行\s+`(.+?)`。$/, (_m, cmd) => `Install the CLI on your machine, ensure it is in PATH, and run \`${cmd}\` in your terminal.`],
   [/^请在终端运行\s+`(.+?)`\s+重新授权，然后返回重试。$/, (_m, cmd) => `Run \`${cmd}\` in your terminal to re-authenticate, then retry.`],
-  [/^(.+?)\s*执行超时或网络连接异常$/, (_m, cli) => `${cli} timed out or hit a network error`],
-  [/^(.+?)\s*未能正常连接本地设计工具通道$/, (_m, cli) => `${cli} failed to connect to the local design tool bridge`],
-  [/^(.+?)\s*调用失败$/, (_m, cli) => `${cli} invocation failed`],
+  [/^(.+?)\s*执行超时或网络连接异常$/, (_m, cli) => `${trSub(cli)} timed out or hit a network error`],
+  [/^(.+?)\s*未能正常连接本地设计工具通道$/, (_m, cli) => `${trSub(cli)} failed to connect to the local design tool bridge`],
+  [/^(.+?)\s*调用失败$/, (_m, cli) => `${trSub(cli)} invocation failed`],
   [/^目标地址返回的内容类型[（(](.+?)[）)]不是网页 HTML$/, (_m, ct) => `Target URL returned "${ct}" instead of an HTML webpage`],
   [/^目标网址访问失败[（(]HTTP\s*(\d+)[）)]，请确认页面可公开访问$/, (_m, s) => `Failed to access target URL (HTTP ${s}) — ensure the page is publicly accessible`],
   [/^请求(.+?)超时[（(]>(.+?)s[）)]，请检查网络或地址是否可访问$/, (_m, _l, s) => `Request timed out (>${s}s) — check your network or verify the URL is reachable`],
-  [/^无法连接(.+?)[（(]网络请求失败(?:[：:](.+?))?[）)]，请检查网络连接或地址是否可访问$/, (_m, _l, d) => `Unable to connect${d ? ` (${d})` : ''} — check your network or verify the URL`],
-  [/^(.+?)(?:指向|域名解析到了)受限的(.+?)，已拦截（SSRF 防护）$/, (_m, _l, r) => `URL resolved to a restricted network range (${trSub(r)}) and was blocked (SSRF protection)`],
+  [/^无法连接(.+?)[（(]网络请求失败(?:[：:](.+?))?[）)]，请检查网络连接或地址是否可访问$/, (_m, _l, d) => `Unable to connect${d ? ` (${trSub(d)})` : ''} — check your network or verify the URL`],
+  [/^(.+?)域名解析到了本机或透明代理网关保留地址，已拦截（SSRF 防护）$/, () => `Hostname resolved to a loopback or reserved proxy address and was blocked (SSRF protection)`],
+  [/^(.+?)(?:指向|域名解析到了)(?:受限的)?(.+?)，已拦截（SSRF 防护）$/, (_m, _l, r) => `URL resolved to a restricted network range (${trSub(r)}) and was blocked (SSRF protection)`],
   [/^受保护部署模式下不允许(.+?)指向(.+?)（SSRF 防护）$/, () => `Private or loopback endpoints are blocked in protected deployment mode (SSRF protection)`],
   [/^当前鉴权模式未开启多账号管理，无法执行(.+)$/, () => `Multi-user account mode is not enabled for this action`],
   [/^仅已登录的(?:团队|本地)账号(?:会话)?可执行(.+)$/, () => `Please sign in with a workspace account to perform this action`],
   [/^密码重置邮件发送失败[：:]\s*(.+)$/, (_m, e) => `Failed to send password reset email: ${trSub(e)}`],
-  [/^(.+?)\s+的空间$/, (_m, u) => `${u}'s Workspace`],
+  [/^(.+?)\s+的空间$/, (_m, u) => `${formatCollaboratorDisplayName(u, 'en')}'s Workspace`],
+  [/^(\d+)\s*处片段$/, (_m, n) => pluralEn(n, 'snippet')],
+  [/^正在流式输出\s*(.+)$/, (_m, sz) => `Streaming ${sz}`],
 
   // --- Stage Proposals, Button-Triggered Prompts & Architecture Transitions ---
   [
@@ -845,7 +863,7 @@ const ZH_TO_EN_PATTERNS: readonly PatternRule[] = [
     (_m, r) => `${trSub(r)} — open "Model Settings" at top-right to switch to a Cloud API or enable Local CLI.`,
   ],
   [/^请在终端运行\s+`(.+?)`\s+完成授权登录$/, (_m, cmd) => `Run \`${cmd}\` in your terminal to sign in`],
-  [/^尚未登录\s+(.+)$/, (_m, cli) => `Not signed in to ${cli}`],
+  [/^尚未登录\s+(.+)$/, (_m, cli) => `Not signed in to ${trSub(cli)}`],
   [/^请输入有效的(.+)$/, (_m, l) => `Please enter a valid ${trSub(l)}`],
   [/^(.+?)格式不正确，请填写完整的 http\(s\):\/\/ 地址$/, (_m, l) => `Invalid ${trSub(l)} format — enter a full http(s):// URL`],
   [/^(.+?)仅支持 http:\/\/ 或 https:\/\/ 协议$/, (_m, l) => `${trSub(l)} only supports http:// or https:// protocols`],
@@ -854,7 +872,6 @@ const ZH_TO_EN_PATTERNS: readonly PatternRule[] = [
   [/^(.+?)指向云元数据地址，已出于安全原因拦截（SSRF 防护）$/, () => `URL points to a cloud metadata endpoint and was blocked (SSRF protection)`],
   [/^受保护部署模式下不允许(.+?)使用单标签内网服务名（SSRF 防护）$/, () => `Single-label internal hostnames are blocked in protected deployment mode (SSRF protection)`],
   [/^(.+?)未通过安全校验$/, (_m, l) => `${trSub(l)} failed security validation`],
-  [/^(.+?)域名解析到了本机或透明代理网关保留地址，已拦截（SSRF 防护）$/, () => `Hostname resolved to a loopback or reserved proxy address and was blocked (SSRF protection)`],
   [/^(.+?)重定向次数过多，已拦截（SSRF 防护）$/, () => `Too many redirects — request blocked (SSRF protection)`],
   [/^(.+?)返回了无效的重定向目标，已拦截（SSRF 防护）$/, () => `Invalid redirect target — request blocked (SSRF protection)`],
   [/^跳过无法拉取的引用文件\s+(.+)$/, (_m, ref) => `Skipped unreachable referenced file ${ref}`],
@@ -1254,6 +1271,36 @@ export function formatCollaboratorDisplayName(
   const guestMatch = /^(?:匿名)?访客\s+([0-9a-zA-Z#_-]+)$/.exec(trimmed);
   if (guestMatch) {
     return `Guest ${guestMatch[1]}`;
+  }
+  return raw;
+}
+
+const SYSTEM_WORKSPACE_NAME_MAP: Readonly<Record<string, string>> = {
+  'HiDesign 本地空间': 'HiDesign Local Studio',
+  'HiDesign 团队空间': 'HiDesign Team Workspace',
+  '默认空间': 'Default Workspace',
+  '共享工作空间': 'Shared Workspace',
+  '共享团队空间': 'Shared Team Workspace',
+};
+
+/**
+ * Localizes deterministic system-generated workspace names (e.g. `HiDesign 本地空间`,
+ * `HiDesign 团队空间`, `默认空间`, `Alex 的空间`) when `locale === 'en'` while keeping
+ * user-named workspaces (`砚山设计组`, `Acme Studio`) 100% verbatim.
+ */
+export function formatSystemWorkspaceDisplayName(
+  rawName: string | undefined | null,
+  locale: UiLocale = 'zh'
+): string {
+  const raw = typeof rawName === 'string' ? rawName : '';
+  if (locale !== 'en' || !raw) return raw;
+  const trimmed = raw.trim();
+  if (!trimmed) return raw;
+  const mapped = SYSTEM_WORKSPACE_NAME_MAP[trimmed];
+  if (mapped) return mapped;
+  const personalMatch = /^(.+?)\s+的空间$/.exec(trimmed);
+  if (personalMatch) {
+    return `${formatCollaboratorDisplayName(personalMatch[1].trim(), 'en')}'s Workspace`;
   }
   return raw;
 }

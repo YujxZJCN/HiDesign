@@ -10,7 +10,7 @@ export async function GET(request: Request) {
   if (!user) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
-  const denied = checkWorkspacePermission(user, 'vault:manage');
+  const denied = checkWorkspacePermission(user, 'vault:manage', request);
   if (denied) return denied;
 
   const url = new URL(request.url);

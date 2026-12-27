@@ -27,6 +27,7 @@ import {
 import {
   checkRequestByokPermission,
   checkWorkspacePermission,
+  localizeRequestError,
 } from '../../../src/lib/authz';
 import {
   API_BODY_LIMIT_ASSETS_BYTES,
@@ -135,7 +136,7 @@ export async function POST(request: Request) {
   try {
     const user = await resolveRequestUser(request);
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    const denied = checkWorkspacePermission(user, 'design_system:write');
+    const denied = checkWorkspacePermission(user, 'design_system:write', request);
     if (denied) return denied;
 
     const rl = await checkRateLimit(
@@ -146,7 +147,7 @@ export async function POST(request: Request) {
     if (!rl.allowed) {
       const retryAfter = Math.max(1, rl.resetAtEpochSec - Math.floor(Date.now() / 1000));
       return NextResponse.json(
-        { error: '创建设计规范过于频繁，请稍后再试' },
+        { error: localizeRequestError(request, '创建设计规范过于频繁，请稍后再试') },
         {
           status: 429,
           headers: {
@@ -169,11 +170,14 @@ export async function POST(request: Request) {
     const reqLocale = resolveRequestUiLocale(request.headers, body.locale);
     const isClone = Boolean(body.cloneFromSlug?.trim());
     if (!isClone) {
-      const byokDenied = checkRequestByokPermission(user, body.byok);
+      const byokDenied = checkRequestByokPermission(user, body.byok, request);
       if (byokDenied) return byokDenied;
     }
     if (!isClone && !body.name?.trim()) {
-      return NextResponse.json({ error: '请填写品牌设计系统名称' }, { status: 400 });
+      return NextResponse.json(
+        { error: localizeRequestError(request, '请填写品牌设计系统名称') },
+        { status: 400 }
+      );
     }
     const vaultByok = isClone
       ? undefined
@@ -192,7 +196,10 @@ export async function POST(request: Request) {
       } catch (urlErr) {
         const diag = formatModelErrorForUser(urlErr, vaultByok.provider, vaultByok.model);
         return NextResponse.json(
-          { error: diag.error, hint: diag.hint },
+          {
+            error: localizeRequestError(request, diag.error),
+            hint: diag.hint ? localizeRequestError(request, diag.hint) : diag.hint,
+          },
           { status: 400 }
         );
       }
@@ -208,7 +215,7 @@ export async function POST(request: Request) {
       const currentUsage = await getPersistentWorkspaceUsage(user.workspaceId);
       if (isDailyRunQuotaExceeded(currentUsage)) {
         return NextResponse.json(
-          { error: `已达到今日额度上限 (${currentUsage.dailyRunLimit} 次)` },
+          { error: localizeRequestError(request, `已达到今日额度上限 (${currentUsage.dailyRunLimit} 次)`) },
           { status: 429 }
         );
       }
@@ -267,7 +274,7 @@ export async function PUT(request: Request) {
   try {
     const user = await resolveRequestUser(request);
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    const denied = checkWorkspacePermission(user, 'design_system:write');
+    const denied = checkWorkspacePermission(user, 'design_system:write', request);
     if (denied) return denied;
     const parsedPut = await readJsonBodyWithLimit<UpdateCustomDesignSystemRequest>(request, {
       maxBytes: API_BODY_LIMIT_ASSETS_BYTES,
@@ -278,7 +285,7 @@ export async function PUT(request: Request) {
     }
     const body = parsedPut.data;
     if (!body.slug?.trim()) {
-      return NextResponse.json({ error: '缺少规范 slug' }, { status: 400 });
+      return NextResponse.json({ error: localizeRequestError(request, '缺少规范 slug') }, { status: 400 });
     }
     const updated = await updateCustomDesignSystem(body, user.workspaceId);
     const [catalog, bundle] = await Promise.all([
@@ -303,16 +310,16 @@ export async function DELETE(request: Request) {
   try {
     const user = await resolveRequestUser(request);
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    const denied = checkWorkspacePermission(user, 'design_system:write');
+    const denied = checkWorkspacePermission(user, 'design_system:write', request);
     if (denied) return denied;
     const url = new URL(request.url);
     const slug = url.searchParams.get('slug') || '';
     if (!slug) {
-      return NextResponse.json({ error: '缺少规范 slug' }, { status: 400 });
+      return NextResponse.json({ error: localizeRequestError(request, '缺少规范 slug') }, { status: 400 });
     }
     const removed = await deleteCustomDesignSystem(slug, user.workspaceId);
     if (!removed) {
-      return NextResponse.json({ error: '未找到自定义设计规范' }, { status: 404 });
+      return NextResponse.json({ error: localizeRequestError(request, '未找到自定义设计规范') }, { status: 404 });
     }
     const catalog = await loadAssetCatalog(user.workspaceId);
     return NextResponse.json({ ok: true, slug, catalog });

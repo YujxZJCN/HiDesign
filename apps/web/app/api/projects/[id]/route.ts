@@ -107,7 +107,7 @@ export async function PUT(
   try {
     const user = await resolveRequestUser(request);
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    const denied = checkWorkspacePermission(user, 'project:write');
+    const denied = checkWorkspacePermission(user, 'project:write', request);
     if (denied) return denied;
     const { id } = await context.params;
     const parsedPatch = await readJsonBodyWithLimit<
@@ -297,7 +297,7 @@ export async function POST(
         ? body.collabClientId.trim().slice(0, 80) || undefined
         : undefined;
     if (body.action === 'duplicate') {
-      const denied = checkWorkspacePermission(user, 'project:write');
+      const denied = checkWorkspacePermission(user, 'project:write', request);
       if (denied) return denied;
       const reqLocale = resolveRequestUiLocale(request.headers, body.locale);
       const cloned = await duplicateProject(id, user.workspaceId, { locale: reqLocale });
@@ -309,7 +309,7 @@ export async function POST(
       );
     }
     if (body.action === 'update-share') {
-      const denied = checkWorkspacePermission(user, 'project:share');
+      const denied = checkWorkspacePermission(user, 'project:share', request);
       if (denied) return denied;
       let updated;
       try {
@@ -358,7 +358,7 @@ export async function DELETE(
   try {
     const user = await resolveRequestUser(request);
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    const denied = checkWorkspacePermission(user, 'project:delete');
+    const denied = checkWorkspacePermission(user, 'project:delete', request);
     if (denied) return denied;
     const { id } = await context.params;
     await cancelProjectAgentRuns(id, user.workspaceId).catch(() => 0);

@@ -57,6 +57,6 @@ export async function POST(request: Request) {
       { headers: { 'Cache-Control': 'no-store' } }
     );
   } catch (err) {
-    return handleAuthRouteError(err, '修改密码失败');
+    return handleAuthRouteError(err, '修改密码失败', request);
   }
 }

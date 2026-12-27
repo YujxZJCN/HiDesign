@@ -24,7 +24,7 @@ export async function GET(request: Request) {
     const sessions = await listUserSessions(user, token);
     return NextResponse.json({ sessions }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (err) {
-    return handleAuthRouteError(err, '获取活跃会话失败');
+    return handleAuthRouteError(err, '获取活跃会话失败', request);
   }
 }
 
@@ -87,6 +87,6 @@ export async function DELETE(request: Request) {
       { headers: { 'Cache-Control': 'no-store' } }
     );
   } catch (err) {
-    return handleAuthRouteError(err, '注销会话失败');
+    return handleAuthRouteError(err, '注销会话失败', request);
   }
 }

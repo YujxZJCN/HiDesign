@@ -30,12 +30,23 @@ const PERMISSION_DENIED_MESSAGES: Partial<Record<WorkspacePermission, string>> =
   'workspace:transfer_ownership': '仅空间所有者可转让所有权',
 };
 
+export function localizeRequestError(request: Request, rawMessage: string): string {
+  const locale = resolveRequestUiLocale(request.headers);
+  return locale === 'en' ? translateUiText(rawMessage, 'en') : rawMessage;
+}
+
 export function checkWorkspacePermission(
   user: AuthUser,
   permission: WorkspacePermission,
-  customMessage?: string,
-  request?: Request
+  customMessageOrRequest?: string | Request,
+  requestArg?: Request
 ): NextResponse | null {
+  const customMessage =
+    typeof customMessageOrRequest === 'string' ? customMessageOrRequest : undefined;
+  const request =
+    customMessageOrRequest && typeof customMessageOrRequest !== 'string'
+      ? customMessageOrRequest
+      : requestArg;
   const allowed = hasWorkspacePermission(user.role, permission, {
     isWorkspaceOwner: user.isWorkspaceOwner,
   });

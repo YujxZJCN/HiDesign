@@ -84,6 +84,6 @@ export async function POST(request: Request) {
     });
     return res;
   } catch (err) {
-    return handleAuthRouteError(err, '重置密码失败');
+    return handleAuthRouteError(err, '重置密码失败', request);
   }
 }

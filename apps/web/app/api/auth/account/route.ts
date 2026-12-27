@@ -66,6 +66,6 @@ export async function DELETE(request: Request) {
     });
     return res;
   } catch (err) {
-    return handleAuthRouteError(err, '注销账号失败');
+    return handleAuthRouteError(err, '注销账号失败', request);
   }
 }

@@ -116,7 +116,10 @@ export const DESIGN_SYSTEM_BODY_FONT_PRESETS: readonly FontStackPreset[] = [
   },
 ];
 
-export const FALLBACK_DESIGN_MD_HEADER_RE = /^# .+ — 自定义视觉设计规范\r?\n/;
+export const FALLBACK_DESIGN_MD_HEADER_RE =
+  /^# .+ — (?:自定义视觉设计规范|Custom Visual Design System)\r?\n/;
+export const ENGLISH_FALLBACK_DESIGN_MD_HEADER_RE =
+  /^# .+ — Custom Visual Design System\r?\n/;
 
 const STRICT_HEX_COLOR_RE = /^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
 const INLINE_HEX_EXTRACT_RE = /(?<![0-9a-zA-Z_-])(#(?:[0-9a-f]{6}|[0-9a-f]{3}))(?![0-9a-fA-F])/i;
@@ -820,13 +823,41 @@ export function buildFallbackDesignMd(opts: {
   radius: number;
   fontDisplay: string;
   fontBody: string;
+  locale?: UiLocale;
 }): string {
-  const name = cleanSingleLineMeta(opts.name) || '自定义规范';
-  const category = cleanSingleLineMeta(opts.category) || '自定义品牌';
+  const isEn = opts.locale === 'en';
+  const name = cleanSingleLineMeta(opts.name) || (isEn ? 'Custom Design System' : '自定义规范');
+  const rawCategory = cleanSingleLineMeta(opts.category) || (isEn ? 'Custom Brand' : '自定义品牌');
+  const category = isEn ? translateUiText(rawCategory, 'en') : rawCategory;
   const mood = cleanSingleLineMeta(opts.mood) || 'minimal';
   const description = cleanSingleLineMeta(opts.description);
   const fontDisplay = cleanSingleLineMeta(opts.fontDisplay);
   const fontBody = cleanSingleLineMeta(opts.fontBody);
+  if (isEn) {
+    return `# ${name} — Custom Visual Design System
+
+## 1. Style Positioning
+- **Category**: ${category}
+- **Mood**: ${mood}
+- **Summary**: ${description}
+
+## 2. Color System (70–90% Neutral Surfaces + Restrained Single Accent)
+- **Canvas Background (\`--bg\`)**: \`${opts.bg}\`
+- **Elevated Surface (\`--surface\`)**: \`${opts.surface}\`
+- **Primary Foreground (\`--fg\`)**: \`${opts.fg}\`
+- **Secondary Muted (\`--muted\`)**: \`${opts.muted}\`
+- **Accent (\`--accent\`)**: \`${opts.accent}\` (Foreground on accent \`--accent-on\`: \`${opts.accentOn}\`, reserved for primary actions & active states)
+- **Divider / Border (\`--border\`)**: \`${opts.border}\`
+
+## 3. Radius & Elevation
+- **Default Radius (\`--radius-md\`)**: \`${opts.radius}px\` (compact controls \`${Math.max(2, opts.radius - 2)}px\`, containers \`${opts.radius + 4}px\`)
+- **Borders & Shadows**: Separate hierarchy primarily with hairline \`${opts.border}\` dividers and restrained elevation.
+
+## 4. Typography
+- **Display Font (\`--font-display\`)**: \`${fontDisplay}\` (\`line-height: 1.2–1.35\`)
+- **Body Font (\`--font-body\`)**: \`${fontBody}\` (\`line-height: 1.55–1.7\`, \`tabular-nums\` for metrics & timestamps)
+`;
+  }
   return `# ${name} — 自定义视觉设计规范
 
 ## 1. 风格定位
@@ -881,7 +912,10 @@ export function syncDesignMdAfterTokenPatch(
   }
 ): string {
   if (!existingMd.trim() || FALLBACK_DESIGN_MD_HEADER_RE.test(existingMd)) {
-    return buildFallbackDesignMd(next);
+    return buildFallbackDesignMd({
+      ...next,
+      locale: ENGLISH_FALLBACK_DESIGN_MD_HEADER_RE.test(existingMd) ? 'en' : 'zh',
+    });
   }
   // For custom-authored DESIGN.md, conservatively update unambiguous changed hex tokens
   const prevHexEntries: Array<[string, string]> = [
@@ -982,7 +1016,7 @@ export function extractStructuredTokensFromBundle(
     ? Math.max(0, Math.min(32, Math.round(Number(radiusMatch[1]))))
     : 10;
 
-  const mdMoodMatch = designMd.match(/-\s*\*\*气质\*\*[：:]\s*([a-z]+)/i);
+  const mdMoodMatch = designMd.match(/-\s*\*\*(?:气质|Mood)\*\*[：:]\s*([a-z]+)/i);
   const mdMood = mdMoodMatch?.[1]?.toLowerCase() as DesignSystemStyleMood | undefined;
   let styleMood: DesignSystemStyleMood;
   if (mdMood && VALID_MOODS.has(mdMood) && (mdMood === 'dark') === isDark) {

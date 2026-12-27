@@ -539,7 +539,11 @@ export async function registerUser(
         workspaceId = sharedWorkspace
           ? DEFAULT_WORKSPACE_ID
           : `ws-${crypto.randomBytes(6).toString('hex')}`;
-        workspaceName = sharedWorkspace ? sharedWorkspaceName : `${displayName} 的空间`;
+        workspaceName = sharedWorkspace
+          ? sharedWorkspaceName
+          : input.preferredLocale === 'en'
+            ? `${displayName}'s Workspace`
+            : `${displayName} 的空间`;
 
         if (sharedWorkspace) {
           // Serialize ws-demo ownership creation/reclaim with deleteUserAccount & member mutations
@@ -688,7 +692,11 @@ export async function registerUser(
       workspaceId = sharedWorkspace
         ? DEFAULT_WORKSPACE_ID
         : `ws-${crypto.randomBytes(6).toString('hex')}`;
-      workspaceName = sharedWorkspace ? sharedWorkspaceName : `${displayName} 的空间`;
+      workspaceName = sharedWorkspace
+        ? sharedWorkspaceName
+        : input.preferredLocale === 'en'
+          ? `${displayName}'s Workspace`
+          : `${displayName} 的空间`;
 
       if (sharedWorkspace) {
         let existingShared = store.workspaces.find((w) => w.id === DEFAULT_WORKSPACE_ID);

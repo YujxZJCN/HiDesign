@@ -5,18 +5,22 @@ import {
   computeContrastOnColor,
   computeContrastRatio,
   DESIGN_SYSTEM_CATEGORIES,
+  formatDesignSystemTag,
   getDefaultFontsForMood,
   getDesignSystemCategoryMeta,
   inferDesignSystemCategoryFromText,
   isDarkHexColor,
   isValidCssColorInput,
+  localizeDesignSystemDescription,
   normalizeRadiusPx,
   normalizeToHex6,
   sanitizeCssColor,
   sanitizeCssFontStack,
+  translateUiText,
   type DesignSystemCatalogItem,
   type DesignSystemStyleMood,
   type ExtractWebsiteDesignSystemRequest,
+  type UiLocale,
   type WebsiteDesignExtractionDraft,
   type WebsiteDesignExtractionEvidence,
 } from '@hidesign/shared';
@@ -825,8 +829,11 @@ const GENERIC_PAGE_TITLE_SEGMENT_RE =
 function deriveWebsiteName(
   hostname: string,
   ogSiteName?: string,
-  pageTitle?: string
+  pageTitle?: string,
+  locale: UiLocale = 'zh'
 ): string {
+  const isEn = locale === 'en';
+  const suffix = isEn ? ' Style' : ' 风格';
   const cleanSite = (ogSiteName || '').trim();
   if (
     cleanSite &&
@@ -834,14 +841,14 @@ function deriveWebsiteName(
     cleanSite.length <= 32 &&
     !GENERIC_PAGE_TITLE_SEGMENT_RE.test(cleanSite)
   ) {
-    return `${cleanSite} 风格`;
+    return `${cleanSite}${suffix}`;
   }
   const titleParts = (pageTitle || '')
     .split(/\s*(?:\||\\|\/|—|–|·|:|(?:\s-\s))\s*/)
     .map((s) => s.trim())
     .filter((s) => s.length >= 2 && s.length <= 28 && !GENERIC_PAGE_TITLE_SEGMENT_RE.test(s));
   if (titleParts.length > 0) {
-    return `${titleParts[0]} 风格`;
+    return `${titleParts[0]}${suffix}`;
   }
   const hostBase = hostname
     .replace(/^www\./i, '')
@@ -850,8 +857,10 @@ function deriveWebsiteName(
     .trim();
   const titleCased = hostBase
     ? hostBase.charAt(0).toUpperCase() + hostBase.slice(1)
-    : '网页品牌';
-  return `${titleCased} 风格`;
+    : isEn
+      ? 'Web Brand'
+      : '网页品牌';
+  return `${titleCased}${suffix}`;
 }
 
 function buildExtractedDesignMd(opts: {
@@ -873,7 +882,44 @@ function buildExtractedDesignMd(opts: {
   fontBody: string;
   detectedFonts: string[];
   isDark: boolean;
+  locale?: UiLocale;
 }): string {
+  if (opts.locale === 'en') {
+    const fontHintEn =
+      opts.detectedFonts.length > 0
+        ? `Extracted from site font stack: ${opts.detectedFonts.slice(0, 4).join(' / ')} (with modern sans/serif fallbacks).`
+        : 'Modern geometric & legible system font fallback stack.';
+    return `# ${opts.name} — URL-Extracted Visual Design System
+
+> Visual grammar extracted from \`${opts.sourceUrl}\` (reuses palette, typography, border radius & surface hierarchy only — zero copied brand assets or product copy)
+
+## 1. Style Positioning
+- **Category**: ${translateUiText(opts.category, 'en')}
+- **Mood**: ${opts.mood} (${opts.isDark ? 'Dark UI' : 'Light UI'})
+- **Summary**: ${opts.description}
+
+## 2. Color System (70–90% Neutral Canvas + Restrained Primary Accent)
+- **Canvas Background (\`--bg\`)**: \`${opts.bg}\`
+- **Elevated Surface (\`--surface\`)**: \`${opts.surface}\`
+- **Primary Foreground (\`--fg\`)**: \`${opts.fg}\`
+- **Secondary Muted (\`--muted\`)**: \`${opts.muted}\`
+- **Brand Accent (\`--accent\`)**: \`${opts.accent}\` (CTA foreground \`--accent-on\`: \`${opts.accentOn}\`, reserved for primary actions & active states)
+- **Divider / Border (\`--border\`)**: \`${opts.border}\`
+
+## 3. Typography & Font Hierarchy
+- **Display Font (\`--font-display\`)**: \`${opts.fontDisplay}\` (\`line-height: 1.2–1.35\`)
+- **Body Font (\`--font-body\`)**: \`${opts.fontBody}\` (\`line-height: 1.55–1.7\`, \`tabular-nums\` for metrics & timestamps)
+- **Font Provenance**: ${fontHintEn}
+
+## 4. Radius, Borders & Elevation
+- **Default Radius (\`--radius-md\`)**: \`${opts.radius}px\` (compact controls \`${Math.max(2, opts.radius - 2)}px\`, containers \`${opts.radius + 4}px\`)
+- **Hierarchy**: Separate containers primarily with \`1px solid var(--border)\` and subtle \`--bg\` / \`--surface\` luminance contrast rather than heavy drop shadows.
+
+## 5. Component & Restraint Rules
+- Primary buttons strictly pair \`--accent\` + \`--accent-on\` with one focal CTA per viewport; secondary controls use ghost or \`--surface\` bordered styles.
+- Strict Domain Firewall: inherit only \`${opts.hostname}\`'s visual grammar while authoring structure and copy purely for the target product domain.
+`;
+  }
   const fontHint =
     opts.detectedFonts.length > 0
       ? `提取自原站字体线索：${opts.detectedFonts.slice(0, 4).join(' / ')}（已附带中文无衬线/衬线回退栈以保障中文排版品质）。`
@@ -943,6 +989,7 @@ export function analyzeWebsiteDesignSignals(opts: {
   stylesheets: string[];
   nameOverride?: string;
   categoryOverride?: string;
+  locale?: UiLocale;
 }): AnalyzeWebsiteSignalsResult {
   const { finalUrl, html, stylesheets } = opts;
   const sourceUrl = opts.sourceUrl || finalUrl;
@@ -1547,9 +1594,10 @@ export function analyzeWebsiteDesignSignals(opts: {
     (opts.categoryOverride || '').trim().slice(0, 24) ||
     getDesignSystemCategoryMeta(inferredCatId).label;
 
+  const isEn = opts.locale === 'en';
   const name =
     (opts.nameOverride || '').trim().slice(0, 48) ||
-    deriveWebsiteName(hostname, ogSiteName, ogTitle || pageTitle);
+    deriveWebsiteName(hostname, ogSiteName, ogTitle || pageTitle, opts.locale);
   const slugHint = hostname
     .replace(/^www\./i, '')
     .replace(/[^a-z0-9]+/g, '-')
@@ -1563,15 +1611,19 @@ export function analyzeWebsiteDesignSignals(opts: {
       : '清爽浅色';
   const radiusLabel = radiusPx <= 4 ? '硬朗小圆角' : radiusPx >= 14 ? '柔和圆润' : '现代适中圆角';
   const fontStyleLabel = displayIsSerif ? '衬线标题' : displayIsMono ? '工程等宽' : '现代无衬线';
-  const description = `提炼自 ${hostname} 的视觉规范：${polarityLabel}、${fontStyleLabel}与${radiusLabel}（主强调色 ${normalizeToHex6(accent, accent)}）。`;
+  const zhDescription = `提炼自 ${hostname} 的视觉规范：${polarityLabel}、${fontStyleLabel}与${radiusLabel}（主强调色 ${normalizeToHex6(accent, accent)}）。`;
+  const description = isEn
+    ? localizeDesignSystemDescription(zhDescription, 'en')
+    : zhDescription;
 
+  const rawTags = [
+    polarityLabel,
+    fontStyleLabel,
+    radiusLabel,
+    hostname.replace(/^www\./i, '').slice(0, 20),
+  ];
   const tags = Array.from(
-    new Set([
-      polarityLabel,
-      fontStyleLabel,
-      radiusLabel,
-      hostname.replace(/^www\./i, '').slice(0, 20),
-    ])
+    new Set(isEn ? rawTags.map((t) => formatDesignSystemTag(t, 'en')) : rawTags)
   ).slice(0, 6);
 
   const tokensCss = buildCustomDesignTokensCss({
@@ -1609,6 +1661,7 @@ export function analyzeWebsiteDesignSignals(opts: {
     fontBody,
     detectedFonts,
     isDark,
+    locale: opts.locale,
   });
 
   const detectedColors = allDetectedColors
@@ -1681,6 +1734,7 @@ export function analyzeRenderedWebsiteCapture(opts: {
   capture: RenderedWebsiteCapture;
   nameOverride?: string;
   categoryOverride?: string;
+  locale?: UiLocale;
 }): AnalyzedRenderedWebsiteResult {
   const { sourceUrl, capture } = opts;
   const finalUrl = capture.finalUrl;
@@ -2166,9 +2220,15 @@ export function analyzeRenderedWebsiteCapture(opts: {
     (opts.categoryOverride || '').trim().slice(0, 24) ||
     getDesignSystemCategoryMeta(inferredCatId).label;
 
+  const isEn = opts.locale === 'en';
   const name =
     (opts.nameOverride || '').trim().slice(0, 48) ||
-    deriveWebsiteName(hostname, capture.ogSiteName, capture.ogTitle || capture.pageTitle);
+    deriveWebsiteName(
+      hostname,
+      capture.ogSiteName,
+      capture.ogTitle || capture.pageTitle,
+      opts.locale
+    );
   const slugHint =
     hostname
       .replace(/^www\./i, '')
@@ -2189,15 +2249,19 @@ export function analyzeRenderedWebsiteCapture(opts: {
         ? '柔和圆润'
         : '现代适中圆角';
   const fontStyleLabel = displayIsSerif ? '衬线标题' : displayIsMono ? '工程等宽' : '现代无衬线';
-  const description = `基于真实浏览器渲染提炼自 ${hostname} 的视觉规范：${polarityLabel}、${fontStyleLabel}与${radiusLabel}（主强调色 ${normalizeToHex6(accent, accent)}）。`;
+  const zhDescription = `基于真实浏览器渲染提炼自 ${hostname} 的视觉规范：${polarityLabel}、${fontStyleLabel}与${radiusLabel}（主强调色 ${normalizeToHex6(accent, accent)}）。`;
+  const description = isEn
+    ? localizeDesignSystemDescription(zhDescription, 'en')
+    : zhDescription;
 
+  const rawTags = [
+    polarityLabel,
+    fontStyleLabel,
+    pillDominant ? '胶囊按钮' : radiusLabel,
+    hostname.replace(/^www\./i, '').slice(0, 20),
+  ];
   const tags = Array.from(
-    new Set([
-      polarityLabel,
-      fontStyleLabel,
-      pillDominant ? '胶囊按钮' : radiusLabel,
-      hostname.replace(/^www\./i, '').slice(0, 20),
-    ])
+    new Set(isEn ? rawTags.map((t) => formatDesignSystemTag(t, 'en')) : rawTags)
   ).slice(0, 6);
 
   const tokensCss = buildCustomDesignTokensCss({
@@ -2235,12 +2299,18 @@ export function analyzeRenderedWebsiteCapture(opts: {
     fontBody,
     detectedFonts,
     isDark,
+    locale: opts.locale,
   });
   if (pillDominant) {
-    designMd = designMd.replace(
-      /- \*\*标准圆角/,
-      `- **按钮几何**：主操作 CTA 倾向全圆角胶囊形态（\`9999px\`），表单与卡片保持标准圆角秩序。\n- **标准圆角`
-    );
+    designMd = isEn
+      ? designMd.replace(
+          /- \*\*Default Radius/,
+          `- **Button Geometry**: Primary CTAs favor full-pill geometry (\`9999px\`), while forms and cards maintain standard border radii.\n- **Default Radius`
+        )
+      : designMd.replace(
+          /- \*\*标准圆角/,
+          `- **按钮几何**：主操作 CTA 倾向全圆角胶囊形态（\`9999px\`），表单与卡片保持标准圆角秩序。\n- **标准圆角`
+        );
   }
 
   const detectedColors = detectedPool
@@ -2661,6 +2731,7 @@ export async function extractDesignSystemFromWebsite(
       capture: browserCapture,
       nameOverride: input.name,
       categoryOverride: input.category,
+      locale: input.locale,
     });
     draft = rendered.draft;
     evidence = { ...rendered.evidence };
@@ -2785,6 +2856,7 @@ export async function extractDesignSystemFromWebsite(
       stylesheets,
       nameOverride: input.name,
       categoryOverride: input.category,
+      locale: input.locale,
     });
 
     draft = analyzed.draft;
@@ -2814,17 +2886,30 @@ export async function extractDesignSystemFromWebsite(
       const screenshotPng = browserCapture?.screenshotPng;
       const canUseVision = Boolean(screenshotPng && resolved.visionSupported);
 
-      const synthesisPrompt = [
-        `你是一位资深设计系统架构师。下面是从真实网站 ${evidence.finalUrl}（标题：${evidence.pageTitle || evidence.hostname}，简介：${evidence.metaDescription || '无'}）实测采集的视觉证据${canUseVision ? '（同时附带该网页真实首屏渲染截图）' : ''}：`,
-        ...visualFactsForLlm,
-        '',
-        '【硬性约束 — 必须严格遵守】',
-        `1. 必须忠实于实测视觉真相：当前页面实测为「${isDarkHexColor(draft.bgColor) ? '深色界面' : '浅色界面'}」（画布底色 ${draft.bgColor}），严禁将深色改为浅色或将浅色改为深色，严禁凭空捏造页面中不存在的强调色或名称。`,
-        '2. 仅提炼**领域无关、可直接用于新产品原型**的视觉设计语法（严禁照搬原站业务文案、品牌名或具体产品功能）。',
-        '3. 请严格先输出一个 ```json 代码块，字段为：',
-        '{"name":"简明中文规范名（<=24字，准确体现真实色调与气质）","category":"从以下8个标准分类中选1个：AI 与开发 | 效率与企业 | 金融与商业 | 消费与内容 | 设计与出版 | 极简与结构 | 质感与先锋 | 品牌定制","description":"1-2句中文视觉风格概括","tags":["3-4个简短中文风格标签"],"bg":"#...","surface":"#...","fg":"#...","muted":"#...","accent":"#...","radiusPx":8}',
-        '紧接着在代码块之后输出一份精炼实用的中文 DESIGN.md（包含风格定位、色彩使用比例与 --bg/--surface/--fg/--muted/--accent/--border 变量、中英文排版规范、圆角层级与组件交互守则）。',
-      ].join('\n');
+      const isEnExtract = input.locale === 'en';
+      const synthesisPrompt = isEnExtract
+        ? [
+            `You are a principal design system architect. Below are measured visual signals extracted from ${evidence.finalUrl} (Title: ${evidence.pageTitle || evidence.hostname}, Summary: ${evidence.metaDescription || 'n/a'})${canUseVision ? ' (the rendered first-fold screenshot is also attached)' : ''}:`,
+            ...visualFactsForLlm,
+            '',
+            '[Hard Constraints — Must Strictly Follow]',
+            `1. Stay faithful to the measured visual ground truth: this page is "${isDarkHexColor(draft.bgColor) ? 'Dark UI' : 'Light UI'}" (canvas background ${draft.bgColor}). Never flip dark to light or light to dark, and never invent accent colors absent from the page.`,
+            '2. Distill strictly **domain-agnostic, reusable visual design grammar** (never copy the source site’s business copy, brand trademarks, or product features).',
+            '3. Output strictly a ```json code fence first with these fields:',
+            '{"name":"Concise English system name (<=32 chars reflecting tone & palette)","category":"Pick 1 canonical category: AI 与开发 | 效率与企业 | 金融与商业 | 消费与内容 | 设计与出版 | 极简与结构 | 质感与先锋 | 品牌定制","description":"1-2 sentence English visual style summary","tags":["3-4 short English style tags"],"bg":"#...","surface":"#...","fg":"#...","muted":"#...","accent":"#...","radiusPx":8}',
+            'Immediately after the JSON fence, output a concise, practical English DESIGN.md (covering Style Positioning, Color Usage Ratio & --bg/--surface/--fg/--muted/--accent/--border tokens, Typography Hierarchy, Border Radius & Elevation, and Component Restraint Rules).',
+          ].join('\n')
+        : [
+            `你是一位资深设计系统架构师。下面是从真实网站 ${evidence.finalUrl}（标题：${evidence.pageTitle || evidence.hostname}，简介：${evidence.metaDescription || '无'}）实测采集的视觉证据${canUseVision ? '（同时附带该网页真实首屏渲染截图）' : ''}：`,
+            ...visualFactsForLlm,
+            '',
+            '【硬性约束 — 必须严格遵守】',
+            `1. 必须忠实于实测视觉真相：当前页面实测为「${isDarkHexColor(draft.bgColor) ? '深色界面' : '浅色界面'}」（画布底色 ${draft.bgColor}），严禁将深色改为浅色或将浅色改为深色，严禁凭空捏造页面中不存在的强调色或名称。`,
+            '2. 仅提炼**领域无关、可直接用于新产品原型**的视觉设计语法（严禁照搬原站业务文案、品牌名或具体产品功能）。',
+            '3. 请严格先输出一个 ```json 代码块，字段为：',
+            '{"name":"简明中文规范名（<=24字，准确体现真实色调与气质）","category":"从以下8个标准分类中选1个：AI 与开发 | 效率与企业 | 金融与商业 | 消费与内容 | 设计与出版 | 极简与结构 | 质感与先锋 | 品牌定制","description":"1-2句中文视觉风格概括","tags":["3-4个简短中文风格标签"],"bg":"#...","surface":"#...","fg":"#...","muted":"#...","accent":"#...","radiusPx":8}',
+            '紧接着在代码块之后输出一份精炼实用的中文 DESIGN.md（包含风格定位、色彩使用比例与 --bg/--surface/--fg/--muted/--accent/--border 变量、中英文排版规范、圆角层级与组件交互守则）。',
+          ].join('\n');
 
       let rawText = '';
       let reportedTokens = 0;
@@ -2933,6 +3018,7 @@ export async function extractDesignSystemFromWebsite(
     category: draft.category,
     description: draft.description,
     tokensCss: draft.tokensCss,
+    locale: input.locale,
   });
 
   if (input.previewOnly) {
@@ -2965,6 +3051,7 @@ export async function extractDesignSystemFromWebsite(
       tokensCss: draft.tokensCss,
       designMd: draft.designMd,
       skipLlmEnrichment: true,
+      locale: input.locale,
     },
     workspaceId
   );

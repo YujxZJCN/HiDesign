@@ -38,6 +38,6 @@ export async function POST(
       { headers: { 'Cache-Control': 'no-store' } }
     );
   } catch (err) {
-    return handleAuthRouteError(err, '切换空间失败');
+    return handleAuthRouteError(err, '切换空间失败', request);
   }
 }

@@ -2851,4 +2851,30 @@ export const ZH_TO_EN_EXACT: Readonly<Record<string, string>> = {
   '游戏娱乐': 'Gaming & Media',
   '新闻资讯': 'News & Publishing',
   '邀请码无效或已被撤销': 'Invalid or revoked invite code',
+  '尚未配置模型': 'No AI model configured',
+  '请点击右上角「模型配置」填写云端 API Key，或启用本机已登录的 Codex / Claude Code CLI。未配置期间仍可手绘草图、新建空白页、编辑源码与直改样式。':
+    'Open "Model Settings" at top-right to add a Cloud API key or enable a signed-in local Codex / Claude Code CLI. You can still sketch, add screens, edit code, and inspect styles directly.',
+  '服务重启导致本次生成中断': 'Server restart interrupted this run',
+  '你的原始提问已保留，点击「重试上一条」即可继续。':
+    'Your prompt was preserved — click "Retry Last Prompt" to continue.',
+  '上次生成在刷新期间中断': 'Previous generation was interrupted by a page reload',
+  '点击下方按钮可重新发送。': 'Click below to resend.',
+  '请刷新页面或点击重试。': 'Reload the page or click Retry.',
+  '请检查服务或网络状态后点击重试。': 'Check your network or server status and click Retry.',
+  '请点击重试继续生成。': 'Click Retry to continue generation.',
+  '请打开右上角「模型配置」切换至云端 API。':
+    'Open "Model Settings" at top-right to switch to a Cloud API.',
+  '请在右上角「模型配置」中切换云端 API 或启用本地 CLI 环境变量。':
+    'Open "Model Settings" at top-right to switch to a Cloud API or enable Local CLI.',
+  '当前服务端未启用本地 CLI': 'Local CLI is disabled on this server',
+  '本地 CLI 已被服务端禁用': 'Local CLI is disabled on this server',
+  '多租户鉴权模式下默认禁用宿主机本地 CLI':
+    'Host Local CLI is disabled by default in multi-user auth mode',
+  '默认空间': 'Default Workspace',
+  '共享工作空间': 'Shared Workspace',
+  '共享团队空间': 'Shared Team Workspace',
+  '自动匹配': 'Auto',
+  '首帧自检自动修复': 'First-frame auto-heal',
+  '检测到域名解析为透明代理 Fake-IP 地址段（常见于 Clash / Surge / Mihomo / Sing-box）；若服务端运行在 Docker 或代理网关后，请设置 HIDESIGN_ALLOW_FAKE_IP_PROXY=true，或切换代理为 Redir-Host / 直连模式。':
+    'Hostname resolved to a transparent proxy Fake-IP range (common with Clash / Surge / Mihomo / Sing-box). If running behind Docker or a proxy gateway, set HIDESIGN_ALLOW_FAKE_IP_PROXY=true or switch your proxy to Redir-Host / Direct mode.',
 };

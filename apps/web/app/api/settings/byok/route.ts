@@ -23,7 +23,7 @@ import {
   type AiProviderId,
   type ByokVaultStatus,
 } from '@hidesign/shared';
-import { checkWorkspacePermission } from '../../../../src/lib/authz';
+import { checkWorkspacePermission, localizeRequestError } from '../../../../src/lib/authz';
 import {
   API_BODY_LIMIT_AUTH_BYTES,
   readJsonBodyWithLimit,
@@ -54,7 +54,7 @@ export async function POST(request: Request) {
   try {
     const user = await resolveRequestUser(request);
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    const denied = checkWorkspacePermission(user, 'vault:manage');
+    const denied = checkWorkspacePermission(user, 'vault:manage', request);
     if (denied) return denied;
     const parsedBody = await readJsonBodyWithLimit<Record<string, unknown>>(request, {
       maxBytes: API_BODY_LIMIT_AUTH_BYTES,
@@ -66,15 +66,15 @@ export async function POST(request: Request) {
     let provider: AiProviderId = 'openrouter';
     if (rawProvider !== undefined && rawProvider !== null && rawProvider !== '') {
       if (typeof rawProvider !== 'string' || !isAiProviderId(rawProvider)) {
-        return NextResponse.json({ error: '不支持的模型供应商' }, { status: 400 });
+        return NextResponse.json({ error: localizeRequestError(request, '不支持的模型供应商') }, { status: 400 });
       }
       provider = rawProvider;
     }
     if (body.model !== undefined && body.model !== null && typeof body.model !== 'string') {
-      return NextResponse.json({ error: '模型名称格式不正确' }, { status: 400 });
+      return NextResponse.json({ error: localizeRequestError(request, '模型名称格式不正确') }, { status: 400 });
     }
     if (body.apiKey !== undefined && body.apiKey !== null && typeof body.apiKey !== 'string') {
-      return NextResponse.json({ error: 'API Key 格式不正确' }, { status: 400 });
+      return NextResponse.json({ error: localizeRequestError(request, 'API Key 格式不正确') }, { status: 400 });
     }
     if (body.baseUrl !== undefined && body.baseUrl !== null && typeof body.baseUrl !== 'string') {
       return NextResponse.json(
@@ -92,7 +92,7 @@ export async function POST(request: Request) {
       const policy = getLocalCliAccessPolicy();
       if (!policy.allowed) {
         return NextResponse.json(
-          { error: policy.reason || '当前环境已禁用本地 CLI 接入' },
+          { error: localizeRequestError(request, policy.reason || '当前环境已禁用本地 CLI 接入') },
           { status: 403 }
         );
       }
@@ -100,7 +100,7 @@ export async function POST(request: Request) {
 
     const model = ((body.model as string | undefined) || '').trim() || (isLocal ? LOCAL_CLI_DEFAULT_MODEL : '');
     if (!model) {
-      return NextResponse.json({ error: '请填写模型名称' }, { status: 400 });
+      return NextResponse.json({ error: localizeRequestError(request, '请填写模型名称') }, { status: 400 });
     }
     if (isLocal) {
       normalizeExplicitCliModel(model);
@@ -134,7 +134,7 @@ export async function PATCH(request: Request) {
   try {
     const user = await resolveRequestUser(request);
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    const denied = checkWorkspacePermission(user, 'vault:manage');
+    const denied = checkWorkspacePermission(user, 'vault:manage', request);
     if (denied) return denied;
     const parsedBody = await readJsonBodyWithLimit<{
       modelId?: unknown;
@@ -163,28 +163,28 @@ export async function PATCH(request: Request) {
       }
       const updatedVault = await updateWorkspaceModelRouting(user.workspaceId, patch);
       if (!updatedVault) {
-        return NextResponse.json({ error: '尚未保存任何模型配置' }, { status: 404 });
+        return NextResponse.json({ error: localizeRequestError(request, '尚未保存任何模型配置') }, { status: 404 });
       }
       return NextResponse.json({ vault: enrichVault(updatedVault) });
     }
 
     const modelId = typeof body.modelId === 'string' ? body.modelId.trim() : '';
     if (!modelId) {
-      return NextResponse.json({ error: '缺少目标模型 ID' }, { status: 400 });
+      return NextResponse.json({ error: localizeRequestError(request, '缺少目标模型 ID') }, { status: 400 });
     }
     const targetProvider = modelId.split('::')[0];
     if (isLocalCliProvider(targetProvider)) {
       const policy = getLocalCliAccessPolicy();
       if (!policy.allowed) {
         return NextResponse.json(
-          { error: policy.reason || '当前环境已禁用本地 CLI 接入' },
+          { error: localizeRequestError(request, policy.reason || '当前环境已禁用本地 CLI 接入') },
           { status: 403 }
         );
       }
     }
     const vault = await activateWorkspaceSavedModel(user.workspaceId, modelId);
     if (!vault) {
-      return NextResponse.json({ error: '未找到对应的已保存模型' }, { status: 404 });
+      return NextResponse.json({ error: localizeRequestError(request, '未找到对应的已保存模型') }, { status: 404 });
     }
     return NextResponse.json({ vault: enrichVault(vault) });
   } catch (err) {
@@ -198,7 +198,7 @@ export async function PATCH(request: Request) {
 export async function DELETE(request: Request) {
   const user = await resolveRequestUser(request);
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  const denied = checkWorkspacePermission(user, 'vault:manage');
+  const denied = checkWorkspacePermission(user, 'vault:manage', request);
   if (denied) return denied;
   const url = new URL(request.url);
   const modelId = url.searchParams.get('modelId')?.trim();

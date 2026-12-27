@@ -125,7 +125,7 @@ export async function POST(
   try {
     const user = await resolveRequestUser(request);
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    const denied = checkWorkspacePermission(user, 'project:write');
+    const denied = checkWorkspacePermission(user, 'project:write', request);
     if (denied) return denied;
 
     const { id } = await context.params;
@@ -143,7 +143,7 @@ export async function POST(
       return parsedBody.response;
     }
     const body = parsedBody.ok ? parsedBody.data : {};
-    const byokDenied = checkRequestByokPermission(user, body.byok);
+    const byokDenied = checkRequestByokPermission(user, body.byok, request);
     if (byokDenied) return byokDenied;
     const senderClientId =
       typeof body.collabClientId === 'string'
@@ -420,7 +420,7 @@ export async function DELETE(
 ) {
   const user = await resolveRequestUser(request);
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  const denied = checkWorkspacePermission(user, 'project:write');
+  const denied = checkWorkspacePermission(user, 'project:write', request);
   if (denied) return denied;
 
   const { id } = await context.params;

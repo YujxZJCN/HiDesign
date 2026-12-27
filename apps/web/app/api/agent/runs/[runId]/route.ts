@@ -15,7 +15,7 @@ export async function DELETE(
       headers: { 'Content-Type': 'application/json' },
     });
   }
-  const denied = checkWorkspacePermission(user, 'project:write');
+  const denied = checkWorkspacePermission(user, 'project:write', request);
   if (denied) return denied;
 
   const { runId } = await context.params;

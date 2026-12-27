@@ -51,7 +51,7 @@ export async function POST(request: Request) {
       headers: { 'Content-Type': 'application/json' },
     });
   }
-  const denied = checkWorkspacePermission(user, 'project:write');
+  const denied = checkWorkspacePermission(user, 'project:write', request);
   if (denied) return denied;
 
   const rl = await checkRateLimit(`agent:${user.workspaceId}`);
@@ -89,7 +89,7 @@ export async function POST(request: Request) {
     return parsedBody.response;
   }
   const body = parsedBody.data;
-  const byokDenied = checkRequestByokPermission(user, body.byok);
+  const byokDenied = checkRequestByokPermission(user, body.byok, request);
   if (byokDenied) return byokDenied;
 
   const project = await getProjectById(body.projectId, user.workspaceId);

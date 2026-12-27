@@ -15,7 +15,7 @@ import type {
   CreateDesignSystemSubscriptionRequest,
   UpdateDesignSystemSubscriptionRequest,
 } from '@hidesign/shared';
-import { checkWorkspacePermission } from '../../../../src/lib/authz';
+import { checkWorkspacePermission, localizeRequestError } from '../../../../src/lib/authz';
 import {
   API_BODY_LIMIT_AUTH_BYTES,
   readJsonBodyWithLimit,
@@ -79,7 +79,7 @@ export async function POST(request: Request) {
   try {
     const user = await resolveRequestUser(request);
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    const denied = checkWorkspacePermission(user, 'design_system:write');
+    const denied = checkWorkspacePermission(user, 'design_system:write', request);
     if (denied) return denied;
 
     const rl = await checkRateLimit(
@@ -90,7 +90,7 @@ export async function POST(request: Request) {
     if (!rl.allowed) {
       const retryAfter = Math.max(1, rl.resetAtEpochSec - Math.floor(Date.now() / 1000));
       return NextResponse.json(
-        { error: '订阅操作过于频繁，请稍后再试' },
+        { error: localizeRequestError(request, '订阅操作过于频繁，请稍后再试') },
         {
           status: 429,
           headers: {
@@ -112,7 +112,7 @@ export async function POST(request: Request) {
     if (body.action === 'sync') {
       const id = typeof body.id === 'string' ? body.id.trim() : '';
       if (!id) {
-        return NextResponse.json({ error: '缺少订阅 ID' }, { status: 400 });
+        return NextResponse.json({ error: localizeRequestError(request, '缺少订阅 ID') }, { status: 400 });
       }
       try {
         const result = await syncWorkspaceSubscription(id, user.workspaceId);
@@ -147,14 +147,14 @@ export async function POST(request: Request) {
 
     const createReq = body as unknown as CreateDesignSystemSubscriptionRequest;
     if (!createReq.url?.trim()) {
-      return NextResponse.json({ error: '请输入设计规范订阅地址' }, { status: 400 });
+      return NextResponse.json({ error: localizeRequestError(request, '请输入设计规范订阅地址') }, { status: 400 });
     }
 
     const out = await createAndSyncSubscription(createReq, user.workspaceId);
     return NextResponse.json(out, { status: 201 });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    return NextResponse.json({ error: msg }, { status: mapSubscriptionErrorStatus(msg) });
+    return NextResponse.json({ error: localizeRequestError(request, msg) }, { status: mapSubscriptionErrorStatus(msg) });
   }
 }
 
@@ -162,7 +162,7 @@ export async function PUT(request: Request) {
   try {
     const user = await resolveRequestUser(request);
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    const denied = checkWorkspacePermission(user, 'design_system:write');
+    const denied = checkWorkspacePermission(user, 'design_system:write', request);
     if (denied) return denied;
 
     const parsedBody = await readJsonBodyWithLimit<UpdateDesignSystemSubscriptionRequest>(request, {
@@ -173,7 +173,7 @@ export async function PUT(request: Request) {
     const body = parsedBody.data;
 
     if (!body.id?.trim()) {
-      return NextResponse.json({ error: '缺少订阅 ID' }, { status: 400 });
+      return NextResponse.json({ error: localizeRequestError(request, '缺少订阅 ID') }, { status: 400 });
     }
 
     try {
@@ -189,7 +189,7 @@ export async function PUT(request: Request) {
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    return NextResponse.json({ error: msg }, { status: mapSubscriptionErrorStatus(msg) });
+    return NextResponse.json({ error: localizeRequestError(request, msg) }, { status: mapSubscriptionErrorStatus(msg) });
   }
 }
 
@@ -201,22 +201,22 @@ export async function DELETE(request: Request) {
   try {
     const user = await resolveRequestUser(request);
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    const denied = checkWorkspacePermission(user, 'design_system:write');
+    const denied = checkWorkspacePermission(user, 'design_system:write', request);
     if (denied) return denied;
 
     const url = new URL(request.url);
     const id = (url.searchParams.get('id') || '').trim();
     if (!id) {
-      return NextResponse.json({ error: '缺少订阅 ID' }, { status: 400 });
+      return NextResponse.json({ error: localizeRequestError(request, '缺少订阅 ID') }, { status: 400 });
     }
     const removeItems = url.searchParams.get('removeItems') !== 'false';
     const out = await deleteWorkspaceSubscription(id, user.workspaceId, { removeItems });
     if (!out.removed) {
-      return NextResponse.json({ error: '未找到对应的设计规范订阅' }, { status: 404 });
+      return NextResponse.json({ error: localizeRequestError(request, '未找到对应的设计规范订阅') }, { status: 404 });
     }
     return NextResponse.json({ ok: true, ...out });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    return NextResponse.json({ error: msg }, { status: mapSubscriptionErrorStatus(msg) });
+    return NextResponse.json({ error: localizeRequestError(request, msg) }, { status: mapSubscriptionErrorStatus(msg) });
   }
 }

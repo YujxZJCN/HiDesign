@@ -143,7 +143,7 @@ export async function PATCH(
       { headers: { 'Cache-Control': 'no-store' } }
     );
   } catch (err) {
-    return handleAuthRouteError(err, '更新成员角色失败');
+    return handleAuthRouteError(err, '更新成员角色失败', request);
   }
 }
 
@@ -197,6 +197,6 @@ export async function DELETE(
       { headers: { 'Cache-Control': 'no-store' } }
     );
   } catch (err) {
-    return handleAuthRouteError(err, '移除成员失败');
+    return handleAuthRouteError(err, '移除成员失败', request);
   }
 }

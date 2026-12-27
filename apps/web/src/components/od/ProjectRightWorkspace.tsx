@@ -167,7 +167,7 @@ import {
   groupDesignSystemsForSelect,
   matchesDesignSystemFilters,
 } from '../../lib/designSystemDisplay';
-import { RawText, useI18n } from '../../lib/i18n';
+import { RawText, translateUiText, useI18n } from '../../lib/i18n';
 
 interface PendingPinDraft {
   elementId: string;
@@ -3588,7 +3588,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
           if (targetProjectId === project.id) {
             setEditNotice(
               localeRef.current === 'en'
-                ? `Failed to write edit: ${res.error ? t(res.error) : 'Target element not found'}`
+                ? `Failed to write edit: ${res.error ? translateUiText(res.error, 'en') : 'Target element not found'}`
                 : `未能写入：${res.error || '未找到对应节点'}`
             );
             setTimeout(() => setEditNotice(null), 2400);
@@ -9566,12 +9566,12 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                             className="pointer-events-none absolute top-3 left-3 z-20 inline-flex items-center gap-1.5 rounded-full border border-black/[0.1] bg-white/95 px-2.5 py-1 text-[11px] font-medium text-[#181715] shadow-[0_6px_18px_rgba(20,20,19,0.1)] backdrop-blur-md"
                           >
                             <Loader2 className="h-3 w-3 shrink-0 animate-spin text-[#181715]" />
-                            <span>正在流式构建画面</span>
+                            <span>{tx('正在流式构建画面', 'Live streaming preview')}</span>
                             <span className="font-mono text-[10.5px] text-[#68665f]">
                               <RawText>{streamingHtmlPreview.filePath}</RawText>
                             </span>
                             <span className="text-[10.5px] font-normal text-[#8a8880]">
-                              · 交互脚本将在生成后激活
+                              {tx('· 交互脚本将在生成后激活', '· Interactive scripts activate on completion')}
                             </span>
                           </div>
                         </div>
