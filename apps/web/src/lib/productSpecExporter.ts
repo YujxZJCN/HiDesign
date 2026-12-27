@@ -583,7 +583,9 @@ function buildPrintSafePrototypeSrcDoc(
 ): string {
   // Strip executable <script> tags so server-side PDF rendering never runs untrusted JS,
   // while preserving 100% of CSS, Design System tokens, SVG icons, and populated view state.
-  const staticHtml = (rawHtml || '').replace(/<script\b[\s\S]*?<\/script>/gi, '');
+  const staticHtml = (rawHtml || '')
+    .replace(/<script\b[\s\S]*?<\/script\s*>/gi, '')
+    .replace(/<\/?script\b[^>]*\/?>/gi, '');
   const standalone = buildStandaloneInlinedHtml(staticHtml, tokensCss, {
     ...tweaks,
     darkMode: polarity === 'dark',
@@ -1101,6 +1103,27 @@ export function buildMergedProductSpecDocument(
         : ''
     }
     ${
+      resolvedDecisions.length > 0
+        ? `<div class="card-box">
+            <div style="font-weight:600;margin-bottom:6px;">${
+              isEn ? 'Confirmed Scope &amp; Functional Decisions' : '已确认功能范围与关键决策'
+            }</div>
+            <ul style="margin:0;padding-left:18px;">
+              ${resolvedDecisions
+                .map((s) => {
+                  const labels = (s.resolvedValue || []).map(
+                    (valId) => s.options.find((o) => o.id === valId)?.label || valId
+                  );
+                  return `<li><strong>${escapeHtml(s.title)}:</strong> ${escapeHtml(
+                    labels.join(isEn ? ', ' : '、')
+                  )}</li>`;
+                })
+                .join('')}
+            </ul>
+          </div>`
+        : ''
+    }
+    ${
       coreTokens.length > 0
         ? `<div class="card-box">
             <div style="font-weight:600;margin-bottom:6px;">${
@@ -1305,12 +1328,16 @@ export function parseHiDesignProjectArchive(rawInput: unknown): ParsedHiDesignPr
       ? (rawGraph.tweaks as Record<string, unknown>)
       : {};
 
+  const rawGraphDsInput =
+    typeof rawGraph.designSystemSlug === 'string' ? rawGraph.designSystemSlug.trim() : '';
   const cleanDesignSystemSlug =
-    (typeof rawGraph.designSystemSlug === 'string' ? rawGraph.designSystemSlug.trim().toLowerCase() : '')
+    rawGraphDsInput
+      .toLowerCase()
       .replace(/[^a-z0-9-]+/g, '-')
       .replace(/-+/g, '-')
       .replace(/^-+|-+$/g, '')
-      .slice(0, 64) || 'claude';
+      .slice(0, 64)
+      .replace(/-+$/g, '') || 'claude';
 
   const rawScreens = Array.isArray(rawGraph.screens) ? rawGraph.screens.slice(0, 64) : [];
   const cleanScreens = rawScreens
@@ -1694,36 +1721,36 @@ export function parseHiDesignProjectArchive(rawInput: unknown): ParsedHiDesignPr
     !Array.isArray(obj.customDesignSystem)
   ) {
     const rawDs = obj.customDesignSystem as Record<string, unknown>;
-    const rawDsSlug = (typeof rawDs.slug === 'string' ? rawDs.slug.trim().toLowerCase() : '')
+    const rawDsSlugInput = typeof rawDs.slug === 'string' ? rawDs.slug.trim() : '';
+    const rawDsSlug = rawDsSlugInput
+      .toLowerCase()
       .replace(/[^a-z0-9-]+/g, '-')
       .replace(/-+/g, '-')
       .replace(/^-+|-+$/g, '')
-      .slice(0, 64);
-    const reservedBuiltins = new Set([
-      'claude',
-      'vercel',
-      'spotify',
-      'stripe',
-      'raycast',
-      'apple',
-      'framer',
-      'notion',
-      'supabase',
-      'github',
-      'linear',
-    ]);
-    // Prevent untrusted `.hidesign.json` archives from shadowing built-in design systems
-    const dsSlug = rawDsSlug
-      ? reservedBuiltins.has(rawDsSlug)
-        ? `custom-${rawDsSlug}`.slice(0, 64)
-        : rawDsSlug
-      : '';
+      .slice(0, 64)
+      .replace(/-+$/g, '');
+    const reservedBuiltins = new Set(
+      'airbnb,airtable,ant,apple,arc,atelier-zero,bento,brutalism,cal,claude,claymorphism,clean,clickhouse,cloudflare-kumo,cohere,coinbase,cursor,discord,duolingo,editorial,elevenlabs,figma,framer,github,glassmorphism,linear,minimal,notion,openai,raycast,shopify,slack,spotify,stripe,supabase,vercel'.split(
+        ','
+      )
+    );
     const rawManifest =
       rawDs.manifest && typeof rawDs.manifest === 'object' && !Array.isArray(rawDs.manifest)
         ? (rawDs.manifest as Partial<DesignSystemCatalogItem>)
         : null;
-    if (dsSlug && rawManifest && typeof rawDs.tokensCss === 'string') {
-      if (project.productGraph.designSystemSlug === rawDsSlug && dsSlug !== rawDsSlug) {
+    if (rawManifest && typeof rawDs.tokensCss === 'string') {
+      // Prevent untrusted `.hidesign.json` archives from shadowing built-in design systems,
+      // and preserve embedded custom DS even when source slug was empty or non-ASCII (e.g. CJK).
+      const dsSlug = !rawDsSlug
+        ? 'custom-imported'
+        : reservedBuiltins.has(rawDsSlug)
+          ? `custom-${rawDsSlug}`.slice(0, 64).replace(/-+$/g, '')
+          : rawDsSlug;
+      const projectReferencedEmbeddedDs =
+        (Boolean(rawDsSlug) && project.productGraph.designSystemSlug === rawDsSlug) ||
+        (Boolean(rawDsSlugInput) &&
+          rawGraphDsInput.toLowerCase() === rawDsSlugInput.toLowerCase());
+      if (projectReferencedEmbeddedDs && project.productGraph.designSystemSlug !== dsSlug) {
         project.productGraph.designSystemSlug = dsSlug;
       }
       customDesignSystem = {

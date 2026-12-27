@@ -68,15 +68,23 @@ export async function POST(request: Request) {
         .replace(/[^a-z0-9-]+/g, '-')
         .replace(/-+/g, '-')
         .replace(/^-+|-+$/g, '')
-        .slice(0, 64);
+        .slice(0, 64)
+        .replace(/-+$/g, '');
       const safeBaseSlug = !normDsSlug
         ? `custom-imported-${Date.now().toString(36).slice(-4)}`
         : builtinSlugs.has(normDsSlug)
-          ? `custom-${normDsSlug}`.slice(0, 64)
+          ? `custom-${normDsSlug}`.slice(0, 64).replace(/-+$/g, '')
           : normDsSlug;
+      const projectUsesEmbeddedDs =
+        parsedArchive.project.productGraph.designSystemSlug === ds.slug ||
+        parsedArchive.project.productGraph.designSystemSlug === normDsSlug ||
+        parsedArchive.project.productGraph.designSystemSlug === safeBaseSlug;
       const existingInWorkspace = await getCustomDsRecord(safeBaseSlug, user.workspaceId);
       if (existingInWorkspace) {
-        if (parsedArchive.project.productGraph.designSystemSlug !== safeBaseSlug) {
+        if (
+          projectUsesEmbeddedDs &&
+          parsedArchive.project.productGraph.designSystemSlug !== safeBaseSlug
+        ) {
           designSystemSlugOverride = safeBaseSlug;
         }
       } else {
@@ -84,37 +92,54 @@ export async function POST(request: Request) {
           isWorkspaceOwner: user.isWorkspaceOwner,
         });
         if (canWriteDs) {
-          let targetSlug = safeBaseSlug;
-          for (let attempt = 0; attempt < 6; attempt += 1) {
+          let persistedSlug: string | undefined = undefined;
+          for (let attempt = 0; attempt < 8; attempt += 1) {
+            const suffix =
+              attempt === 0
+                ? ''
+                : `-${Date.now().toString(36).slice(-4)}${Math.random().toString(36).slice(2, 6)}`;
+            const candidateSlug = suffix
+              ? `${safeBaseSlug
+                  .slice(0, Math.max(8, 64 - suffix.length))
+                  .replace(/-+$/g, '')}${suffix}`
+              : safeBaseSlug;
             const globalOwnerCheck =
-              builtinSlugs.has(targetSlug) || Boolean(await getCustomDsRecord(targetSlug));
-            if (!globalOwnerCheck) break;
-            const suffix = `-${Date.now().toString(36).slice(-4)}${Math.random()
-              .toString(36)
-              .slice(2, 5)}`;
-            targetSlug = `${safeBaseSlug.slice(0, Math.max(8, 64 - suffix.length))}${suffix}`;
+              builtinSlugs.has(candidateSlug) || Boolean(await getCustomDsRecord(candidateSlug));
+            if (globalOwnerCheck) continue;
+            try {
+              await upsertCustomDsRecord({
+                slug: candidateSlug,
+                workspaceId: user.workspaceId,
+                manifest: {
+                  ...ds.manifest,
+                  id: candidateSlug,
+                  slug: candidateSlug,
+                  isCustom: true,
+                },
+                designMd: ds.designMd,
+                tokensCss: ds.tokensCss,
+                componentsHtml: ds.componentsHtml,
+              });
+              persistedSlug = candidateSlug;
+              break;
+            } catch (dsErr) {
+              if (!/belongs to another workspace/i.test(String(dsErr)) || attempt === 7) {
+                throw dsErr;
+              }
+            }
           }
-          await upsertCustomDsRecord({
-            slug: targetSlug,
-            workspaceId: user.workspaceId,
-            manifest: {
-              ...ds.manifest,
-              id: targetSlug,
-              slug: targetSlug,
-              isCustom: true,
-            },
-            designMd: ds.designMd,
-            tokensCss: ds.tokensCss,
-            componentsHtml: ds.componentsHtml,
-          });
-          importedCustomDesignSystem = targetSlug;
-          if (targetSlug !== parsedArchive.project.productGraph.designSystemSlug) {
-            designSystemSlugOverride = targetSlug;
+          if (persistedSlug) {
+            importedCustomDesignSystem = persistedSlug;
+            if (
+              projectUsesEmbeddedDs &&
+              persistedSlug !== parsedArchive.project.productGraph.designSystemSlug
+            ) {
+              designSystemSlugOverride = persistedSlug;
+            }
+          } else if (projectUsesEmbeddedDs) {
+            designSystemSlugOverride = 'claude';
           }
-        } else if (
-          parsedArchive.project.productGraph.designSystemSlug === ds.slug ||
-          parsedArchive.project.productGraph.designSystemSlug === safeBaseSlug
-        ) {
+        } else if (projectUsesEmbeddedDs) {
           designSystemSlugOverride = 'claude';
         }
       }

@@ -1573,12 +1573,17 @@ function replaceOuterHtml(doc: Document, el: Element, html: string): { ok: true 
   const elements = Array.from(template.content.children);
   if (elements.length !== 1) return { ok: false, error: '替换的 HTML 必须且只能包含一个根元素。' };
   const next = elements[0]!;
+  const docRoot = doc.documentElement || doc.body;
   const preservedRootId = el.getAttribute('data-od-id') || next.getAttribute('data-od-id') || undefined;
-  const usedIds = collectUsedOdIds(doc.documentElement || doc.body);
-  if (preservedRootId) {
-    usedIds.delete(preservedRootId);
+  const usedIds = collectUsedOdIds(docRoot);
+  for (const ownId of collectUsedOdIds(el)) {
+    usedIds.delete(ownId);
   }
-  mintFreshSubtreeOdIds(next, usedIds, preservedRootId);
+  const usedDomIds = collectUsedDomIds(docRoot);
+  for (const ownDomId of collectUsedDomIds(el)) {
+    usedDomIds.delete(ownDomId);
+  }
+  mintFreshSubtreeOdIds(next, usedIds, preservedRootId, usedDomIds, true);
   if (el.getAttribute('data-od-edit') && !next.getAttribute('data-od-edit')) {
     next.setAttribute('data-od-edit', el.getAttribute('data-od-edit') ?? '');
   }
@@ -1628,6 +1633,12 @@ function collectUsedDomIds(root: Element): Set<string> {
     for (const child of Array.from(node.children)) {
       visit(child);
     }
+    const tplContent = (node as unknown as { content?: { children?: ArrayLike<Element> } }).content;
+    if (tplContent && tplContent !== (node as unknown) && tplContent.children) {
+      for (const child of Array.from(tplContent.children)) {
+        visit(child);
+      }
+    }
   };
   visit(root);
   return used;
@@ -1637,7 +1648,8 @@ function mintFreshSubtreeOdIds(
   rootEl: Element,
   usedIds: Set<string>,
   preferredRootId?: string,
-  usedDomIds?: Set<string>
+  usedDomIds?: Set<string>,
+  preserveUnseenExistingIds = false
 ): string {
   let seq = usedIds.size + 1;
   const nextId = (preferred?: string): string => {
@@ -1661,7 +1673,6 @@ function mintFreshSubtreeOdIds(
     node.removeAttribute('data-od-source-path');
     node.removeAttribute('data-od-edit-selected');
     node.removeAttribute('data-od-edit-touch-draggable');
-    node.removeAttribute('data-od-comment-id');
     if (!insideSvg && usedDomIds && node.hasAttribute('id')) {
       const curDomId = node.getAttribute('id') || '';
       if (!curDomId || usedDomIds.has(curDomId)) {
@@ -1671,16 +1682,28 @@ function mintFreshSubtreeOdIds(
       }
     }
     const hadOdId = node.hasAttribute('data-od-id');
+    const prevOdId = (node.getAttribute('data-od-id') || '').trim();
     if (
       tag !== 'script' &&
       tag !== 'style' &&
       (isRoot || hadOdId || (!insideSvg && STAMPABLE_SUBTREE_TAGS.has(tag)))
     ) {
-      const assigned = nextId(isRoot ? preferredRootId : undefined);
+      const candidatePreferred = isRoot
+        ? preferredRootId
+        : preserveUnseenExistingIds && prevOdId
+          ? prevOdId
+          : undefined;
+      const assigned = nextId(candidatePreferred);
+      if (!preserveUnseenExistingIds || assigned !== prevOdId) {
+        node.removeAttribute('data-od-comment-id');
+      }
       node.setAttribute('data-od-id', assigned);
       if (isRoot) rootMintedId = assigned;
-    } else if (hadOdId) {
-      node.removeAttribute('data-od-id');
+    } else {
+      node.removeAttribute('data-od-comment-id');
+      if (hadOdId) {
+        node.removeAttribute('data-od-id');
+      }
     }
     const childInSvg = tag === 'foreignobject' ? false : insideSvg || tag === 'svg';
     for (const child of Array.from(node.children)) {
@@ -1796,7 +1819,10 @@ function sanitizeInsertedComponentMarkup(rawHtml: string): string {
     .replace(/<\/?script\b[^>]*\/?>/gi, '')
     .replace(/<iframe\b[\s\S]*?<\/iframe\s*>/gi, '')
     .replace(/<\/?iframe\b[^>]*\/?>/gi, '')
-    .replace(/\son[a-z0-9_-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s/>]+)/gi, '')
+    .replace(
+      /(\s+|["'])on[a-z0-9_-]+\s*=\s*(?:"[^"]*"|'[^']*'|(?:[^\s/>]|\/(?!\s*>))+)/gi,
+      (_m, lead: string) => (lead === '"' || lead === "'" ? lead : '')
+    )
     .trim();
 }
 
@@ -1817,9 +1843,11 @@ function insertEditableHtml(
   if (nodes.length === 0) {
     return { ok: false, error: '插入的组件必须包含有效的 HTML 元素。' };
   }
-  const usedIds = collectUsedOdIds(doc.documentElement || doc.body);
+  const docRoot = doc.documentElement || doc.body;
+  const usedIds = collectUsedOdIds(docRoot);
+  const usedDomIds = collectUsedDomIds(docRoot);
   nodes.forEach((node, idx) => {
-    mintFreshSubtreeOdIds(node, usedIds, idx === 0 ? preferredNewId : undefined);
+    mintFreshSubtreeOdIds(node, usedIds, idx === 0 ? preferredNewId : undefined, usedDomIds);
   });
 
   if (position === 'inside') {

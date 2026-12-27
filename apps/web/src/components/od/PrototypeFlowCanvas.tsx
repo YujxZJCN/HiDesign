@@ -57,9 +57,12 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
 
   const [zoom, setZoom] = useState<number>(0.72);
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 32, y: 28 });
-  const [customPositions, setCustomPositions] = useState<Record<string, { x: number; y: number }>>(
-    {}
-  );
+  const [customPositionState, setCustomPositionState] = useState<{
+    projectId: string;
+    byNodeId: Record<string, { x: number; y: number }>;
+  }>(() => ({ projectId: project.id, byNodeId: {} }));
+  const customPositions =
+    customPositionState.projectId === project.id ? customPositionState.byNodeId : {};
   const [spacePressed, setSpacePressed] = useState(false);
 
   const zoomRef = useRef(zoom);
@@ -138,7 +141,7 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
     prevProjectIdRef.current = project.id;
     dragStateRef.current = null;
     setSpacePressed(false);
-    setCustomPositions({});
+    setCustomPositionState({ projectId: project.id, byNodeId: {} });
     setZoom(0.72);
     setPan({ x: 32, y: 28 });
     didInitialFitRef.current = false;
@@ -190,7 +193,14 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.code === 'Space') {
         const t = e.target as HTMLElement | null;
-        if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) {
+        if (
+          t &&
+          (t.tagName === 'INPUT' ||
+            t.tagName === 'TEXTAREA' ||
+            t.tagName === 'SELECT' ||
+            t.tagName === 'BUTTON' ||
+            t.isContentEditable)
+        ) {
           return;
         }
         setSpacePressed(true);
@@ -201,7 +211,17 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
     };
     const releasePanState = () => {
       setSpacePressed(false);
+      const activeDrag = dragStateRef.current;
       dragStateRef.current = null;
+      if (activeDrag && containerRef.current) {
+        try {
+          if (containerRef.current.hasPointerCapture(activeDrag.pointerId)) {
+            containerRef.current.releasePointerCapture(activeDrag.pointerId);
+          }
+        } catch {
+          // ignore
+        }
+      }
     };
     const onVisibilityChange = () => {
       if (document.hidden) releasePanState();
@@ -302,9 +322,12 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
       const z = zoomRef.current || 1;
       const nextX = Math.round(drag.startNodeX + (e.clientX - drag.startClientX) / z);
       const nextY = Math.round(drag.startNodeY + (e.clientY - drag.startClientY) / z);
-      setCustomPositions((prev) => ({
-        ...prev,
-        [drag.nodeId]: { x: nextX, y: nextY },
+      setCustomPositionState((prev) => ({
+        projectId: project.id,
+        byNodeId: {
+          ...(prev.projectId === project.id ? prev.byNodeId : {}),
+          [drag.nodeId]: { x: nextX, y: nextY },
+        },
       }));
     }
   };

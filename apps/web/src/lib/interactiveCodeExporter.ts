@@ -133,6 +133,29 @@ function claimUniqueIdentifier(base: string, used: Set<string>): string {
   return candidate;
 }
 
+const RESERVED_COMPONENT_IDENTIFIERS = new Set([
+  'React',
+  'Link',
+  'Metadata',
+  'RootLayout',
+  'useState',
+  'useEffect',
+  'useCallback',
+  'useSyncExternalStore',
+  'useRouter',
+  'useHiDesignStore',
+  'RouterLink',
+  'RouterView',
+  'App',
+  'ref',
+  'reactive',
+  'watch',
+  'onMounted',
+  'onUnmounted',
+  'defineProps',
+  'defineEmits',
+]);
+
 function isExternalHrefTarget(rawHref: string | undefined): boolean {
   if (!rawHref) return false;
   const trimmed = rawHref.trim();
@@ -145,23 +168,23 @@ function normalizeSvgTagName(rawTag: string, insideSvg: boolean): string {
   const lower = rawTag.toLowerCase();
   if (rawTag !== lower && rawTag !== rawTag.toUpperCase()) return rawTag;
   const compound = lower.replace(
-    /^(linear|radial|clip|text|foreign)(gradient|path|object)$/,
+    /^(linear|radial|clip|text|foreign|animate)(gradient|path|object|motion|transform)$/,
     (_m, a: string, b: string) => `${a}${b.charAt(0).toUpperCase()}${b.slice(1)}`
   );
   if (compound !== lower) return compound;
   if (lower.startsWith('fe') && lower.length > 2) {
     const rest = lower.slice(2);
+    if (/^func[rgba]$/.test(rest)) {
+      return `feFunc${rest.charAt(4).toUpperCase()}`;
+    }
     return (
       'fe' +
-      rest
-        .charAt(0)
-        .toUpperCase() +
+      rest.charAt(0).toUpperCase() +
       rest
         .slice(1)
-        .replace(/(matrix|shadow|blur|node|lighting|light|map)$/, (w) =>
+        .replace(/(matrix|shadow|blur|node|lighting|light|map|transfer)$/, (w) =>
           `${w.charAt(0).toUpperCase()}${w.slice(1)}`
         )
-        .replace(/^func([rgba])$/i, (_m, c: string) => `Func${c.toUpperCase()}`)
     );
   }
   return lower;
@@ -183,6 +206,9 @@ function toReactJsxAttrName(rawAttr: string, insideSvg: boolean): string {
   const lower = rawAttr.toLowerCase();
   const mapped = HTML_TO_JSX_ATTR.get(lower);
   if (mapped) return mapped;
+  if (lower === 'http-equiv') return 'httpEquiv';
+  if (lower === 'accept-charset') return 'acceptCharset';
+  if (lower === 'charset') return 'charSet';
   if (lower.includes(':')) {
     return lower.replace(/:([a-z])/g, (_m, c: string) => c.toUpperCase());
   }
@@ -192,6 +218,12 @@ function toReactJsxAttrName(rawAttr: string, insideSvg: boolean): string {
       ? camel.replace(/-([a-z])/g, (_m, c: string) => c.toUpperCase())
       : camel;
   }
+  const htmlCamel = lower.replace(
+    /^(date|allowfull|frame|src|input|enterkey|fetch|plays|auto|cell|enc|access|use)(time|screen|border|doc|mode|hint|priority|inline|play|capitalize|correct|padding|spacing|type|key|map)$/,
+    (_m, a: string, b: string) =>
+      `${a === 'allowfull' ? 'allowFull' : a === 'enterkey' ? 'enterKey' : a}${b.charAt(0).toUpperCase()}${b.slice(1)}`
+  );
+  if (htmlCamel !== lower) return htmlCamel;
   return rawAttr;
 }
 
@@ -274,10 +306,15 @@ export function screenFilePathToRoute(filePath: string, entryFilePath = 'index.h
   }
   const slug = clean
     .replace(/\.html?$/i, '')
-    .replace(/^\/+/, '')
-    .replace(/[^a-zA-Z0-9/_-]+/g, '-')
-    .replace(/-+/g, '-')
-    .replace(/(^-|-$)/g, '');
+    .split('/')
+    .map((seg) =>
+      seg
+        .replace(/[^a-zA-Z0-9_-]+/g, '-')
+        .replace(/-+/g, '-')
+        .replace(/(^-|-$)/g, '')
+    )
+    .filter(Boolean)
+    .join('/');
   return slug ? `/${slug}` : '/index';
 }
 
@@ -322,8 +359,9 @@ function resolveInternalRouteTarget(
 
 function parseHtmlFragmentToAst(rawBodyHtml: string): HtmlAstNode[] {
   const cleaned = (rawBodyHtml || '')
-    .replace(/<script\b[\s\S]*?<\/script>/gi, '')
-    .replace(/<style\b[\s\S]*?<\/style>/gi, '')
+    .replace(/<script\b[\s\S]*?<\/script\s*>/gi, '')
+    .replace(/<\/?script\b[^>]*\/?>/gi, '')
+    .replace(/<style\b[\s\S]*?<\/style\s*>/gi, '')
     .replace(/<!--[\s\S]*?-->/g, '')
     .replace(/<!doctype[^>]*>/gi, '')
     .replace(/<head\b[\s\S]*?<\/head>/gi, '')
@@ -849,14 +887,25 @@ function cssPropToJsxCamel(prop: string): string {
   return lower.replace(/-([a-z])/g, (_m, c: string) => c.toUpperCase());
 }
 
+function decodeHtmlAttrEntities(raw: string): string {
+  if (!raw.includes('&')) return raw;
+  return raw
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&amp;/gi, '&');
+}
+
 function splitCssDeclarations(rawStyle: string): string[] {
+  const decoded = decodeHtmlAttrEntities(rawStyle);
   const out: string[] = [];
   let cur = '';
   let quote: '"' | "'" | null = null;
   let escaped = false;
   let parenDepth = 0;
-  for (let i = 0; i < rawStyle.length; i += 1) {
-    const ch = rawStyle[i]!;
+  for (let i = 0; i < decoded.length; i += 1) {
+    const ch = decoded[i]!;
     if (escaped) {
       cur += ch;
       escaped = false;
@@ -870,6 +919,12 @@ function splitCssDeclarations(rawStyle: string): string[] {
     if (quote) {
       cur += ch;
       if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '/' && decoded[i + 1] === '*') {
+      const endComment = decoded.indexOf('*/', i + 2);
+      if (endComment < 0) break;
+      i = endComment + 1;
       continue;
     }
     if (ch === '"' || ch === "'") {
@@ -905,7 +960,10 @@ function inlineStyleToJsx(rawStyle: string): string | null {
     const idx = decl.indexOf(':');
     if (idx <= 0) continue;
     const rawKey = decl.slice(0, idx).trim();
-    const rawVal = decl.slice(idx + 1).trim();
+    const rawVal = decl
+      .slice(idx + 1)
+      .replace(/\s*!important\s*$/i, '')
+      .trim();
     if (!rawKey || !rawVal) continue;
     const jsxKey = cssPropToJsxCamel(rawKey);
     if (jsxKey.startsWith('--')) hasCustomProp = true;
@@ -1151,13 +1209,18 @@ export function buildInteractiveNextJsScreen(opts: {
     toPascalCase(`${normalized.slug}-${baseName}-Page`, 'PrototypePage');
   const screenPrefix = spec?.screenPrefix || toPascalCase(baseName, 'Screen');
 
+  const usedCompNames = opts.usedChildComponentNames ?? new Set<string>();
+  for (const reserved of RESERVED_COMPONENT_IDENTIFIERS) usedCompNames.add(reserved);
+  for (const s of plan.byFile.values()) usedCompNames.add(s.nextPageComponentName);
+  usedCompNames.add(compName);
+
   const ast = parseHtmlFragmentToAst(bodyHtml);
   const { rootNodes, machine } = extractInteractiveMachine(
     ast,
     rawHtml,
     screenPrefix,
     routeByScreenFile,
-    opts.usedChildComponentNames ?? new Set<string>()
+    usedCompNames
   );
 
   const childComponents: Array<{ path: string; componentName: string; code: string }> = [];
@@ -1217,7 +1280,7 @@ export default ${sub.componentName};
       },
       '      '
     );
-    const needsLink = modJsx.includes('<Link ');
+    const needsLink = /<Link\b/.test(modJsx);
     const needsRouter = modJsx.includes('router.push(');
     const modCode = `'use client';
 
@@ -1280,7 +1343,7 @@ export default ${mod.componentName};
     machine.modals.length > 0 ||
     machine.formFields.size > 0 ||
     machine.toggles.size > 0;
-  const needsLink = pageBodyJsx.includes('<Link ');
+  const needsLink = /<Link\b/.test(pageBodyJsx);
   const needsRouter = pageBodyJsx.includes('router.push(');
   const route = routeByScreenFile.get(opts.filePath) || '/';
   const depthSegments = route === '/' ? 0 : route.split('/').filter(Boolean).length;
@@ -1828,13 +1891,18 @@ export function buildInteractiveVue3Sfc(opts: {
   const viewName = spec?.vueViewName || toPascalCase(`${baseName}-View`, 'HomeView');
   const screenPrefix = spec?.screenPrefix || toPascalCase(baseName, 'Screen');
 
+  const usedCompNames = opts.usedChildComponentNames ?? new Set<string>();
+  for (const reserved of RESERVED_COMPONENT_IDENTIFIERS) usedCompNames.add(reserved);
+  for (const s of plan.byFile.values()) usedCompNames.add(s.vueViewName);
+  usedCompNames.add(viewName);
+
   const ast = parseHtmlFragmentToAst(bodyHtml);
   const { rootNodes, machine } = extractInteractiveMachine(
     ast,
     rawHtml,
     screenPrefix,
     routeByScreenFile,
-    opts.usedChildComponentNames ?? new Set<string>()
+    usedCompNames
   );
 
   const childComponents: Array<{ path: string; componentName: string; code: string }> = [];
@@ -1851,7 +1919,7 @@ export function buildInteractiveVue3Sfc(opts: {
       '  '
     );
     const needsRouter = subTpl.includes('router.push(');
-    const needsRouterLink = subTpl.includes('<RouterLink ');
+    const needsRouterLink = /<RouterLink\b/.test(subTpl);
     const scriptLines: string[] = [];
     if (needsRouterLink || needsRouter) {
       scriptLines.push(
@@ -1893,7 +1961,7 @@ ${subTpl || '  <div></div>'}
       '    '
     );
     const needsRouter = modTpl.includes('router.push(');
-    const needsRouterLink = modTpl.includes('<RouterLink ');
+    const needsRouterLink = /<RouterLink\b/.test(modTpl);
     const modSfc = `<script setup lang="ts">
 import { onMounted, onUnmounted } from 'vue';${
       needsRouterLink || needsRouter
@@ -1937,7 +2005,7 @@ ${modTpl}
   const needsRef =
     machine.viewStates.length > 0 || Boolean(machine.tabs) || machine.modals.length > 0;
   const needsReactive = machine.formFields.size > 0 || machine.toggles.size > 0;
-  const needsRouterLink = viewTpl.includes('<RouterLink ');
+  const needsRouterLink = /<RouterLink\b/.test(viewTpl);
   const needsRouter = viewTpl.includes('router.push(');
 
   const vueImports: string[] = [];

@@ -71,9 +71,14 @@ function offsetToLineNumber(lineStarts: number[], offset: number): number {
 }
 
 function extractExplicitOdId(rawAttrs: string): string | null {
-  const m = /\bdata-od-id\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(rawAttrs);
-  const val = (m?.[1] ?? m?.[2] ?? '').trim();
-  return val || null;
+  const attrRe = /([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+  let am: RegExpExecArray | null;
+  while ((am = attrRe.exec(rawAttrs)) !== null) {
+    if (am[1]!.toLowerCase() === 'data-od-id') {
+      return (am[2] ?? am[3] ?? am[4] ?? '').trim();
+    }
+  }
+  return null;
 }
 
 function hasSandboxShimAttr(rawAttrs: string): boolean {
@@ -165,7 +170,7 @@ export function indexHtmlSourceOdElements(html: string): HtmlOdElementSpan[] {
     let spanIdx = -1;
     if (!hasSandboxShimAttr(attrs)) {
       const explicit = extractExplicitOdId(attrs);
-      if (explicit || STAMPABLE_TAGS.has(tagLower)) {
+      if (explicit !== null || STAMPABLE_TAGS.has(tagLower)) {
         const odId = explicit && !seenIds.has(explicit) ? explicit : nextId();
         seenIds.add(odId);
         spanIdx = spans.length;
@@ -261,15 +266,17 @@ export function computeMinimalTextChange(
   const nextLen = nextText.length;
   const minLen = Math.min(curLen, nextLen);
 
+  const isHighSurrogate = (code: number) => code >= 0xd800 && code <= 0xdbff;
+  const isLowSurrogate = (code: number) => code >= 0xdc00 && code <= 0xdfff;
+
   let prefix = 0;
   while (prefix < minLen && currentText.charCodeAt(prefix) === nextText.charCodeAt(prefix)) {
     prefix += 1;
   }
   if (
     prefix > 0 &&
-    prefix < minLen &&
-    currentText.charCodeAt(prefix - 1) >= 0xd800 &&
-    currentText.charCodeAt(prefix - 1) <= 0xdbff
+    (isHighSurrogate(currentText.charCodeAt(prefix - 1)) ||
+      isHighSurrogate(nextText.charCodeAt(prefix - 1)))
   ) {
     prefix -= 1;
   }
@@ -285,9 +292,8 @@ export function computeMinimalTextChange(
     nextEnd -= 1;
   }
   if (
-    curEnd < curLen &&
-    currentText.charCodeAt(curEnd) >= 0xdc00 &&
-    currentText.charCodeAt(curEnd) <= 0xdfff
+    (curEnd < curLen && isLowSurrogate(currentText.charCodeAt(curEnd))) ||
+    (nextEnd < nextLen && isLowSurrogate(nextText.charCodeAt(nextEnd)))
   ) {
     curEnd += 1;
     nextEnd += 1;

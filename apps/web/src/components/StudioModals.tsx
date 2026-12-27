@@ -2290,6 +2290,10 @@ export const ShareHandoffModal: React.FC<{
   const claudeMcpCliCmd = `claude mcp add --transport http hidesign "${liveMcpEndpointUrl}" --header "Authorization: Bearer ${displayPatForSnippet}"`;
 
   const handleRunAiTranspile = async (framework: 'react-nextjs' | 'vue3') => {
+    if (!canShareProject) return;
+    if (framework === 'react-nextjs' && reactCodeMode !== 'nextjs') {
+      setReactCodeMode('nextjs');
+    }
     setAiError(null);
     setAiTranspiling(true);
     try {
@@ -2316,6 +2320,7 @@ export const ShareHandoffModal: React.FC<{
       }
       const ext = framework === 'vue3' ? '.vue' : '.tsx';
       const compDir = framework === 'vue3' ? 'vue/src/components' : 'nextjs/components';
+      const seenChildPaths = new Set<string>();
       const normalizedChildren = Array.isArray(json.childComponents)
         ? json.childComponents
             .filter(
@@ -2328,16 +2333,24 @@ export const ShareHandoffModal: React.FC<{
                     c.code.trim()
                 )
             )
-            .map((c) => {
+            .map((c, idx) => {
               const base =
                 c.fileName
                   .trim()
                   .replace(/^.*[\\/]/, '')
                   .replace(/\.(?:tsx|vue)$/i, '')
-                  .replace(/[^a-zA-Z0-9_-]/g, '') || 'ChildComponent';
-              const fileName = `${base}${ext}`;
+                  .replace(/[^a-zA-Z0-9_-]/g, '') || `ChildComponent${idx + 1}`;
+              let stem = base;
+              let seq = 2;
+              while (seenChildPaths.has(`${compDir}/${stem}${ext}`)) {
+                stem = `${base}${seq}`;
+                seq += 1;
+              }
+              const fileName = `${stem}${ext}`;
+              const fullPath = `${compDir}/${fileName}`;
+              seenChildPaths.add(fullPath);
               return {
-                path: `${compDir}/${fileName}`,
+                path: fullPath,
                 fileName,
                 code: c.code,
               };
@@ -3404,7 +3417,7 @@ export const ShareHandoffModal: React.FC<{
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      disabled={aiTranspiling}
+                      disabled={aiTranspiling || !canShareProject}
                       onClick={() => void handleRunAiTranspile('react-nextjs')}
                       className="inline-flex items-center gap-1 rounded-[6px] border border-black/[0.14] bg-white px-2.5 py-1 text-[11px] font-medium text-[#181715] hover:bg-[#f4f3ef] disabled:opacity-45"
                     >
@@ -3514,7 +3527,7 @@ export const ShareHandoffModal: React.FC<{
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      disabled={aiTranspiling}
+                      disabled={aiTranspiling || !canShareProject}
                       onClick={() => void handleRunAiTranspile('vue3')}
                       className="inline-flex items-center gap-1 rounded-[6px] border border-black/[0.14] bg-white px-2.5 py-1 text-[11px] font-medium text-[#181715] hover:bg-[#f4f3ef] disabled:opacity-45"
                     >
