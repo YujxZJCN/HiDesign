@@ -164,7 +164,7 @@ export async function loadHomePageBootstrap(opts?: {
       vaultStatus: { configured: false },
       usage: null,
       catalog: null,
-      initialSubscriptions: [],
+      initialSubscriptions: null,
       activeProject: null,
       initialProjects: [],
       initialTrashedProjects: [],
@@ -181,7 +181,7 @@ export async function loadHomePageBootstrap(opts?: {
       getWorkspaceByokStatus(user.workspaceId),
       getPersistentWorkspaceUsage(user.workspaceId),
       loadAssetCatalog(user.workspaceId).catch(() => null),
-      listWorkspaceSubscriptions(user.workspaceId).catch(() => []),
+      listWorkspaceSubscriptions(user.workspaceId).catch(() => null),
       listUserWorkspaces(user).catch(() => []),
       includeTrashed
         ? listProjectSummariesPage(user.workspaceId, { trashedOnly: true })
@@ -237,7 +237,7 @@ export async function loadProjectPageBootstrap(
       vaultStatus: { configured: false },
       usage: null,
       catalog: null,
-      initialSubscriptions: [],
+      initialSubscriptions: null,
       activeProject: null,
       designBundle: null,
       projectNotFound: false,
@@ -256,7 +256,7 @@ export async function loadProjectPageBootstrap(
     getWorkspaceByokStatus(user.workspaceId),
     getPersistentWorkspaceUsage(user.workspaceId),
     loadAssetCatalog(user.workspaceId).catch(() => null),
-    listWorkspaceSubscriptions(user.workspaceId).catch(() => []),
+    listWorkspaceSubscriptions(user.workspaceId).catch(() => null),
     listUserWorkspaces(user).catch(() => []),
   ]);
 
@@ -291,7 +291,7 @@ export async function loadProjectPageBootstrap(
         getWorkspaceByokStatus(effectiveUser.workspaceId),
         getPersistentWorkspaceUsage(effectiveUser.workspaceId),
         loadAssetCatalog(effectiveUser.workspaceId).catch(() => null),
-        listWorkspaceSubscriptions(effectiveUser.workspaceId).catch(() => []),
+        listWorkspaceSubscriptions(effectiveUser.workspaceId).catch(() => null),
       ]);
       rawVault = nextVault;
       usage = nextUsage;

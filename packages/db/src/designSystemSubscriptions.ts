@@ -6,11 +6,17 @@ import { getPgDb } from './pgClient';
 import * as schema from './schema';
 import { resolveDataRoot } from './storage';
 
+const DEFAULT_WORKSPACE_ID = 'ws-demo';
+
 const SUBSCRIPTIONS_FILE = () =>
   path.join(resolveDataRoot(), 'design-system-subscriptions.json');
 
 interface LocalSubscriptionsStore {
   subscriptions: DesignSystemSubscriptionRecord[];
+}
+
+function resolveRecordWorkspaceId(raw: string | undefined): string {
+  return (raw || DEFAULT_WORKSPACE_ID).trim() || DEFAULT_WORKSPACE_ID;
 }
 
 let writeQueue: Promise<unknown> = Promise.resolve();
@@ -26,7 +32,14 @@ async function readLocalStore(): Promise<LocalSubscriptionsStore> {
     const raw = await fs.readFile(filePath, 'utf8');
     const parsed = JSON.parse(raw) as Partial<LocalSubscriptionsStore>;
     if (Array.isArray(parsed.subscriptions)) {
-      return { subscriptions: parsed.subscriptions };
+      return {
+        subscriptions: parsed.subscriptions
+          .filter((s): s is DesignSystemSubscriptionRecord => Boolean(s && typeof s === 'object'))
+          .map((s) => ({
+            ...s,
+            workspaceId: resolveRecordWorkspaceId(s.workspaceId),
+          })),
+      };
     }
   } catch {
     // file missing or corrupt -> empty store
