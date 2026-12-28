@@ -89,8 +89,8 @@ disintegrating into letters.
 
 - Maximum 2 typefaces per artifact (display + body, or one variable face
   used at multiple weights).
-- Always declare a system fallback chain. If the active `DESIGN.md`
-  ships a webfont URL, the fallback must still produce a coherent look.
+- Always declare a system fallback chain with **Latin typefaces placed before CJK fallbacks** (so CJK fonts' built-in ASCII glyphs never hijack English words or numerals).
+- HiDesign's prototype sandbox natively permits Google Fonts (`https://fonts.googleapis.com/css2?...&display=swap`). When using open-source display/body/mono faces or fulfilling an artistic / calligraphic / signage / editorial font request (such as `ZCOOL XiaoWei`, `Ma Shan Zheng`, `ZCOOL KuaiLe`, `LXGW WenKai TC`, `Noto Serif SC`, `Fraunces`, `Playfair Display`, `Nunito`, `Space Grotesk`, `Mona Sans`, `Geist`, `JetBrains Mono`), include `<link rel="stylesheet" href="https://fonts.googleapis.com/css2?...">` in `<head>`, and keep single-weight brush/calligraphic CJK faces at `font-weight: 400` rather than synthetic `700`/`800` faux-bold.
 - Never set `font-family: system-ui` alone on a heading — that is the
   textbook AI default; always pair it with an intentional first choice.
 

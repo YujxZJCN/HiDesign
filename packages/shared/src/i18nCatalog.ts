@@ -3205,4 +3205,16 @@ export const ZH_TO_EN_EXACT: Readonly<Record<string, string>> = {
     'Copy and save this token now — it will not be shown in plaintext again:',
   '读取令牌列表中...': 'Loading tokens...',
   '读写': 'Read/Write',
+
+  // --- Prototype Typography Moods & Direct Edit WebFont Quick Presets ---
+  '艺术手写': 'Artistic Display',
+  '小薇艺术': 'XiaoWei Art',
+  '毛笔招牌': 'Brush Sign',
+  '圆润快乐': 'KuaiLe Round',
+  '霞鹜文楷': 'WenKai Script',
+  '思源宋体': 'Noto Serif',
+  '艺术手写招牌（站酷小薇 / 马善政 / Fraunces）':
+    'Artistic Signage (ZCOOL XiaoWei / Ma Shan Zheng / Fraunces)',
+  '圆润亲和标题（Nunito / 站酷快乐体）':
+    'Rounded Friendly Display (Nunito / ZCOOL KuaiLe)',
 };

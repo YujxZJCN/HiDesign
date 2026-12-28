@@ -791,8 +791,17 @@ export function buildBrandAssetsFontFaceCss(
     const weight = (asset.fontWeight || '100 900').replace(/[^a-zA-Z0-9\s-]/g, '').trim() || '400';
     const style = asset.fontStyle === 'italic' ? 'italic' : 'normal';
     const safeUrl = asset.dataUrl.replace(/["'()\s]/g, '');
+    const mimeHint = `${asset.mimeType || ''} ${safeUrl.slice(0, 40)}`.toLowerCase();
+    const cssFormat =
+      mimeHint.includes('font/otf') || mimeHint.includes('opentype')
+        ? 'opentype'
+        : mimeHint.includes('font/ttf') || mimeHint.includes('truetype') || mimeHint.includes('font/sfnt')
+          ? 'truetype'
+          : mimeHint.includes('font/woff') && !mimeHint.includes('woff2')
+            ? 'woff'
+            : 'woff2';
     fontRules.push(
-      `@font-face { font-family: "${family}"; src: url("${safeUrl}") format("woff2"); font-weight: ${weight}; font-style: ${style}; font-display: swap; }`
+      `@font-face { font-family: "${family}"; src: url("${safeUrl}") format("${cssFormat}"); font-weight: ${weight}; font-style: ${style}; font-display: swap; }`
     );
   }
   return fontRules.join('\n');

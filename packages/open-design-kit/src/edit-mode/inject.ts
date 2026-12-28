@@ -14,6 +14,23 @@ import type {
   PrototypeFirstFrameTelemetry,
   StreamingPreviewShellOptions,
 } from './types';
+import {
+  buildRuntimeDynamicWebFontLoaderJs,
+  CURATED_GOOGLE_FONT_MAP,
+  hoistCssImportsInHtmlStyles,
+  hoistCssImportsInStyleText,
+  resolveAutoGoogleFontLinkTag,
+  resolveAutoGoogleFontsHref,
+} from './fontRuntime';
+
+export {
+  buildRuntimeDynamicWebFontLoaderJs,
+  CURATED_GOOGLE_FONT_MAP,
+  hoistCssImportsInHtmlStyles,
+  hoistCssImportsInStyleText,
+  resolveAutoGoogleFontLinkTag,
+  resolveAutoGoogleFontsHref,
+};
 
 export type { ManualEditInjectorHooks };
 
@@ -146,6 +163,10 @@ export const INJECT_MANAGED_TOKEN_KEYS: readonly string[] = [
   '--pad-scale',
   '--font-body',
   '--font-display',
+  '--font-sans',
+  '--font-heading',
+  '--font-sign',
+  '--font-mono',
 ] as const;
 
 const HIDESIGN_TOKEN_ALIASES_STYLE = `<style data-od-sandbox-shim id="hidesign-token-aliases">
@@ -747,6 +768,20 @@ function buildHiDesignCoreBootstrapBody(
     reportRuntimeError(reason && reason.message ? reason.message : String(reason || 'Unhandled rejection'));
   });
 
+  var cspViolationMessages = [];
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('securitypolicyviolation', function (ev) {
+      if (!ev || cspViolationMessages.length >= 6) return;
+      var dir = String(ev.effectiveDirective || ev.violatedDirective || 'resource').trim();
+      var uri = String(ev.blockedURI || '').trim();
+      if (!uri || uri === 'inline' || uri === 'eval' || uri === 'data' || uri === 'blob') return;
+      var entry = 'CSP blocked ' + dir + ': ' + uri.slice(0, 180);
+      if (cspViolationMessages.indexOf(entry) === -1) {
+        cspViolationMessages.push(entry);
+      }
+    });
+  }
+
   var coreHandle = {
     getActiveFile: function () { return navState.screen; },
     setActiveFile: function (fp) { ACTIVE_FILE = fp; navState.screen = fp; },
@@ -764,6 +799,7 @@ function buildHiDesignCoreBootstrapBody(
     notifyStoreListeners: notifyStoreListeners,
     reportRuntimeError: reportRuntimeError,
     getReportedErrors: function () { return reportedErrorMessages.slice(); },
+    getCspViolations: function () { return cspViolationMessages.slice(); },
   };
   try { window.__HIDESIGN_RUNTIME_BOOT__ = coreHandle; } catch (e) {}
 `;
@@ -827,6 +863,7 @@ function buildHiDesignRuntimeBridgeScript(
   var parseLocalNavTarget = core.parseLocalNavTarget;
   var dispatchCustom = core.dispatchCustom;
   var notifyStoreListeners = core.notifyStoreListeners;
+  ${buildRuntimeDynamicWebFontLoaderJs()}
 
   // Non-intrusive in-prototype toast helper for blocked external/fallback links & forms
   var toastTimer = 0;
@@ -1839,6 +1876,9 @@ function buildHiDesignRuntimeBridgeScript(
   window.addEventListener('message', function (event) {
     var msg = event.data;
     if (!msg || typeof msg !== 'object') return;
+    if (msg.styles && typeof msg.styles === 'object' && typeof msg.styles.fontFamily === 'string') {
+      ensureDynamicGoogleFonts(msg.styles.fontFamily);
+    }
     if (msg.type === 'HIDESIGN_UPDATE_DESIGN_TOKENS' && typeof msg.css === 'string') {
       var styleEl = document.getElementById('hidesign-design-tokens');
       if (!styleEl && document.head) {
@@ -1848,6 +1888,7 @@ function buildHiDesignRuntimeBridgeScript(
         document.head.insertBefore(styleEl, document.head.firstChild);
       }
       if (styleEl) styleEl.textContent = msg.css;
+      ensureDynamicGoogleFonts(msg.css);
       scheduleAnchorSync(false);
     }
     if (msg.type === 'HIDESIGN_UPDATE_TOKENS' && msg.cssVars) {
@@ -1855,13 +1896,17 @@ function buildHiDesignRuntimeBridgeScript(
       // to the Design System + prototype defaults instead of being shadowed by initial mount tweaks.
       var tweaksEl = document.getElementById('hidesign-user-tweaks');
       if (tweaksEl) tweaksEl.textContent = '';
+      var fontSamples = [];
       MANAGED_TOKEN_KEYS.forEach(function (k) {
         if (!(k in msg.cssVars) || msg.cssVars[k] === '' || msg.cssVars[k] == null) {
           document.documentElement.style.removeProperty(k);
         } else {
-          document.documentElement.style.setProperty(k, String(msg.cssVars[k]));
+          var strVal = String(msg.cssVars[k]);
+          document.documentElement.style.setProperty(k, strVal);
+          if (k.indexOf('--font-') === 0) fontSamples.push(strVal);
         }
       });
+      if (fontSamples.length > 0) ensureDynamicGoogleFonts(fontSamples.join('; '));
       scheduleAnchorSync(false);
     }
     if (msg.type === 'HIDESIGN_SET_THEME') {
@@ -2217,6 +2262,25 @@ function buildHiDesignRuntimeBridgeScript(
         }
       }
 
+      // 4. CSP-blocked external assets & broken visible images
+      var blockedOrBrokenAssets = core && typeof core.getCspViolations === 'function' ? core.getCspViolations() : [];
+      var imgs = document.body ? document.body.querySelectorAll('img[src]') : [];
+      for (var im = 0; im < imgs.length && blockedOrBrokenAssets.length < 6; im++) {
+        var imgEl = imgs[im];
+        if (imgEl.closest('[data-od-sandbox-shim],[data-od-edit-bridge],#hidesign-runtime-state-overlay')) continue;
+        var ics = window.getComputedStyle(imgEl);
+        if (!isAuditElementVisible(imgEl, ics)) continue;
+        var rawImgSrc = (imgEl.getAttribute('src') || '').trim();
+        if (!rawImgSrc) continue;
+        if (/^brand-asset:\\/\\//i.test(rawImgSrc)) {
+          var unresolvedMsg = 'Unresolved brand asset URI on ' + describeAuditSelector(imgEl) + ': ' + rawImgSrc.slice(0, 120);
+          if (blockedOrBrokenAssets.indexOf(unresolvedMsg) === -1) blockedOrBrokenAssets.push(unresolvedMsg);
+        } else if (imgEl.complete && imgEl.naturalWidth === 0 && !/^data:image\\/svg\\+xml/i.test(rawImgSrc)) {
+          var brokenMsg = 'Broken image failed to render on ' + describeAuditSelector(imgEl) + ': ' + rawImgSrc.slice(0, 140);
+          if (blockedOrBrokenAssets.indexOf(brokenMsg) === -1) blockedOrBrokenAssets.push(brokenMsg);
+        }
+      }
+
       postParent({
         type: 'HIDESIGN_PREVIEW_FIRST_FRAME_TELEMETRY',
         requestId: requestId || '',
@@ -2226,6 +2290,7 @@ function buildHiDesignRuntimeBridgeScript(
           contrastFailures: contrastFailures,
           unlabeledButtons: unlabeledButtons,
           mobileOverflow: mobileOverflow,
+          blockedOrBrokenAssets: blockedOrBrokenAssets,
         },
       });
     } catch (err) {
@@ -2238,6 +2303,7 @@ function buildHiDesignRuntimeBridgeScript(
           contrastFailures: [],
           unlabeledButtons: [],
           mobileOverflow: null,
+          blockedOrBrokenAssets: [],
         },
       });
     }
@@ -4321,9 +4387,9 @@ export function injectPreviewBridgesWithHooks(
   const resolvedThemePolarity =
     themePolarity ?? (stateMode === 'dark' ? 'dark' : undefined);
 
-  // Strip <base> / <meta http-equiv="refresh"> and make external font CDNs non-blocking ONLY outside raw <script>/<style>/<textarea>/comments
-  const cleanedHtml = rewriteHtmlScriptsForSandboxLocation(
-    sanitizePrototypeMarkupOutsideRaw(rawHtml)
+  // Strip <base> / <meta http-equiv="refresh">, hoist misplaced CSS @import rules, and make external font CDNs non-blocking ONLY outside raw <script>/<style>/<textarea>/comments
+  const cleanedHtml = hoistCssImportsInHtmlStyles(
+    rewriteHtmlScriptsForSandboxLocation(sanitizePrototypeMarkupOutsideRaw(rawHtml))
   );
   let html = alreadyStamped ? cleanedHtml : stampSourceIds(cleanedHtml);
   const initialStateIsNative = hasNativeViewStateSupportInMarkup(html, normalizedState);
@@ -4337,9 +4403,13 @@ export function injectPreviewBridgesWithHooks(
   const origClassMatch = rawHtmlAttrs.match(/\bclass\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
   const origHasDarkClass = /\bdark\b/.test((origClassMatch?.[1] ?? origClassMatch?.[2] ?? '').trim());
 
-  // Prepend strict sandbox CSP + base Design System tokens + semantic aliases + pre-author runtime bootstrap BEFORE any prototype <style> or <script>
+  // Prepend strict sandbox CSP + auto-resolved Google Fonts + base Design System tokens + semantic aliases + pre-author runtime bootstrap BEFORE any prototype <style> or <script>
   const cspMetaTag = buildPrototypeSandboxCspMetaTag({ allowExternalAssets });
-  const safeTokensCss = escapeInjectCssStyleClose(designTokensCss);
+  const autoWebFontLink = resolveAutoGoogleFontLinkTag(html, [
+    explicitTweaksCss,
+    designTokensCss,
+  ]);
+  const safeTokensCss = hoistCssImportsInStyleText(escapeInjectCssStyleClose(designTokensCss));
   const tokenTag = `<style data-od-sandbox-shim id="hidesign-design-tokens">\n${safeTokensCss}\n</style>`;
   const preAuthorBootstrap = buildHiDesignPreAuthorBootstrapScript(
     filePath,
@@ -4351,7 +4421,15 @@ export function injectPreviewBridgesWithHooks(
   const preAuthorScripts = manualEditHooks
     ? `${preAuthorBootstrap}\n${manualEditHooks.buildManualEditKeyboardGuard()}`
     : preAuthorBootstrap;
-  const baseHeadInject = `${cspMetaTag}\n${tokenTag}\n${HIDESIGN_TOKEN_ALIASES_STYLE}\n${preAuthorScripts}`;
+  const baseHeadInject = [
+    cspMetaTag,
+    autoWebFontLink,
+    tokenTag,
+    HIDESIGN_TOKEN_ALIASES_STYLE,
+    preAuthorScripts,
+  ]
+    .filter(Boolean)
+    .join('\n');
 
   const safeTweaksCss = escapeInjectCssStyleClose(explicitTweaksCss);
   const tweaksTag = safeTweaksCss.trim()
@@ -4520,6 +4598,7 @@ export function hasActionableFirstFrameTelemetry(
   if (telemetry.contrastFailures.length > 0) return true;
   if (telemetry.unlabeledButtons.length > 0) return true;
   if (telemetry.mobileOverflow && telemetry.mobileOverflow.overflowPx > 4) return true;
+  if (telemetry.blockedOrBrokenAssets && telemetry.blockedOrBrokenAssets.length > 0) return true;
   return false;
 }
 
@@ -4531,7 +4610,8 @@ export function countFirstFrameTelemetryIssues(
     telemetry.runtimeErrors.length +
     telemetry.contrastFailures.length +
     telemetry.unlabeledButtons.length +
-    (telemetry.mobileOverflow && telemetry.mobileOverflow.overflowPx > 4 ? 1 : 0)
+    (telemetry.mobileOverflow && telemetry.mobileOverflow.overflowPx > 4 ? 1 : 0) +
+    (telemetry.blockedOrBrokenAssets ? telemetry.blockedOrBrokenAssets.length : 0)
   );
 }
 
@@ -4592,6 +4672,17 @@ export function formatSelfHealPromptFromTelemetry(
               ? `\n   - 溢出节点：${m.offendingSelectors.join(', ')}`
               : ''
           }`
+    );
+  }
+  if (telemetry.blockedOrBrokenAssets && telemetry.blockedOrBrokenAssets.length > 0) {
+    sections.push(
+      locale === 'en'
+        ? `5. Sandbox CSP Blocked or Broken Assets (use https://fonts.googleapis.com for web fonts and inline SVG/Canvas instead of external CDN URLs):\n${telemetry.blockedOrBrokenAssets
+            .map((a) => `   - ${a}`)
+            .join('\n')}`
+        : `5. 沙箱拦截或加载失败的外部资源（Web 字体请改用 https://fonts.googleapis.com，图标与配图请改用内联 SVG/Canvas）：\n${telemetry.blockedOrBrokenAssets
+            .map((a) => `   - ${a}`)
+            .join('\n')}`
     );
   }
 
@@ -4703,9 +4794,13 @@ export function buildStreamingPreviewShellHtml(
   } = options;
 
   const cspMetaTag = buildPrototypeSandboxCspMetaTag({ allowExternalAssets });
-  const safeTokensCss = escapeInjectCssStyleClose(designTokensCss);
+  const safeTokensCss = hoistCssImportsInStyleText(escapeInjectCssStyleClose(designTokensCss));
   const safeTweaksCss = escapeInjectCssStyleClose(explicitTweaksCss);
   const sanitizedInitial = prepareStreamingPreviewHtml(initialPartialHtml);
+  const autoStreamFontLink = resolveAutoGoogleFontLinkTag(sanitizedInitial, [
+    explicitTweaksCss,
+    designTokensCss,
+  ]);
 
   // Extract initial author <style> blocks, allowed font <link> tags, and <body> content if present
   const authorStyles: string[] = [];
@@ -4782,6 +4877,16 @@ export function buildStreamingPreviewShellHtml(
   const receiverScript = `<script data-od-sandbox-shim id="hidesign-stream-receiver">
 (function () {
   var EXPECTED_ORIGIN = ${safeOriginJson};
+  ${buildRuntimeDynamicWebFontLoaderJs()}
+  function hoistStreamImports(css) {
+    if (!css || css.indexOf('@import') === -1) return css;
+    var imports = [];
+    var stripped = css.replace(/@import\\s+(?:url\\([^)]*\\)|"[^"]*"|'[^']*')[^;]*;/gi, function (m) {
+      imports.push(m.trim());
+      return '';
+    });
+    return imports.length ? imports.join('\\n') + '\\n' + stripped : css;
+  }
   function scrubNodeTree(root) {
     if (!root || !root.querySelectorAll) return;
     var scripts = root.querySelectorAll('script,base');
@@ -4815,9 +4920,10 @@ export function buildStreamingPreviewShellHtml(
     }
     var authorStyleEl = document.getElementById('hidesign-stream-author-styles');
     if (authorStyleEl) {
-      var joinedCss = cssChunks.join('\\n');
+      var joinedCss = hoistStreamImports(cssChunks.join('\\n'));
       if (authorStyleEl.textContent !== joinedCss) {
         authorStyleEl.textContent = joinedCss;
+        ensureDynamicGoogleFonts(joinedCss);
       }
     }
 
@@ -4879,10 +4985,11 @@ export function buildStreamingPreviewShellHtml(
     '<meta charset="utf-8">',
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
     cspMetaTag,
+    autoStreamFontLink,
     ...initialFontLinkTags,
     `<style data-od-sandbox-shim id="hidesign-design-tokens">\n${safeTokensCss}\n</style>`,
     HIDESIGN_TOKEN_ALIASES_STYLE,
-    `<style data-od-sandbox-shim id="hidesign-stream-author-styles">\n${authorStyles.join('\n')}\n</style>`,
+    `<style data-od-sandbox-shim id="hidesign-stream-author-styles">\n${hoistCssImportsInStyleText(authorStyles.join('\n'))}\n</style>`,
     safeTweaksCss.trim()
       ? `<style data-od-sandbox-shim id="hidesign-user-tweaks">\n${safeTweaksCss}\n</style>`
       : '',
@@ -4892,5 +4999,7 @@ export function buildStreamingPreviewShellHtml(
     initialBodyInner,
     '</body>',
     '</html>',
-  ].join('\n');
+  ]
+    .filter((line) => line !== '')
+    .join('\n');
 }

@@ -1880,54 +1880,103 @@ export const ManualEditPanel: React.FC<ManualEditPanelProps> = React.memo(({
             </label>
           </div>
 
-          {(semanticTokens.fonts.length > 0 ||
-            brandAssets.some((a) => a.kind === 'font')) && (
-            <div className="space-y-1">
-              <span className="text-[11px] text-[#68665f]">设计规范与品牌字体</span>
-              <div className="flex flex-wrap gap-1">
-                {semanticTokens.fonts.slice(0, 3).map((ft) => {
-                  const active = (styles.fontFamily || '').trim() === ft.varExpr;
+          <div className="space-y-1">
+            <span className="text-[11px] text-[#68665f]">设计规范与品牌字体</span>
+            <div className="flex flex-wrap gap-1">
+              {semanticTokens.fonts.slice(0, 3).map((ft) => {
+                const active = (styles.fontFamily || '').trim() === ft.varExpr;
+                return (
+                  <button
+                    key={ft.cssVar}
+                    type="button"
+                    data-token-font={ft.cssVar}
+                    onClick={() => updateStyle('fontFamily', active ? '' : ft.varExpr, true)}
+                    title={`${ft.varExpr} (${ft.rawValue})`}
+                    className={`rounded-[5px] border px-1.5 py-0.5 font-mono text-[10px] transition ${
+                      active
+                        ? 'border-[#181715] bg-[#181715] text-white'
+                        : 'border-black/[0.1] bg-[#faf9f6] text-[#57554e] hover:border-black/[0.25]'
+                    }`}
+                  >
+                    <RawText>{ft.cssVar}</RawText>
+                  </button>
+                );
+              })}
+              {brandAssets
+                .filter((a) => a.kind === 'font')
+                .slice(0, 4)
+                .map((fa) => {
+                  const familyExpr = `"${fa.fontFamily || fa.name}", sans-serif`;
+                  const active = (styles.fontFamily || '').includes(fa.fontFamily || fa.name);
                   return (
                     <button
-                      key={ft.cssVar}
+                      key={fa.id}
                       type="button"
-                      data-token-font={ft.cssVar}
-                      onClick={() => updateStyle('fontFamily', active ? '' : ft.varExpr, true)}
-                      title={`${ft.varExpr} (${ft.rawValue})`}
-                      className={`rounded-[5px] border px-1.5 py-0.5 font-mono text-[10px] transition ${
+                      onClick={() => updateStyle('fontFamily', active ? '' : familyExpr, true)}
+                      className={`rounded-[5px] border px-1.5 py-0.5 text-[10px] transition ${
                         active
                           ? 'border-[#181715] bg-[#181715] text-white'
-                          : 'border-black/[0.1] bg-[#faf9f6] text-[#57554e] hover:border-black/[0.25]'
+                          : 'border-black/[0.1] bg-white text-[#181715] hover:border-black/[0.25]'
                       }`}
                     >
-                      <RawText>{ft.cssVar}</RawText>
+                      <RawText>{fa.fontFamily || fa.name}</RawText>
                     </button>
                   );
                 })}
-                {brandAssets
-                  .filter((a) => a.kind === 'font')
-                  .slice(0, 4)
-                  .map((fa) => {
-                    const familyExpr = `"${fa.fontFamily || fa.name}", sans-serif`;
-                    const active = (styles.fontFamily || '').includes(fa.fontFamily || fa.name);
-                    return (
-                      <button
-                        key={fa.id}
-                        type="button"
-                        onClick={() => updateStyle('fontFamily', active ? '' : familyExpr, true)}
-                        className={`rounded-[5px] border px-1.5 py-0.5 text-[10px] transition ${
-                          active
-                            ? 'border-[#181715] bg-[#181715] text-white'
-                            : 'border-black/[0.1] bg-white text-[#181715] hover:border-black/[0.25]'
-                        }`}
-                      >
-                        <RawText>{fa.fontFamily || fa.name}</RawText>
-                      </button>
-                    );
-                  })}
-              </div>
+              {(
+                [
+                  {
+                    id: 'xiaowei',
+                    label: '小薇艺术',
+                    key: 'ZCOOL XiaoWei',
+                    expr: 'Fraunces, "ZCOOL XiaoWei", "Noto Serif SC", "Songti SC", serif',
+                  },
+                  {
+                    id: 'mashanzheng',
+                    label: '毛笔招牌',
+                    key: 'Ma Shan Zheng',
+                    expr: '"Ma Shan Zheng", "Kaiti SC", STKaiti, KaiTi, cursive',
+                  },
+                  {
+                    id: 'kuaile',
+                    label: '圆润快乐',
+                    key: 'ZCOOL KuaiLe',
+                    expr: 'Nunito, "ZCOOL KuaiLe", "PingFang SC", sans-serif',
+                  },
+                  {
+                    id: 'wenkai',
+                    label: '霞鹜文楷',
+                    key: 'LXGW WenKai TC',
+                    expr: '"LXGW WenKai TC", "Kaiti SC", STKaiti, KaiTi, serif',
+                  },
+                  {
+                    id: 'editorial-serif',
+                    label: '思源宋体',
+                    key: 'Noto Serif SC',
+                    expr: '"Source Serif 4", Georgia, "Noto Serif SC", "Songti SC", serif',
+                  },
+                ] as const
+              ).map((wf) => {
+                const active = (styles.fontFamily || '').includes(wf.key);
+                return (
+                  <button
+                    key={wf.id}
+                    type="button"
+                    data-preset-webfont={wf.id}
+                    onClick={() => updateStyle('fontFamily', active ? '' : wf.expr, true)}
+                    title={wf.expr}
+                    className={`rounded-[5px] border px-1.5 py-0.5 text-[10px] transition ${
+                      active
+                        ? 'border-[#181715] bg-[#181715] text-white'
+                        : 'border-black/[0.1] bg-white text-[#57554e] hover:border-black/[0.25]'
+                    }`}
+                  >
+                    {wf.label}
+                  </button>
+                );
+              })}
             </div>
-          )}
+          </div>
 
           <label className="block space-y-1">
             <span className="text-[11px] text-[#68665f]">文字颜色</span>

@@ -24,6 +24,9 @@ import { makeExternalFontLinksNonBlocking } from './versionPreviewDoc';
 import {
   buildOpaqueOriginBrowserApiShimsJs,
   buildPrototypeSandboxCspMetaTag,
+  hoistCssImportsInHtmlStyles,
+  hoistCssImportsInStyleText,
+  resolveAutoGoogleFontLinkTag,
   rewriteHtmlScriptsForSandboxLocation,
 } from '@hidesign/open-design-kit/preview-runtime';
 
@@ -990,8 +993,8 @@ export function buildPrototypeThumbnailSrcDoc(opts: BuildPrototypeThumbnailSrcDo
     }
   }
 
-  let doc = rewriteHtmlScriptsForSandboxLocation(
-    transformHtmlOutsideRawText(source, sanitizeThumbnailHtmlChunk)
+  let doc = hoistCssImportsInHtmlStyles(
+    rewriteHtmlScriptsForSandboxLocation(transformHtmlOutsideRawText(source, sanitizeThumbnailHtmlChunk))
   );
   const stateIsNative = hasNativeThumbnailStateInMarkup(doc, viewState);
   const themeAttrs = getHtmlThemeAttributes(opts.tweaks, opts.tokensCss, opts.themePolarity);
@@ -1001,7 +1004,7 @@ export function buildPrototypeThumbnailSrcDoc(opts: BuildPrototypeThumbnailSrcDo
     allowExternalAssets,
     extraTrustedOrigins: opts.extraCspOrigins,
   });
-  const safeTokensCss = escapeCssStyleClose(normTokens);
+  const safeTokensCss = hoistCssImportsInStyleText(escapeCssStyleClose(normTokens));
   const shimScript = buildThumbnailReadonlyShimScript({
     filePath,
     initialStore: opts.initialStore,
@@ -1009,7 +1012,6 @@ export function buildPrototypeThumbnailSrcDoc(opts: BuildPrototypeThumbnailSrcDo
     stateIsNative,
     locale,
   });
-  const baseTokenBlock = `${cspMetaTag}\n<style id="hidesign-design-tokens">${safeTokensCss}\n${BASE_TOKEN_ALIASES_CSS}\nhtml{height:100%;}body{min-height:100%;}</style>\n${shimScript}`;
   const explicitTweaks =
     opts.tweaks || opts.themePolarity
       ? escapeCssStyleClose(
@@ -1020,6 +1022,15 @@ export function buildPrototypeThumbnailSrcDoc(opts: BuildPrototypeThumbnailSrcDo
           )
         )
       : '';
+  const autoWebFontLink = resolveAutoGoogleFontLinkTag(doc, [explicitTweaks, normTokens]);
+  const baseTokenBlock = [
+    cspMetaTag,
+    autoWebFontLink,
+    `<style id="hidesign-design-tokens">${safeTokensCss}\n${BASE_TOKEN_ALIASES_CSS}\nhtml{height:100%;}body{min-height:100%;}</style>`,
+    shimScript,
+  ]
+    .filter(Boolean)
+    .join('\n');
   const stateExtraStyle =
     viewState !== 'populated'
       ? `<style id="hidesign-thumb-state-css">${THUMBNAIL_NON_POPULATED_STATE_CSS}</style>`

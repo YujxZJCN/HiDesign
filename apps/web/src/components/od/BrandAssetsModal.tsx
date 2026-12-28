@@ -103,15 +103,19 @@ export const BrandAssetsModal: React.FC<BrandAssetsModalProps> = ({
     setError(null);
     setUploading(true);
     try {
-      const isWoff2 = /\.woff2$/i.test(file.name) || file.type === 'font/woff2';
-      const effectiveKind: WorkspaceBrandAssetKind = isWoff2
+      const fontExtMatch = file.name.match(/\.(woff2|woff|ttf|otf)$/i);
+      const isFontFile =
+        Boolean(fontExtMatch) ||
+        /^font\/(?:woff2?|ttf|otf|sfnt)$/i.test(file.type);
+      const effectiveKind: WorkspaceBrandAssetKind = isFontFile
         ? 'font'
         : uploadKind === 'font'
           ? 'image'
           : uploadKind;
       let dataUrl = await readFileAsDataUrl(file);
-      if (isWoff2 && dataUrl.startsWith('data:application/octet-stream')) {
-        dataUrl = dataUrl.replace(/^data:application\/octet-stream/, 'data:font/woff2');
+      if (isFontFile && dataUrl.startsWith('data:application/octet-stream')) {
+        const ext = (fontExtMatch?.[1] || 'woff2').toLowerCase();
+        dataUrl = dataUrl.replace(/^data:application\/octet-stream/, `data:font/${ext}`);
       }
       const cleanBaseName = file.name.replace(/\.[a-z0-9]{2,6}$/i, '').trim() || 'Brand Asset';
       await onUploadAsset({
@@ -180,8 +184,8 @@ export const BrandAssetsModal: React.FC<BrandAssetsModalProps> = ({
               type="file"
               accept={
                 uploadKind === 'font'
-                  ? '.woff2,font/woff2'
-                  : 'image/png,image/jpeg,image/webp,image/gif,image/svg+xml,.woff2'
+                  ? '.woff2,.woff,.ttf,.otf,font/woff2,font/woff,font/ttf,font/otf'
+                  : 'image/png,image/jpeg,image/webp,image/gif,image/svg+xml,.woff2,.woff,.ttf,.otf'
               }
               className="hidden"
               onChange={(e) => void handleFileChange(e)}
@@ -317,7 +321,16 @@ export const BrandAssetsModal: React.FC<BrandAssetsModalProps> = ({
                           {isEn ? 'Aa Bb 0123' : 'Aa 永 0123'}
                         </div>
                         <div className="mt-1 font-mono text-[10px] text-[#8a8880]">
-                          <RawText>{asset.fontFamily || asset.name}</RawText> · woff2
+                          <RawText>{asset.fontFamily || asset.name}</RawText> ·{' '}
+                          <RawText>
+                            {asset.mimeType?.includes('otf')
+                              ? 'otf'
+                              : asset.mimeType?.includes('ttf')
+                                ? 'ttf'
+                                : asset.mimeType === 'font/woff'
+                                  ? 'woff'
+                                  : 'woff2'}
+                          </RawText>
                         </div>
                       </div>
                     ) : (
@@ -343,7 +356,13 @@ export const BrandAssetsModal: React.FC<BrandAssetsModalProps> = ({
                         {asset.kind === 'logo'
                           ? 'Logo'
                           : asset.kind === 'font'
-                            ? 'WOFF2'
+                            ? asset.mimeType?.includes('otf')
+                              ? 'OTF'
+                              : asset.mimeType?.includes('ttf')
+                                ? 'TTF'
+                                : asset.mimeType === 'font/woff'
+                                  ? 'WOFF'
+                                  : 'WOFF2'
                             : '配图'}
                       </span>
                     </div>

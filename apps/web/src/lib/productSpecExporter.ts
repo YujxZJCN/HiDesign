@@ -1755,7 +1755,9 @@ export function parseHiDesignProjectArchive(rawInput: unknown): ParsedHiDesignPr
         fontMood:
           rawTweaks.fontMood === 'sans' ||
           rawTweaks.fontMood === 'editorial' ||
-          rawTweaks.fontMood === 'mono'
+          rawTweaks.fontMood === 'mono' ||
+          rawTweaks.fontMood === 'rounded' ||
+          rawTweaks.fontMood === 'artistic'
             ? rawTweaks.fontMood
             : 'design-system',
         darkMode: Boolean(rawTweaks.darkMode),

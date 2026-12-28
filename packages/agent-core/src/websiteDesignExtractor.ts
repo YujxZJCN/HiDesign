@@ -647,29 +647,45 @@ function buildCjkAwareFontStack(primaryFonts: string[], isSerif: boolean, isMono
 
   if (isMono) {
     return sanitizeCssFontStack(
-      [...safePrimaries, 'ui-monospace', '"SFMono-Regular"', 'Menlo', '"PingFang SC"', 'monospace'].join(
-        ', '
-      ),
-      'ui-monospace, "SFMono-Regular", Menlo, "PingFang SC", monospace'
+      [
+        ...safePrimaries,
+        'ui-monospace',
+        '"SFMono-Regular"',
+        'Menlo',
+        '"PingFang SC"',
+        '"Microsoft YaHei"',
+        'monospace',
+      ].join(', '),
+      'ui-monospace, "SFMono-Regular", Menlo, "PingFang SC", "Microsoft YaHei", monospace'
     );
   }
   if (isSerif) {
     return sanitizeCssFontStack(
-      [...safePrimaries, '"Songti SC"', '"Noto Serif SC"', 'Georgia', 'serif'].join(', '),
-      '"Songti SC", "Noto Serif SC", Georgia, serif'
+      [
+        ...safePrimaries,
+        'Georgia',
+        '"Noto Serif SC"',
+        '"Songti SC"',
+        '"STSong"',
+        'SimSun',
+        'serif',
+      ].join(', '),
+      'Georgia, "Noto Serif SC", "Songti SC", "STSong", SimSun, serif'
     );
   }
   return sanitizeCssFontStack(
     [
       ...safePrimaries,
-      '"PingFang SC"',
-      '"Hiragino Sans GB"',
-      '"Noto Sans SC"',
       '-apple-system',
       'BlinkMacSystemFont',
+      '"Segoe UI"',
+      '"PingFang SC"',
+      '"Hiragino Sans GB"',
+      '"Microsoft YaHei"',
+      '"Noto Sans SC"',
       'sans-serif',
     ].join(', '),
-    '"PingFang SC", "Hiragino Sans GB", "Noto Sans SC", -apple-system, BlinkMacSystemFont, sans-serif'
+    '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif'
   );
 }
 
