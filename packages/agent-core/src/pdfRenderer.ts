@@ -350,6 +350,10 @@ async function renderHtmlViaHeadlessChromiumPdf(
               if (frames.length > 0) {
                 await Promise.race([
                   Promise.all(frames.map(f => new Promise(resolve => {
+                    if (f.dataset && f.dataset.hdLoaded === '1') {
+                      resolve(true);
+                      return;
+                    }
                     try {
                       if (f.contentDocument && f.contentDocument.readyState === 'complete') {
                         resolve(true);

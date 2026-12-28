@@ -228,6 +228,7 @@ export async function GET(
       tokensCss: runtimeTokensCss,
       designMd: dsBundle.designMd,
       designSystemLabel: dsHeaderLabel,
+      brandAssets,
       locale: reqLocale,
     });
     if (format === 'spec-html') {

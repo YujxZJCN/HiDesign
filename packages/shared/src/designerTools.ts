@@ -9,6 +9,7 @@ import {
   resolveEntryScreenFilePath,
   scanPrototypeScreenLinks,
 } from './prototypeScreens';
+import { resolveWireframeConfig } from './wireframeConfig';
 
 // ============================================================================
 // 1. W3C DTCG 2025.10 Design Tokens Exporter & Semantic Token Swatch Extractor
@@ -890,6 +891,15 @@ export function rehydrateBrandAssetUrisInHtml(
 // 4. Stage 3 Multi-Page Flow Canvas Topology & Broken-Link Analyzer
 // ============================================================================
 
+export type PrototypeFlowViewportPreset = 'auto' | 'desktop' | 'tablet' | 'mobile';
+
+export interface PrototypeNaturalViewportInfo {
+  device: 'desktop' | 'mobile';
+  shellMaxWidthPx?: number;
+  virtualWidth: number;
+  virtualHeight: number;
+}
+
 export interface PrototypeFlowNode {
   id: string; // filePath
   filePath: string;
@@ -905,6 +915,8 @@ export interface PrototypeFlowNode {
   y: number;
   width: number;
   height: number;
+  virtualWidth: number;
+  virtualHeight: number;
 }
 
 export interface PrototypeFlowEdge {
@@ -927,6 +939,198 @@ export interface PrototypeFlowGraph {
   nodes: PrototypeFlowNode[];
   edges: PrototypeFlowEdge[];
   brokenLinkCount: number;
+  effectiveViewport: 'desktop' | 'tablet' | 'mobile';
+  virtualWidth: number;
+  virtualHeight: number;
+}
+
+function inspectFirstBodyRootElement(html: string): {
+  tag: string;
+  id: string;
+  classes: Set<string>;
+} | null {
+  const withoutRaw = html
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '');
+  const bodyMatch = /<body\b[^>]*>([\s\S]*)/i.exec(withoutRaw);
+  const scan = bodyMatch ? bodyMatch[1] : withoutRaw;
+  const tagRe = /<([a-zA-Z][a-zA-Z0-9-]*)\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/g;
+  const skipTags = new Set([
+    'script',
+    'style',
+    'link',
+    'meta',
+    'noscript',
+    'template',
+    'dialog',
+    'svg',
+    'audio',
+    'video',
+  ]);
+  let m: RegExpExecArray | null;
+  while ((m = tagRe.exec(scan)) !== null) {
+    const tag = (m[1] || '').toLowerCase();
+    const attrs = m[2] || '';
+    if (skipTags.has(tag)) continue;
+    if (/\bhidden\b/i.test(attrs)) continue;
+    const idMatch = /\bid\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i.exec(attrs);
+    const classMatch = /\bclass\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i.exec(attrs);
+    const id = (idMatch?.[1] ?? idMatch?.[2] ?? idMatch?.[3] ?? '').trim();
+    const rawCls = (classMatch?.[1] ?? classMatch?.[2] ?? classMatch?.[3] ?? '').trim();
+    const classes = new Set(rawCls ? rawCls.split(/\s+/).filter(Boolean) : []);
+    return { tag, id, classes };
+  }
+  return null;
+}
+
+function selectorMatchesBodyOrFirstRoot(
+  rawSelectorGroup: string,
+  firstRoot: { tag: string; id: string; classes: Set<string> } | null
+): boolean {
+  const selectors = rawSelectorGroup
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  for (const sel of selectors) {
+    const clean = sel.replace(/:+[a-zA-Z0-9_-]+(?:\([^)]*\))?/g, '').trim();
+    if (!clean || /[\s>+~]/.test(clean)) {
+      // Allow direct `body > .shell` or `html body` forms
+      const parts = clean.split(/\s*>\s*|\s+/).filter(Boolean);
+      if (parts.length === 2 && (parts[0] === 'html' || parts[0] === 'body')) {
+        if (selectorMatchesBodyOrFirstRoot(parts[1], firstRoot)) return true;
+      }
+      continue;
+    }
+    if (clean === 'body' || clean === 'html') return true;
+    if (!firstRoot) continue;
+    if (clean.startsWith('#')) {
+      if (firstRoot.id && clean.slice(1) === firstRoot.id) return true;
+      continue;
+    }
+    if (clean.startsWith('.')) {
+      const clsNames = clean.split('.').filter(Boolean);
+      if (clsNames.length > 0 && clsNames.every((c) => firstRoot.classes.has(c))) return true;
+      continue;
+    }
+    const tagAndRest = /^([a-zA-Z][a-zA-Z0-9-]*)([.#].+)?$/.exec(clean);
+    if (tagAndRest && tagAndRest[1].toLowerCase() === firstRoot.tag) {
+      const rest = tagAndRest[2] || '';
+      if (!rest) {
+        if (firstRoot.tag === 'main') return true;
+        continue;
+      }
+      if (rest.startsWith('#') && firstRoot.id === rest.slice(1)) return true;
+      if (rest.startsWith('.')) {
+        const clsNames = rest.split('.').filter(Boolean);
+        if (clsNames.length > 0 && clsNames.every((c) => firstRoot.classes.has(c))) return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Detects whether a prototype project naturally targets a narrow mobile portrait shell
+ * (via explicit template/wireframe device settings or mobile-only root container CSS such as
+ * `body { max-width: 480px }` / `.shell { max-width: 520px; margin: auto }`) vs a wide desktop viewport.
+ */
+export function detectPrototypeNaturalViewport(
+  rawProject: ProjectRecord
+): PrototypeNaturalViewportInfo {
+  const wf = resolveWireframeConfig(
+    rawProject.productGraph?.wireframeTemplateSlug || 'wireframe-sketch',
+    rawProject.productGraph?.wireframeConfig
+  );
+  if (wf.requestedDevice === 'desktop') {
+    return { device: 'desktop', virtualWidth: 1280, virtualHeight: 830 };
+  }
+
+  const protoSlug = (rawProject.productGraph?.prototypeTemplateSlug || '').toLowerCase();
+  const explicitMobile = wf.effectiveDevice === 'mobile' || protoSlug.includes('mobile');
+
+  const files = rawProject.files || {};
+  const entryFp = resolveEntryScreenFilePath(rawProject);
+  const sampleHtml =
+    files[entryFp] ||
+    Object.values(files).find((v) => typeof v === 'string' && v.trim().length > 0) ||
+    '';
+
+  if (sampleHtml) {
+    const styleBlocks: string[] = [];
+    const styleRe = /<style\b[^>]*>([\s\S]*?)<\/style>/gi;
+    let sm: RegExpExecArray | null;
+    while ((sm = styleRe.exec(sampleHtml)) !== null) {
+      styleBlocks.push(sm[1] || '');
+    }
+    const css = stripCssComments(styleBlocks.join('\n'));
+    // Responsive desktop expansion breakpoints indicate a wide-capable web layout
+    const hasDesktopMinWidthMedia = /@media[^{]*\(\s*min-width\s*:\s*(\d+(?:\.\d+)?)px\s*\)/gi;
+    let hasWideMedia = false;
+    let mm: RegExpExecArray | null;
+    while ((mm = hasDesktopMinWidthMedia.exec(css)) !== null) {
+      if (Number(mm[1]) >= 700) {
+        hasWideMedia = true;
+        break;
+      }
+    }
+
+    if (!hasWideMedia) {
+      // Strip @media / @keyframes nested blocks so we inspect base root layout rules cleanly
+      const topLevelCss = css.replace(/@(?:media|keyframes|supports)\b[^{]*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/gi, '');
+      const firstRoot = inspectFirstBodyRootElement(sampleHtml);
+      let hasWideContainerRule = false;
+      let detectedNarrowShellPx: number | undefined;
+
+      const ruleRe = /([^{}@]+)\{([^{}]*)\}/g;
+      let rm: RegExpExecArray | null;
+      while ((rm = ruleRe.exec(topLevelCss)) !== null) {
+        const selector = (rm[1] || '').trim();
+        const decls = rm[2] || '';
+        const mwMatch = /(?:^|;|\s)max-width\s*:\s*(\d+(?:\.\d+)?)px\b/i.exec(decls);
+        if (!mwMatch) continue;
+        const px = Number(mwMatch[1]);
+        if (!Number.isFinite(px) || px <= 0) continue;
+        const isOverlayPos = /\bposition\s*:\s*(?:fixed|absolute)\b/i.test(decls);
+        if (px >= 680 && !isOverlayPos) {
+          hasWideContainerRule = true;
+          break;
+        }
+        if (
+          px >= 280 &&
+          px <= 600 &&
+          !isOverlayPos &&
+          selectorMatchesBodyOrFirstRoot(selector, firstRoot)
+        ) {
+          detectedNarrowShellPx =
+            detectedNarrowShellPx === undefined ? px : Math.max(detectedNarrowShellPx, px);
+        }
+      }
+
+      if (!hasWideContainerRule && detectedNarrowShellPx !== undefined) {
+        const virtualWidth = Math.round(Math.max(390, Math.min(560, detectedNarrowShellPx)));
+        const cardW = virtualWidth <= 420 ? 296 : 312;
+        const cardH = virtualWidth <= 420 ? 576 : 524;
+        const virtualHeight = Math.ceil(((cardH - 38) * virtualWidth) / cardW);
+        return {
+          device: 'mobile',
+          shellMaxWidthPx: virtualWidth,
+          virtualWidth,
+          virtualHeight,
+        };
+      }
+    }
+  }
+
+  if (explicitMobile) {
+    return {
+      device: 'mobile',
+      virtualWidth: 390,
+      virtualHeight: 709,
+    };
+  }
+
+  return { device: 'desktop', virtualWidth: 1280, virtualHeight: 830 };
 }
 
 function extractNavTriggerLabels(html: string, targetFilePath: string): string[] {
@@ -936,51 +1140,113 @@ function extractNavTriggerLabels(html: string, targetFilePath: string): string[]
     const clean = raw.trim().split('#')[0].split('?')[0].replace(/^\.?\/+/, '');
     return clean === targetFilePath || clean === baseNoExt || `${clean}.html` === targetFilePath;
   };
-  const labels: string[] = [];
-  const seen = new Set<string>();
-  const pushLabel = (innerHtml: string) => {
+  const visibleLabels: string[] = [];
+  const hiddenLabels: string[] = [];
+  const seenVisible = new Set<string>();
+  const seenHidden = new Set<string>();
+  const pushLabel = (innerHtml: string, isHiddenTag: boolean) => {
     const text = (innerHtml || '')
       .replace(/<[^>]+>/g, ' ')
       .replace(/\s+/g, ' ')
       .trim()
       .slice(0, 28);
-    if (text && !seen.has(text.toLowerCase())) {
-      seen.add(text.toLowerCase());
-      labels.push(text);
+    if (!text) return;
+    const key = text.toLowerCase();
+    if (isHiddenTag) {
+      if (!seenHidden.has(key)) {
+        seenHidden.add(key);
+        hiddenLabels.push(text);
+      }
+    } else if (!seenVisible.has(key)) {
+      seenVisible.add(key);
+      visibleLabels.push(text);
     }
   };
   const tagRe =
     /<(a|button|[a-z0-9-]+)\b([^>]*?(?:\bdata-nav-target|\bhref)\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*)>([\s\S]*?)<\/\1>/gi;
   let m: RegExpExecArray | null;
-  while ((m = tagRe.exec(html)) !== null && labels.length < 2) {
+  while ((m = tagRe.exec(html)) !== null && visibleLabels.length < 2) {
     if (matchesTarget(m[3] ?? m[4] ?? '')) {
-      pushLabel(m[5] || '');
+      const attrs = m[2] || '';
+      const isHidden = /(?:^|\s)hidden(?:\s|=|$)/i.test(attrs);
+      pushLabel(m[5] || '', isHidden);
     }
   }
-  if (labels.length < 2) {
+  if (visibleLabels.length < 2) {
     const navGoTagRe =
       /<(a|button|[a-z0-9-]+)\b([^>]*?\bonclick\s*=\s*(?:"[^"]*?HiDesignNav(?:\?\.|\.)go\(\s*'([^']*)'[^"]*"|'[^']*?HiDesignNav(?:\?\.|\.)go\(\s*"([^"]*)"[^']*')[^>]*)>([\s\S]*?)<\/\1>/gi;
-    while ((m = navGoTagRe.exec(html)) !== null && labels.length < 2) {
+    while ((m = navGoTagRe.exec(html)) !== null && visibleLabels.length < 2) {
       if (matchesTarget(m[3] ?? m[4] ?? '')) {
-        pushLabel(m[5] || '');
+        const attrs = m[2] || '';
+        const isHidden = /(?:^|\s)hidden(?:\s|=|$)/i.test(attrs);
+        pushLabel(m[5] || '', isHidden);
       }
     }
   }
-  return labels;
+  if (visibleLabels.length < 2) {
+    const navHelperRe =
+      /\b(?:nav|go|navigate|linkTo)\s*\(\s*(?:"([^"]*)"|'([^']*)')\s*,\s*([^,)\n]+)/gi;
+    while ((m = navHelperRe.exec(html)) !== null && visibleLabels.length < 2) {
+      if (matchesTarget(m[1] ?? m[2] ?? '')) {
+        const argExpr = m[3] || '';
+        const strMatches = Array.from(argExpr.matchAll(/(?:"([^"\n]{1,28})"|'([^'\n]{1,28})')/g));
+        const candidate =
+          strMatches.length > 0
+            ? strMatches[strMatches.length - 1][1] ?? strMatches[strMatches.length - 1][2] ?? ''
+            : '';
+        if (candidate && !/\.html?$/i.test(candidate)) {
+          pushLabel(candidate, false);
+        }
+      }
+    }
+  }
+  const merged = [...visibleLabels];
+  for (const h of hiddenLabels) {
+    if (merged.length >= 2) break;
+    if (!seenVisible.has(h.toLowerCase())) {
+      merged.push(h);
+    }
+  }
+  return merged;
 }
 
 /**
  * Computes a deterministic multi-column topological layout + cross-screen navigation & broken-link
  * edge graph for the Stage 3 infinite pan/zoom Flow Canvas.
  */
-export function analyzePrototypeFlowGraph(rawProject: ProjectRecord): PrototypeFlowGraph {
+export function analyzePrototypeFlowGraph(
+  rawProject: ProjectRecord,
+  options?: { viewport?: PrototypeFlowViewportPreset }
+): PrototypeFlowGraph {
   const project = normalizeProjectScreens(rawProject);
   const entryFp = resolveEntryScreenFilePath(project);
   const scan = scanPrototypeScreenLinks(project.files);
 
-  const CARD_W = 420;
-  const CARD_H = 310;
-  const COL_GAP = 168;
+  const requestedVp = options?.viewport || 'auto';
+  const natural = detectPrototypeNaturalViewport(project);
+  const effectiveViewport: 'desktop' | 'tablet' | 'mobile' =
+    requestedVp === 'auto' ? natural.device : requestedVp;
+
+  const HEADER_H = 38;
+  let CARD_W = 420;
+  let CARD_H = 310;
+  let virtualWidth = 1280;
+  let virtualHeight = 830;
+
+  if (effectiveViewport === 'tablet') {
+    CARD_W = 360;
+    CARD_H = 468;
+    virtualWidth = 768;
+    virtualHeight = Math.ceil(((CARD_H - HEADER_H) * virtualWidth) / CARD_W);
+  } else if (effectiveViewport === 'mobile') {
+    virtualWidth = requestedVp === 'mobile' ? 390 : natural.virtualWidth;
+    CARD_W = virtualWidth <= 420 ? 296 : 312;
+    CARD_H = virtualWidth <= 420 ? 576 : 524;
+    virtualHeight = Math.ceil(((CARD_H - HEADER_H) * virtualWidth) / CARD_W);
+  }
+
+  const GHOST_H = 196;
+  const COL_GAP = effectiveViewport === 'mobile' ? 148 : 168;
   const ROW_GAP = 72;
 
   const screens = project.productGraph.screens;
@@ -1021,38 +1287,95 @@ export function analyzePrototypeFlowGraph(rawProject: ProjectRecord): PrototypeF
     }
   }
 
-  // Group real screens + broken ghost nodes by column
-  const columns = new Map<number, string[]>();
-  const pushToCol = (col: number, id: string) => {
-    const list = columns.get(col) ?? [];
-    list.push(id);
-    columns.set(col, list);
-  };
-
+  // Unfold forward progressions when >=3 screens collapse into the same BFS column
+  // (e.g. shared header nav / tab bar / unified template linking entry directly to all sub-screens)
+  const screensByInitialCol = new Map<number, string[]>();
   for (const scr of screens) {
-    pushToCol(depthByFp.get(scr.filePath) ?? 0, scr.filePath);
+    const c = depthByFp.get(scr.filePath) ?? 0;
+    const arr = screensByInitialCol.get(c) ?? [];
+    arr.push(scr.filePath);
+    screensByInitialCol.set(c, arr);
+  }
+  for (const [colIdx, colFps] of Array.from(screensByInitialCol.entries()).sort((a, b) => a[0] - b[0])) {
+    if (colIdx < 1 || colFps.length < 3) continue;
+    const assignedInGroup = new Map<string, number>();
+    assignedInGroup.set(colFps[0], colIdx);
+    for (let i = 1; i < colFps.length; i += 1) {
+      const fp = colFps[i];
+      let bestPredCol = -1;
+      for (let j = 0; j < i; j += 1) {
+        const predFp = colFps[j];
+        const predOut = scan.outgoingByFile[predFp] || [];
+        if (predOut.includes(fp)) {
+          bestPredCol = Math.max(bestPredCol, assignedInGroup.get(predFp) ?? colIdx);
+        }
+      }
+      const nextCol = bestPredCol >= colIdx ? Math.min(6, bestPredCol + 1) : colIdx;
+      assignedInGroup.set(fp, nextCol);
+      depthByFp.set(fp, nextCol);
+    }
   }
 
-  const ghostColByFp = new Map<string, number>();
+  // Group real screens by column, wrapping any tall overflow columns cleanly
+  const maxRealRowsPerCol = effectiveViewport === 'desktop' ? 3 : 2;
+  const rawScreenCols = new Map<number, string[]>();
+  for (const scr of screens) {
+    const c = depthByFp.get(scr.filePath) ?? 0;
+    const list = rawScreenCols.get(c) ?? [];
+    list.push(scr.filePath);
+    rawScreenCols.set(c, list);
+  }
+
+  const columns = new Map<number, string[]>();
+  let nextLogicalCol = 0;
+  for (const origCol of Array.from(rawScreenCols.keys()).sort((a, b) => a - b)) {
+    const fps = rawScreenCols.get(origCol) || [];
+    const startCol = Math.max(nextLogicalCol, origCol);
+    for (let i = 0; i < fps.length; i += 1) {
+      const targetCol = startCol + Math.floor(i / maxRealRowsPerCol);
+      const list = columns.get(targetCol) ?? [];
+      list.push(fps[i]);
+      columns.set(targetCol, list);
+      depthByFp.set(fps[i], targetCol);
+      nextLogicalCol = Math.max(nextLogicalCol, targetCol + 1);
+    }
+  }
+
   for (const [ghostFp, info] of ghostTargets.entries()) {
     let maxParentCol = 0;
     for (const parentFp of info.incomingFrom) {
       maxParentCol = Math.max(maxParentCol, depthByFp.get(parentFp) ?? 0);
     }
-    const gCol = Math.min(5, maxParentCol + 1);
-    ghostColByFp.set(ghostFp, gCol);
-    pushToCol(gCol, ghostFp);
+    const gCol = Math.min(7, maxParentCol + 1);
+    const list = columns.get(gCol) ?? [];
+    list.push(ghostFp);
+    columns.set(gCol, list);
   }
 
-  const positionById = new Map<string, { x: number; y: number }>();
+  const nodeHeightOf = (id: string): number => (ghostTargets.has(id) ? GHOST_H : CARD_H);
   const sortedCols = Array.from(columns.keys()).sort((a, b) => a - b);
+  const colTotalHeights = new Map<number, number>();
+  let maxColHeight = 0;
+  for (const colIdx of sortedCols) {
+    const ids = columns.get(colIdx) || [];
+    const totalH =
+      ids.reduce((acc, id) => acc + nodeHeightOf(id), 0) + Math.max(0, ids.length - 1) * ROW_GAP;
+    colTotalHeights.set(colIdx, totalH);
+    maxColHeight = Math.max(maxColHeight, totalH);
+  }
+
+  const BASE_PAD_X = 72;
+  const BASE_PAD_Y = 96;
+  const positionById = new Map<string, { x: number; y: number }>();
   sortedCols.forEach((colIdx, visualColOffset) => {
     const ids = columns.get(colIdx) || [];
-    const x = 64 + visualColOffset * (CARD_W + COL_GAP);
-    ids.forEach((id, rowIdx) => {
-      const y = 64 + rowIdx * (CARD_H + ROW_GAP);
-      positionById.set(id, { x, y });
-    });
+    const x = BASE_PAD_X + visualColOffset * (CARD_W + COL_GAP);
+    const colH = colTotalHeights.get(colIdx) ?? CARD_H;
+    let curY = BASE_PAD_Y + Math.round((maxColHeight - colH) / 2);
+    for (const id of ids) {
+      positionById.set(id, { x, y: curY });
+      curY += nodeHeightOf(id) + ROW_GAP;
+    }
   });
 
   const collectEdgeSources = (
@@ -1098,7 +1421,7 @@ export function analyzePrototypeFlowGraph(rawProject: ProjectRecord): PrototypeF
 
   const nodes: PrototypeFlowNode[] = [
     ...screens.map((scr) => {
-      const pos = positionById.get(scr.filePath) ?? { x: 64, y: 64 };
+      const pos = positionById.get(scr.filePath) ?? { x: BASE_PAD_X, y: BASE_PAD_Y };
       const brokenOutgoingCount = scan.brokenLinks.filter(
         (b) => b.fromFilePath === scr.filePath
       ).length;
@@ -1120,10 +1443,15 @@ export function analyzePrototypeFlowGraph(rawProject: ProjectRecord): PrototypeF
         y: pos.y,
         width: CARD_W,
         height: CARD_H,
+        virtualWidth,
+        virtualHeight,
       };
     }),
     ...Array.from(ghostTargets.entries()).map(([ghostFp, info], idx) => {
-      const pos = positionById.get(ghostFp) ?? { x: 64 + CARD_W + COL_GAP, y: 64 };
+      const pos = positionById.get(ghostFp) ?? {
+        x: BASE_PAD_X + CARD_W + COL_GAP,
+        y: BASE_PAD_Y,
+      };
       return {
         id: ghostFp,
         filePath: ghostFp,
@@ -1138,7 +1466,9 @@ export function analyzePrototypeFlowGraph(rawProject: ProjectRecord): PrototypeF
         x: pos.x,
         y: pos.y,
         width: CARD_W,
-        height: 196,
+        height: GHOST_H,
+        virtualWidth,
+        virtualHeight,
       };
     }),
   ];
@@ -1147,5 +1477,8 @@ export function analyzePrototypeFlowGraph(rawProject: ProjectRecord): PrototypeF
     nodes,
     edges,
     brokenLinkCount: scan.brokenLinks.length,
+    effectiveViewport,
+    virtualWidth,
+    virtualHeight,
   };
 }
