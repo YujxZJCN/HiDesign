@@ -28,10 +28,7 @@
 
 <p align="center">
   <a href="https://github.com/YujxZJCN/HiDesign/releases/download/v0.1.0/hidesign-demo-en.mp4">
-    <picture>
-      <source srcset="./docs/assets/demo-en.webp" type="image/webp" />
-      <img src="./docs/assets/demo-en.gif" alt="HiDesign end-to-end walkthrough — from product brief and Excalidraw wireframes to live HTML prototype, direct DOM editing, and visual diffs" width="100%" decoding="async" />
-    </picture>
+    <img src="https://github.com/YujxZJCN/HiDesign/releases/download/v0.3.0/demo-en.webp" alt="HiDesign end-to-end walkthrough — from product brief and Excalidraw wireframes to live HTML prototype, direct DOM editing, and visual diffs" width="1280" height="720" decoding="async" />
   </a>
 </p>
 
@@ -71,7 +68,7 @@ Turn a short prompt or pasted reference screenshot into an editable **Product Br
 
 <p align="center">
   <a href="./docs/assets/idea-en.png">
-    <img src="./docs/assets/idea-en.png" alt="HiDesign Idea stage showing Product Brief, Product Directions, and Product Features" width="1600" height="1000" loading="lazy" decoding="async" />
+    <img src="https://github.com/YujxZJCN/HiDesign/releases/download/v0.3.0/idea-en.png" alt="HiDesign Idea stage showing Product Brief, Product Directions, and Product Features" width="1600" height="1000" loading="lazy" decoding="async" />
   </a>
 </p>
 
@@ -81,7 +78,7 @@ Lay out multi-screen flows on an embedded **Excalidraw** canvas (`Hand-Drawn`, `
 
 <p align="center">
   <a href="./docs/assets/sketch-en.png">
-    <img src="./docs/assets/sketch-en.png" alt="HiDesign Sketch stage showing a 3-screen Excalidraw wireframe flow" width="1600" height="1000" loading="lazy" decoding="async" />
+    <img src="https://github.com/YujxZJCN/HiDesign/releases/download/v0.3.0/sketch-en.png" alt="HiDesign Sketch stage showing a 3-screen Excalidraw wireframe flow" width="1600" height="1000" loading="lazy" decoding="async" />
   </a>
 </p>
 
@@ -91,7 +88,7 @@ Generate interactive single-page or multi-screen HTML prototypes inside a sandbo
 
 <p align="center">
   <a href="./docs/assets/prototype-en.png">
-    <img src="./docs/assets/prototype-en.png" alt="HiDesign Prototype stage with Direct Edit inspector open on the Confirm button" width="1600" height="1000" loading="lazy" decoding="async" />
+    <img src="https://github.com/YujxZJCN/HiDesign/releases/download/v0.3.0/prototype-en.png" alt="HiDesign Prototype stage with Direct Edit inspector open on the Confirm button" width="1600" height="1000" loading="lazy" decoding="async" />
   </a>
 </p>
 
@@ -107,7 +104,7 @@ Generate interactive single-page or multi-screen HTML prototypes inside a sandbo
 
 <p align="center">
   <a href="./docs/assets/design-systems-en.png">
-    <img src="./docs/assets/design-systems-en.png" alt="HiDesign Design System Library with 35 built-in systems, URL extraction, import, and subscriptions" width="1600" height="1000" loading="lazy" decoding="async" />
+    <img src="https://github.com/YujxZJCN/HiDesign/releases/download/v0.3.0/design-systems-en.png" alt="HiDesign Design System Library with 35 built-in systems, URL extraction, import, and subscriptions" width="1600" height="1000" loading="lazy" decoding="async" />
   </a>
 </p>
 
@@ -129,7 +126,7 @@ Generate interactive single-page or multi-screen HTML prototypes inside a sandbo
 
 <p align="center">
   <a href="./docs/assets/versions-review-en.png">
-    <img src="./docs/assets/versions-review-en.png" alt="HiDesign Version History modal with branches, milestones, member filter, and side-by-side visual diff" width="1600" height="1000" loading="lazy" decoding="async" />
+    <img src="https://github.com/YujxZJCN/HiDesign/releases/download/v0.3.0/versions-review-en.png" alt="HiDesign Version History modal with branches, milestones, member filter, and side-by-side visual diff" width="1600" height="1000" loading="lazy" decoding="async" />
   </a>
 </p>
 
@@ -144,7 +141,7 @@ Use your own keys for **OpenRouter**, **Anthropic**, **OpenAI**, **Google AI Stu
 
 <p align="center">
   <a href="./docs/assets/models-en.png">
-    <img src="./docs/assets/models-en.png" alt="HiDesign Model Settings modal with AES-256-GCM encrypted cloud provider keys, saved models, and local CLI tab" width="1600" height="1000" loading="lazy" decoding="async" />
+    <img src="https://github.com/YujxZJCN/HiDesign/releases/download/v0.3.0/models-en.png" alt="HiDesign Model Settings modal with AES-256-GCM encrypted cloud provider keys, saved models, and local CLI tab" width="1600" height="1000" loading="lazy" decoding="async" />
   </a>
 </p>
 

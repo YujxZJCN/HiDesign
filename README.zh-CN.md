@@ -28,10 +28,7 @@
 
 <p align="center">
   <a href="https://github.com/YujxZJCN/HiDesign/releases/download/v0.1.0/hidesign-demo-en.mp4">
-    <picture>
-      <source srcset="./docs/assets/demo-en.webp" type="image/webp" />
-      <img src="./docs/assets/demo-en.gif" alt="HiDesign 全流程演示 —— 从产品简报、Excalidraw 线框流到实时可交互 HTML 原型、画布直接编辑与版本视觉对比" width="100%" decoding="async" />
-    </picture>
+    <img src="https://github.com/YujxZJCN/HiDesign/releases/download/v0.3.0/demo-en.webp" alt="HiDesign 全流程演示 —— 从产品简报、Excalidraw 线框流到实时可交互 HTML 原型、画布直接编辑与版本视觉对比" width="1280" height="720" decoding="async" />
   </a>
 </p>
 
@@ -71,7 +68,7 @@ docker run --rm -p 3000:3000 -v hidesign_data:/app/.hidesign-data ghcr.io/yujxzj
 
 <p align="center">
   <a href="./docs/assets/idea-en.png">
-    <img src="./docs/assets/idea-en.png" alt="HiDesign 想法阶段：产品简报、产品方向卡与 P0/P1 功能范围清单" width="1600" height="1000" loading="lazy" decoding="async" />
+    <img src="https://github.com/YujxZJCN/HiDesign/releases/download/v0.3.0/idea-en.png" alt="HiDesign 想法阶段：产品简报、产品方向卡与 P0/P1 功能范围清单" width="1600" height="1000" loading="lazy" decoding="async" />
   </a>
 </p>
 
@@ -81,7 +78,7 @@ docker run --rm -p 3000:3000 -v hidesign_data:/app/.hidesign-data ghcr.io/yujxzj
 
 <p align="center">
   <a href="./docs/assets/sketch-en.png">
-    <img src="./docs/assets/sketch-en.png" alt="HiDesign 草图阶段：三屏 Excalidraw 线框流转" width="1600" height="1000" loading="lazy" decoding="async" />
+    <img src="https://github.com/YujxZJCN/HiDesign/releases/download/v0.3.0/sketch-en.png" alt="HiDesign 草图阶段：三屏 Excalidraw 线框流转" width="1600" height="1000" loading="lazy" decoding="async" />
   </a>
 </p>
 
@@ -91,7 +88,7 @@ docker run --rm -p 3000:3000 -v hidesign_data:/app/.hidesign-data ghcr.io/yujxzj
 
 <p align="center">
   <a href="./docs/assets/prototype-en.png">
-    <img src="./docs/assets/prototype-en.png" alt="HiDesign 原型阶段：开启 Direct Edit 直接编辑按钮样式与文案" width="1600" height="1000" loading="lazy" decoding="async" />
+    <img src="https://github.com/YujxZJCN/HiDesign/releases/download/v0.3.0/prototype-en.png" alt="HiDesign 原型阶段：开启 Direct Edit 直接编辑按钮样式与文案" width="1600" height="1000" loading="lazy" decoding="async" />
   </a>
 </p>
 
@@ -107,7 +104,7 @@ docker run --rm -p 3000:3000 -v hidesign_data:/app/.hidesign-data ghcr.io/yujxzj
 
 <p align="center">
   <a href="./docs/assets/design-systems-en.png">
-    <img src="./docs/assets/design-systems-en.png" alt="HiDesign 设计规范库：内置 35 套规范，支持网址提炼、多格式导入与远程订阅" width="1600" height="1000" loading="lazy" decoding="async" />
+    <img src="https://github.com/YujxZJCN/HiDesign/releases/download/v0.3.0/design-systems-en.png" alt="HiDesign 设计规范库：内置 35 套规范，支持网址提炼、多格式导入与远程订阅" width="1600" height="1000" loading="lazy" decoding="async" />
   </a>
 </p>
 
@@ -129,7 +126,7 @@ docker run --rm -p 3000:3000 -v hidesign_data:/app/.hidesign-data ghcr.io/yujxzj
 
 <p align="center">
   <a href="./docs/assets/versions-review-en.png">
-    <img src="./docs/assets/versions-review-en.png" alt="HiDesign 版本历史弹窗：分支树、里程碑标记、成员筛选与并排/卷帘视觉对比" width="1600" height="1000" loading="lazy" decoding="async" />
+    <img src="https://github.com/YujxZJCN/HiDesign/releases/download/v0.3.0/versions-review-en.png" alt="HiDesign 版本历史弹窗：分支树、里程碑标记、成员筛选与并排/卷帘视觉对比" width="1600" height="1000" loading="lazy" decoding="async" />
   </a>
 </p>
 
@@ -144,7 +141,7 @@ docker run --rm -p 3000:3000 -v hidesign_data:/app/.hidesign-data ghcr.io/yujxzj
 
 <p align="center">
   <a href="./docs/assets/models-en.png">
-    <img src="./docs/assets/models-en.png" alt="HiDesign 模型配置弹窗：AES-256-GCM 加密密钥保险箱、已存多模型切换与本地 CLI 接入" width="1600" height="1000" loading="lazy" decoding="async" />
+    <img src="https://github.com/YujxZJCN/HiDesign/releases/download/v0.3.0/models-en.png" alt="HiDesign 模型配置弹窗：AES-256-GCM 加密密钥保险箱、已存多模型切换与本地 CLI 接入" width="1600" height="1000" loading="lazy" decoding="async" />
   </a>
 </p>
 
