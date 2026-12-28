@@ -137,11 +137,15 @@ test('apple-icon.png, logo SVGs, live Studio screenshots, and English README anc
   const demoGifAbs = path.join(REPO_ROOT, 'docs/assets/demo-en.gif');
   const [demoStat, demoMeta] = await Promise.all([
     fs.stat(demoGifAbs),
-    sharp(demoGifAbs, { pages: 1 }).metadata(),
+    sharp(demoGifAbs, { animated: true, limitInputPixels: false }).metadata(),
   ]);
   assert.equal(demoMeta.format, 'gif', 'docs/assets/demo-en.gif must be an animated GIF');
   assert.equal(demoMeta.width, 1280, `Expected demo-en.gif width to be 1280, got ${demoMeta.width}`);
-  assert.equal(demoMeta.height, 720, `Expected demo-en.gif height to be 720, got ${demoMeta.height}`);
+  assert.equal(
+    demoMeta.pageHeight ?? demoMeta.height,
+    720,
+    `Expected demo-en.gif height to be 720, got ${demoMeta.pageHeight ?? demoMeta.height}`
+  );
   assert.ok((demoMeta.pages ?? 1) > 100, 'Expected demo-en.gif to contain animated walkthrough frames');
   assert.ok(
     demoStat.size > 500 * 1024 && demoStat.size < 10 * 1024 * 1024,
@@ -160,7 +164,15 @@ test('apple-icon.png, logo SVGs, live Studio screenshots, and English README anc
     720,
     `Expected demo-en.webp frame height to be 720, got ${demoWebpMeta.pageHeight ?? demoWebpMeta.height}`
   );
+  assert.equal(demoWebpMeta.loop, 0, 'Expected demo-en.webp to loop infinitely (loop=0)');
   assert.ok((demoWebpMeta.pages ?? 1) > 100, 'Expected demo-en.webp to contain animated walkthrough frames');
+  const gifDurationMs = (demoMeta.delay ?? []).reduce((sum, ms) => sum + ms, 0);
+  const webpDurationMs = (demoWebpMeta.delay ?? []).reduce((sum, ms) => sum + ms, 0);
+  assert.equal(
+    webpDurationMs,
+    gifDurationMs,
+    `Expected demo-en.webp duration (${webpDurationMs}ms) to match demo-en.gif (${gifDurationMs}ms)`
+  );
   assert.ok(
     demoWebpStat.size > 300 * 1024 && demoWebpStat.size < demoStat.size,
     `Expected demo-en.webp (${demoWebpStat.size} bytes) to be smaller than demo-en.gif (${demoStat.size} bytes)`
@@ -240,35 +252,54 @@ test('apple-icon.png, logo SVGs, live Studio screenshots, and English README anc
       assert.ok(md.includes('## 参与贡献'), 'README.zh-CN.md must contain "## 参与贡献"');
     }
 
-    assert.ok(
-      md.includes('src="./docs/assets/demo-en.gif"'),
-      `${readmeRel} must embed the autoplaying ./docs/assets/demo-en.gif hero walkthrough`
-    );
-    const heroPictureMatch = md.match(
-      /<picture>\s*<source\s+srcset="\.\/docs\/assets\/demo-en\.webp"\s+type="image\/webp"\s*\/>\s*<img\s+([^>]*src="\.\/docs\/assets\/demo-en\.gif"[^>]*)\/>\s*<\/picture>/
+    const releaseAssetPrefix = 'https://github.com/YujxZJCN/HiDesign/releases/download/v0.3.0/';
+    const heroAnchorMatch = md.match(
+      /<a\s+href="https:\/\/github\.com\/YujxZJCN\/HiDesign\/releases\/download\/v0\.1\.0\/hidesign-demo-en\.mp4">\s*(<img\s+[^>]*\/>)\s*<\/a>/
     );
     assert.ok(
-      heroPictureMatch,
-      `${readmeRel} must wrap hero walkthrough in <picture> with ./docs/assets/demo-en.webp source and ./docs/assets/demo-en.gif fallback to bypass GitHub <animated-image> blank collapse`
+      heroAnchorMatch,
+      `${readmeRel} must wrap a standalone hero <img> (no <picture> wrapper, so GitHub ImageMaxWidthFilter injects height:auto for 0-byte 16:9 aspect reservation without themed-picture visibility:hidden) inside the 1080p MP4 link`
+    );
+    const heroImgTag = heroAnchorMatch[1];
+    assert.ok(
+      heroImgTag.includes(`src="${releaseAssetPrefix}demo-en.webp"`),
+      `${readmeRel} hero <img> must load ${releaseAssetPrefix}demo-en.webp via GitHub Release CDN (bypassing both <animated-image> GIF blank collapse and raw.githubusercontent.com 503 Backend.max_conn bursts)`
+    );
+    assert.match(
+      heroImgTag,
+      /\bwidth="1280"\s+height="720"/,
+      `${readmeRel} standalone hero <img> must declare intrinsic width="1280" height="720" to reserve 16:9 layout height at 0 bytes`
+    );
+    assert.match(
+      heroImgTag,
+      /\bdecoding="async"/,
+      `${readmeRel} hero <img> must include decoding="async"`
     );
     assert.equal(
-      /\bheight=/.test(heroPictureMatch[1]),
-      false,
-      `${readmeRel} hero <img> inside <picture> must not set a fixed pixel height attribute (GitHub themed-picture strips inline height:auto)`
-    );
-    assert.equal(
-      /\bloading="lazy"/.test(heroPictureMatch[1]),
+      /\bloading="lazy"/.test(heroImgTag),
       false,
       `${readmeRel} above-the-fold hero <img> must load eagerly without loading="lazy"`
+    );
+    assert.equal(
+      /(?:src|srcset)="\.\/docs\/assets\/[^"]+\.(?:png|gif|webp)"/.test(md),
+      false,
+      `${readmeRel} must not load raster .png/.gif/.webp streams from relative ./docs/assets/ (which triggers raw.githubusercontent.com 5-min Varnish 503 Backend.max_conn bursts when GitHub strips loading="lazy")`
     );
     for (const shotName of requiredShots) {
       assert.ok(
         md.includes(`<a href="${shotName}">`),
-        `${readmeRel} must wrap ${shotName} in a click-to-zoom link`
+        `${readmeRel} must wrap ${shotName} in a local repo click-to-zoom link`
       );
-      const escapedShot = shotName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const shotImgMatch = md.match(new RegExp(`<img\\s+[^>]*src="${escapedShot}"[^>]*\\/>`));
-      assert.ok(shotImgMatch, `${readmeRel} must include an <img> tag for ${shotName}`);
+      const assetBaseName = path.posix.basename(shotName);
+      const expectedReleaseSrc = `${releaseAssetPrefix}${assetBaseName}`;
+      const escapedReleaseSrc = expectedReleaseSrc.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const shotImgMatch = md.match(
+        new RegExp(`<img\\s+[^>]*src="${escapedReleaseSrc}"[^>]*\\/>`)
+      );
+      assert.ok(
+        shotImgMatch,
+        `${readmeRel} must serve ${assetBaseName} <img> from ${expectedReleaseSrc}`
+      );
       assert.match(
         shotImgMatch[0],
         /\bwidth="1600"\s+height="1000"/,
@@ -297,6 +328,17 @@ test('apple-icon.png, logo SVGs, live Studio screenshots, and English README anc
       ...[...md.matchAll(/\]\(([^)]+)\)/g)].map((m) => m[1]),
     ];
     for (const ref of refs) {
+      if (ref.startsWith(releaseAssetPrefix)) {
+        const assetFileName = ref.slice(releaseAssetPrefix.length);
+        const absMirroredAsset = path.join(REPO_ROOT, 'docs/assets', assetFileName);
+        const st = await fs.stat(absMirroredAsset);
+        assert.ok(
+          st.isFile(),
+          `Release CDN asset "${ref}" in ${readmeRel} must mirror an existing canonical file at docs/assets/${assetFileName}`
+        );
+        referencedAssets.add(`docs/assets/${assetFileName}`);
+        continue;
+      }
       if (/^https?:\/\//.test(ref)) continue;
       if (ref.startsWith('#')) {
         assert.ok(slugs.has(ref.slice(1)), `Broken heading anchor "${ref}" in ${readmeRel}`);
@@ -315,6 +357,9 @@ test('apple-icon.png, logo SVGs, live Studio screenshots, and English README anc
     }
   }
 
+  // Canonical source walkthrough GIF remains tracked in docs/assets/ alongside its derived demo-en.webp
+  referencedAssets.add('docs/assets/demo-en.gif');
+
   // Ensure docs/assets/ contains no orphaned or unreferenced files
   const diskAssets = (await fs.readdir(path.join(REPO_ROOT, 'docs/assets')))
     .filter((f) => !f.startsWith('.'))
@@ -323,6 +368,6 @@ test('apple-icon.png, logo SVGs, live Studio screenshots, and English README anc
   assert.deepEqual(
     diskAssets,
     [...referencedAssets].sort(),
-    'Every file in docs/assets/ must be referenced by README.md'
+    'Every file in docs/assets/ must be referenced by README.md (or be the canonical docs/assets/demo-en.gif source)'
   );
 });
