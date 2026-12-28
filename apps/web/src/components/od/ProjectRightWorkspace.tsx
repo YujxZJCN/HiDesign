@@ -173,6 +173,7 @@ import {
   matchesDesignSystemFilters,
 } from '../../lib/designSystemDisplay';
 import { RawText, translateUiText, useI18n } from '../../lib/i18n';
+import { isDarkHtmlSrcDoc } from '../../lib/thumbnailScale';
 import type {
   ProjectRightWorkspaceUrlSnapshot,
   ProjectRouteQuery,
@@ -203,6 +204,7 @@ export interface ProjectRightWorkspaceProps {
   catalog: AssetCatalog | null;
   designMd: string;
   tokensCss: string;
+  tokensPending?: boolean;
   componentsHtml?: string;
   brandAssets?: WorkspaceBrandAssetRecord[];
   onOpenBrandAssetsModal?: (opts?: {
@@ -1382,6 +1384,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
   catalog,
   designMd,
   tokensCss: rawTokensCssProp,
+  tokensPending = false,
   componentsHtml = '',
   brandAssets = [],
   onOpenBrandAssetsModal,
@@ -3047,6 +3050,11 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
         // Never mark a new Stage 3 cache entry as fresh while Deck is open
         continue;
       }
+      if (tokensPending) {
+        // Wait cleanly for initial Design System tokens.css (~20-50ms on uncached open) so cold
+        // iframes mount once with both tokens and Design System web fonts in <head>.
+        continue;
+      }
       const stamped = fp === activeFilePath && html === rawHtml ? stampedHtml : stampSourceIds(html);
       const reloadRev = iframeReloadRevByFileRef.current.get(fp) || 0;
       const entryQuery = fp === activeFilePath ? curQuery : '';
@@ -3096,10 +3104,52 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     stampedHtml,
     isPreviewCanvasHidden,
     deckMode,
+    tokensPending,
     agentBusy,
     popstateEpoch,
     navEnvRev,
   ]);
+
+  const isDarkPreviewSurface =
+    themeInfo.effectivePolarity === 'dark' ||
+    (themePolarity !== 'light' && isDarkHtmlSrcDoc(rawHtml));
+  const previewSurfaceBgClass = isDarkPreviewSurface ? 'bg-[#141413]' : 'bg-white';
+  const [readyIframeKeys, setReadyIframeKeys] = useState<Record<string, true>>({});
+  const lastReadyScreenRef = useRef<{ projectId: string; filePath: string } | null>(null);
+  const markWarmIframeKeyReady = useCallback((iframeKey: string) => {
+    if (!iframeKey) return;
+    setReadyIframeKeys((prev) => (prev[iframeKey] ? prev : { ...prev, [iframeKey]: true }));
+  }, []);
+  const warmSrcDocsRef = useRef(warmSrcDocs);
+  warmSrcDocsRef.current = warmSrcDocs;
+  const popstateEpochRefForReady = useRef(popstateEpoch);
+  popstateEpochRefForReady.current = popstateEpoch;
+  useEffect(() => {
+    setReadyIframeKeys({});
+    lastReadyScreenRef.current = null;
+  }, [project.id]);
+  const activeWarmEntry = warmSrcDocs[activeFilePath];
+  const activeWarmIframeKey = activeWarmEntry
+    ? `${project.id}::${activeFilePath}::${popstateEpoch}::${activeWarmEntry.reloadRev}`
+    : '';
+  const isActiveWarmReady = Boolean(activeWarmIframeKey && readyIframeKeys[activeWarmIframeKey]);
+  if (isActiveWarmReady) {
+    lastReadyScreenRef.current = { projectId: project.id, filePath: activeFilePath };
+  }
+  const transitionUnderlayFp =
+    !isActiveWarmReady &&
+    lastReadyScreenRef.current?.projectId === project.id &&
+    lastReadyScreenRef.current.filePath !== activeFilePath &&
+    Boolean(warmSrcDocs[lastReadyScreenRef.current.filePath])
+      ? lastReadyScreenRef.current.filePath
+      : null;
+  useEffect(() => {
+    if (!activeWarmIframeKey || isActiveWarmReady) return;
+    const timer = setTimeout(() => {
+      markWarmIframeKeyReady(activeWarmIframeKey);
+    }, 3600);
+    return () => clearTimeout(timer);
+  }, [activeWarmIframeKey, isActiveWarmReady, markWarmIframeKeyReady]);
 
   // Whenever active screen switches among already-warm iframes, update iframeRef & sync runtime in 0ms
   useEffect(() => {
@@ -4490,12 +4540,28 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
             xPct?: number;
             yPct?: number;
           }
+        | { type: 'HIDESIGN_FONTS_READY'; filePath?: string }
         | null;
       if (!msg || typeof msg !== 'object') return;
       if (isMobileProbeWin && msg.type !== 'HIDESIGN_PREVIEW_FIRST_FRAME_TELEMETRY') {
         return;
       }
       const state = messageHandlerStateRef.current;
+
+      if (msg.type === 'HIDESIGN_FONTS_READY') {
+        for (const [fp, el] of iframeMapRef.current.entries()) {
+          if (el?.contentWindow && event.source === el.contentWindow) {
+            const entry = warmSrcDocsRef.current[fp];
+            if (entry) {
+              markWarmIframeKeyReady(
+                `${state.projectId}::${fp}::${popstateEpochRefForReady.current}::${entry.reloadRev}`
+              );
+            }
+            break;
+          }
+        }
+        return;
+      }
 
       if (msg.type === 'HIDESIGN_COLLAB_POINTER' || msg.type === 'hidesign:collab-cursor') {
         if (
@@ -9620,7 +9686,11 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                     onSendCollabCursor(null);
                   }
                 }}
-                className={`relative flex min-h-0 w-full flex-1 flex-col overflow-hidden rounded-[8px] border border-black/[0.08] bg-white shadow-[0_1px_3px_rgba(20,20,19,0.04)] transition-[max-width] ${effectiveFrameWidthClass}`}
+                className={`relative flex min-h-0 w-full flex-1 flex-col overflow-hidden rounded-[8px] border border-black/[0.08] shadow-[0_1px_3px_rgba(20,20,19,0.04)] transition-[max-width] ${
+                  !inspectMetaFile && !(flowCanvasMode && hasPrototypeFiles) && hasPrototypeFiles
+                    ? previewSurfaceBgClass
+                    : 'bg-white'
+                } ${effectiveFrameWidthClass}`}
               >
               {inspectMetaFile ? (
                 <div className="flex h-full min-h-0 flex-1 flex-col">
@@ -9746,7 +9816,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
               ) : !hasPrototypeFiles && activeStreamingShellSrcDoc && streamingHtmlPreview ? (
                 <div
                   data-hidesign-streaming-preview-stage="true"
-                  className="relative h-full w-full min-h-0 flex-1 bg-white"
+                  className={`relative h-full w-full min-h-0 flex-1 ${previewSurfaceBgClass}`}
                 >
                   <iframe
                     key={`stream-blank-${streamingHtmlPreview.toolCallId}`}
@@ -9755,7 +9825,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                     sandbox="allow-scripts"
                     srcDoc={activeStreamingShellSrcDoc}
                     onLoad={pushLatestStreamingHtmlToIframe}
-                    className="block h-full w-full border-0 bg-white"
+                    className={`block h-full w-full border-0 ${previewSurfaceBgClass}`}
                   />
                   <div
                     data-hidesign-streaming-preview-badge="true"
@@ -10191,9 +10261,11 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                   onSubmitAnnotation={onSubmitDrawAnnotation}
                 >
                   {/* In-Place Warm Multi-Screen Iframe Pool (zero DOM reparenting, zero blank flash) */}
-                  <div className="relative h-full w-full">
+                  <div className={`relative h-full w-full ${previewSurfaceBgClass}`}>
                     {Object.entries(warmSrcDocs).map(([fp, entry]) => {
                       const isActive = fp === activeFilePath;
+                      const isUnderlay = !isActive && fp === transitionUnderlayFp;
+                      const frameReadyKey = `${project.id}::${fp}::${popstateEpoch}::${entry.reloadRev}`;
                       return (
                         <iframe
                           key={`${project.id}::${fp}::${popstateEpoch}::${entry.reloadRev}`}
@@ -10203,8 +10275,19 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                           srcDoc={entry.srcDoc}
                           onLoad={(e) => {
                             syncIframeRuntime(e.currentTarget.contentWindow, fp);
+                            setTimeout(() => {
+                              markWarmIframeKeyReady(frameReadyKey);
+                            }, 3600);
                           }}
-                          className={isActive ? 'block h-full w-full border-0 bg-white' : 'hidden'}
+                          className={
+                            isActive
+                              ? transitionUnderlayFp
+                                ? `pointer-events-none absolute inset-0 z-10 block h-full w-full border-0 opacity-0 ${previewSurfaceBgClass}`
+                                : `block h-full w-full border-0 ${previewSurfaceBgClass}`
+                              : isUnderlay
+                                ? `block h-full w-full border-0 ${previewSurfaceBgClass}`
+                                : 'hidden'
+                          }
                         />
                       );
                     })}
@@ -10214,7 +10297,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                         !(streamingHtmlPreview.filePath in (project.files || {}))) && (
                         <div
                           data-hidesign-streaming-preview-stage="true"
-                          className="absolute inset-0 z-10 bg-white"
+                          className={`absolute inset-0 z-10 ${previewSurfaceBgClass}`}
                         >
                           <iframe
                             key={`stream-overlay-${streamingHtmlPreview.toolCallId}`}
@@ -10223,7 +10306,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                             sandbox="allow-scripts"
                             srcDoc={activeStreamingShellSrcDoc}
                             onLoad={pushLatestStreamingHtmlToIframe}
-                            className="block h-full w-full border-0 bg-white"
+                            className={`block h-full w-full border-0 ${previewSurfaceBgClass}`}
                           />
                           <div
                             data-hidesign-streaming-preview-badge="true"
@@ -10894,7 +10977,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                 title={`deck-${activeFilePath}`}
                 srcDoc={deckSrcDoc}
                 sandbox="allow-scripts allow-forms"
-                className={`h-full w-full border border-white/10 bg-white shadow-2xl transition-[max-width,border-radius] duration-200 ${
+                className={`h-full w-full border border-white/10 ${previewSurfaceBgClass} shadow-2xl transition-[max-width,border-radius] duration-200 ${
                   viewport === 'mobile'
                     ? 'max-w-[390px] rounded-[18px]'
                     : viewport === 'tablet'

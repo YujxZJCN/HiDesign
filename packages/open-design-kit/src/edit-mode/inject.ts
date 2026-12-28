@@ -17,6 +17,8 @@ import type {
 import {
   buildRuntimeDynamicWebFontLoaderJs,
   CURATED_GOOGLE_FONT_MAP,
+  hasInitialWebFontsToAwait,
+  HIDESIGN_FONT_GATE_CSS,
   hoistCssImportsInHtmlStyles,
   hoistCssImportsInStyleText,
   resolveAutoGoogleFontLinkTag,
@@ -24,11 +26,14 @@ import {
   resolveAutoGoogleFontsHref,
   type AutoGoogleFontResolution,
   type GoogleFontEntry,
+  type RuntimeDynamicWebFontLoaderOptions,
 } from './fontRuntime';
 
 export {
   buildRuntimeDynamicWebFontLoaderJs,
   CURATED_GOOGLE_FONT_MAP,
+  hasInitialWebFontsToAwait,
+  HIDESIGN_FONT_GATE_CSS,
   hoistCssImportsInHtmlStyles,
   hoistCssImportsInStyleText,
   resolveAutoGoogleFontLinkTag,
@@ -36,6 +41,7 @@ export {
   resolveAutoGoogleFontsHref,
   type AutoGoogleFontResolution,
   type GoogleFontEntry,
+  type RuntimeDynamicWebFontLoaderOptions,
 };
 
 export type { ManualEditInjectorHooks };
@@ -188,6 +194,7 @@ const HIDESIGN_TOKEN_ALIASES_STYLE = `<style data-od-sandbox-shim id="hidesign-t
     --font-heading: var(--font-display);
     --mono: var(--font-mono);
   }
+  ${HIDESIGN_FONT_GATE_CSS}
 </style>`;
 
 export const HIDESIGN_DECLARATIVE_STATE_CORE_CSS = `
@@ -822,14 +829,19 @@ function buildHiDesignPreAuthorBootstrapScript(
   parentOrigin: string,
   initialQuery: string,
   initialHash: string,
-  initialStore: Record<string, unknown>
+  initialStore: Record<string, unknown>,
+  awaitInitialFonts = false
 ): string {
   const safeFile = JSON.stringify(initialFilePath || 'index.html');
   const safeOrigin = JSON.stringify(parentOrigin || '*');
   const safeQuery = JSON.stringify(initialQuery || '');
   const safeHash = JSON.stringify(initialHash || '');
   const safeStore = JSON.stringify(initialStore || {}).replace(/</g, '\\u003c');
-  return `<script data-od-sandbox-shim data-hidesign-preboot="true">\n(function () {${buildHiDesignCoreBootstrapBody(safeFile, safeOrigin, safeQuery, safeHash, safeStore)}})();\n</script>`;
+  const headFontRuntime = buildRuntimeDynamicWebFontLoaderJs({
+    awaitInitialFonts,
+    notifyParentFilePathExpr: safeFile,
+  });
+  return `<script data-od-sandbox-shim data-hidesign-preboot="true">\n(function () {${buildHiDesignCoreBootstrapBody(safeFile, safeOrigin, safeQuery, safeHash, safeStore)}\n${headFontRuntime}})();\n</script>`;
 }
 
 function buildHiDesignRuntimeBridgeScript(
@@ -1832,6 +1844,7 @@ function buildHiDesignRuntimeBridgeScript(
   }
 
   function inspectRegion(requestId, bounds, marks) {
+    if (typeof __hdRevealFontsNow === 'function') __hdRevealFontsNow();
     ensureStableIds();
     var vw = Math.max(1, window.innerWidth || document.documentElement.clientWidth || 1);
     var vh = Math.max(1, window.innerHeight || document.documentElement.clientHeight || 1);
@@ -1885,6 +1898,8 @@ function buildHiDesignRuntimeBridgeScript(
     });
   }
 
+  var designTokensUpdateSeq = 0;
+  var fontTokenUpdateSeq = 0;
   window.addEventListener('message', function (event) {
     var msg = event.data;
     if (!msg || typeof msg !== 'object') return;
@@ -1892,16 +1907,22 @@ function buildHiDesignRuntimeBridgeScript(
       ensureDynamicGoogleFonts(msg.styles.fontFamily);
     }
     if (msg.type === 'HIDESIGN_UPDATE_DESIGN_TOKENS' && typeof msg.css === 'string') {
-      var styleEl = document.getElementById('hidesign-design-tokens');
-      if (!styleEl && document.head) {
-        styleEl = document.createElement('style');
-        styleEl.id = 'hidesign-design-tokens';
-        styleEl.setAttribute('data-od-sandbox-shim', 'true');
-        document.head.insertBefore(styleEl, document.head.firstChild);
-      }
-      if (styleEl) styleEl.textContent = msg.css;
-      ensureDynamicGoogleFonts(msg.css);
-      scheduleAnchorSync(false);
+      var nextDesignCss = msg.css;
+      var curDsSeq = ++designTokensUpdateSeq;
+      ensureDynamicGoogleFonts(nextDesignCss, function () {
+        if (curDsSeq !== designTokensUpdateSeq) return;
+        var styleEl = document.getElementById('hidesign-design-tokens');
+        if (!styleEl && document.head) {
+          styleEl = document.createElement('style');
+          styleEl.id = 'hidesign-design-tokens';
+          styleEl.setAttribute('data-od-sandbox-shim', 'true');
+          document.head.insertBefore(styleEl, document.head.firstChild);
+        }
+        if (styleEl && styleEl.textContent !== nextDesignCss) {
+          styleEl.textContent = nextDesignCss;
+        }
+        scheduleAnchorSync(false);
+      });
     }
     if (msg.type === 'HIDESIGN_UPDATE_TOKENS' && msg.cssVars) {
       // Clear initial static tweaks style block so removed properties truly revert
@@ -1909,16 +1930,40 @@ function buildHiDesignRuntimeBridgeScript(
       var tweaksEl = document.getElementById('hidesign-user-tweaks');
       if (tweaksEl) tweaksEl.textContent = '';
       var fontSamples = [];
+      var deferredFontProps = [];
+      var curFontSeq = ++fontTokenUpdateSeq;
       MANAGED_TOKEN_KEYS.forEach(function (k) {
+        var isFontKey = k === '--font' || k === '--mono' || k.indexOf('--font-') === 0;
         if (!(k in msg.cssVars) || msg.cssVars[k] === '' || msg.cssVars[k] == null) {
-          document.documentElement.style.removeProperty(k);
+          if (isFontKey) {
+            deferredFontProps.push([k, null]);
+          } else {
+            document.documentElement.style.removeProperty(k);
+          }
         } else {
           var strVal = String(msg.cssVars[k]);
-          document.documentElement.style.setProperty(k, strVal);
-          if (k === '--font' || k === '--mono' || k.indexOf('--font-') === 0) fontSamples.push(strVal);
+          if (isFontKey) {
+            fontSamples.push(strVal);
+            deferredFontProps.push([k, strVal]);
+          } else {
+            document.documentElement.style.setProperty(k, strVal);
+          }
         }
       });
-      if (fontSamples.length > 0) ensureDynamicGoogleFonts(fontSamples.join('; '));
+      var commitFontProps = function () {
+        if (curFontSeq !== fontTokenUpdateSeq) return;
+        for (var fi = 0; fi < deferredFontProps.length; fi++) {
+          var fp = deferredFontProps[fi];
+          if (fp[1] === null) document.documentElement.style.removeProperty(fp[0]);
+          else document.documentElement.style.setProperty(fp[0], fp[1]);
+        }
+        scheduleAnchorSync(false);
+      };
+      if (fontSamples.length > 0) {
+        ensureDynamicGoogleFonts(fontSamples.join('; '), commitFontProps);
+      } else {
+        commitFontProps();
+      }
       scheduleAnchorSync(false);
     }
     if (msg.type === 'HIDESIGN_SET_THEME') {
@@ -2188,6 +2233,7 @@ function buildHiDesignRuntimeBridgeScript(
 
   function runFirstFrameAudit(requestId, opts) {
     try {
+      if (typeof __hdRevealFontsNow === 'function') __hdRevealFontsNow();
       ensureStableIds();
       var runtimeErrors = core && typeof core.getReportedErrors === 'function' ? core.getReportedErrors() : [];
 
@@ -4421,6 +4467,11 @@ export function injectPreviewBridgesWithHooks(
     explicitTweaksCss,
     designTokensCss,
   ]);
+  const shouldAwaitInitialFonts = hasInitialWebFontsToAwait(
+    html,
+    [explicitTweaksCss, designTokensCss],
+    autoWebFontLink
+  );
   const safeTokensCss = hoistCssImportsInStyleText(escapeInjectCssStyleClose(designTokensCss));
   const tokenTag = `<style data-od-sandbox-shim id="hidesign-design-tokens">\n${safeTokensCss}\n</style>`;
   const preAuthorBootstrap = buildHiDesignPreAuthorBootstrapScript(
@@ -4428,7 +4479,8 @@ export function injectPreviewBridgesWithHooks(
     parentOrigin,
     initialQuery,
     initialHash,
-    initialStore
+    initialStore,
+    shouldAwaitInitialFonts
   );
   const preAuthorScripts = manualEditHooks
     ? `${preAuthorBootstrap}\n${manualEditHooks.buildManualEditKeyboardGuard()}`
@@ -4843,7 +4895,7 @@ export function buildStreamingPreviewShellHtml(
     seenInitialFontHrefs.add(href);
     const escHref = href.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
     initialFontLinkTags.push(
-      `<link rel="stylesheet" href="${escHref}" data-hidesign-stream-font="${escHref}">`
+      `<link rel="stylesheet" crossorigin="anonymous" href="${escHref}" data-hidesign-stream-font="${escHref}" onload="window.__hdSyncFontAliases&&window.__hdSyncFontAliases(this)">`
     );
   }
 
@@ -5000,6 +5052,8 @@ export function buildStreamingPreviewShellHtml(
       if (!document.head.querySelector('link[data-hidesign-stream-font="' + CSS.escape(href) + '"]')) {
         var linkEl = document.createElement('link');
         linkEl.rel = 'stylesheet';
+        linkEl.crossOrigin = 'anonymous';
+        linkEl.onload = function () { __hdSyncFontAliases(linkEl); };
         linkEl.href = href;
         linkEl.setAttribute('data-hidesign-stream-font', href);
         document.head.appendChild(linkEl);

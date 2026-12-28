@@ -801,7 +801,7 @@ export function buildBrandAssetsFontFaceCss(
             ? 'woff'
             : 'woff2';
     fontRules.push(
-      `@font-face { font-family: "${family}"; src: url("${safeUrl}") format("${cssFormat}"); font-weight: ${weight}; font-style: ${style}; font-display: swap; }`
+      `@font-face { font-family: "${family}"; src: url("${safeUrl}") format("${cssFormat}"); font-weight: ${weight}; font-style: ${style}; font-display: block; }`
     );
   }
   return fontRules.join('\n');

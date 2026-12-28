@@ -49,6 +49,7 @@ import {
   computeScaledViewportMetrics,
   normalizeWheelDelta,
 } from '../../lib/versionPreviewDoc';
+import { isDarkHtmlSrcDoc } from '../../lib/thumbnailScale';
 import {
   computeSketchLabelSurfaceLuminance,
   guardSketchLabelColorContrast,
@@ -196,13 +197,15 @@ const ScaledIframeFrame: React.FC<ScaledIframeFrameProps> = React.memo(({
     { devicePad: 24 }
   );
 
+  const surfaceBgClass = isDarkHtmlSrcDoc(srcDoc) ? 'bg-[#141413]' : 'bg-white';
+
   return (
     <div
       ref={containerRef}
       className="relative flex h-full w-full items-center justify-center overflow-hidden bg-[#f4f3ef]"
     >
       <div
-        className={`relative overflow-hidden bg-white ${
+        className={`relative overflow-hidden ${surfaceBgClass} ${
           viewport === 'desktop'
             ? 'shadow-[0_1px_4px_rgba(24,23,21,0.08)]'
             : 'rounded-[14px] border border-black/[0.14] shadow-[0_10px_28px_rgba(24,23,21,0.12)]'
@@ -227,7 +230,7 @@ const ScaledIframeFrame: React.FC<ScaledIframeFrameProps> = React.memo(({
             title={title}
             srcDoc={srcDoc}
             sandbox="allow-scripts allow-forms"
-            className="block h-full w-full border-0 bg-white"
+            className={`block h-full w-full border-0 ${surfaceBgClass}`}
           />
         </div>
       </div>
@@ -1753,7 +1756,7 @@ const PrototypeCompareStage: React.FC<{
           >
             {beforeSrcDoc ? (
               <div
-                className={`relative overflow-hidden bg-white ${frameRadiusClass}`}
+                className={`relative overflow-hidden ${isDarkHtmlSrcDoc(beforeSrcDoc) ? 'bg-[#141413]' : 'bg-white'} ${frameRadiusClass}`}
                 style={{
                   width: activeMetrics.renderedW,
                   height: activeMetrics.renderedH,
@@ -1774,7 +1777,7 @@ const PrototypeCompareStage: React.FC<{
                     title={isSlider ? 'version-compare-before' : `split-before-${beforeLabel}`}
                     srcDoc={beforeSrcDoc}
                     sandbox="allow-scripts allow-forms"
-                    className="block h-full w-full border-0 bg-white"
+                    className={`block h-full w-full border-0 ${isDarkHtmlSrcDoc(beforeSrcDoc) ? 'bg-[#141413]' : 'bg-white'}`}
                   />
                 </div>
               </div>
@@ -1847,7 +1850,7 @@ const PrototypeCompareStage: React.FC<{
             {afterSrcDoc ? (
               <div
                 ref={afterFrameRef}
-                className={`relative overflow-hidden bg-white ${frameRadiusClass}`}
+                className={`relative overflow-hidden ${isDarkHtmlSrcDoc(afterSrcDoc) ? 'bg-[#141413]' : 'bg-white'} ${frameRadiusClass}`}
                 style={{
                   width: activeMetrics.renderedW,
                   height: activeMetrics.renderedH,
@@ -1884,7 +1887,7 @@ const PrototypeCompareStage: React.FC<{
                     title={isSlider ? 'version-compare-after' : `split-after-${afterLabel}`}
                     srcDoc={afterSrcDoc}
                     sandbox="allow-scripts allow-forms"
-                    className="block h-full w-full border-0 bg-white"
+                    className={`block h-full w-full border-0 ${isDarkHtmlSrcDoc(afterSrcDoc) ? 'bg-[#141413]' : 'bg-white'}`}
                   />
                 </div>
               </div>

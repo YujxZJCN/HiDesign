@@ -12,7 +12,9 @@ import {
 import {
   buildOpaqueOriginBrowserApiShimsJs,
   buildRuntimeDynamicWebFontLoaderJs,
+  hasInitialWebFontsToAwait,
   HIDESIGN_DECLARATIVE_STATE_CORE_CSS,
+  HIDESIGN_FONT_GATE_CSS,
   hoistCssImportsInHtmlStyles,
   hoistCssImportsInStyleText,
   injectReadOnlyPreviewBridges as injectHiDesignPreviewBridges,
@@ -165,8 +167,8 @@ export function buildExplicitTweaksCss(
   return sharedBuildExplicitTweaksCss(tweaks, tokensCss, overridePolarity);
 }
 
-const OFFLINE_MULTI_PAGE_NAV_SCRIPT = `<script id="hidesign-offline-nav">(function(){
-  ${buildRuntimeDynamicWebFontLoaderJs({ includeSandboxShimAttr: false })}
+const OFFLINE_MULTI_PAGE_NAV_SCRIPT_TEMPLATE = `<script id="hidesign-offline-nav">(function(){
+  __HD_STANDALONE_FONT_LOADER_PLACEHOLDER__
   try {
     function makeMemStorage(){
       var store = Object.create(null);
@@ -420,10 +422,23 @@ export function buildStandaloneInlinedHtml(
   const autoFontLink = resolveAutoGoogleFontLinkTag(out, [explicitTweaks, tokensCss], {
     includeSandboxShimAttr: false,
   });
+  const awaitInitialFonts = hasInitialWebFontsToAwait(
+    out,
+    [explicitTweaks, tokensCss],
+    autoFontLink
+  );
+  const offlineNavScript = OFFLINE_MULTI_PAGE_NAV_SCRIPT_TEMPLATE.replace(
+    '__HD_STANDALONE_FONT_LOADER_PLACEHOLDER__',
+    () =>
+      buildRuntimeDynamicWebFontLoaderJs({
+        includeSandboxShimAttr: false,
+        awaitInitialFonts,
+      })
+  );
   const baseBlock = [
     autoFontLink,
-    `<style id="hidesign-inlined-tokens">\n${safeTokens}\n${BASE_TOKEN_ALIASES_CSS}\n${DECLARATIVE_STATE_DEFAULT_CSS}\n</style>`,
-    OFFLINE_MULTI_PAGE_NAV_SCRIPT,
+    `<style id="hidesign-inlined-tokens">\n${safeTokens}\n${BASE_TOKEN_ALIASES_CSS}\n${HIDESIGN_FONT_GATE_CSS}\n${DECLARATIVE_STATE_DEFAULT_CSS}\n</style>`,
+    offlineNavScript,
   ]
     .filter(Boolean)
     .join('\n');

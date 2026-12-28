@@ -268,6 +268,7 @@ import {
   type ToastLayoutStyle,
   type ViewportRect,
 } from '../../lib/toastLayout';
+import { installParentWebFontCacheResponder } from '../../lib/parentFontCache';
 import {
   findDesignSystemBySlug,
   formatDesignSystemFullName,
@@ -868,17 +869,27 @@ export const OpenDesignApp: React.FC<{
     return () => window.removeEventListener('resize', syncViewport);
   }, []);
 
-  const [designBundle, setDesignBundle] = useState<{ designMd: string; tokensCss: string }>(() =>
+  const [designBundle, setDesignBundle] = useState<{
+    slug: string;
+    projectId: string | null;
+    designMd: string;
+    tokensCss: string;
+  }>(() =>
     initialBootstrap?.designBundle
       ? {
+          slug: (bootstrappedProject?.productGraph.designSystemSlug || '').trim(),
+          projectId: bootstrappedProject?.id ?? null,
           designMd: initialBootstrap.designBundle.designMd,
           tokensCss: initialBootstrap.designBundle.tokensCss,
         }
       : {
+          slug: '',
+          projectId: null,
           designMd: '',
           tokensCss: '',
         }
   );
+  const [failedDesignBundleSlugs, setFailedDesignBundleSlugs] = useState<Record<string, true>>({});
   const [byok, setByok] = useState<ByokProviderConfig>(() =>
     buildByokFromVault(initialBootstrap?.vaultStatus)
   );
@@ -1159,10 +1170,6 @@ export const OpenDesignApp: React.FC<{
   const [syncingSubscriptions, setSyncingSubscriptions] = useState(false);
   const [brandAssets, setBrandAssets] = useState<WorkspaceBrandAssetRecord[]>([]);
   const brandFontCss = useMemo(() => buildBrandAssetsFontFaceCss(brandAssets), [brandAssets]);
-  const versionPreviewTokensCss = useMemo(
-    () => [designBundle.tokensCss, brandFontCss].filter(Boolean).join('\n'),
-    [designBundle.tokensCss, brandFontCss]
-  );
   const [brandAssetsModalState, setBrandAssetsModalState] = useState<{
     open: boolean;
     activeTargetTag?: string;
@@ -1480,6 +1487,8 @@ export const OpenDesignApp: React.FC<{
     };
   }, [clearPendingDebouncedUrlSync]);
 
+  useEffect(() => installParentWebFontCacheResponder(), []);
+
   const syncUrlPath = useCallback(
     (nextUrl: string, replace = false) => {
       if (typeof window === 'undefined') return;
@@ -1696,7 +1705,8 @@ export const OpenDesignApp: React.FC<{
       setStreaming(EMPTY_STREAMING);
       resetTokenFetchState();
       setTokensBySlug({});
-      setDesignBundle({ designMd: '', tokensCss: '' });
+      setFailedDesignBundleSlugs({});
+      setDesignBundle({ slug: '', projectId: null, designMd: '', tokensCss: '' });
       setHeroSelectedDs((prev) => (prev.startsWith('custom-') ? 'claude' : prev));
       setHeroDsLocked(false);
       setHomeProjectSort('updated-desc');
@@ -3001,38 +3011,82 @@ export const OpenDesignApp: React.FC<{
   activeDsSlugRef.current = activeDsSlug;
   const bundleFetchSeqRef = useRef(0);
 
+  const normalizedActiveDsSlug = (activeDsSlug || '').trim();
+  const bundleMatchesActiveSlug = Boolean(
+    normalizedActiveDsSlug && designBundle.slug === normalizedActiveDsSlug
+  );
+  const hasCachedSlugTokens = Boolean(
+    normalizedActiveDsSlug &&
+      Object.prototype.hasOwnProperty.call(tokensBySlug, normalizedActiveDsSlug)
+  );
+  const activeProjectTokensCss = bundleMatchesActiveSlug
+    ? designBundle.tokensCss
+    : hasCachedSlugTokens
+      ? tokensBySlug[normalizedActiveDsSlug] || ''
+      : activeProject && designBundle.projectId === activeProject.id
+        ? designBundle.tokensCss
+        : '';
+  const activeProjectDesignMd = bundleMatchesActiveSlug ? designBundle.designMd : '';
+  const activeTokensPending = Boolean(
+    normalizedActiveDsSlug &&
+      !bundleMatchesActiveSlug &&
+      !hasCachedSlugTokens &&
+      !failedDesignBundleSlugs[normalizedActiveDsSlug] &&
+      !(activeProject && designBundle.projectId === activeProject.id && designBundle.tokensCss)
+  );
+  const versionPreviewTokensCss = useMemo(
+    () => [activeProjectTokensCss, brandFontCss].filter(Boolean).join('\n'),
+    [activeProjectTokensCss, brandFontCss]
+  );
+
   const fetchDesignSystemBundle = useCallback(
-    async (slug: string, opts?: { forceActive?: boolean }) => {
+    async (rawSlug: string, opts?: { forceActive?: boolean }) => {
+      const slug = rawSlug.trim();
       if (!slug) return;
-      const isTargetedActive = Boolean(opts?.forceActive || activeDsSlugRef.current === slug);
+      const isTargetedActive = Boolean(
+        opts?.forceActive || (activeDsSlugRef.current || '').trim() === slug
+      );
       const seq = isTargetedActive ? ++bundleFetchSeqRef.current : 0;
-      const res = await fetch(`/api/assets?designSystem=${encodeURIComponent(slug)}&lite=1`, {
-        cache: 'no-store',
-      });
-      if (!res.ok) return;
-      const json = (await res.json()) as {
-        designSystem?: { designMd: string; tokensCss: string };
-      };
-      if (json.designSystem) {
-        if (
-          (opts?.forceActive || activeDsSlugRef.current === slug) &&
-          (!isTargetedActive || seq === bundleFetchSeqRef.current)
-        ) {
-          setDesignBundle({
-            designMd: json.designSystem.designMd,
-            tokensCss: json.designSystem.tokensCss,
-          });
+      try {
+        const res = await fetch(`/api/assets?designSystem=${encodeURIComponent(slug)}&lite=1`, {
+          cache: 'no-store',
+        });
+        if (!res.ok) {
+          setFailedDesignBundleSlugs((prev) =>
+            prev[slug] ? prev : { ...prev, [slug]: true }
+          );
+          return;
         }
-        const nextCss = json.designSystem!.tokensCss;
-        const normalizedSlug = slug.trim();
-        if (normalizedSlug) {
+        const json = (await res.json()) as {
+          designSystem?: { designMd: string; tokensCss: string };
+        };
+        if (json.designSystem) {
+          if (
+            (opts?.forceActive || (activeDsSlugRef.current || '').trim() === slug) &&
+            (!isTargetedActive || seq === bundleFetchSeqRef.current)
+          ) {
+            setDesignBundle({
+              slug,
+              projectId: activeProjectIdRef.current,
+              designMd: json.designSystem.designMd,
+              tokensCss: json.designSystem.tokensCss,
+            });
+          }
+          const nextCss = json.designSystem.tokensCss;
           setTokensBySlug((prev) =>
-            Object.prototype.hasOwnProperty.call(prev, normalizedSlug) &&
-            prev[normalizedSlug] === nextCss
+            Object.prototype.hasOwnProperty.call(prev, slug) && prev[slug] === nextCss
               ? prev
-              : { ...prev, [normalizedSlug]: nextCss }
+              : { ...prev, [slug]: nextCss }
+          );
+        } else {
+          setFailedDesignBundleSlugs((prev) =>
+            prev[slug] ? prev : { ...prev, [slug]: true }
           );
         }
+      } catch {
+        setFailedDesignBundleSlugs((prev) =>
+          prev[slug] ? prev : { ...prev, [slug]: true }
+        );
       }
     },
     []
@@ -3553,7 +3607,8 @@ export const OpenDesignApp: React.FC<{
         setStreaming(EMPTY_STREAMING);
         resetTokenFetchState();
         setTokensBySlug({});
-        setDesignBundle({ designMd: '', tokensCss: '' });
+        setFailedDesignBundleSlugs({});
+        setDesignBundle({ slug: '', projectId: null, designMd: '', tokensCss: '' });
         setHeroSelectedDs((prev) => (prev.startsWith('custom-') ? 'claude' : prev));
         setHeroDsLocked(false);
         setHomeProjectSort('updated-desc');
@@ -9944,8 +9999,9 @@ export const OpenDesignApp: React.FC<{
                   workflow={activeWorkflow!}
                   chatCollapsed={chatCollapsed}
                   catalog={catalog}
-                  designMd={designBundle.designMd}
-                  tokensCss={designBundle.tokensCss}
+                  designMd={activeProjectDesignMd}
+                  tokensCss={activeProjectTokensCss}
+                  tokensPending={activeTokensPending}
                   brandAssets={brandAssets}
                   onOpenBrandAssetsModal={handleOpenBrandAssetsModal}
                   onNotify={notify}
@@ -10312,14 +10368,16 @@ export const OpenDesignApp: React.FC<{
                 }
                 setPreviewDsState((curr) => (curr ? { ...curr, item: updated } : null));
                 if (nextBundle) {
-                  if (activeDsSlugRef.current === updated.slug) {
+                  const normalizedSlug = updated.slug.trim();
+                  if ((activeDsSlugRef.current || '').trim() === normalizedSlug) {
                     bundleFetchSeqRef.current += 1;
                     setDesignBundle({
+                      slug: normalizedSlug,
+                      projectId: activeProjectIdRef.current,
                       designMd: nextBundle.designMd,
                       tokensCss: nextBundle.tokensCss,
                     });
                   }
-                  const normalizedSlug = updated.slug.trim();
                   if (normalizedSlug) {
                     setTokensBySlug((prev) =>
                       Object.prototype.hasOwnProperty.call(prev, normalizedSlug) &&
@@ -10508,8 +10566,8 @@ export const OpenDesignApp: React.FC<{
                       catalog?.designSystems
                     ) || null
                   }
-                  designMd={designBundle.designMd}
-                  tokensCss={designBundle.tokensCss}
+                  designMd={activeProjectDesignMd}
+                  tokensCss={activeProjectTokensCss}
                   brandFontCss={brandFontCss}
                   agentBusy={streaming.active}
                   canShareProject={canShareProject}

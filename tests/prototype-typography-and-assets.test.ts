@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -23,6 +26,8 @@ import {
   countFirstFrameTelemetryIssues,
   formatSelfHealPromptFromTelemetry,
   hasActionableFirstFrameTelemetry,
+  hasInitialWebFontsToAwait,
+  HIDESIGN_FONT_GATE_CSS,
   hoistCssImportsInHtmlStyles,
   hoistCssImportsInStyleText,
   INJECT_MANAGED_TOKEN_KEYS,
@@ -35,7 +40,14 @@ import {
   buildVersionPreviewSrcDoc,
   wrapDesignSystemSpecimenSrcDoc,
 } from '../apps/web/src/lib/versionPreviewDoc';
-import { buildPrototypeThumbnailSrcDoc } from '../apps/web/src/lib/thumbnailScale';
+import {
+  buildPrototypeThumbnailSrcDoc,
+  isDarkHtmlSrcDoc,
+} from '../apps/web/src/lib/thumbnailScale';
+import {
+  doesUnicodeRangeIntersectCodePoints,
+  resolveInlinedWebFontCssForSandbox,
+} from '../apps/web/src/lib/parentFontCache';
 import {
   buildReactTailwindComponent,
   buildStandaloneInlinedHtml,
@@ -620,3 +632,1237 @@ test('Review hardening: malformed % URLs, commented @imports, cascade priority, 
     );
   }
 });
+
+test('Zero-FOUT First-Paint Font Gate, <head> CSSOM alias bridge, offline 0ms fallback, atomic live font swap & dark-surface parity', async () => {
+  // 1. hasInitialWebFontsToAwait returns false for pure system-font stacks and true for auto/linked/@import/@font-face
+  const systemHtml = `<!doctype html><html><head><style>body { font-family: -apple-system, "PingFang SC", sans-serif; }</style></head><body>Hi</body></html>`;
+  assert.equal(hasInitialWebFontsToAwait(systemHtml), false, 'pure system-font HTML must skip font gate');
+  assert.equal(
+    hasInitialWebFontsToAwait(
+      `<!doctype html><html><head><!-- <link href="https://fonts.googleapis.com/css2?family=Inter"> --><style>/* @font-face { font-family: X; } */</style></head><body>Hi</body></html>`
+    ),
+    false,
+    'commented-out font links and commented-out @font-face must not activate font gate'
+  );
+  assert.equal(
+    hasInitialWebFontsToAwait(
+      `<!doctype html><html><head><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter&display=swap"></head><body>Hi</body></html>`
+    ),
+    true
+  );
+  assert.equal(
+    hasInitialWebFontsToAwait(systemHtml, [
+      '@font-face { font-family: "BrandSans"; src: url("data:font/woff2;base64,AAAA") format("woff2"); }',
+    ]),
+    true
+  );
+
+  // 2. High-priority <link rel="preload" as="style"> + pre-body <head> font runtime + HIDESIGN_FONT_GATE_CSS across hosts
+  const bakeryHtml = `<!doctype html><html lang="zh-CN"><head><style>
+    :root {
+      --bg: #ffffff;
+      --surface: #f7f7f7;
+      --font-display: "Feather Bold", "DIN Round Pro", "PingFang SC", sans-serif;
+      --font-body: "Mona Sans", "PingFang SC", system-ui, sans-serif;
+    }
+    body { background: var(--surface); font-family: var(--font-body); }
+    .time { font-family: var(--font-display); font-weight: 800; }
+  </style></head><body><span class="time">08:00</span></body></html>`;
+
+  const liveDoc = injectHiDesignPreviewBridges(bakeryHtml, { filePath: 'index.html' });
+  const preloadIdx = liveDoc.indexOf('id="hidesign-auto-webfonts-preload"');
+  const stylesheetIdx = liveDoc.indexOf('id="hidesign-auto-webfonts"');
+  const prebootIdx = liveDoc.indexOf('data-hidesign-preboot="true"');
+  const bodyIdx = liveDoc.indexOf('<body');
+  assert.ok(preloadIdx > 0 && preloadIdx < stylesheetIdx, 'preload tag must precede media="print" stylesheet');
+  assert.ok(prebootIdx > stylesheetIdx && prebootIdx < bodyIdx, '<head> preboot with font gate must execute before <body>');
+  assert.ok(liveDoc.includes('data-hd-fonts-loading="1"'));
+  assert.ok(HIDESIGN_FONT_GATE_CSS.includes('@media print'));
+
+  // Workspace Brand Font @font-face uses font-display: block so in-memory Base64 fonts never flash fallback
+  const brandCss = buildBrandAssetsFontFaceCss([
+    {
+      id: 'ba-1',
+      workspaceId: 'ws-1',
+      kind: 'font',
+      name: 'BrandDisplay.woff2',
+      mimeType: 'font/woff2',
+      dataUrl: 'data:font/woff2;base64,AAAA',
+      byteSize: 4,
+      fontFamily: 'BrandDisplay',
+      createdAt: new Date().toISOString(),
+    },
+  ]);
+  assert.ok(brandCss.includes('font-display: block;'));
+
+  // Streaming preview shell preserves crossorigin="anonymous" and onload alias sync on streamed font links
+  const streamShell = buildStreamingPreviewShellHtml(
+    `<head><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Nunito:wght@700;800&display=swap"><style>h1{font-family:"Feather Bold",sans-serif}</style></head><body><h1>08:00</h1>`,
+    {}
+  );
+  assert.ok(
+    streamShell.includes('crossorigin="anonymous" href="https://fonts.googleapis.com/css2?family=Nunito'),
+    'streaming preview font link must carry crossorigin="anonymous" for CSSOM alias inspection'
+  );
+
+  // Dark surface detection helper distinguishes dark vs light preview srcDocs for zero-white-flash iframe hosts
+  const darkDoc = injectHiDesignPreviewBridges('<!doctype html><html><body>Dark</body></html>', {
+    themePolarity: 'dark',
+    effectiveTheme: 'dark',
+  });
+  const lightDoc = injectHiDesignPreviewBridges('<!doctype html><html><body>Light</body></html>', {
+    themePolarity: 'light',
+    effectiveTheme: 'light',
+  });
+  assert.equal(isDarkHtmlSrcDoc(darkDoc), true);
+  assert.equal(isDarkHtmlSrcDoc(lightDoc), false);
+
+  // 3. VM verification of Zero-FOUT First-Paint Gate:
+  //    sets data-hd-fonts-loading="1" synchronously before <body>, clones CSSOM @font-face alias ("Feather Bold" -> "Nunito"),
+  //    calls document.fonts.load with visible text + ASCII digits, clears gate, and posts HIDESIGN_FONTS_READY
+  {
+    const rootAttrs = new Map<string, string>();
+    const postedToParent: Array<Record<string, unknown>> = [];
+    const loadedFontSpecs: Array<{ font: string; text: string }> = [];
+    let resolveFontLoad: (() => void) | null = null;
+    const fontLoadPromise = new Promise<void>((res) => {
+      resolveFontLoad = res;
+    });
+
+    let aliasStyleEl: { id: string; textContent: string; setAttribute: () => void } | null = null;
+    const autoLink: Record<string, unknown> = {
+      tagName: 'LINK',
+      media: 'print',
+      crossOrigin: 'anonymous',
+      href: 'https://fonts.googleapis.com/css2?family=Nunito:wght@600;700;800;900&display=swap',
+      sheet: null,
+      getAttribute(k: string) {
+        if (k === 'href') return autoLink.href as string;
+        if (k === 'data-hd-font-aliases') return 'Feather Bold=Nunito';
+        return '';
+      },
+      addEventListener(ev: string, cb: () => void) {
+        if (ev === 'load') autoLink._onLoad = cb;
+      },
+    };
+
+    const domListeners = new Map<string, Array<() => void>>();
+    const vmDoc: Record<string, unknown> = {
+      readyState: 'loading',
+      documentElement: {
+        style: {
+          backgroundColor: '',
+          removeProperty() {
+            this.backgroundColor = '';
+          },
+        },
+        setAttribute(k: string, v: string) {
+          rootAttrs.set(k, v);
+        },
+        removeAttribute(k: string) {
+          rootAttrs.delete(k);
+        },
+      },
+      head: {
+        querySelectorAll(sel: string) {
+          if (sel.includes('fonts.googleapis.com')) return [autoLink];
+          return [];
+        },
+        appendChild(el: { id?: string; textContent?: string; setAttribute: () => void }) {
+          if (el.id === 'hidesign-webfont-aliases') aliasStyleEl = el as typeof aliasStyleEl;
+        },
+      },
+      body: {
+        offsetWidth: 390,
+        textContent: '巷口烘焙 今日出炉 08:00 ¥16',
+      },
+      querySelectorAll(sel: string) {
+        if (sel.includes('link[rel="stylesheet"]')) return [autoLink];
+        return [];
+      },
+      getElementById(id: string) {
+        return id === 'hidesign-webfont-aliases' ? aliasStyleEl : null;
+      },
+      createElement() {
+        return { id: '', textContent: '', setAttribute() {} };
+      },
+      addEventListener(ev: string, cb: () => void) {
+        const arr = domListeners.get(ev) || [];
+        arr.push(cb);
+        domListeners.set(ev, arr);
+      },
+      fonts: {
+        ready: fontLoadPromise,
+        load(font: string, text: string) {
+          loadedFontSpecs.push({ font, text });
+          return fontLoadPromise;
+        },
+      },
+    };
+    const vmWin: Record<string, unknown> = {
+      parent: {
+        postMessage(msg: Record<string, unknown>) {
+          postedToParent.push(msg);
+        },
+      },
+      getComputedStyle(el: unknown) {
+        if (el === vmDoc.body) return { backgroundColor: 'rgb(247, 247, 247)' };
+        return { backgroundColor: 'rgba(0, 0, 0, 0)' };
+      },
+      requestAnimationFrame(cb: () => void) {
+        cb();
+        return 1;
+      },
+      addEventListener() {},
+    };
+
+    const js = buildRuntimeDynamicWebFontLoaderJs({
+      awaitInitialFonts: true,
+      notifyParentFilePathExpr: '"index.html"',
+      extraReadyMessageType: 'HIDESIGN_THUMB_FONTS_READY',
+    });
+    const gateCtx: Record<string, unknown> = {
+      window: vmWin,
+      document: vmDoc,
+      navigator: { onLine: true },
+      setTimeout,
+      clearTimeout,
+      Promise,
+      Date,
+    };
+    vm.createContext(gateCtx);
+    vm.runInContext(js, gateCtx);
+
+    // Gate is immediately active before <body> paints!
+    assert.equal(rootAttrs.get('data-hd-fonts-loading'), '1', 'must gate body opacity synchronously in <head>');
+    assert.equal(postedToParent.length, 0, 'must not post ready before stylesheet + font binaries settle');
+
+    // Fire DOMContentLoaded while stylesheet is still in-flight: gate stays closed and body bg is mirrored onto html
+    vmDoc.readyState = 'interactive';
+    for (const fn of domListeners.get('DOMContentLoaded') || []) fn();
+    assert.equal(rootAttrs.get('data-hd-fonts-loading'), '1');
+    assert.equal(
+      (vmDoc.documentElement as { style: { backgroundColor: string } }).style.backgroundColor,
+      'rgb(247, 247, 247)',
+      'must mirror opaque body background onto html while gated to prevent white/dark flash'
+    );
+
+    // Now Google Fonts stylesheet finishes loading -> media switches to 'all', CSSOM clones "Feather Bold", and document.fonts.load is kicked
+    autoLink.sheet = {
+      cssRules: [
+        {
+          cssText:
+            '@font-face { font-family: "Nunito"; font-style: normal; font-weight: 800; src: url("https://fonts.gstatic.com/s/nunito.woff2") format("woff2"); }',
+        },
+      ],
+    };
+    if (typeof autoLink._onLoad === 'function') (autoLink._onLoad as () => void)();
+    assert.ok(
+      aliasStyleEl && (aliasStyleEl as { textContent: string }).textContent.includes('font-family: "Feather Bold";'),
+      'CSSOM @font-face alias for Feather Bold must be cloned before font binary decode'
+    );
+    assert.equal(autoLink.media, 'all');
+    assert.ok(
+      loadedFontSpecs.some((s) => s.font.includes('"Feather Bold"') && s.text.includes('今日出炉')),
+      'document.fonts.load must actively decode aliased family with actual visible DOM glyphs'
+    );
+    // Still gated until font binary Promise resolves!
+    assert.equal(rootAttrs.get('data-hd-fonts-loading'), '1');
+
+    // Resolve .woff2 binary decoding -> gate lifts immediately and posts ready telemetry
+    resolveFontLoad!();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(rootAttrs.has('data-hd-fonts-loading'), false, 'font gate must lift once font binaries decode');
+    assert.equal(
+      (vmDoc.documentElement as { style: { backgroundColor: string } }).style.backgroundColor,
+      '',
+      'temporary root background mirror must clean up after reveal'
+    );
+    assert.ok(
+      postedToParent.some((m) => m.type === 'HIDESIGN_FONTS_READY' && m.filePath === 'index.html')
+    );
+    assert.ok(
+      postedToParent.some((m) => m.type === 'HIDESIGN_THUMB_FONTS_READY' && m.filePath === 'index.html')
+    );
+  }
+
+  // 4. Offline / DNS-blocked link.onerror reveals in 0ms without waiting for timeout
+  {
+    const rootAttrs = new Map<string, string>();
+    const brokenLink: Record<string, unknown> = {
+      tagName: 'LINK',
+      media: 'print',
+      href: 'https://fonts.googleapis.com/css2?family=Nunito:wght@700&display=swap',
+      sheet: null,
+      __hdFontLinkErrored: true,
+      getAttribute(k: string) {
+        return k === 'href' ? (brokenLink.href as string) : '';
+      },
+    };
+    const errDoc: Record<string, unknown> = {
+      readyState: 'interactive',
+      documentElement: {
+        style: {},
+        setAttribute(k: string, v: string) {
+          rootAttrs.set(k, v);
+        },
+        removeAttribute(k: string) {
+          rootAttrs.delete(k);
+        },
+      },
+      head: {
+        querySelectorAll() {
+          return [brokenLink];
+        },
+        appendChild() {},
+      },
+      querySelectorAll(sel: string) {
+        return sel.includes('link[rel="stylesheet"]') ? [brokenLink] : [];
+      },
+      createElement() {
+        return { setAttribute() {} };
+      },
+    };
+    const errCtx: Record<string, unknown> = {
+      window: { addEventListener() {} },
+      document: errDoc,
+      navigator: { onLine: true },
+      setTimeout,
+      clearTimeout,
+      Date,
+    };
+    vm.createContext(errCtx);
+    vm.runInContext(buildRuntimeDynamicWebFontLoaderJs({ awaitInitialFonts: true }), errCtx);
+    assert.equal(
+      rootAttrs.has('data-hd-fonts-loading'),
+      false,
+      'errored external font links must lift gate immediately in 0ms without waiting for timeout'
+    );
+  }
+
+  // 5. Atomic live font swap: ensureDynamicGoogleFonts(css, onReady) defers font CSS var swap until dynamic font loads
+  {
+    let createdLink: Record<string, unknown> | null = null;
+    let swapped = false;
+    const dynCtx: Record<string, unknown> = {
+      window: { addEventListener() {} },
+      document: {
+        readyState: 'complete',
+        documentElement: { style: {} },
+        head: {
+          querySelectorAll() {
+            return [];
+          },
+          appendChild(el: Record<string, unknown>) {
+            createdLink = el;
+          },
+        },
+        querySelectorAll() {
+          return [];
+        },
+        getElementById() {
+          return null;
+        },
+        createElement() {
+          return { setAttribute() {} };
+        },
+        fonts: {
+          ready: Promise.resolve(),
+          load() {
+            return Promise.resolve([]);
+          },
+        },
+      },
+      setTimeout,
+      clearTimeout,
+      Promise,
+    };
+    vm.createContext(dynCtx);
+    vm.runInContext(buildRuntimeDynamicWebFontLoaderJs(), dynCtx);
+    const ensureDyn = dynCtx.ensureDynamicGoogleFonts as (css: string, cb: () => void) => boolean;
+    const isAsync = ensureDyn('--font-display: "Fraunces", "ZCOOL XiaoWei", serif;', () => {
+      swapped = true;
+    });
+    assert.equal(isAsync, true);
+    assert.equal(swapped, false, 'must NOT swap font-family var before dynamic webfont stylesheet loads');
+    assert.ok(createdLink && typeof createdLink.onload === 'function');
+    (createdLink!.onload as () => void)();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(swapped, true, 'must atomically swap font-family var right after dynamic font loads');
+  }
+});
+
+test('Parent-origin WebFont cache filters unicode-range slices and delivers instant zero-network sandbox hits', async () => {
+  // 1. Unicode-range intersection (exact, range, wildcard, empty, non-intersecting)
+  const sampleSet = new Set<number>([
+    '0'.codePointAt(0)!,
+    '巷'.codePointAt(0)!, // U+5DF7
+    '烘'.codePointAt(0)!, // U+70D8
+  ]);
+  assert.equal(doesUnicodeRangeIntersectCodePoints('', sampleSet), true);
+  assert.equal(doesUnicodeRangeIntersectCodePoints('U+0000-00FF', sampleSet), true);
+  assert.equal(doesUnicodeRangeIntersectCodePoints('U+5DF7', sampleSet), true);
+  assert.equal(doesUnicodeRangeIntersectCodePoints('U+70??', sampleSet), true);
+  assert.equal(doesUnicodeRangeIntersectCodePoints('U+9900-99FF, U+9A00-9AFF', sampleSet), false);
+
+  // 2. Disallowed hosts rejected & unused unicode-range binaries skipped
+  const origFetch = globalThis.fetch;
+  const fetchedUrls: string[] = [];
+  try {
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      fetchedUrls.push(url);
+      if (url.startsWith('https://fonts.googleapis.com/css2?')) {
+        const css = [
+          `@font-face { font-family: 'Nunito'; font-style: normal; font-weight: 800; font-display: swap; src: url(https://fonts.gstatic.com/s/nunito/latin.woff2) format('woff2'); unicode-range: U+0000-00FF; }`,
+          `@font-face { font-family: 'ZCOOL XiaoWei'; font-style: normal; font-weight: 400; font-display: swap; src: url(https://fonts.gstatic.com/s/zcool/used-5df7.woff2) format('woff2'); unicode-range: U+5DF0-5DFF; }`,
+          `@font-face { font-family: 'ZCOOL XiaoWei'; font-style: normal; font-weight: 400; font-display: swap; src: url(https://fonts.gstatic.com/s/zcool/unused-9900.woff2) format('woff2'); unicode-range: U+9900-99FF; }`,
+        ].join('\n');
+        return new Response(css, { status: 200, headers: { 'Content-Type': 'text/css' } });
+      }
+      if (url.startsWith('https://fonts.gstatic.com/')) {
+        const fakeWoff2 = new Uint8Array([0x77, 0x4f, 0x46, 0x32, 0x00, 0x01]);
+        return new Response(fakeWoff2, { status: 200, headers: { 'Content-Type': 'font/woff2' } });
+      }
+      return new Response('not found', { status: 404 });
+    }) as typeof fetch;
+
+    const rejected = await resolveInlinedWebFontCssForSandbox(
+      'https://evil.example.com/css2?family=Nunito',
+      '08:00'
+    );
+    assert.equal(rejected, null);
+    assert.equal(fetchedUrls.length, 0, 'disallowed CSS hosts must never trigger fetch');
+
+    const testCssUrl =
+      'https://fonts.googleapis.com/css2?family=Nunito:wght@800&family=ZCOOL+XiaoWei&display=swap';
+    const inlinedCss = await resolveInlinedWebFontCssForSandbox(testCssUrl, '巷口 08:00');
+    assert.ok(inlinedCss, 'must return inlined @font-face rules for matching slices');
+    assert.ok(inlinedCss!.includes('data:font/woff2;base64,'));
+    assert.ok(inlinedCss!.includes('font-display: block;'));
+    assert.ok(
+      fetchedUrls.includes('https://fonts.gstatic.com/s/nunito/latin.woff2') &&
+        fetchedUrls.includes('https://fonts.gstatic.com/s/zcool/used-5df7.woff2'),
+      'must fetch latin + matching CJK slice binaries'
+    );
+    assert.equal(
+      fetchedUrls.includes('https://fonts.gstatic.com/s/zcool/unused-9900.woff2'),
+      false,
+      'must skip downloading unused CJK unicode-range slices'
+    );
+
+    // 3. VM round-trip: HIDESIGN_REQUEST_FONT_CACHE -> HIDESIGN_FONT_CACHE_HIT lifts gate & clones alias without external link load
+    const rootAttrs = new Map<string, string>();
+    const postedToParent: Array<Record<string, unknown>> = [];
+    const winMsgListeners: Array<(ev: { data: unknown }) => void> = [];
+    const styleById = new Map<string, { id: string; textContent: string; setAttribute(): void }>();
+    const autoHref =
+      'https://fonts.googleapis.com/css2?family=Nunito:wght@600;700;800;900&display=swap';
+    const autoLink: Record<string, unknown> = {
+      tagName: 'LINK',
+      media: 'print',
+      href: autoHref,
+      sheet: null,
+      getAttribute(k: string) {
+        if (k === 'href') return autoHref;
+        if (k === 'data-hd-font-aliases') return 'Feather Bold=Nunito';
+        return '';
+      },
+      addEventListener() {},
+    };
+    const vmDoc: Record<string, unknown> = {
+      readyState: 'interactive',
+      documentElement: {
+        style: {},
+        setAttribute(k: string, v: string) {
+          rootAttrs.set(k, v);
+        },
+        removeAttribute(k: string) {
+          rootAttrs.delete(k);
+        },
+      },
+      head: {
+        querySelectorAll(sel: string) {
+          return sel.includes('link[rel="stylesheet"]') ? [autoLink] : [];
+        },
+        appendChild(el: { id?: string; textContent?: string; setAttribute(): void }) {
+          if (el && el.id) {
+            styleById.set(el.id, {
+              id: el.id,
+              textContent: el.textContent || '',
+              setAttribute() {},
+            });
+          }
+        },
+      },
+      body: {
+        textContent: '巷口烘焙 08:00 ¥16',
+        offsetWidth: 375,
+      },
+      querySelectorAll(sel: string) {
+        return sel.includes('link[rel="stylesheet"]') ? [autoLink] : [];
+      },
+      getElementById(id: string) {
+        return styleById.get(id) || null;
+      },
+      createElement() {
+        const obj = {
+          id: '',
+          textContent: '',
+          setAttribute() {},
+        };
+        return new Proxy(obj, {
+          set(target, prop, val) {
+            (target as Record<string | symbol, unknown>)[prop] = val;
+            if (target.id && styleById.has(target.id)) {
+              styleById.get(target.id)!.textContent = target.textContent;
+            }
+            return true;
+          },
+        });
+      },
+      fonts: {
+        ready: Promise.resolve(),
+        load() {
+          return Promise.resolve([]);
+        },
+      },
+    };
+    const vmWin: Record<string, unknown> = {
+      parent: {
+        postMessage(msg: Record<string, unknown>) {
+          postedToParent.push(msg);
+        },
+      },
+      getComputedStyle() {
+        return { backgroundColor: 'rgb(255, 255, 255)' };
+      },
+      requestAnimationFrame(cb: () => void) {
+        cb();
+        return 1;
+      },
+      addEventListener(evt: string, fn: (ev: { data: unknown }) => void) {
+        if (evt === 'message') winMsgListeners.push(fn);
+      },
+    };
+
+    const ctx: Record<string, unknown> = {
+      window: vmWin,
+      document: vmDoc,
+      navigator: { onLine: true },
+      setTimeout,
+      clearTimeout,
+      Promise,
+      Date,
+    };
+    vm.createContext(ctx);
+    vm.runInContext(
+      buildRuntimeDynamicWebFontLoaderJs({
+        awaitInitialFonts: true,
+        notifyParentFilePathExpr: '"index.html"',
+      }),
+      ctx
+    );
+
+    assert.equal(rootAttrs.get('data-hd-fonts-loading'), '1');
+    const reqMsg = postedToParent.find((m) => m.type === 'HIDESIGN_REQUEST_FONT_CACHE');
+    assert.ok(reqMsg, 'iframe must request parent font cache on DOM settlement');
+    assert.deepEqual(Array.from(reqMsg!.hrefs as string[]), [autoHref]);
+
+    for (const listener of winMsgListeners) {
+      listener({
+        data: {
+          type: 'HIDESIGN_FONT_CACHE_HIT',
+          hits: [{ href: autoHref, cssText: inlinedCss }],
+        },
+      });
+    }
+    await new Promise((r) => setTimeout(r, 15));
+
+    assert.equal(autoLink.__hdFontCachedHit, true);
+    assert.equal(
+      autoLink.media,
+      'print',
+      'cached hit must keep external link media="print" to avoid duplicate network .woff2 downloads'
+    );
+    assert.ok(styleById.get('hidesign-cached-webfonts')?.textContent.includes('data:font/woff2;base64,'));
+    assert.ok(
+      styleById.get('hidesign-webfont-aliases')?.textContent.includes('font-family: "Feather Bold";'),
+      'CSSOM alias bridge must clone Feather Bold directly from cached inlined Nunito @font-face rules'
+    );
+    assert.equal(rootAttrs.has('data-hd-fonts-loading'), false, 'gate must lift immediately on parent cache hit');
+    assert.ok(postedToParent.some((m) => m.type === 'HIDESIGN_FONTS_READY' && m.filePath === 'index.html'));
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+function findChromeBinaryForTypographyE2E(): string | null {
+  const candidates = [
+    process.env.CHROME_BIN,
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Chromium.app/Contents/MacOS/Chromium',
+    '/usr/bin/google-chrome',
+    '/usr/bin/google-chrome-stable',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+  ].filter(Boolean) as string[];
+  for (const p of candidates) {
+    if (fsSync.existsSync(p)) return p;
+  }
+  return null;
+}
+
+function getFreePortForTypographyE2E(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.on('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address();
+      const port = addr && typeof addr === 'object' ? addr.port : 0;
+      srv.close(() => (port ? resolve(port) : reject(new Error('Failed to allocate port'))));
+    });
+  });
+}
+
+test(
+  'Real Headless Chrome E2E (RUN_CHROME_E2E=1): Zero-FOUT cold visit, CacheStorage instant reload, multi-page & Flow Canvas fit, and dark-polarity zero white flash',
+  {
+    skip:
+      process.env.RUN_CHROME_E2E !== '1' ||
+      !findChromeBinaryForTypographyE2E() ||
+      !fsSync.existsSync(path.join(process.cwd(), 'apps/web/.next/BUILD_ID')),
+  },
+  async () => {
+    const chromeBin = findChromeBinaryForTypographyE2E()!;
+    const screenshotDir = process.env.CHROME_E2E_SCREENSHOT_DIR || '';
+
+    class MultiTargetCdp {
+      private ws: WebSocket;
+      private nextId = 1;
+      private pending = new Map<
+        number,
+        { resolve: (v: unknown) => void; reject: (e: Error) => void }
+      >();
+      private contextsBySession = new Map<string, Set<number>>();
+
+      constructor(ws: WebSocket) {
+        this.ws = ws;
+        ws.addEventListener('message', (ev) => {
+          const msg = JSON.parse(String(ev.data)) as {
+            id?: number;
+            method?: string;
+            sessionId?: string;
+            params?: Record<string, unknown>;
+            result?: unknown;
+            error?: { message?: string };
+          };
+          if (typeof msg.id === 'number') {
+            const p = this.pending.get(msg.id);
+            if (!p) return;
+            this.pending.delete(msg.id);
+            if (msg.error) p.reject(new Error(msg.error.message || 'CDP error'));
+            else p.resolve(msg.result);
+            return;
+          }
+          if (msg.method === 'Target.attachedToTarget' && msg.params) {
+            const sid = String(msg.params.sessionId || '');
+            this.contextsBySession.set(sid, new Set());
+            this.send('Runtime.enable', {}, sid).catch(() => undefined);
+            this.send('Page.enable', {}, sid)
+              .then(() =>
+                this.send(
+                  'Page.addScriptToEvaluateOnNewDocument',
+                  {
+                    source: `
+                      window.__hdE2eCspViolations = [];
+                      document.addEventListener('securitypolicyviolation', function(e) {
+                        window.__hdE2eCspViolations.push(e.violatedDirective + ':' + e.blockedURI);
+                      });
+                    `,
+                  },
+                  sid
+                )
+              )
+              .catch(() => undefined);
+          } else if (msg.method === 'Target.detachedFromTarget' && msg.params) {
+            this.contextsBySession.delete(String(msg.params.sessionId || ''));
+          } else if (msg.method === 'Runtime.executionContextCreated' && msg.params) {
+            const sid = msg.sessionId || '';
+            if (!this.contextsBySession.has(sid)) this.contextsBySession.set(sid, new Set());
+            const ctx = msg.params.context as { id: number };
+            this.contextsBySession.get(sid)!.add(ctx.id);
+          } else if (msg.method === 'Runtime.executionContextDestroyed' && msg.params) {
+            const sid = msg.sessionId || '';
+            this.contextsBySession.get(sid)?.delete(Number(msg.params.executionContextId));
+          } else if (msg.method === 'Runtime.executionContextsCleared') {
+            const sid = msg.sessionId || '';
+            this.contextsBySession.get(sid)?.clear();
+          }
+        });
+      }
+
+      static async connect(wsUrl: string): Promise<MultiTargetCdp> {
+        const ws = new WebSocket(wsUrl);
+        await new Promise<void>((resolve, reject) => {
+          const t = setTimeout(() => reject(new Error('CDP connect timeout')), 5000);
+          ws.addEventListener(
+            'open',
+            () => {
+              clearTimeout(t);
+              resolve();
+            },
+            { once: true }
+          );
+          ws.addEventListener(
+            'error',
+            () => {
+              clearTimeout(t);
+              reject(new Error('CDP WebSocket error'));
+            },
+            { once: true }
+          );
+        });
+        return new MultiTargetCdp(ws);
+      }
+
+      send(
+        method: string,
+        params: Record<string, unknown> = {},
+        sessionId?: string
+      ): Promise<Record<string, unknown>> {
+        const id = this.nextId++;
+        const payload = sessionId ? { id, method, params, sessionId } : { id, method, params };
+        return new Promise((resolve, reject) => {
+          const t = setTimeout(() => {
+            if (this.pending.delete(id)) reject(new Error(`CDP timeout on ${method}`));
+          }, 8000);
+          this.pending.set(id, {
+            resolve: (v) => {
+              clearTimeout(t);
+              resolve((v || {}) as Record<string, unknown>);
+            },
+            reject: (e) => {
+              clearTimeout(t);
+              reject(e);
+            },
+          });
+          this.ws.send(JSON.stringify(payload));
+        });
+      }
+
+      async evalMain<T>(expression: string): Promise<T> {
+        const res = await this.send('Runtime.evaluate', {
+          expression,
+          returnByValue: true,
+          awaitPromise: true,
+        });
+        return (res.result as { value?: T } | undefined)?.value as T;
+      }
+
+      async evalChildContexts<T>(expression: string): Promise<T[]> {
+        const out: T[] = [];
+        for (const [sid, set] of this.contextsBySession.entries()) {
+          for (const contextId of Array.from(set)) {
+            if (!sid && contextId === 1) continue;
+            try {
+              const res = await this.send(
+                'Runtime.evaluate',
+                { expression, contextId, returnByValue: true },
+                sid || undefined
+              );
+              const val = (res.result as { value?: T } | undefined)?.value;
+              if (val !== undefined && val !== null) out.push(val);
+            } catch {
+              // detached context
+            }
+          }
+        }
+        return out;
+      }
+
+      async saveScreenshotIfEnabled(name: string): Promise<void> {
+        if (!screenshotDir) return;
+        await fs.mkdir(screenshotDir, { recursive: true });
+        const res = await this.send('Page.captureScreenshot', { format: 'png' });
+        await fs.writeFile(
+          path.join(screenshotDir, name),
+          Buffer.from(String(res.data || ''), 'base64')
+        );
+      }
+
+      close(): void {
+        try {
+          this.ws.close();
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    let bakeryProj: ProjectRecord | null = null;
+    if (process.env.CHROME_E2E_USE_LOCAL_PROJ === '1') {
+      const localStorePath = path.join(process.cwd(), '.hidesign-data', 'projects.json');
+      if (fsSync.existsSync(localStorePath)) {
+        const raw = JSON.parse(fsSync.readFileSync(localStorePath, 'utf8')) as {
+          projects?: ProjectRecord[];
+        };
+        bakeryProj = raw.projects?.find((p) => p.id === 'proj-1798444955767-6q5') || null;
+      }
+    }
+    if (!bakeryProj) {
+      bakeryProj = {
+        id: 'proj-1798444955767-6q5',
+        workspaceId: 'ws-demo',
+        name: '巷口烘焙 · 今日出炉',
+        slug: 'bakery-fout-e2e',
+        activeStage: 'prototype',
+        activeScreenFilePath: 'index.html',
+        shareSlug: 'share-bakery-fout-e2e-token-123456',
+        shareEnabled: false,
+        sketchSceneJson: JSON.stringify({ elements: [], appState: null, files: {} }),
+        productGraph: {
+          brief: '巷口社区烘焙店每日分时段出炉锁单小程序',
+          activeTensionId: '',
+          designSystemSlug: 'duolingo',
+          wireframeTemplateSlug: 'wireframe-sketch',
+          prototypeTemplateSlug: 'web-prototype',
+          tweaks: {
+            densityScale: 1,
+            fontMood: 'design-system',
+            darkMode: false,
+            themePolarity: 'auto',
+          },
+          prototypeConfig: {
+            architecture: 'multi-page',
+            entryFilePath: 'index.html',
+          },
+          wireframeConfig: {
+            device: 'mobile',
+            layout: 'multi-flow',
+          },
+          tensionCards: [],
+          genuiSurfaces: [],
+          screens: [
+            {
+              id: 'scr-1',
+              code: '01',
+              title: '今日出炉',
+              route: '/index',
+              filePath: 'index.html',
+              purpose: '出炉时刻表',
+            },
+            {
+              id: 'scr-2',
+              code: '02',
+              title: '我的锁单',
+              route: '/orders',
+              filePath: 'orders.html',
+              purpose: '到店核销码',
+            },
+          ],
+        },
+        files: {
+          'index.html': `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>巷口烘焙 · 今日出炉</title>
+  <style>
+    body { margin: 0; padding: 20px; background: #ffffff; color: #3c3c3c; font-family: var(--font-body, "Mona Sans", sans-serif); }
+    .time { display: inline-block; font-family: var(--font-display, "Feather Bold", sans-serif); font-weight: 800; font-size: 22px; }
+    .price { font-family: var(--font-display, "Feather Bold", sans-serif); font-weight: 800; font-size: 20px; color: #ff9600; }
+  </style>
+</head>
+<body>
+  <main data-hidesign-state-view="populated">
+    <h1>今日出炉</h1>
+    <div><span class="time">08:00</span> 海盐黄油卷 <span class="price">¥8</span></div>
+    <div><span class="time">10:30</span> 原味可颂 <span class="price">¥16</span></div>
+  </main>
+</body>
+</html>`,
+          'orders.html': `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>巷口烘焙 · 我的锁单</title>
+  <style>
+    body { margin: 0; padding: 20px; background: #ffffff; color: #3c3c3c; font-family: var(--font-body, "Mona Sans", sans-serif); }
+    .time { display: inline-block; font-family: var(--font-display, "Feather Bold", sans-serif); font-weight: 800; font-size: 22px; }
+  </style>
+</head>
+<body>
+  <main data-hidesign-state-view="populated">
+    <h1>我的锁单</h1>
+    <div><span class="time">08:00</span> 取货码 #A12</div>
+  </main>
+</body>
+</html>`,
+        },
+        versions: [],
+        comments: [],
+        critiques: [],
+        messages: [],
+        updatedAt: nowIso,
+      };
+    }
+
+    const darkProj: ProjectRecord = {
+      ...(JSON.parse(JSON.stringify(bakeryProj)) as ProjectRecord),
+      id: 'proj-dark-verify',
+      name: 'Dark Polarity Console',
+      slug: 'dark-polarity-console',
+      shareSlug: 'share-dark-polarity-console',
+      productGraph: {
+        ...(JSON.parse(JSON.stringify(bakeryProj.productGraph)) as ProjectRecord['productGraph']),
+        designSystemSlug: 'spotify',
+        tweaks: {
+          densityScale: 1,
+          fontMood: 'design-system',
+          darkMode: true,
+          themePolarity: 'dark',
+        },
+        screens: [
+          {
+            id: 'scr-dark-1',
+            title: 'Dark Verify',
+            route: '/index',
+            filePath: 'index.html',
+            purpose: 'Dark polarity flash check',
+          },
+        ],
+      },
+      files: {
+        'index.html': `<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <title>Dark Verify</title>
+  <style>
+    body { margin: 0; padding: 32px; background: #0b0c0e; color: #f4f5f8; font-family: "Inter Variable", sans-serif; }
+    h1 { font-family: "Space Grotesk", sans-serif; }
+  </style>
+</head>
+<body>
+  <main data-hidesign-state-view="populated">
+    <h1>Dark Verify 08:00</h1>
+  </main>
+</body>
+</html>`,
+      },
+    };
+
+    const tmpDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hd-fout-e2e-data-'));
+    const profileDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hd-fout-e2e-chrome-'));
+    let nextProc: ReturnType<typeof spawn> | null = null;
+    let chromeProc: ReturnType<typeof spawn> | null = null;
+    let hub: MultiTargetCdp | null = null;
+
+    const PROBE_JS = `(() => {
+      if (!document || !document.documentElement || !document.body) return null;
+      if (!document.getElementById('hidesign-token-aliases') && !document.getElementById('hidesign-thumb-layout')) return null;
+      const txt = (document.body.textContent || '').trim();
+      if (!txt.includes('今日出炉') && !txt.includes('巷口烘焙') && !txt.includes('锁单') && !txt.includes('Dark Verify')) return null;
+      const gating = document.documentElement.hasAttribute('data-hd-fonts-loading');
+      const bodyOpacity = parseFloat(window.getComputedStyle(document.body).opacity || '1');
+      const aliasStyle = document.getElementById('hidesign-webfont-aliases');
+      const cachedStyle = document.getElementById('hidesign-cached-webfonts');
+      const autoLink = document.getElementById('hidesign-auto-webfonts');
+      const hasFeatherAlias = Boolean(aliasStyle && (aliasStyle.textContent || '').includes('"Feather Bold"'));
+      const hasCachedWebfonts = Boolean(cachedStyle && (cachedStyle.textContent || '').includes('data:font/woff2'));
+      const featherReady = Boolean(document.fonts && document.fonts.check('800 16px "Feather Bold"', '08:00'));
+      const monaReady = Boolean(document.fonts && document.fonts.check('600 16px "Mona Sans"', '08:00'));
+      let timeWidth = null;
+      const allEls = Array.from(document.body.querySelectorAll('*'));
+      const timeEl = allEls.find((el) => el.children.length === 0 && (el.textContent || '').trim() === '08:00');
+      if (timeEl) {
+        timeWidth = Number(timeEl.getBoundingClientRect().width.toFixed(3));
+      }
+      return {
+        title: document.title || '',
+        gating,
+        bodyOpacity,
+        visible: !gating && bodyOpacity > 0.5,
+        hasFeatherAlias,
+        hasCachedWebfonts,
+        autoLinkMedia: autoLink ? autoLink.media : null,
+        autoLinkCachedFlag: autoLink ? Boolean(autoLink.__hdFontCachedHit) : false,
+        featherReady,
+        monaReady,
+        timeWidth,
+        cspViolations: Array.isArray(window.__hdE2eCspViolations) ? window.__hdE2eCspViolations : [],
+      };
+    })()`;
+
+    interface ProbeSample {
+      title: string;
+      gating: boolean;
+      bodyOpacity: number;
+      visible: boolean;
+      hasFeatherAlias: boolean;
+      hasCachedWebfonts: boolean;
+      autoLinkMedia: string | null;
+      autoLinkCachedFlag: boolean;
+      featherReady: boolean;
+      monaReady: boolean;
+      timeWidth: number | null;
+      cspViolations: string[];
+    }
+
+    try {
+      await fs.writeFile(
+        path.join(tmpDataDir, 'projects.json'),
+        JSON.stringify({ projects: [bakeryProj, darkProj] })
+      );
+
+      const nextPort = await getFreePortForTypographyE2E();
+      const cdpPort = await getFreePortForTypographyE2E();
+
+      nextProc = spawn(process.execPath, ['server.mjs', '--prod', '--port', String(nextPort)], {
+        cwd: path.join(process.cwd(), 'apps/web'),
+        env: {
+          ...process.env,
+          NODE_ENV: 'production',
+          HIDESIGN_DATA_DIR: tmpDataDir,
+          HIDESIGN_AUTH_MODE: 'none',
+        },
+        stdio: 'ignore',
+      });
+
+      let serverReady = false;
+      for (let i = 0; i < 60; i += 1) {
+        try {
+          const r = await fetch(`http://127.0.0.1:${nextPort}/api/health`);
+          if (r.ok) {
+            serverReady = true;
+            break;
+          }
+        } catch {
+          // retry
+        }
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      assert.ok(serverReady, 'Isolated Next.js server failed to start');
+
+      chromeProc = spawn(chromeBin, [
+        '--headless=new',
+        '--no-sandbox',
+        '--disable-dev-shm-usage',
+        '--disable-gpu',
+        '--no-first-run',
+        '--no-default-browser-check',
+        '--proxy-bypass-list=127.0.0.1,localhost',
+        `--remote-debugging-port=${cdpPort}`,
+        `--user-data-dir=${profileDir}`,
+        'about:blank',
+      ]);
+
+      let pageWs = '';
+      for (let i = 0; i < 60; i += 1) {
+        try {
+          const list = (await fetch(`http://127.0.0.1:${cdpPort}/json/list`).then((r) =>
+            r.json()
+          )) as Array<{ type?: string; webSocketDebuggerUrl?: string }>;
+          const hit = list.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+          if (hit?.webSocketDebuggerUrl) {
+            pageWs = hit.webSocketDebuggerUrl;
+            break;
+          }
+        } catch {
+          // retry
+        }
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      assert.ok(pageWs, 'Failed to connect Headless Chrome CDP');
+
+      hub = await MultiTargetCdp.connect(pageWs);
+      await hub.send('Page.enable');
+      await hub.send('Runtime.enable');
+      await hub.send('Target.setAutoAttach', {
+        autoAttach: true,
+        waitForDebuggerOnStart: false,
+        flatten: true,
+      });
+      await hub.send('Emulation.setDeviceMetricsOverride', {
+        width: 1440,
+        height: 920,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
+
+      // 1. Cold Visit #1
+      const coldStart = Date.now();
+      await hub.send('Page.navigate', {
+        url: `http://127.0.0.1:${nextPort}/p/proj-1798444955767-6q5?viewport=mobile`,
+      });
+
+      let coldFirstVisible: ProbeSample | null = null;
+      let coldRevealMs = 0;
+      for (let i = 0; i < 240; i += 1) {
+        const samples = await hub.evalChildContexts<ProbeSample>(PROBE_JS);
+        const hit = samples.find((s) => s && s.timeWidth !== null && s.visible);
+        if (hit) {
+          coldFirstVisible = hit;
+          coldRevealMs = Date.now() - coldStart;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 35));
+      }
+      assert.ok(coldFirstVisible, 'Cold visit failed to reveal prototype iframe');
+      await hub.saveScreenshotIfEnabled('1-cold-first-visible.png');
+
+      await new Promise((r) => setTimeout(r, 1600));
+      const coldSettled = (await hub.evalChildContexts<ProbeSample>(PROBE_JS)).find(
+        (s) => s && s.timeWidth !== null && s.visible
+      );
+      assert.ok(coldSettled, 'Cold settled sample missing');
+      const coldDeltaPx = Math.abs((coldSettled.timeWidth || 0) - (coldFirstVisible.timeWidth || 0));
+
+      const cachedUrls = await hub.evalMain<string[]>(`(async () => {
+        const c = await caches.open('hidesign-webfont-v1');
+        const keys = await c.keys();
+        return keys.map((k) => k.url);
+      })()`);
+
+      assert.equal(coldFirstVisible.hasFeatherAlias, true, 'Cold first visible frame must have Feather Bold alias');
+      assert.equal(coldFirstVisible.featherReady, true, 'Cold first visible frame must have Feather Bold binary ready');
+      assert.equal(coldFirstVisible.monaReady, true, 'Cold first visible frame must have Mona Sans binary ready');
+      assert.equal(coldDeltaPx, 0, `Cold visit had post-reveal glyph width shift: ${coldDeltaPx}px`);
+      assert.equal(coldSettled.cspViolations.length, 0, 'Zero CSP violations allowed on cold visit');
+      assert.ok(cachedUrls.length >= 3, 'Parent CacheStorage hidesign-webfont-v1 must store CSS + woff2 binaries');
+
+      // 2. Reload #2 (Cmd+R in same Chrome profile -> instant parent CacheStorage hit!)
+      const reloadStart = Date.now();
+      await hub.send('Page.reload', { ignoreCache: false });
+      await new Promise((r) => setTimeout(r, 60));
+
+      let reloadFirstVisible: ProbeSample | null = null;
+      let reloadRevealMs = 0;
+      for (let i = 0; i < 200; i += 1) {
+        const samples = await hub.evalChildContexts<ProbeSample>(PROBE_JS);
+        const hit = samples.find((s) => s && s.timeWidth !== null && s.visible);
+        if (hit) {
+          reloadFirstVisible = hit;
+          reloadRevealMs = Date.now() - reloadStart;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      assert.ok(reloadFirstVisible, 'Reload #2 failed to reveal prototype iframe');
+      await hub.saveScreenshotIfEnabled('2-reload-cached.png');
+
+      await new Promise((r) => setTimeout(r, 1000));
+      const reloadSettled = (await hub.evalChildContexts<ProbeSample>(PROBE_JS)).find(
+        (s) => s && s.timeWidth !== null && s.visible
+      );
+      assert.ok(reloadSettled, 'Reload settled sample missing');
+      const reloadDeltaPx = Math.abs(
+        (reloadSettled.timeWidth || 0) - (reloadFirstVisible.timeWidth || 0)
+      );
+
+      assert.equal(reloadFirstVisible.hasCachedWebfonts, true, 'Reload #2 must inject #hidesign-cached-webfonts from CacheStorage');
+      assert.equal(reloadFirstVisible.autoLinkCachedFlag, true);
+      assert.equal(reloadFirstVisible.autoLinkMedia, 'print', 'Reload #2 must keep external link media="print"');
+      assert.equal(reloadFirstVisible.hasFeatherAlias, true);
+      assert.equal(reloadFirstVisible.featherReady, true);
+      assert.equal(reloadFirstVisible.monaReady, true);
+      assert.equal(reloadDeltaPx, 0, `Reload #2 had post-reveal glyph width shift: ${reloadDeltaPx}px`);
+      assert.equal(reloadSettled.cspViolations.length, 0);
+
+      // 3. Multi-page tab switch & Flow Canvas (?view=flow)
+      await hub.evalMain(`(() => {
+        const btns = Array.from(document.querySelectorAll('button'));
+        const other = btns.find((b) => {
+          const t = (b.textContent || '').trim();
+          return (t.includes('锁单') || t.includes('详情') || t.includes('核销')) && b.getAttribute('aria-current') !== 'page';
+        });
+        other?.click();
+      })()`);
+      await new Promise((r) => setTimeout(r, 450));
+      await hub.saveScreenshotIfEnabled('3-multipage-switch.png');
+
+      await hub.send('Page.navigate', {
+        url: `http://127.0.0.1:${nextPort}/p/proj-1798444955767-6q5?view=flow`,
+      });
+      let flowCount = 0;
+      for (let i = 0; i < 80; i += 1) {
+        const count = await hub.evalMain<number>(`(() => {
+          const frames = Array.from(document.querySelectorAll('iframe'));
+          if (frames.length < 2) return 0;
+          return frames.every((f) => f.getBoundingClientRect().width > 40) ? frames.length : 0;
+        })()`);
+        if (count >= 2) {
+          flowCount = count;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 60));
+      }
+      assert.ok(flowCount >= 2, 'Flow Canvas must render fitted screen cards');
+      await new Promise((r) => setTimeout(r, 450));
+      await hub.saveScreenshotIfEnabled('4-flow-canvas.png');
+
+      // 4. Dark Polarity zero white OOPIF flash
+      await hub.send('Page.navigate', {
+        url: `http://127.0.0.1:${nextPort}/p/proj-dark-verify`,
+      });
+      const observedStageBgs: string[] = [];
+      let darkRevealed = false;
+      for (let i = 0; i < 100; i += 1) {
+        const bg = await hub.evalMain<string | null>(`(() => {
+          const frame = document.querySelector('iframe');
+          return frame ? window.getComputedStyle(frame).backgroundColor : null;
+        })()`);
+        if (bg && !observedStageBgs.includes(bg)) observedStageBgs.push(bg);
+        const samples = await hub.evalChildContexts<ProbeSample>(PROBE_JS);
+        if (samples.some((s) => s.title === 'Dark Verify' && s.visible)) {
+          darkRevealed = true;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 35));
+      }
+      assert.equal(darkRevealed, true, 'Dark polarity prototype must reveal cleanly');
+      assert.equal(
+        observedStageBgs.includes('rgb(255, 255, 255)'),
+        false,
+        `Dark polarity iframe flashed white! Observed: ${observedStageBgs.join(', ')}`
+      );
+      await hub.saveScreenshotIfEnabled('5-dark-polarity.png');
+
+      if (process.env.CHROME_E2E_VERBOSE === '1') {
+        console.log(
+          JSON.stringify({
+            coldRevealMs,
+            reloadRevealMs,
+            firstTimeWidth: coldFirstVisible.timeWidth,
+            coldDeltaPx,
+            reloadDeltaPx,
+            cachedUrlsCount: cachedUrls.length,
+            flowCount,
+            observedStageBgs,
+          })
+        );
+      }
+    } finally {
+      hub?.close();
+      if (chromeProc) {
+        try {
+          chromeProc.kill('SIGKILL');
+        } catch {
+          // ignore
+        }
+      }
+      if (nextProc) {
+        try {
+          nextProc.kill('SIGTERM');
+        } catch {
+          // ignore
+        }
+      }
+      await fs.rm(tmpDataDir, { recursive: true, force: true }).catch(() => undefined);
+      await fs.rm(profileDir, { recursive: true, force: true }).catch(() => undefined);
+    }
+  }
+);

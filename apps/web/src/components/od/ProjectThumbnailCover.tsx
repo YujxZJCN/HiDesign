@@ -13,6 +13,7 @@ import {
   buildSketchThumbnailPreview,
   computeThumbnailViewportScale,
   createThumbnailWarmPool,
+  isDarkHtmlSrcDoc,
   resolveThumbnailCoverMode,
   THUMBNAIL_PRELOAD_ROOT_MARGIN,
   THUMBNAIL_VIRTUAL_WIDTH,
@@ -425,11 +426,15 @@ export const ProjectThumbnailCover: React.FC<ProjectThumbnailCoverProps> = React
       boxSize?.height ?? 225,
       THUMBNAIL_VIRTUAL_WIDTH
     );
+    const thumbDark = isDarkHtmlSrcDoc(safeHtml);
+    const thumbSurfaceBg = thumbDark ? 'bg-[#141413]' : 'bg-white';
     return (
       <div
         ref={containerRef}
         data-hidesign-thumb-kind="prototype"
-        className="relative aspect-[16/10] w-full overflow-hidden border-b border-[#ededed] bg-[#f8f8f7] [contain:layout_style_paint]"
+        className={`relative aspect-[16/10] w-full overflow-hidden border-b border-[#ededed] [contain:layout_style_paint] ${
+          thumbDark ? 'bg-[#141413]' : 'bg-[#f8f8f7]'
+        }`}
       >
         {!tokensPending && safeHtml && (
           <div
@@ -446,7 +451,7 @@ export const ProjectThumbnailCover: React.FC<ProjectThumbnailCoverProps> = React
               srcDoc={safeHtml}
               sandbox="allow-scripts"
               tabIndex={-1}
-              className="block h-full w-full border-0 bg-white"
+              className={`block h-full w-full border-0 ${thumbSurfaceBg}`}
             />
           </div>
         )}

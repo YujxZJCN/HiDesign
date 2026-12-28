@@ -25,6 +25,8 @@ import {
   buildOpaqueOriginBrowserApiShimsJs,
   buildPrototypeSandboxCspMetaTag,
   buildRuntimeDynamicWebFontLoaderJs,
+  hasInitialWebFontsToAwait,
+  HIDESIGN_FONT_GATE_CSS,
   hoistCssImportsInHtmlStyles,
   hoistCssImportsInStyleText,
   resolveAutoGoogleFontLinkTag,
@@ -34,6 +36,19 @@ import {
 export const THUMBNAIL_VIRTUAL_WIDTH = 1280;
 export const THUMBNAIL_MIN_VIRTUAL_HEIGHT = 720;
 export const MAX_THUMBNAIL_TOKEN_BATCH = 20;
+
+const DARK_HTML_TAG_RE =
+  /<html\b[^>]*(?:\bdata-(?:theme|mode)\s*=\s*(?:"dark"|'dark')|\bclass\s*=\s*(?:"[^"]*\bdark\b[^"]*"|'[^']*\bdark\b[^']*'))/i;
+
+/**
+ * Fast O(1) check on the leading `<html ...>` opening tag of a prepared preview `srcDoc`
+ * so host `<iframe>` surfaces can match dark vs. light background from Frame 0 (preventing
+ * any white OOPIF flash when mounting dark-polarity prototypes).
+ */
+export function isDarkHtmlSrcDoc(srcDoc: string): boolean {
+  if (!srcDoc) return false;
+  return DARK_HTML_TAG_RE.test(srcDoc.slice(0, 900));
+}
 
 export interface ThumbnailScaleMetrics {
   virtualWidth: number;
@@ -323,6 +338,7 @@ function buildThumbnailReadonlyShimScript(opts: {
   viewState: PrototypeViewState;
   stateIsNative: boolean;
   locale: UiLocale;
+  awaitInitialFonts?: boolean;
 }): string {
   const cleanScreen = (opts.filePath || 'index.html').trim().replace(/^\/+/, '') || 'index.html';
   const hasSeedStore =
@@ -744,6 +760,9 @@ function buildThumbnailReadonlyShimScript(opts: {
         }
       }
       activeRAFs.length = 0;
+      if (typeof __hdRevealFontsNow === 'function') {
+        try { __hdRevealFontsNow(); } catch (_) {}
+      }
       try {
         if (typeof document.getAnimations === 'function') {
           var anims = document.getAnimations();
@@ -762,6 +781,12 @@ function buildThumbnailReadonlyShimScript(opts: {
         }
       } catch (_) {}
     }
+
+    ${buildRuntimeDynamicWebFontLoaderJs({
+      awaitInitialFonts: Boolean(opts.awaitInitialFonts),
+      notifyParentFilePathExpr: 'SCREEN',
+      extraReadyMessageType: 'HIDESIGN_THUMB_FONTS_READY',
+    })}
 
     window.setInterval = function(fn, delay){
       if (frozen) return ++fakeId;
@@ -794,37 +819,18 @@ function buildThumbnailReadonlyShimScript(opts: {
       };
     }
 
-    origSetTimeout(freezeIdleTimers, 2200);
-    ${buildRuntimeDynamicWebFontLoaderJs()}
+    origSetTimeout(freezeIdleTimers, 4000);
     window.addEventListener('load', function(){
       silenceMedia();
       applyThumbViewState();
-      var notifyThumbFontsReady = function () {
-        try {
-          if (window.parent && window.parent !== window && typeof window.parent.postMessage === 'function') {
-            window.parent.postMessage({ type: 'HIDESIGN_THUMB_FONTS_READY', filePath: SCREEN }, '*');
-          }
-        } catch (_) {}
-      };
-      try {
-        var pendingFontLinks = document.head
-          ? Array.prototype.slice.call(document.head.querySelectorAll('link[rel="stylesheet"][href*="fonts."]'))
-          : [];
-        for (var fl = 0; fl < pendingFontLinks.length; fl++) {
-          if (pendingFontLinks[fl].media === 'print' && pendingFontLinks[fl].sheet) {
-            pendingFontLinks[fl].media = 'all';
-          }
-        }
-        __hdSyncFontAliases();
-        if (document.fonts && document.fonts.ready && typeof document.fonts.ready.then === 'function') {
-          document.fonts.ready.then(notifyThumbFontsReady, notifyThumbFontsReady);
-        } else {
-          notifyThumbFontsReady();
-        }
-      } catch (_) {
-        notifyThumbFontsReady();
+      var rt = window.__HD_WEBFONT_RUNTIME__;
+      if (rt && typeof rt.whenInitialFontsReady === 'function') {
+        rt.whenInitialFontsReady(function () {
+          origSetTimeout(freezeIdleTimers, 350);
+        });
+      } else {
+        origSetTimeout(freezeIdleTimers, 600);
       }
-      origSetTimeout(freezeIdleTimers, 600);
     }, { once: true });
   } catch (e) {}
 })();
@@ -1032,13 +1038,6 @@ export function buildPrototypeThumbnailSrcDoc(opts: BuildPrototypeThumbnailSrcDo
     extraTrustedOrigins: opts.extraCspOrigins,
   });
   const safeTokensCss = hoistCssImportsInStyleText(escapeCssStyleClose(normTokens));
-  const shimScript = buildThumbnailReadonlyShimScript({
-    filePath,
-    initialStore: opts.initialStore,
-    viewState,
-    stateIsNative,
-    locale,
-  });
   const explicitTweaks =
     opts.tweaks || opts.themePolarity
       ? escapeCssStyleClose(
@@ -1050,10 +1049,23 @@ export function buildPrototypeThumbnailSrcDoc(opts: BuildPrototypeThumbnailSrcDo
         )
       : '';
   const autoWebFontLink = resolveAutoGoogleFontLinkTag(doc, [explicitTweaks, normTokens]);
+  const awaitInitialFonts = hasInitialWebFontsToAwait(
+    doc,
+    [explicitTweaks, normTokens],
+    autoWebFontLink
+  );
+  const shimScript = buildThumbnailReadonlyShimScript({
+    filePath,
+    initialStore: opts.initialStore,
+    viewState,
+    stateIsNative,
+    locale,
+    awaitInitialFonts,
+  });
   const baseTokenBlock = [
     cspMetaTag,
     autoWebFontLink,
-    `<style id="hidesign-design-tokens">${safeTokensCss}\n${BASE_TOKEN_ALIASES_CSS}\nhtml{height:100%;}body{min-height:100%;}</style>`,
+    `<style id="hidesign-design-tokens">${safeTokensCss}\n${BASE_TOKEN_ALIASES_CSS}\n${HIDESIGN_FONT_GATE_CSS}\nhtml{height:100%;}body{min-height:100%;}</style>`,
     shimScript,
   ]
     .filter(Boolean)
