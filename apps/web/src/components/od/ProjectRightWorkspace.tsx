@@ -3320,6 +3320,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       effectiveTheme: syncStateRef.current.effectivePolarity,
       parentOrigin,
       allowExternalAssets: Boolean(project.productGraph.prototypeConfig?.allowExternalAssets),
+      designSystemOverride: workflow.prototypeDesignSystemChanged,
     });
     streamingShellByToolIdRef.current = {
       toolCallId: streamingHtmlPreview.toolCallId,

@@ -1,5 +1,7 @@
 import {
   buildExplicitTweaksCss,
+  buildPrototypeDesignSystemCompatCss,
+  buildPrototypeDesignSystemCompatCssForBundle,
   getHtmlThemeAttributes,
   isPrototypeDesignSystemOverridden,
   normalizeProjectScreens,
@@ -1458,9 +1460,12 @@ export default ${mod.componentName};
   ]
     .filter(Boolean)
     .join(' ');
-  const wrapperThemeProps = themeAttrs.isOverridingPolarity
-    ? ` data-theme="${themeAttrs.effectivePolarity}" data-mode="${themeAttrs.effectivePolarity}"`
-    : '';
+  const wrapperThemeProps = [
+    themeAttrs.isOverridingPolarity
+      ? ` data-theme="${themeAttrs.effectivePolarity}" data-mode="${themeAttrs.effectivePolarity}"`
+      : '',
+    themeAttrs.designSystemOverride ? ' data-hidesign-ds-override="true"' : '',
+  ].join('');
 
   const stateSwitcherJsx =
     machine.viewStates.length > 1
@@ -1575,6 +1580,9 @@ export function buildInteractiveNextJsBundle(opts: {
       ? ` data-theme="${nextHtmlThemeAttrs.effectivePolarity}" data-mode="${nextHtmlThemeAttrs.effectivePolarity}"`
       : '',
   ].join('');
+  const nextDsCompatCss = dsOverride
+    ? buildPrototypeDesignSystemCompatCssForBundle(allScreenStyles)
+    : '';
   const nextTweaksCss = buildExplicitTweaksCss(
     normalized.productGraph.tweaks,
     opts.tokensCss,
@@ -1600,6 +1608,7 @@ export function buildInteractiveNextJsBundle(opts: {
       BASE_TOKEN_ALIASES_CSS,
       DECLARATIVE_STATE_DEFAULT_CSS,
       ...allScreenStyles,
+      nextDsCompatCss,
       nextTweaksCss,
     ]
       .filter(Boolean)
@@ -2156,9 +2165,12 @@ ${modTpl}
   ]
     .filter(Boolean)
     .join(' ');
-  const wrapperThemeAttrs = themeAttrs.isOverridingPolarity
-    ? ` data-theme="${themeAttrs.effectivePolarity}" data-mode="${themeAttrs.effectivePolarity}"`
-    : '';
+  const wrapperThemeAttrs = [
+    themeAttrs.isOverridingPolarity
+      ? ` data-theme="${themeAttrs.effectivePolarity}" data-mode="${themeAttrs.effectivePolarity}"`
+      : '',
+    themeAttrs.designSystemOverride ? ' data-hidesign-ds-override="true"' : '',
+  ].join('');
 
   const stateSwitcherTpl =
     machine.viewStates.length > 1
@@ -2182,6 +2194,9 @@ ${modTpl}
     )
     .join('\n');
 
+  const vueScreenDsCompatCss = vueScreenDsOverride
+    ? buildPrototypeDesignSystemCompatCss(styleBlocks.join('\n\n'))
+    : '';
   const vueScreenOverrideCss = buildExplicitTweaksCss(
     normalized.productGraph.tweaks,
     opts.tokensCss,
@@ -2195,11 +2210,12 @@ ${modTpl}
         BASE_TOKEN_ALIASES_CSS,
         DECLARATIVE_STATE_DEFAULT_CSS,
         ...styleBlocks,
+        vueScreenDsCompatCss,
         vueScreenOverrideCss,
       ]
         .filter(Boolean)
         .join('\n\n')
-    : [...styleBlocks, vueScreenOverrideCss].filter(Boolean).join('\n\n');
+    : [...styleBlocks, vueScreenDsCompatCss, vueScreenOverrideCss].filter(Boolean).join('\n\n');
 
   const styleTag = styleContent ? `\n<style>\n${styleContent}\n</style>\n` : '';
 
