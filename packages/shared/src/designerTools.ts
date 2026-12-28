@@ -1,5 +1,6 @@
 import type {
   DesignTweaks,
+  ProductGraph,
   ProjectRecord,
   UiLocale,
   WorkspaceBrandAssetRecord,
@@ -9,7 +10,7 @@ import {
   resolveEntryScreenFilePath,
   scanPrototypeScreenLinks,
 } from './prototypeScreens';
-import { resolveWireframeConfig } from './wireframeConfig';
+import { resolveWireframeConfig, type WireframeLayoutConfig } from './wireframeConfig';
 
 // ============================================================================
 // 1. W3C DTCG 2025.10 Design Tokens Exporter & Semantic Token Swatch Extractor
@@ -1161,6 +1162,85 @@ function detectTailwindMobileShellWidthPx(
   return best;
 }
 
+export type PrototypeNaturalViewportInput = Pick<
+  ProjectRecord,
+  'files' | 'productGraph' | 'activeScreenFilePath' | 'listSummaryOnly'
+>;
+
+function inspectSingleScreenViewportSignals(sampleHtml: string): {
+  hasWideDesktopLayout: boolean;
+  narrowShellPx?: number;
+} {
+  const styleBlocks: string[] = [];
+  const styleRe = /<style\b[^>]*>([\s\S]*?)<\/style>/gi;
+  let sm: RegExpExecArray | null;
+  while ((sm = styleRe.exec(sampleHtml)) !== null) {
+    styleBlocks.push(sm[1] || '');
+  }
+  const css = stripCssComments(styleBlocks.join('\n'));
+  // Responsive desktop expansion breakpoints (px or rem/em) indicate a wide-capable web layout
+  const hasDesktopMinWidthMedia =
+    /@media[^{]*\(\s*min-width\s*:\s*(\d+(?:\.\d+)?)\s*(px|rem|em)\s*\)/gi;
+  let mm: RegExpExecArray | null;
+  while ((mm = hasDesktopMinWidthMedia.exec(css)) !== null) {
+    const unit = (mm[2] || 'px').toLowerCase();
+    const px = unit === 'px' ? Number(mm[1]) : Number(mm[1]) * 16;
+    if (px >= 700) {
+      return { hasWideDesktopLayout: true };
+    }
+  }
+
+  const { candidates, hasResponsiveTailwindExpansion } = inspectBodyRootCandidates(sampleHtml);
+  if (hasResponsiveTailwindExpansion) {
+    return { hasWideDesktopLayout: true };
+  }
+
+  // Strip @media / @keyframes nested blocks so we inspect base root layout rules cleanly
+  const topLevelCss = css.replace(
+    /@(?:media|keyframes|supports)\b[^{]*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/gi,
+    ''
+  );
+  const rootVars = new Map<string, number>();
+  const varRe = /(--[a-zA-Z0-9_-]+)\s*:\s*([^;{}]+)/g;
+  let vmMatch: RegExpExecArray | null;
+  while ((vmMatch = varRe.exec(topLevelCss)) !== null) {
+    const pxVal = parseCssLengthToPx(vmMatch[2] || '', rootVars);
+    if (pxVal !== undefined) {
+      rootVars.set(vmMatch[1], pxVal);
+    }
+  }
+
+  let detectedNarrowShellPx: number | undefined;
+  const ruleRe = /([^{}@]+)\{([^{}]*)\}/g;
+  let rm: RegExpExecArray | null;
+  while ((rm = ruleRe.exec(topLevelCss)) !== null) {
+    const selector = (rm[1] || '').trim();
+    const decls = rm[2] || '';
+    const mwMatch = /(?:^|;|\s)max-width\s*:\s*([^;{}]+)/i.exec(decls);
+    if (!mwMatch) continue;
+    const px = parseCssLengthToPx(mwMatch[1] || '', rootVars);
+    if (px === undefined || !Number.isFinite(px) || px <= 0) continue;
+    const isOverlayPos = /\bposition\s*:\s*(?:fixed|absolute)\b/i.test(decls);
+    if (px >= 680 && !isOverlayPos) {
+      return { hasWideDesktopLayout: true };
+    }
+    if (
+      px >= 280 &&
+      px <= 600 &&
+      !isOverlayPos &&
+      selectorMatchesBodyOrRootCandidates(selector, candidates)
+    ) {
+      detectedNarrowShellPx =
+        detectedNarrowShellPx === undefined ? px : Math.max(detectedNarrowShellPx, px);
+    }
+  }
+
+  return {
+    hasWideDesktopLayout: false,
+    narrowShellPx: detectedNarrowShellPx ?? detectTailwindMobileShellWidthPx(candidates),
+  };
+}
+
 /**
  * Detects whether a prototype project naturally targets a narrow mobile portrait shell
  * (via explicit template/wireframe device settings, inline CSS such as `body { max-width: 480px }`,
@@ -1168,7 +1248,7 @@ function detectTailwindMobileShellWidthPx(
  * `<div class="max-w-md mx-auto">`) vs a wide desktop viewport.
  */
 export function detectPrototypeNaturalViewport(
-  rawProject: ProjectRecord
+  rawProject: PrototypeNaturalViewportInput
 ): PrototypeNaturalViewportInfo {
   const wf = resolveWireframeConfig(
     rawProject.productGraph?.wireframeTemplateSlug || 'wireframe-sketch',
@@ -1202,83 +1282,17 @@ export function detectPrototypeNaturalViewport(
   };
 
   if (sampleHtml) {
-    const styleBlocks: string[] = [];
-    const styleRe = /<style\b[^>]*>([\s\S]*?)<\/style>/gi;
-    let sm: RegExpExecArray | null;
-    while ((sm = styleRe.exec(sampleHtml)) !== null) {
-      styleBlocks.push(sm[1] || '');
-    }
-    const css = stripCssComments(styleBlocks.join('\n'));
-    // Responsive desktop expansion breakpoints (px or rem/em) indicate a wide-capable web layout
-    const hasDesktopMinWidthMedia =
-      /@media[^{]*\(\s*min-width\s*:\s*(\d+(?:\.\d+)?)\s*(px|rem|em)\s*\)/gi;
-    let hasWideMedia = false;
-    let mm: RegExpExecArray | null;
-    while ((mm = hasDesktopMinWidthMedia.exec(css)) !== null) {
-      const unit = (mm[2] || 'px').toLowerCase();
-      const px = unit === 'px' ? Number(mm[1]) : Number(mm[1]) * 16;
-      if (px >= 700) {
-        hasWideMedia = true;
-        break;
-      }
-    }
-
-    const { candidates, hasResponsiveTailwindExpansion } = inspectBodyRootCandidates(sampleHtml);
-
-    if (!hasWideMedia && !hasResponsiveTailwindExpansion) {
-      // Strip @media / @keyframes nested blocks so we inspect base root layout rules cleanly
-      const topLevelCss = css.replace(
-        /@(?:media|keyframes|supports)\b[^{]*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/gi,
-        ''
-      );
-      const rootVars = new Map<string, number>();
-      const varRe = /(--[a-zA-Z0-9_-]+)\s*:\s*([^;{}]+)/g;
-      let vmMatch: RegExpExecArray | null;
-      while ((vmMatch = varRe.exec(topLevelCss)) !== null) {
-        const pxVal = parseCssLengthToPx(vmMatch[2] || '', rootVars);
-        if (pxVal !== undefined) {
-          rootVars.set(vmMatch[1], pxVal);
+    const entrySignals = inspectSingleScreenViewportSignals(sampleHtml);
+    if (!entrySignals.hasWideDesktopLayout && entrySignals.narrowShellPx !== undefined) {
+      if (!explicitMobile) {
+        for (const [fp, siblingHtml] of Object.entries(files)) {
+          if (fp === entryFp || typeof siblingHtml !== 'string' || !siblingHtml.trim()) continue;
+          if (inspectSingleScreenViewportSignals(siblingHtml).hasWideDesktopLayout) {
+            return { device: 'desktop', virtualWidth: 1280, virtualHeight: 830 };
+          }
         }
       }
-
-      let hasWideContainerRule = false;
-      let detectedNarrowShellPx: number | undefined;
-
-      const ruleRe = /([^{}@]+)\{([^{}]*)\}/g;
-      let rm: RegExpExecArray | null;
-      while ((rm = ruleRe.exec(topLevelCss)) !== null) {
-        const selector = (rm[1] || '').trim();
-        const decls = rm[2] || '';
-        const mwMatch = /(?:^|;|\s)max-width\s*:\s*([^;{}]+)/i.exec(decls);
-        if (!mwMatch) continue;
-        const px = parseCssLengthToPx(mwMatch[1] || '', rootVars);
-        if (px === undefined || !Number.isFinite(px) || px <= 0) continue;
-        const isOverlayPos = /\bposition\s*:\s*(?:fixed|absolute)\b/i.test(decls);
-        if (px >= 680 && !isOverlayPos) {
-          hasWideContainerRule = true;
-          break;
-        }
-        if (
-          px >= 280 &&
-          px <= 600 &&
-          !isOverlayPos &&
-          selectorMatchesBodyOrRootCandidates(selector, candidates)
-        ) {
-          detectedNarrowShellPx =
-            detectedNarrowShellPx === undefined ? px : Math.max(detectedNarrowShellPx, px);
-        }
-      }
-
-      if (!hasWideContainerRule && detectedNarrowShellPx !== undefined) {
-        return makeMobileResult(detectedNarrowShellPx);
-      }
-
-      if (!hasWideContainerRule) {
-        const twShellPx = detectTailwindMobileShellWidthPx(candidates);
-        if (twShellPx !== undefined) {
-          return makeMobileResult(twShellPx);
-        }
-      }
+      return makeMobileResult(entrySignals.narrowShellPx);
     }
   }
 
@@ -1291,6 +1305,35 @@ export function detectPrototypeNaturalViewport(
   }
 
   return { device: 'desktop', virtualWidth: 1280, virtualHeight: 830 };
+}
+
+/**
+ * Maps a project's resolved wireframe target device and natural HTML shell layout to the initial
+ * Stage 3 / Public Share preview viewport preset so mobile-targeted prototypes (including
+ * `device: 'auto'` projects built as mobile portrait shells) open directly in the 390px mobile frame.
+ */
+export function resolveInitialPrototypeViewport(
+  templateSlug?: string | null,
+  config?: WireframeLayoutConfig | null,
+  project?: Partial<PrototypeNaturalViewportInput> | null
+): 'desktop' | 'mobile' {
+  const resolved = resolveWireframeConfig(templateSlug || 'wireframe-sketch', config);
+  if (resolved.effectiveDevice === 'mobile') return 'mobile';
+  if (resolved.requestedDevice === 'desktop') return 'desktop';
+  if (project?.files && Object.keys(project.files).length > 0) {
+    return detectPrototypeNaturalViewport({
+      files: project.files,
+      activeScreenFilePath: project.activeScreenFilePath || 'index.html',
+      listSummaryOnly: project.listSummaryOnly,
+      productGraph: {
+        ...(project.productGraph || ({} as ProductGraph)),
+        wireframeTemplateSlug:
+          templateSlug ?? project.productGraph?.wireframeTemplateSlug ?? 'wireframe-sketch',
+        wireframeConfig: config ?? project.productGraph?.wireframeConfig,
+      },
+    }).device;
+  }
+  return 'desktop';
 }
 
 function findBalancedBraceEnd(code: string, openBraceIdx: number): number {

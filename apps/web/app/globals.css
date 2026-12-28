@@ -364,10 +364,10 @@
 }
 @media (min-width: 768px) {
   .od-safe-page-pad {
-    padding-top: max(1.5rem, calc(0.5rem + var(--od-safe-top, 0px)));
-    padding-right: max(1.5rem, calc(0.5rem + var(--od-safe-right, 0px)));
-    padding-bottom: max(1.5rem, calc(0.5rem + var(--od-safe-bottom, 0px)));
-    padding-left: max(1.5rem, calc(0.5rem + var(--od-safe-left, 0px)));
+    padding-top: max(0.75rem, calc(0.5rem + var(--od-safe-top, 0px)));
+    padding-right: max(1rem, calc(0.5rem + var(--od-safe-right, 0px)));
+    padding-bottom: max(0.75rem, calc(0.5rem + var(--od-safe-bottom, 0px)));
+    padding-left: max(1rem, calc(0.5rem + var(--od-safe-left, 0px)));
   }
 }
 

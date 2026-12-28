@@ -1649,17 +1649,39 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     project.productGraph.wireframeTemplateSlug,
     project.productGraph.wireframeConfig
   ).effectiveDevice;
-  const defaultProjectViewport = resolveInitialPrototypeViewport(
-    project.productGraph.wireframeTemplateSlug,
-    project.productGraph.wireframeConfig
+  const entryScreenFpForNaturalVp = resolveEntryScreenFilePath(project);
+  const entryHtmlForNaturalVp = project.files[entryScreenFpForNaturalVp] || '';
+  const defaultProjectViewport = useMemo(
+    () =>
+      resolveInitialPrototypeViewport(
+        project.productGraph.wireframeTemplateSlug,
+        project.productGraph.wireframeConfig,
+        project
+      ),
+    [
+      project.productGraph.wireframeTemplateSlug,
+      project.productGraph.wireframeConfig,
+      project.productGraph.prototypeTemplateSlug,
+      project.files,
+      entryHtmlForNaturalVp,
+    ]
   );
   const prevWireframeDeviceRef = useRef(resolvedWireframeDevice);
+  const prevDefaultProjectViewportRef = useRef(defaultProjectViewport);
   const [viewport, setViewport] = useState<'desktop' | 'tablet' | 'mobile'>(
     () => initialWorkspaceQuery?.viewport ?? defaultProjectViewport
   );
   const [explicitViewportSelected, setExplicitViewportSelected] = useState<boolean>(() =>
     Boolean(initialWorkspaceQuery?.viewport)
   );
+  useEffect(() => {
+    if (agentBusy) return;
+    if (prevDefaultProjectViewportRef.current === defaultProjectViewport) return;
+    prevDefaultProjectViewportRef.current = defaultProjectViewport;
+    if (!explicitViewportSelected) {
+      setViewport(defaultProjectViewport);
+    }
+  }, [defaultProjectViewport, explicitViewportSelected, agentBusy]);
   useEffect(() => {
     onViewportChange?.(viewport);
   }, [viewport, onViewportChange]);
@@ -2830,13 +2852,13 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     pendingTweaksPreviewRef.current = null;
     liveTweaksPreviewRef.current = project.productGraph.tweaks;
     prevWireframeDeviceRef.current = resolvedWireframeDevice;
-    setViewport(
-      initialWorkspaceQuery?.viewport ??
-        resolveInitialPrototypeViewport(
-          project.productGraph.wireframeTemplateSlug,
-          project.productGraph.wireframeConfig
-        )
+    const nextDefaultViewport = resolveInitialPrototypeViewport(
+      project.productGraph.wireframeTemplateSlug,
+      project.productGraph.wireframeConfig,
+      project
     );
+    prevDefaultProjectViewportRef.current = nextDefaultViewport;
+    setViewport(initialWorkspaceQuery?.viewport ?? nextDefaultViewport);
     setExplicitViewportSelected(Boolean(initialWorkspaceQuery?.viewport));
     setWarmFilePaths(project.files[activeFilePath] ? [activeFilePath] : []);
     setViewState(initialWorkspaceQuery?.state ?? 'populated');
@@ -2892,10 +2914,10 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       setViewport('mobile');
       setExplicitViewportSelected(true);
     } else if (resolvedWireframeDevice === 'desktop' || prevDevice === 'mobile') {
-      setViewport('desktop');
+      setViewport(resolvedWireframeDevice === 'desktop' ? 'desktop' : defaultProjectViewport);
       setExplicitViewportSelected(resolvedWireframeDevice === 'desktop');
     }
-  }, [resolvedWireframeDevice]);
+  }, [resolvedWireframeDevice, defaultProjectViewport]);
 
   // Consistent Escape dismissal for inline panels, popovers & tool modes inside Workspace
   useEffect(() => {
@@ -11234,7 +11256,10 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                     <button
                       key={v.id}
                       type="button"
-                      onClick={() => setViewport(v.id)}
+                      onClick={() => {
+                        setExplicitViewportSelected(true);
+                        setViewport(v.id);
+                      }}
                       title={v.title}
                       aria-label={v.title}
                       aria-pressed={viewport === v.id}
