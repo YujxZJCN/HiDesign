@@ -230,7 +230,8 @@ export default function PublicSharePage() {
       nextScreen: string,
       nextState: PrototypeViewState,
       nextTheme: ThemePolarity,
-      nextViewport: PrototypeDeviceViewport = viewportRef.current
+      nextViewport: PrototypeDeviceViewport = viewportRef.current,
+      push = false
     ) => {
       if (typeof window === 'undefined') return;
       try {
@@ -245,7 +246,13 @@ export default function PublicSharePage() {
         } else {
           u.searchParams.delete('viewport');
         }
-        window.history.replaceState(null, '', u.toString());
+        const nextHref = u.toString();
+        if (nextHref === window.location.href) return;
+        if (push) {
+          window.history.pushState(null, '', nextHref);
+        } else {
+          window.history.replaceState(null, '', nextHref);
+        }
       } catch {
         // ignore history errors
       }
@@ -407,7 +414,8 @@ export default function PublicSharePage() {
       setMissingNotice(null);
       const prevQuery = navParamsRef.current.query;
       navParamsRef.current = { query, hash };
-      if (norm === activeFileRef.current) {
+      const isCrossScreen = norm !== activeFileRef.current;
+      if (!isCrossScreen) {
         if (forceReload || query !== prevQuery) {
           setShareEnvRev((r) => r + 1);
         } else {
@@ -422,7 +430,13 @@ export default function PublicSharePage() {
       }
       setPendingPin(null);
       setActivePinId(null);
-      syncUrlParams(norm, viewStateRef.current, themePolarityRef.current);
+      syncUrlParams(
+        norm,
+        viewStateRef.current,
+        themePolarityRef.current,
+        viewportRef.current,
+        Boolean(pushHistory && isCrossScreen)
+      );
       if (pushHistory) {
         setNavHistoryState((prev) => {
           const base = prev.index >= 0 ? prev.entries.slice(0, prev.index + 1) : prev.entries;

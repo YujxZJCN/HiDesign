@@ -66,6 +66,8 @@ interface AccountWorkspacePanelProps {
   onLogout: () => Promise<void>;
   onAccountDeleted: () => Promise<void>;
   onUnauthorized?: () => void;
+  initialTab?: PanelTab;
+  onTabChange?: (tab: PanelTab) => void;
 }
 
 type PanelTab = 'workspaces' | 'members' | 'account';
@@ -100,10 +102,22 @@ export const AccountWorkspacePanel: React.FC<AccountWorkspacePanelProps> = ({
   onLogout,
   onAccountDeleted,
   onUnauthorized,
+  initialTab = 'workspaces',
+  onTabChange,
 }) => {
   const { locale, isEn, t, tx, localizeNode } = useI18n();
   const isProxySso = user.authSource === 'proxy';
-  const [tab, setTab] = useState<PanelTab>('workspaces');
+  const [tab, setTab] = useState<PanelTab>(initialTab);
+  const prevInitialTabRef = useRef<PanelTab>(initialTab);
+  useEffect(() => {
+    if (prevInitialTabRef.current === initialTab) return;
+    prevInitialTabRef.current = initialTab;
+    setTab(initialTab);
+  }, [initialTab]);
+  useEffect(() => {
+    if (!open || isProxySso) return;
+    onTabChange?.(tab);
+  }, [open, isProxySso, tab, onTabChange]);
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [bannerSuccess, setBannerSuccess] = useState<string | null>(null);
 

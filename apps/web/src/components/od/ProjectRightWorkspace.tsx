@@ -344,6 +344,12 @@ export interface ProjectRightWorkspaceProps {
   ) => void;
   onRegisterTweaksFlush?: (fn: (() => void) | null) => void;
   onRegisterManualEditFlush?: (fn: (() => void) | null) => void;
+  onRegisterCodeLeaveGuard?: (
+    guard: {
+      hasUnsavedEdits: () => boolean;
+      promptLeave: (onConfirm: () => void) => void;
+    } | null
+  ) => void;
   canWriteProject?: boolean;
   canWriteDesignSystem?: boolean;
   canManageComments?: boolean;
@@ -1462,6 +1468,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
   onRegisterSketchRemoteApplier,
   onRegisterTweaksFlush,
   onRegisterManualEditFlush,
+  onRegisterCodeLeaveGuard,
   canWriteProject = true,
   canWriteDesignSystem,
   canManageComments = true,
@@ -1607,6 +1614,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     | { kind: 'history'; direction: 'back' | 'forward' }
     | { kind: 'switch-stage'; stage: StageMode }
     | { kind: 'close-code' }
+    | { kind: 'external-nav'; onConfirm: () => void }
     | null
   >(null);
   const [editMode, setEditMode] = useState(false);
@@ -2690,13 +2698,14 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     liveTweaksPreviewRef.current = project.productGraph.tweaks;
     prevWireframeDeviceRef.current = resolvedWireframeDevice;
     setViewport(
-      resolveInitialPrototypeViewport(
-        project.productGraph.wireframeTemplateSlug,
-        project.productGraph.wireframeConfig
-      )
+      initialWorkspaceQuery?.viewport ??
+        resolveInitialPrototypeViewport(
+          project.productGraph.wireframeTemplateSlug,
+          project.productGraph.wireframeConfig
+        )
     );
     setWarmFilePaths(project.files[activeFilePath] ? [activeFilePath] : []);
-    setViewState('populated');
+    setViewState(initialWorkspaceQuery?.state ?? 'populated');
     setStateCapsByFile({});
     setNavHistoryState({
       entries: project.files[activeFilePath] ? [{ filePath: activeFilePath, query: '', hash: '' }] : [],
@@ -2712,14 +2721,18 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     setCommentMode(false);
     setPendingPin(null);
     setActivePinId(null);
-    setShowTweaks(false);
-    setFlowCanvasMode(false);
-    setShowCode(false);
-    setDeckMode(false);
+    setShowTweaks(Boolean(canWriteProject && initialWorkspaceQuery?.panel === 'tweaks'));
+    setShowFiles(initialWorkspaceQuery?.files ?? defaultShowFiles);
+    setFlowCanvasMode(Boolean(hasPrototypeFiles && initialWorkspaceQuery?.view === 'flow'));
+    setShowCode(initialWorkspaceQuery?.view === 'code' ? true : defaultShowCode);
+    setCodeSplitMode(
+      initialWorkspaceQuery?.split !== undefined ? initialWorkspaceQuery.split : true
+    );
+    setDeckMode(Boolean(hasPrototypeFiles && initialWorkspaceQuery?.view === 'deck'));
     setDeckStateMenuOpen(false);
     setStateMenuOpen(false);
     setPendingCodeLeave(null);
-    setInspectMetaFile(null);
+    setInspectMetaFile(initialWorkspaceQuery?.file ?? null);
     setAddingScreen(false);
     setConfirmDeleteScreenFp(null);
     setConfirmCollapseSingle(false);
@@ -4168,6 +4181,18 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
   }, [flushPendingManualEdit]);
 
   const hasUnsavedCodeEdits = canWriteProject && showCode && codeDraft !== rawHtml;
+  const hasUnsavedCodeEditsRef = useRef(hasUnsavedCodeEdits);
+  hasUnsavedCodeEditsRef.current = hasUnsavedCodeEdits;
+  useEffect(() => {
+    if (!onRegisterCodeLeaveGuard) return;
+    onRegisterCodeLeaveGuard({
+      hasUnsavedEdits: () => hasUnsavedCodeEditsRef.current,
+      promptLeave: (onConfirm) => setPendingCodeLeave({ kind: 'external-nav', onConfirm }),
+    });
+    return () => {
+      onRegisterCodeLeaveGuard(null);
+    };
+  }, [onRegisterCodeLeaveGuard]);
 
   const requestSwitchScreenFile = useCallback(
     (targetFilePath: string, query = '', hash = '', opts?: { reload?: boolean }) => {
@@ -4295,6 +4320,9 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       } else if (pending.kind === 'switch-stage') {
         setShowCode(false);
         onChangeStage(pending.stage);
+      } else if (pending.kind === 'external-nav') {
+        setShowCode(false);
+        pending.onConfirm();
       } else {
         setShowCode(false);
       }

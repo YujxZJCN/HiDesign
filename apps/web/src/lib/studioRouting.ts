@@ -20,7 +20,20 @@ export type HomeLibraryModalId =
   | 'extract-url'
   | 'import-ds'
   | 'subscriptions'
-  | 'brand-assets';
+  | 'brand-assets'
+  | 'models'
+  | 'account';
+
+export type AccountPanelTabId = 'workspaces' | 'members' | 'account';
+export type ShareHandoffTabId =
+  | 'share'
+  | 'export'
+  | 'prd'
+  | 'react'
+  | 'vue'
+  | 'html'
+  | 'tokens'
+  | 'mcp';
 
 export type ProjectWorkspaceViewMode = 'preview' | 'code' | 'flow' | 'deck';
 export type ProjectWorkspaceMetaFile = 'DESIGN.md' | 'tokens.css' | 'sketch.json';
@@ -47,6 +60,7 @@ export interface HomeRouteQuery {
   ds?: string;
   tab?: DesignSystemModalTab;
   modal?: HomeLibraryModalId;
+  acctTab?: AccountPanelTabId;
 }
 
 export interface EntryHomeUrlFilterSnapshot {
@@ -66,6 +80,7 @@ export interface HomeUrlSyncState {
   ds?: string | null;
   tab?: DesignSystemModalTab | null;
   modal?: HomeLibraryModalId | null;
+  acctTab?: AccountPanelTabId | null;
 }
 
 export interface ProjectRouteQuery {
@@ -78,9 +93,12 @@ export interface ProjectRouteQuery {
   file?: ProjectWorkspaceMetaFile;
   files?: boolean;
   panel?: ProjectWorkspacePanelId;
+  shareTab?: ShareHandoffTabId;
   pane?: 'chat' | 'canvas';
   ds?: string;
   tab?: DesignSystemModalTab;
+  modal?: HomeLibraryModalId;
+  acctTab?: AccountPanelTabId;
 }
 
 export interface ProjectRightWorkspaceUrlSnapshot {
@@ -104,10 +122,13 @@ export interface ProjectUrlSyncState {
   viewState?: PrototypeViewState;
   workspace?: Partial<ProjectRightWorkspaceUrlSnapshot>;
   panel?: ProjectWorkspacePanelId | null;
+  shareTab?: ShareHandoffTabId | null;
   mobilePane?: 'chat' | 'canvas';
   isMobileViewport?: boolean;
   ds?: string | null;
   tab?: DesignSystemModalTab | null;
+  modal?: HomeLibraryModalId | null;
+  acctTab?: AccountPanelTabId | null;
 }
 
 export type ParsedStudioLocation =
@@ -174,6 +195,25 @@ const VALID_HOME_MODALS = new Set<HomeLibraryModalId>([
   'import-ds',
   'subscriptions',
   'brand-assets',
+  'models',
+  'account',
+]);
+
+const VALID_ACCOUNT_TABS = new Set<AccountPanelTabId>([
+  'workspaces',
+  'members',
+  'account',
+]);
+
+const VALID_SHARE_TABS = new Set<ShareHandoffTabId>([
+  'share',
+  'export',
+  'prd',
+  'react',
+  'vue',
+  'html',
+  'tokens',
+  'mcp',
 ]);
 
 const VALID_STAGES = new Set<StageMode>(['idea', 'sketch', 'prototype']);
@@ -238,6 +278,22 @@ export function normalizeDesignSystemModalTab(
   const trimmed = raw.trim().toLowerCase();
   return VALID_DS_TABS.has(trimmed as DesignSystemModalTab)
     ? (trimmed as DesignSystemModalTab)
+    : null;
+}
+
+export function normalizeAccountPanelTab(raw: unknown): AccountPanelTabId | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim().toLowerCase();
+  return VALID_ACCOUNT_TABS.has(trimmed as AccountPanelTabId)
+    ? (trimmed as AccountPanelTabId)
+    : null;
+}
+
+export function normalizeShareHandoffTab(raw: unknown): ShareHandoffTabId | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim().toLowerCase();
+  return VALID_SHARE_TABS.has(trimmed as ShareHandoffTabId)
+    ? (trimmed as ShareHandoffTabId)
     : null;
 }
 
@@ -324,6 +380,10 @@ export function parseHomeRouteQuery(input: RawSearchParamsInput): HomeRouteQuery
   const rawModal = sp.get('modal')?.trim().toLowerCase() as HomeLibraryModalId | undefined;
   if (rawModal && VALID_HOME_MODALS.has(rawModal)) {
     out.modal = rawModal;
+    if (rawModal === 'account') {
+      const acctTab = normalizeAccountPanelTab(sp.get('acctTab'));
+      if (acctTab) out.acctTab = acctTab;
+    }
   }
 
   return out;
@@ -386,6 +446,10 @@ export function parseProjectRouteQuery(input: RawSearchParamsInput): ProjectRout
   const rawPanel = sp.get('panel')?.trim().toLowerCase() as ProjectWorkspacePanelId | undefined;
   if (rawPanel && VALID_WORKSPACE_PANELS.has(rawPanel)) {
     out.panel = rawPanel;
+    if (rawPanel === 'share') {
+      const shareTab = normalizeShareHandoffTab(sp.get('shareTab'));
+      if (shareTab) out.shareTab = shareTab;
+    }
   }
 
   const rawPane = sp.get('pane')?.trim().toLowerCase();
@@ -398,6 +462,15 @@ export function parseProjectRouteQuery(input: RawSearchParamsInput): ProjectRout
     out.ds = ds;
     const tab = normalizeDesignSystemModalTab(sp.get('tab'));
     if (tab) out.tab = tab;
+  }
+
+  const rawModal = sp.get('modal')?.trim().toLowerCase() as HomeLibraryModalId | undefined;
+  if (rawModal && VALID_HOME_MODALS.has(rawModal)) {
+    out.modal = rawModal;
+    if (rawModal === 'account') {
+      const acctTab = normalizeAccountPanelTab(sp.get('acctTab'));
+      if (acctTab) out.acctTab = acctTab;
+    }
   }
 
   return out;
@@ -491,10 +564,77 @@ export function buildHomeSectionUrl(
     }
   } else if (state.modal) {
     sp.set('modal', state.modal);
+    if (state.modal === 'account' && state.acctTab && state.acctTab !== 'workspaces') {
+      sp.set('acctTab', state.acctTab);
+    }
   }
 
   const qs = sp.toString();
   return qs ? `${basePath}?${qs}` : basePath;
+}
+
+export function buildHomeQueryFromSyncState(
+  section: HomeSection,
+  state?: HomeUrlSyncState
+): HomeRouteQuery {
+  const out: HomeRouteQuery = {};
+  if (!state) return out;
+  if (state.projectSort && state.projectSort !== 'updated-desc') {
+    out.sort = state.projectSort;
+  }
+  if (section === 'projects') {
+    const q = (state.projectSearch || '').trim();
+    if (q) out.q = q;
+  } else if (section === 'design-systems') {
+    const q = (state.filters?.dsSearch || '').trim();
+    if (q) out.q = q;
+  }
+  const st = state.filters?.statusFilter;
+  if (st && st !== 'all') out.status = st;
+  const folder = state.filters?.folderFilter;
+  if (folder && folder !== 'all') out.folder = folder;
+  const tag = state.filters?.tagFilter;
+  if (tag && tag !== 'all') out.tag = tag;
+  const cat = state.filters?.dsCategory;
+  if (cat && cat !== 'all') out.category = cat;
+  const pol = state.filters?.dsPolarityFilter;
+  if (pol && pol !== 'all') out.polarity = pol;
+  const src = state.filters?.dsSourceFilter;
+  if (src && src !== 'all') out.source = src;
+  return out;
+}
+
+export function buildProjectQueryFromWorkspaceSnapshot(
+  snapshot?: Partial<ProjectRightWorkspaceUrlSnapshot>
+): ProjectRouteQuery {
+  const out: ProjectRouteQuery = {};
+  if (!snapshot) return out;
+  if (
+    snapshot.viewport &&
+    (!snapshot.defaultViewport || snapshot.viewport !== snapshot.defaultViewport)
+  ) {
+    out.viewport = snapshot.viewport;
+  }
+  if (snapshot.showCode) {
+    out.view = 'code';
+    if (snapshot.codeSplitMode === false) {
+      out.split = false;
+    }
+  } else if (snapshot.flowCanvasMode) {
+    out.view = 'flow';
+  } else if (snapshot.deckMode) {
+    out.view = 'deck';
+  }
+  if (snapshot.inspectMetaFile) {
+    out.file = snapshot.inspectMetaFile;
+  }
+  if (snapshot.showFiles) {
+    out.files = true;
+  }
+  if (snapshot.showTweaks) {
+    out.panel = 'tweaks';
+  }
+  return out;
 }
 
 export function buildProjectWorkspaceUrl(
@@ -549,6 +689,9 @@ export function buildProjectWorkspaceUrl(
     state.panel || (stage === 'prototype' && ws?.showTweaks ? 'tweaks' : null);
   if (effectivePanel) {
     sp.set('panel', effectivePanel);
+    if (effectivePanel === 'share' && state.shareTab && state.shareTab !== 'share') {
+      sp.set('shareTab', state.shareTab);
+    }
   }
 
   if (state.isMobileViewport && state.mobilePane === 'chat') {
@@ -559,6 +702,11 @@ export function buildProjectWorkspaceUrl(
     sp.set('ds', state.ds);
     if (state.tab && state.tab !== 'specimen') {
       sp.set('tab', state.tab);
+    }
+  } else if (state.modal) {
+    sp.set('modal', state.modal);
+    if (state.modal === 'account' && state.acctTab && state.acctTab !== 'workspaces') {
+      sp.set('acctTab', state.acctTab);
     }
   }
 

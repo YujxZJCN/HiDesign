@@ -1853,6 +1853,8 @@ export const AuthModal: React.FC<{
   onLogout: () => Promise<void>;
   onAccountDeleted?: () => Promise<void>;
   onUnauthorized?: () => void;
+  initialAccountTab?: 'workspaces' | 'members' | 'account';
+  onAccountTabChange?: (tab: 'workspaces' | 'members' | 'account') => void;
   onClose: () => void;
 }> = ({
   open,
@@ -1868,6 +1870,8 @@ export const AuthModal: React.FC<{
   onLogout,
   onAccountDeleted,
   onUnauthorized,
+  initialAccountTab,
+  onAccountTabChange,
   onClose,
 }) => {
   const { isEn, t, localizeNode } = useI18n();
@@ -2183,6 +2187,8 @@ export const AuthModal: React.FC<{
             user={user}
             workspaces={workspaces}
             membersRefreshSeq={membersRefreshSeq}
+            initialTab={initialAccountTab}
+            onTabChange={onAccountTabChange}
             onWorkspaceSync={(payload) => onWorkspaceSync?.(payload)}
             onProfileUpdated={(nextUser) => onProfileUpdated?.(nextUser)}
             onLogout={handleLogoutClick}
@@ -2525,6 +2531,10 @@ export const ShareHandoffModal: React.FC<{
   onDeleteComment?: (commentId: string) => void;
   onSelectScreenFile?: (filePath: string) => void;
   onFocusComment?: (comment: ProjectRecord['comments'][number]) => void;
+  initialTab?: 'share' | 'export' | 'prd' | 'react' | 'vue' | 'html' | 'tokens' | 'mcp';
+  onTabChange?: (
+    tab: 'share' | 'export' | 'prd' | 'react' | 'vue' | 'html' | 'tokens' | 'mcp'
+  ) => void;
 }> = ({
   open,
   project: rawProject,
@@ -2544,11 +2554,25 @@ export const ShareHandoffModal: React.FC<{
   onDeleteComment,
   onSelectScreenFile,
   onFocusComment,
+  initialTab = 'share',
+  onTabChange,
 }) => {
   const { locale, isEn, t, localizeNode } = useI18n();
   const isHydrating = Boolean(hydrating ?? rawProject.listSummaryOnly);
   const project = useMemo(() => normalizeProjectScreens(rawProject), [rawProject]);
-  const [tab, setTab] = useState<'share' | 'export' | 'prd' | 'react' | 'vue' | 'html' | 'tokens' | 'mcp'>('share');
+  const [tab, setTab] = useState<'share' | 'export' | 'prd' | 'react' | 'vue' | 'html' | 'tokens' | 'mcp'>(
+    initialTab
+  );
+  const prevInitialTabRef = useRef(initialTab);
+  useEffect(() => {
+    if (prevInitialTabRef.current === initialTab) return;
+    prevInitialTabRef.current = initialTab;
+    if (open) setTab(initialTab);
+  }, [initialTab, open]);
+  useEffect(() => {
+    if (!open) return;
+    onTabChange?.(tab);
+  }, [open, tab, onTabChange]);
   const [reactCodeMode, setReactCodeMode] = useState<'nextjs' | 'standalone'>('nextjs');
   const [aiTranspiling, setAiTranspiling] = useState(false);
   const [aiOverrideByKey, setAiOverrideByKey] = useState<
@@ -2592,7 +2616,7 @@ export const ShareHandoffModal: React.FC<{
     prevHydratingRef.current = isHydrating;
     if (justOpened || projectChanged) {
       userPickedFileRef.current = false;
-      setTab('share');
+      setTab(initialTab || 'share');
       setConfirmRotate(false);
       setPasscodeDraft('');
       setAiError(null);
