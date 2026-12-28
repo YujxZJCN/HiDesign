@@ -58,6 +58,10 @@ import { HiDesignMark } from '../../../src/components/od/HiDesignMark';
 import { InfoTip } from '../../../src/components/od/InfoTip';
 import { LanguageSwitcher } from '../../../src/components/od/LanguageSwitcher';
 import { RawText, useI18n } from '../../../src/lib/i18n';
+import {
+  normalizePrototypeDeviceViewport,
+  type PrototypeDeviceViewport,
+} from '../../../src/lib/studioRouting';
 
 interface GuestPendingPin {
   elementId: string;
@@ -197,7 +201,11 @@ export default function PublicSharePage() {
   viewStateRef.current = viewState;
   const themePolarityRef = useRef<ThemePolarity>(themePolarity);
   themePolarityRef.current = themePolarity;
+  const viewportRef = useRef<PrototypeDeviceViewport>(viewport);
+  viewportRef.current = viewport;
   const projectDefaultThemeRef = useRef<ThemePolarity>('auto');
+  const projectDefaultViewportRef = useRef<PrototypeDeviceViewport>('desktop');
+  const projectDefaultEntryRef = useRef<string>('index.html');
 
   // Keep unedited default guest author name aligned with active UI language
   useEffect(() => {
@@ -216,9 +224,14 @@ export default function PublicSharePage() {
     );
   }, [locale]);
 
-  // Sync URL query params (?screen=...&state=...&theme=...) cleanly without triggering Next route reloads
+  // Sync URL query params (?screen=...&state=...&theme=...&viewport=...) cleanly without triggering Next route reloads
   const syncUrlParams = useCallback(
-    (nextScreen: string, nextState: PrototypeViewState, nextTheme: ThemePolarity) => {
+    (
+      nextScreen: string,
+      nextState: PrototypeViewState,
+      nextTheme: ThemePolarity,
+      nextViewport: PrototypeDeviceViewport = viewportRef.current
+    ) => {
       if (typeof window === 'undefined') return;
       try {
         const u = new URL(window.location.href);
@@ -227,6 +240,11 @@ export default function PublicSharePage() {
         else u.searchParams.delete('state');
         if (nextTheme !== projectDefaultThemeRef.current) u.searchParams.set('theme', nextTheme);
         else u.searchParams.delete('theme');
+        if (nextViewport !== projectDefaultViewportRef.current) {
+          u.searchParams.set('viewport', nextViewport);
+        } else {
+          u.searchParams.delete('viewport');
+        }
         window.history.replaceState(null, '', u.toString());
       } catch {
         // ignore history errors
@@ -258,14 +276,16 @@ export default function PublicSharePage() {
       setPasscodeError(null);
 
       // Respect project target device for initial viewport
-      const initialVp = resolveInitialPrototypeViewport(
+      const defaultVp = resolveInitialPrototypeViewport(
         normalized.productGraph.wireframeTemplateSlug,
         normalized.productGraph.wireframeConfig
       );
-      setViewport(initialVp);
+      projectDefaultViewportRef.current = defaultVp;
+      let initialVp: PrototypeDeviceViewport = defaultVp;
 
-      // Read optional URL query params (?screen=...&state=...&theme=...)
+      // Read optional URL query params (?screen=...&state=...&theme=...&viewport=...)
       const entryFp = resolveEntryScreenFilePath(normalized);
+      projectDefaultEntryRef.current = entryFp;
       let initialScreen = entryFp;
       let initialState: PrototypeViewState = 'populated';
       const defaultTheme: ThemePolarity = getTweaksThemePolarity(normalized.productGraph.tweaks);
@@ -289,8 +309,13 @@ export default function PublicSharePage() {
         if (qTheme) {
           initialTheme = normalizeThemePolarity(qTheme, normalized.productGraph.tweaks.darkMode);
         }
+        const qVp = normalizePrototypeDeviceViewport(sp.get('viewport'));
+        if (qVp) {
+          initialVp = qVp;
+        }
       }
 
+      setViewport(initialVp);
       setActiveFile(initialScreen);
       setViewState(initialState);
       setThemePolarity(initialTheme);
@@ -456,6 +481,58 @@ export default function PublicSharePage() {
     },
     [activeFile, project, tokensCss, syncUrlParams]
   );
+
+  const handleSelectViewport = useCallback(
+    (nextVp: PrototypeDeviceViewport) => {
+      setViewport(nextVp);
+      syncUrlParams(activeFileRef.current, viewStateRef.current, themePolarityRef.current, nextVp);
+    },
+    [syncUrlParams]
+  );
+
+  useEffect(() => {
+    if (!project) return;
+    const onPopState = () => {
+      const sp = new URLSearchParams(window.location.search);
+      const qScreen = sp.get('screen') || sp.get('file');
+      const resolvedScreen =
+        qScreen && (normalizeScreenFilePath(qScreen) || qScreen) in project.files
+          ? normalizeScreenFilePath(qScreen) || qScreen
+          : projectDefaultEntryRef.current;
+      const nextState = sp.get('state')
+        ? normalizePrototypeViewState(sp.get('state'))
+        : 'populated';
+      const nextTheme = sp.get('theme')
+        ? normalizeThemePolarity(sp.get('theme'), project.productGraph.tweaks.darkMode)
+        : projectDefaultThemeRef.current;
+      const nextVp =
+        normalizePrototypeDeviceViewport(sp.get('viewport')) || projectDefaultViewportRef.current;
+      setActiveFile(resolvedScreen);
+      setViewState(nextState);
+      setThemePolarity(nextTheme);
+      setViewport(nextVp);
+      iframeRef.current?.contentWindow?.postMessage(
+        { type: 'HIDESIGN_SET_STATE', mode: nextState },
+        '*'
+      );
+      const info = resolveEffectiveThemePolarity(project.productGraph.tweaks, tokensCss, nextTheme);
+      const vars = buildExplicitTweaksVars(project.productGraph.tweaks, tokensCss, nextTheme);
+      iframeRef.current?.contentWindow?.postMessage(
+        {
+          type: 'HIDESIGN_SET_THEME',
+          polarity: nextTheme,
+          effectivePolarity: info.effectivePolarity,
+        },
+        '*'
+      );
+      iframeRef.current?.contentWindow?.postMessage(
+        { type: 'HIDESIGN_UPDATE_TOKENS', cssVars: vars },
+        '*'
+      );
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [project, tokensCss]);
 
   const hasScreenComments = useMemo(
     () =>
@@ -1117,7 +1194,7 @@ export default function PublicSharePage() {
                 <button
                   key={v.id}
                   type="button"
-                  onClick={() => setViewport(v.id)}
+                  onClick={() => handleSelectViewport(v.id)}
                   title={v.title}
                   aria-label={v.title}
                   aria-pressed={viewport === v.id}

@@ -70,8 +70,13 @@ import {
   type DesignSystemPolarityFilter,
   type DesignSystemSourceFilter,
 } from '../../lib/designSystemDisplay';
+import type {
+  EntryHomeUrlFilterSnapshot,
+  HomeRouteQuery,
+  HomeSection,
+} from '../../lib/studioRouting';
 
-export type HomeSection = 'home' | 'projects' | 'design-systems' | 'trash';
+export type { HomeSection };
 
 function getLifecycleBadgeClass(status: ProjectLifecycleStatus): string {
   switch (status) {
@@ -153,6 +158,10 @@ interface EntryHomeViewProps {
   canDeleteProject?: boolean;
   canWriteDesignSystem?: boolean;
   canManageVault?: boolean;
+  projectsHydrated?: boolean;
+  initialHomeQuery?: HomeRouteQuery;
+  homeQuerySyncRev?: number;
+  onHomeFiltersChange?: (snapshot: EntryHomeUrlFilterSnapshot) => void;
 }
 
 const ROTATING_PLACEHOLDERS = [
@@ -908,6 +917,10 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
   canDeleteProject = true,
   canWriteDesignSystem = true,
   canManageVault = true,
+  projectsHydrated = true,
+  initialHomeQuery,
+  homeQuerySyncRev = 0,
+  onHomeFiltersChange,
 }) => {
   const { locale, isEn, t, tx, localizeNode } = useI18n();
   const activePlaceholders = isEn ? ROTATING_PLACEHOLDERS_EN : ROTATING_PLACEHOLDERS;
@@ -967,13 +980,60 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [confirmPermanentDeleteId, setConfirmPermanentDeleteId] = useState<string | null>(null);
   const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
-  const [statusFilter, setStatusFilter] = useState<'all' | ProjectLifecycleStatus>('all');
-  const [folderFilter, setFolderFilter] = useState<string>('all');
-  const [tagFilter, setTagFilter] = useState<string>('all');
-  const [dsSearch, setDsSearch] = useState('');
-  const [dsCategory, setDsCategory] = useState<string>('all');
-  const [dsSourceFilter, setDsSourceFilter] = useState<DesignSystemSourceFilter>('all');
-  const [dsPolarityFilter, setDsPolarityFilter] = useState<DesignSystemPolarityFilter>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | ProjectLifecycleStatus>(
+    () => initialHomeQuery?.status ?? 'all'
+  );
+  const [folderFilter, setFolderFilter] = useState<string>(
+    () => initialHomeQuery?.folder ?? 'all'
+  );
+  const [tagFilter, setTagFilter] = useState<string>(
+    () => initialHomeQuery?.tag ?? 'all'
+  );
+  const [dsSearch, setDsSearch] = useState(() =>
+    section === 'design-systems' && initialHomeQuery?.q ? initialHomeQuery.q : ''
+  );
+  const [dsCategory, setDsCategory] = useState<string>(
+    () => initialHomeQuery?.category ?? 'all'
+  );
+  const [dsSourceFilter, setDsSourceFilter] = useState<DesignSystemSourceFilter>(
+    () => initialHomeQuery?.source ?? 'all'
+  );
+  const [dsPolarityFilter, setDsPolarityFilter] = useState<DesignSystemPolarityFilter>(
+    () => initialHomeQuery?.polarity ?? 'all'
+  );
+  const prevHomeQuerySyncRevRef = useRef(homeQuerySyncRev);
+  useEffect(() => {
+    if (prevHomeQuerySyncRevRef.current === homeQuerySyncRev) return;
+    prevHomeQuerySyncRevRef.current = homeQuerySyncRev;
+    setStatusFilter(initialHomeQuery?.status ?? 'all');
+    setFolderFilter(initialHomeQuery?.folder ?? 'all');
+    setTagFilter(initialHomeQuery?.tag ?? 'all');
+    setDsSearch(section === 'design-systems' && initialHomeQuery?.q ? initialHomeQuery.q : '');
+    setDsCategory(initialHomeQuery?.category ?? 'all');
+    setDsSourceFilter(initialHomeQuery?.source ?? 'all');
+    setDsPolarityFilter(initialHomeQuery?.polarity ?? 'all');
+  }, [homeQuerySyncRev, initialHomeQuery, section]);
+
+  useEffect(() => {
+    onHomeFiltersChange?.({
+      statusFilter,
+      folderFilter,
+      tagFilter,
+      dsSearch,
+      dsCategory,
+      dsPolarityFilter,
+      dsSourceFilter,
+    });
+  }, [
+    onHomeFiltersChange,
+    statusFilter,
+    folderFilter,
+    tagFilter,
+    dsSearch,
+    dsCategory,
+    dsPolarityFilter,
+    dsSourceFilter,
+  ]);
   const heroFileRef = useRef<HTMLInputElement>(null);
   const importArchiveFileRef = useRef<HTMLInputElement>(null);
   const mainScrollRef = useRef<HTMLElement>(null);
@@ -1099,6 +1159,7 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
     [designSystems, locale]
   );
   useEffect(() => {
+    if (!catalog) return;
     if (dsCategory === '__custom__' && customDesignSystemCount === 0) {
       setDsCategory('all');
     } else if (
@@ -1108,12 +1169,13 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
     ) {
       setDsCategory('all');
     }
-  }, [dsCategory, customDesignSystemCount, dsFacets.categories]);
+  }, [catalog, dsCategory, customDesignSystemCount, dsFacets.categories]);
   useEffect(() => {
+    if (!catalog) return;
     if (dsSourceFilter !== 'all' && dsFacets.sourceCounts[dsSourceFilter] === 0) {
       setDsSourceFilter('all');
     }
-  }, [dsSourceFilter, dsFacets.sourceCounts]);
+  }, [catalog, dsSourceFilter, dsFacets.sourceCounts]);
   const filteredDesignSystems = useMemo(
     () =>
       designSystems.filter(
@@ -1166,16 +1228,18 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
   }, [projects]);
 
   useEffect(() => {
+    if (!projectsHydrated) return;
     if (folderFilter !== 'all' && !projectFacets.folders.some(([f]) => f === folderFilter)) {
       setFolderFilter('all');
     }
-  }, [folderFilter, projectFacets.folders]);
+  }, [projectsHydrated, folderFilter, projectFacets.folders]);
 
   useEffect(() => {
+    if (!projectsHydrated) return;
     if (tagFilter !== 'all' && !projectFacets.tags.some(([tg]) => tg === tagFilter)) {
       setTagFilter('all');
     }
-  }, [tagFilter, projectFacets.tags]);
+  }, [projectsHydrated, tagFilter, projectFacets.tags]);
 
   const effectiveTrashedCount =
     typeof trashedCount === 'number' ? trashedCount : trashedProjects.length;

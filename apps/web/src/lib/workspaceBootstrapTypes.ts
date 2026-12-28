@@ -21,6 +21,8 @@ export interface ProjectWorkspaceBootstrap {
   catalog: AssetCatalog | null;
   activeProject: ProjectRecord | null;
   initialProjects?: ProjectRecord[];
+  initialTrashedProjects?: ProjectRecord[];
+  initialTrashedCount?: number;
   designBundle: { designMd: string; tokensCss: string } | null;
   projectNotFound: boolean;
 }

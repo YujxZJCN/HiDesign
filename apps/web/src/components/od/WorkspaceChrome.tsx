@@ -28,11 +28,13 @@ import {
 import { LanguageSwitcher } from './LanguageSwitcher';
 import { HiDesignMark } from './HiDesignMark';
 import { RawText, useI18n } from '../../lib/i18n';
+import type { HomeSection } from '../../lib/studioRouting';
 
 const NOOP_NAVIGATE_NOTIFICATION = () => {};
 
 interface WorkspaceChromeProps {
   activeView: 'home' | 'project';
+  homeSection?: HomeSection;
   activeProjectId: string | null;
   openProjectIds: string[];
   projects: ProjectRecord[];
@@ -45,7 +47,7 @@ interface WorkspaceChromeProps {
   user?: AuthUser | null;
   canWriteProject?: boolean;
   onToggleRail: () => void;
-  onGoHome: (section?: 'home' | 'projects' | 'design-systems') => void;
+  onGoHome: (section?: HomeSection) => void;
   onSelectProjectTab: (projectId: string) => void;
   onCloseProjectTab: (projectId: string) => void;
   onOpenNewProject: () => void;
@@ -61,6 +63,7 @@ interface WorkspaceChromeProps {
 
 export const WorkspaceChrome: React.FC<WorkspaceChromeProps> = React.memo(({
   activeView,
+  homeSection = 'home',
   activeProjectId,
   openProjectIds,
   projects,
@@ -93,6 +96,8 @@ export const WorkspaceChrome: React.FC<WorkspaceChromeProps> = React.memo(({
   const activeTabRef = useRef<HTMLDivElement | null>(null);
   const isSignedIn = Boolean(user && !user.isGuest);
   const showProtectedControl = Boolean(authRequired && authMode !== 'none' && onOpenAuth);
+  const isHomeRootActive = activeView === 'home' && homeSection === 'home';
+  const isDesignSystemsActive = activeView === 'home' && homeSection === 'design-systems';
 
   useEffect(() => {
     if (activeView === 'project' && activeTabRef.current) {
@@ -123,8 +128,9 @@ export const WorkspaceChrome: React.FC<WorkspaceChromeProps> = React.memo(({
 
         <button
           onClick={() => onGoHome('home')}
+          aria-current={isHomeRootActive ? 'page' : undefined}
           className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[6px] border px-2.5 text-[12.5px] whitespace-nowrap transition ${
-            activeView === 'home'
+            isHomeRootActive
               ? 'border-black/[0.08] bg-white font-medium text-[#181715] shadow-[0_1px_2px_rgba(24,23,21,0.06)]'
               : 'border-transparent text-[#68665f] hover:bg-black/[0.04] hover:text-[#181715]'
           }`}
@@ -200,7 +206,12 @@ export const WorkspaceChrome: React.FC<WorkspaceChromeProps> = React.memo(({
 
         <button
           onClick={() => onGoHome('design-systems')}
-          className="hidden h-7 shrink-0 items-center gap-1.5 rounded-[6px] px-2.5 text-[12px] whitespace-nowrap text-[#68665f] transition hover:bg-black/[0.04] hover:text-[#181715] sm:inline-flex"
+          aria-current={isDesignSystemsActive ? 'page' : undefined}
+          className={`hidden h-7 shrink-0 items-center gap-1.5 rounded-[6px] border px-2.5 text-[12px] whitespace-nowrap transition sm:inline-flex ${
+            isDesignSystemsActive
+              ? 'border-black/[0.08] bg-white font-medium text-[#181715] shadow-[0_1px_2px_rgba(24,23,21,0.06)]'
+              : 'border-transparent text-[#68665f] hover:bg-black/[0.04] hover:text-[#181715]'
+          }`}
         >
           <SwatchBook className="h-3.5 w-3.5 shrink-0" />
           <span>设计规范</span>

@@ -228,6 +228,7 @@ export const DesignSystemPreviewModal: React.FC<{
   ) => void;
   onDuplicated?: (item: DesignSystemCatalogItem, catalog?: AssetCatalog) => void;
   onDeleted?: (slug: string, catalog?: AssetCatalog) => void;
+  onTabChange?: (tab: DesignSystemModalTab) => void;
   onRequireAuth?: () => void;
   onClose: () => void;
 }> = ({
@@ -241,11 +242,17 @@ export const DesignSystemPreviewModal: React.FC<{
   onUpdated,
   onDuplicated,
   onDeleted,
+  onTabChange,
   onRequireAuth,
   onClose,
 }) => {
   const { locale, t, localizeNode } = useI18n();
-  const [tab, setTab] = useState<DesignSystemModalTab>('specimen');
+  const [tab, setTab] = useState<DesignSystemModalTab>(() => {
+    const targetIsCustom = Boolean(item?.isCustom || (item?.slug && /^custom-/i.test(item.slug)));
+    return initialTab === 'edit' && (!targetIsCustom || !canWriteDesignSystem)
+      ? 'specimen'
+      : initialTab;
+  });
   const [bundle, setBundle] = useState<LoadedDesignSystemBundle | null>(null);
   const [bundleRev, setBundleRev] = useState(0);
   const [editIframeKeyRev, setEditIframeKeyRev] = useState(0);
@@ -285,6 +292,24 @@ export const DesignSystemPreviewModal: React.FC<{
       setConfirmDelete(false);
     }
   }, [canEditCustom, tab]);
+
+  const prevInitialTabRef = useRef<DesignSystemModalTab>(initialTab);
+  useEffect(() => {
+    if (prevInitialTabRef.current === initialTab) return;
+    prevInitialTabRef.current = initialTab;
+    if (!open || !item || isDirtyRef.current) return;
+    const targetIsCustom = Boolean(item.isCustom || /^custom-/i.test(item.slug));
+    const safeNextTab: DesignSystemModalTab =
+      initialTab === 'edit' && (!targetIsCustom || !canWriteDesignSystem)
+        ? 'specimen'
+        : initialTab;
+    setTab(safeNextTab);
+  }, [initialTab, open, item, canWriteDesignSystem]);
+
+  useEffect(() => {
+    if (!open || !item) return;
+    onTabChange?.(tab);
+  }, [open, item, tab, onTabChange]);
 
   const isDirty = Boolean(
     canEditCustom &&

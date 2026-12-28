@@ -171,6 +171,18 @@ import {
 } from '../../lib/sketchRasterizer';
 import type { ProjectWorkspaceBootstrap } from '../../lib/workspaceBootstrapTypes';
 import type { DesignSystemModalTab } from './DesignSystemModals';
+import {
+  buildHomeSectionUrl,
+  buildProjectWorkspaceUrl,
+  getHomeSectionPath,
+  parseStudioLocation,
+  type EntryHomeUrlFilterSnapshot,
+  type HomeLibraryModalId,
+  type HomeRouteQuery,
+  type ProjectRightWorkspaceUrlSnapshot,
+  type ProjectRouteQuery,
+  type ProjectWorkspacePanelId,
+} from '../../lib/studioRouting';
 
 const ProjectRightWorkspace = dynamic<ProjectRightWorkspaceProps>(
   () => import('./ProjectRightWorkspace').then((mod) => mod.ProjectRightWorkspace),
@@ -495,19 +507,80 @@ function buildByokFromVault(vault: ByokVaultStatus | null | undefined): ByokProv
 
 export const OpenDesignApp: React.FC<{
   initialProjectId?: string;
+  initialHomeSection?: HomeSection;
+  initialHomeQuery?: HomeRouteQuery;
+  initialProjectQuery?: ProjectRouteQuery;
   initialBootstrap?: ProjectWorkspaceBootstrap;
-}> = ({ initialProjectId, initialBootstrap }) => {
+}> = ({
+  initialProjectId,
+  initialHomeSection,
+  initialHomeQuery,
+  initialProjectQuery,
+  initialBootstrap,
+}) => {
   const { locale, isEn, t, tx } = useI18n();
   const localeRef = useRef<UiLocale>(locale);
   localeRef.current = locale;
-  const bootstrappedProject = initialBootstrap?.activeProject
+  const resolvedInitialHomeSection: HomeSection =
+    initialHomeSection ?? initialHomeQuery?.section ?? 'home';
+  const rawBootstrappedProject = initialBootstrap?.activeProject
     ? normalizeProjectScreens(normalizeProjectWireframeCompat(initialBootstrap.activeProject))
     : null;
+  const bootstrappedProject = (() => {
+    if (!rawBootstrappedProject || !initialProjectQuery) return rawBootstrappedProject;
+    const nextStage = initialProjectQuery.stage;
+    const nextScreen =
+      initialProjectQuery.screen && initialProjectQuery.screen in rawBootstrappedProject.files
+        ? initialProjectQuery.screen
+        : undefined;
+    if (
+      (!nextStage || nextStage === rawBootstrappedProject.activeStage) &&
+      (!nextScreen || nextScreen === rawBootstrappedProject.activeScreenFilePath)
+    ) {
+      return rawBootstrappedProject;
+    }
+    return {
+      ...rawBootstrappedProject,
+      ...(nextStage ? { activeStage: nextStage } : {}),
+      ...(nextScreen ? { activeScreenFilePath: nextScreen } : {}),
+    };
+  })();
   const bootstrappedNeedsAuth = Boolean(
     initialBootstrap?.hydrated && initialBootstrap.authRequired && !initialBootstrap.user
   );
   const bootstrappedMissingProject = Boolean(
     initialBootstrap?.hydrated && initialProjectId && initialBootstrap.projectNotFound
+  );
+  const pendingUrlProjectQueryRef = useRef<{
+    projectId: string;
+    query: ProjectRouteQuery;
+  } | null>(
+    initialProjectId &&
+      !bootstrappedMissingProject &&
+      initialProjectQuery &&
+      (initialProjectQuery.stage || initialProjectQuery.screen) &&
+      !bootstrappedProject
+      ? { projectId: initialProjectId, query: initialProjectQuery }
+      : null
+  );
+  const projectUrlNavOverridesRef = useRef<
+    Map<string, { includeStage?: boolean; includeScreen?: boolean }>
+  >(
+    new Map(
+      initialProjectId &&
+        !bootstrappedMissingProject &&
+        (initialProjectQuery?.stage || initialProjectQuery?.screen)
+        ? [
+            [
+              initialProjectId,
+              {
+                includeStage: Boolean(initialProjectQuery?.stage),
+                includeScreen: Boolean(initialProjectQuery?.screen),
+              },
+            ],
+          ]
+        : []
+    )
   );
 
   // Kick off Excalidraw chunk import as early as possible on the client when booting into Stage 2
@@ -607,21 +680,74 @@ export const OpenDesignApp: React.FC<{
     () => initialBootstrap?.usage ?? null
   );
 
-  // OpenDesign entry-first navigation synced with URL (/ or /p/[id])
+  // OpenDesign entry-first navigation synced with URL (/, /projects, /design-systems, /trash, or /p/[id])
   const [activeView, setActiveView] = useState<'home' | 'project'>(() => {
     if (!initialProjectId || bootstrappedMissingProject) return 'home';
     return 'project';
   });
+  const activeViewRef = useRef<'home' | 'project'>(activeView);
+  activeViewRef.current = activeView;
   const [workspaceLoading, setWorkspaceLoading] = useState(() =>
     initialBootstrap?.hydrated ? false : Boolean(initialProjectId)
   );
-  const [homeSection, setHomeSection] = useState<HomeSection>('home');
-  const [trashedProjects, setTrashedProjects] = useState<ProjectRecord[]>([]);
-  const [trashedCount, setTrashedCount] = useState<number>(0);
+  const [homeSection, setHomeSection] = useState<HomeSection>(resolvedInitialHomeSection);
+  const homeSectionRef = useRef<HomeSection>(homeSection);
+  homeSectionRef.current = homeSection;
+  const [homeSyncQuery, setHomeSyncQuery] = useState<HomeRouteQuery | undefined>(initialHomeQuery);
+  const [homeQuerySyncRev, setHomeQuerySyncRev] = useState(0);
+  const homeFiltersRef = useRef<EntryHomeUrlFilterSnapshot>({
+    statusFilter: initialHomeQuery?.status ?? 'all',
+    folderFilter: initialHomeQuery?.folder ?? 'all',
+    tagFilter: initialHomeQuery?.tag ?? 'all',
+    dsSearch:
+      resolvedInitialHomeSection === 'design-systems' && initialHomeQuery?.q
+        ? initialHomeQuery.q
+        : '',
+    dsCategory: initialHomeQuery?.category ?? 'all',
+    dsPolarityFilter: initialHomeQuery?.polarity ?? 'all',
+    dsSourceFilter: initialHomeQuery?.source ?? 'all',
+  });
+  const [workspaceSyncQuery, setWorkspaceSyncQuery] = useState<ProjectRouteQuery | undefined>(
+    initialProjectQuery
+  );
+  const [workspaceQuerySyncRev, setWorkspaceQuerySyncRev] = useState(0);
+  const workspaceViewRef = useRef<Partial<ProjectRightWorkspaceUrlSnapshot>>({
+    ...(initialProjectQuery?.viewport ? { viewport: initialProjectQuery.viewport } : {}),
+    showTweaks: initialProjectQuery?.panel === 'tweaks',
+    showFiles: Boolean(initialProjectQuery?.files),
+    inspectMetaFile: initialProjectQuery?.file ?? null,
+    showCode: initialProjectQuery?.view === 'code',
+    codeSplitMode: initialProjectQuery?.split !== undefined ? initialProjectQuery.split : true,
+    flowCanvasMode: initialProjectQuery?.view === 'flow',
+    deckMode: initialProjectQuery?.view === 'deck',
+  });
+  const hasInitialTrashedBootstrapRef = useRef(
+    Array.isArray(initialBootstrap?.initialTrashedProjects)
+  );
+  const [trashedProjects, setTrashedProjects] = useState<ProjectRecord[]>(() =>
+    Array.isArray(initialBootstrap?.initialTrashedProjects)
+      ? initialBootstrap!.initialTrashedProjects!
+      : []
+  );
+  const [trashedCount, setTrashedCount] = useState<number>(() =>
+    typeof initialBootstrap?.initialTrashedCount === 'number'
+      ? initialBootstrap.initialTrashedCount
+      : Array.isArray(initialBootstrap?.initialTrashedProjects)
+        ? initialBootstrap!.initialTrashedProjects!.length
+        : 0
+  );
   const [trashLoading, setTrashLoading] = useState<boolean>(false);
   const [importingProject, setImportingProject] = useState<boolean>(false);
-  const [homeProjectSort, setHomeProjectSort] = useState<ProjectSortOrder>('updated-desc');
-  const [homeProjectSearch, setHomeProjectSearch] = useState<string>('');
+  const [homeProjectSort, setHomeProjectSort] = useState<ProjectSortOrder>(
+    () => initialHomeQuery?.sort ?? 'updated-desc'
+  );
+  const homeProjectSortRef = useRef<ProjectSortOrder>(homeProjectSort);
+  homeProjectSortRef.current = homeProjectSort;
+  const [homeProjectSearch, setHomeProjectSearch] = useState<string>(() =>
+    resolvedInitialHomeSection === 'projects' && initialHomeQuery?.q ? initialHomeQuery.q : ''
+  );
+  const homeProjectSearchRef = useRef<string>(homeProjectSearch);
+  homeProjectSearchRef.current = homeProjectSearch;
   const [heroSelectedDs, setHeroSelectedDs] = useState<string>('claude');
   const [heroDsLocked, setHeroDsLocked] = useState<boolean>(false);
   const handleSelectHeroDs = useCallback((slug: string) => {
@@ -644,20 +770,33 @@ export const OpenDesignApp: React.FC<{
 
   // Split-pane chat width, collapse & mobile single-pane mode (< 768px)
   const [chatWidth, setChatWidth] = useState(410);
-  const [prototypeViewState, setPrototypeViewState] = useState<PrototypeViewState>('populated');
+  const [prototypeViewState, setPrototypeViewState] = useState<PrototypeViewState>(() =>
+    initialProjectId && !bootstrappedMissingProject && initialProjectQuery?.state
+      ? initialProjectQuery.state
+      : 'populated'
+  );
   const prototypeViewStateRef = useRef<PrototypeViewState>(prototypeViewState);
   prototypeViewStateRef.current = prototypeViewState;
   const prototypeViewportRef = useRef<'desktop' | 'tablet' | 'mobile'>('desktop');
   const handlePrototypeViewportChange = useCallback((vp: 'desktop' | 'tablet' | 'mobile') => {
     prototypeViewportRef.current = vp;
   }, []);
+  const prevActiveProjectIdForViewStateRef = useRef<string | null>(activeProjectId);
   useEffect(() => {
+    if (prevActiveProjectIdForViewStateRef.current === activeProjectId) return;
+    prevActiveProjectIdForViewStateRef.current = activeProjectId;
     setPrototypeViewState('populated');
   }, [activeProjectId]);
   const [resizingSplit, setResizingSplit] = useState(false);
   const [chatCollapsed, setChatCollapsed] = useState(false);
   const [isMobileViewport, setIsMobileViewport] = useState(false);
-  const [mobilePane, setMobilePane] = useState<'canvas' | 'chat'>('canvas');
+  const [mobilePane, setMobilePane] = useState<'canvas' | 'chat'>(() =>
+    initialProjectId && !bootstrappedMissingProject && initialProjectQuery?.pane === 'chat'
+      ? 'chat'
+      : 'canvas'
+  );
+  const mobilePaneRef = useRef<'canvas' | 'chat'>(mobilePane);
+  mobilePaneRef.current = mobilePane;
   const isMobileViewportRef = useRef(false);
   isMobileViewportRef.current = isMobileViewport;
   const resizingRef = useRef(false);
@@ -837,12 +976,54 @@ export const OpenDesignApp: React.FC<{
   }, [flushSyncLocalDrafts]);
 
   // Modals & Drawers
+  const initialCanWriteDsForBoot = hasWorkspacePermission(
+    initialBootstrap?.user?.role || 'owner',
+    'design_system:write',
+    { isWorkspaceOwner: initialBootstrap?.user?.isWorkspaceOwner }
+  );
+  const initialProjectPanelReady = Boolean(
+    initialProjectId && !bootstrappedMissingProject && !bootstrappedNeedsAuth
+  );
+  const initialHomeModalReady = Boolean(!initialProjectId && !bootstrappedNeedsAuth);
+  const pendingUrlPanelRef = useRef<ProjectWorkspacePanelId | null>(
+    initialProjectId &&
+      !bootstrappedMissingProject &&
+      bootstrappedNeedsAuth &&
+      initialProjectQuery?.panel
+      ? initialProjectQuery.panel
+      : null
+  );
+  const pendingUrlHomeModalRef = useRef<HomeLibraryModalId | null>(
+    !initialProjectId && bootstrappedNeedsAuth && initialHomeQuery?.modal
+      ? initialHomeQuery.modal
+      : null
+  );
+  const pendingUrlDsRef = useRef<{ slug: string; tab: DesignSystemModalTab } | null>(
+    initialProjectId && !bootstrappedMissingProject
+      ? initialProjectQuery?.ds
+        ? { slug: initialProjectQuery.ds, tab: initialProjectQuery.tab || 'specimen' }
+        : null
+      : initialHomeQuery?.ds
+        ? { slug: initialHomeQuery.ds, tab: initialHomeQuery.tab || 'specimen' }
+        : null
+  );
+  const pushNextUrlSyncRef = useRef(false);
   const [modelModalOpen, setModelModalOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(bootstrappedNeedsAuth);
   const [cmdOpen, setCmdOpen] = useState(false);
-  const [shareModalOpen, setShareModalOpen] = useState(false);
-  const [critiqueOpen, setCritiqueOpen] = useState(false);
-  const [versionsOpen, setVersionsOpen] = useState(false);
+  const [shareModalOpen, setShareModalOpen] = useState(
+    () => initialProjectPanelReady && initialProjectQuery?.panel === 'share'
+  );
+  const shareModalOpenRef = useRef(shareModalOpen);
+  shareModalOpenRef.current = shareModalOpen;
+  const [critiqueOpen, setCritiqueOpen] = useState(
+    () => initialProjectPanelReady && initialProjectQuery?.panel === 'critique'
+  );
+  const critiqueOpenRef = useRef(critiqueOpen);
+  critiqueOpenRef.current = critiqueOpen;
+  const [versionsOpen, setVersionsOpen] = useState(
+    () => initialProjectPanelReady && initialProjectQuery?.panel === 'versions'
+  );
   const versionsOpenRef = useRef(versionsOpen);
   versionsOpenRef.current = versionsOpen;
   const [refreshingVersions, setRefreshingVersions] = useState(false);
@@ -850,10 +1031,37 @@ export const OpenDesignApp: React.FC<{
     item: DesignSystemCatalogItem;
     initialTab: DesignSystemModalTab;
   } | null>(null);
-  const [createDsOpen, setCreateDsOpen] = useState(false);
-  const [extractUrlDsOpen, setExtractUrlDsOpen] = useState(false);
-  const [importDsOpen, setImportDsOpen] = useState(false);
-  const [subscriptionsModalOpen, setSubscriptionsModalOpen] = useState(false);
+  const previewDsStateRef = useRef(previewDsState);
+  previewDsStateRef.current = previewDsState;
+  const [createDsOpen, setCreateDsOpen] = useState(
+    () =>
+      initialHomeModalReady &&
+      initialCanWriteDsForBoot &&
+      initialHomeQuery?.modal === 'create-ds'
+  );
+  const createDsOpenRef = useRef(createDsOpen);
+  createDsOpenRef.current = createDsOpen;
+  const [extractUrlDsOpen, setExtractUrlDsOpen] = useState(
+    () =>
+      initialHomeModalReady &&
+      initialCanWriteDsForBoot &&
+      initialHomeQuery?.modal === 'extract-url'
+  );
+  const extractUrlDsOpenRef = useRef(extractUrlDsOpen);
+  extractUrlDsOpenRef.current = extractUrlDsOpen;
+  const [importDsOpen, setImportDsOpen] = useState(
+    () =>
+      initialHomeModalReady &&
+      initialCanWriteDsForBoot &&
+      initialHomeQuery?.modal === 'import-ds'
+  );
+  const importDsOpenRef = useRef(importDsOpen);
+  importDsOpenRef.current = importDsOpen;
+  const [subscriptionsModalOpen, setSubscriptionsModalOpen] = useState(
+    () => initialHomeModalReady && initialHomeQuery?.modal === 'subscriptions'
+  );
+  const subscriptionsModalOpenRef = useRef(subscriptionsModalOpen);
+  subscriptionsModalOpenRef.current = subscriptionsModalOpen;
   const [dsSubscriptions, setDsSubscriptions] = useState<DesignSystemSubscriptionRecord[]>([]);
   const [syncingSubscriptions, setSyncingSubscriptions] = useState(false);
   const [brandAssets, setBrandAssets] = useState<WorkspaceBrandAssetRecord[]>([]);
@@ -866,7 +1074,9 @@ export const OpenDesignApp: React.FC<{
     open: boolean;
     activeTargetTag?: string;
     onApplyAsset?: (asset: WorkspaceBrandAssetRecord) => void;
-  }>({ open: false });
+  }>(() => ({ open: Boolean(initialHomeModalReady && initialHomeQuery?.modal === 'brand-assets') }));
+  const brandAssetsModalOpenRef = useRef(brandAssetsModalState.open);
+  brandAssetsModalOpenRef.current = brandAssetsModalState.open;
   const autoSyncedWorkspacesRef = useRef<Set<string>>(new Set());
   const duplicatingDsRef = useRef(false);
   const [creating, setCreating] = useState(false);
@@ -1162,15 +1372,121 @@ export const OpenDesignApp: React.FC<{
     streaming.active,
   ]);
 
-  const syncUrlPath = useCallback((nextPath: string, replace = false) => {
+  const syncUrlPath = useCallback((nextUrl: string, replace = false) => {
     if (typeof window === 'undefined') return;
-    if (window.location.pathname === nextPath) return;
+    const currentUrl = `${window.location.pathname}${window.location.search}`;
+    if (currentUrl === nextUrl) return;
     if (replace) {
-      window.history.replaceState(null, '', nextPath);
+      window.history.replaceState(null, '', nextUrl);
     } else {
-      window.history.pushState(null, '', nextPath);
+      window.history.pushState(null, '', nextUrl);
     }
   }, []);
+
+  const getActiveHomeModalIdFromRefs = useCallback((): HomeLibraryModalId | null => {
+    if (createDsOpenRef.current) return 'create-ds';
+    if (extractUrlDsOpenRef.current) return 'extract-url';
+    if (importDsOpenRef.current) return 'import-ds';
+    if (subscriptionsModalOpenRef.current) return 'subscriptions';
+    if (brandAssetsModalOpenRef.current) return 'brand-assets';
+    return pendingUrlHomeModalRef.current;
+  }, []);
+
+  const getActiveProjectPanelIdFromRefs = useCallback((): ProjectWorkspacePanelId | null => {
+    if (shareModalOpenRef.current) return 'share';
+    if (versionsOpenRef.current) return 'versions';
+    if (critiqueOpenRef.current) return 'critique';
+    if (pendingUrlPanelRef.current) return pendingUrlPanelRef.current;
+    if (workspaceViewRef.current.showTweaks) return 'tweaks';
+    return null;
+  }, []);
+
+  const buildCurrentBrowserUrlFromRefs = useCallback((): string => {
+    const activeDsSlugForUrl =
+      previewDsStateRef.current?.item.slug ?? pendingUrlDsRef.current?.slug ?? null;
+    const activeDsTabForUrl =
+      previewDsStateRef.current?.initialTab ?? pendingUrlDsRef.current?.tab ?? null;
+
+    if (activeViewRef.current === 'project' && activeProjectIdRef.current) {
+      const pid = activeProjectIdRef.current;
+      const proj = projectsRef.current.find((p) => p.id === pid);
+      const pendingProjQ =
+        pendingUrlProjectQueryRef.current?.projectId === pid
+          ? pendingUrlProjectQueryRef.current.query
+          : undefined;
+      const navOverrides = projectUrlNavOverridesRef.current.get(pid);
+      const effectiveRoleNow = userRef.current?.role || 'owner';
+      const isReadOnlyViewer = !hasWorkspacePermission(effectiveRoleNow, 'project:write', {
+        isWorkspaceOwner: userRef.current?.isWorkspaceOwner,
+      });
+      const currentStage: StageMode =
+        pendingProjQ?.stage ?? proj?.activeStage ?? 'idea';
+      const currentScreen =
+        pendingProjQ?.screen ?? proj?.activeScreenFilePath ?? 'index.html';
+      const entryScreen = proj ? resolveEntryScreenFilePath(proj) : 'index.html';
+      return buildProjectWorkspaceUrl(pid, {
+        stage: currentStage,
+        includeStage: Boolean(navOverrides?.includeStage || isReadOnlyViewer),
+        screen: currentScreen,
+        includeScreen: Boolean(navOverrides?.includeScreen || isReadOnlyViewer),
+        entryScreen,
+        viewState: prototypeViewStateRef.current,
+        workspace: workspaceViewRef.current,
+        panel: getActiveProjectPanelIdFromRefs(),
+        mobilePane: mobilePaneRef.current,
+        isMobileViewport: isMobileViewportRef.current,
+        ds: activeDsSlugForUrl,
+        tab: activeDsTabForUrl,
+      });
+    }
+
+    return buildHomeSectionUrl(homeSectionRef.current, {
+      projectSearch: homeProjectSearchRef.current,
+      projectSort: homeProjectSortRef.current,
+      filters: homeFiltersRef.current,
+      ds: activeDsSlugForUrl,
+      tab: activeDsTabForUrl,
+      modal: getActiveHomeModalIdFromRefs(),
+    });
+  }, [getActiveHomeModalIdFromRefs, getActiveProjectPanelIdFromRefs]);
+
+  const syncCurrentRouteQueryInPlace = useCallback(() => {
+    if (typeof window === 'undefined') return;
+    if (authRequired && !userRef.current) return;
+    syncUrlPath(buildCurrentBrowserUrlFromRefs(), true);
+  }, [authRequired, buildCurrentBrowserUrlFromRefs, syncUrlPath]);
+
+  const handleHomeFiltersChange = useCallback(
+    (snapshot: EntryHomeUrlFilterSnapshot) => {
+      homeFiltersRef.current = snapshot;
+      if (activeViewRef.current === 'home') {
+        syncCurrentRouteQueryInPlace();
+      }
+    },
+    [syncCurrentRouteQueryInPlace]
+  );
+
+  const handleWorkspaceViewChange = useCallback(
+    (snapshot: ProjectRightWorkspaceUrlSnapshot) => {
+      workspaceViewRef.current = snapshot;
+      if (activeViewRef.current === 'project' && activeProjectIdRef.current) {
+        syncCurrentRouteQueryInPlace();
+      }
+    },
+    [syncCurrentRouteQueryInPlace]
+  );
+
+  const markProjectUrlNavOverride = useCallback(
+    (projectId: string, opts: { stage?: boolean; screen?: boolean }) => {
+      if (!projectId) return;
+      const prev = projectUrlNavOverridesRef.current.get(projectId) || {};
+      projectUrlNavOverridesRef.current.set(projectId, {
+        includeStage: Boolean(prev.includeStage || opts.stage),
+        includeScreen: Boolean(prev.includeScreen || opts.screen),
+      });
+    },
+    []
+  );
 
   // Batch fetch Design System tokens state (hoisted here so session/401 reset can safely cancel in-flight fetches)
   const inFlightTokenSlugsRef = useRef<Set<string>>(new Set());
@@ -1239,6 +1555,13 @@ export const OpenDesignApp: React.FC<{
       setOpenProjectIds([]);
       setActiveProjectId(null);
       setActiveView('home');
+      homeSectionRef.current = 'home';
+      setHomeSection('home');
+      pendingUrlDsRef.current = null;
+      pendingUrlPanelRef.current = null;
+      pendingUrlHomeModalRef.current = null;
+      pendingUrlProjectQueryRef.current = null;
+      projectUrlNavOverridesRef.current.clear();
       setQueuedItems([]);
       setQuotedContext(null);
       setModelModalOpen(false);
@@ -1746,11 +2069,40 @@ export const OpenDesignApp: React.FC<{
             setActiveProjectId((curr) => {
               if (curr && !validIds.has(curr)) {
                 setActiveView('home');
-                syncUrlPath('/', true);
+                syncUrlPath(getHomeSectionPath(homeSectionRef.current), true);
                 return null;
               }
               return curr;
             });
+
+            const pendingProjQ = pendingUrlProjectQueryRef.current;
+            if (pendingProjQ && validIds.has(pendingProjQ.projectId)) {
+              const target = projectsWithNotices.find((p) => p.id === pendingProjQ.projectId);
+              if (target) {
+                const nextStage = pendingProjQ.query.stage;
+                const nextScreen = !target.listSummaryOnly
+                  ? pendingProjQ.query.screen && pendingProjQ.query.screen in (target.files || {})
+                    ? pendingProjQ.query.screen
+                    : undefined
+                  : undefined;
+                if (!target.listSummaryOnly) {
+                  pendingUrlProjectQueryRef.current = null;
+                }
+                if (nextStage || nextScreen) {
+                  updateProjectsState((prev) =>
+                    prev.map((p) =>
+                      p.id === target.id
+                        ? {
+                            ...p,
+                            ...(nextStage ? { activeStage: nextStage } : {}),
+                            ...(nextScreen ? { activeScreenFilePath: nextScreen } : {}),
+                          }
+                        : p
+                    )
+                  );
+                }
+              }
+            }
 
             // Complete any deferred cross-workspace notification navigation once projects finish loading
             const pendingNtf = pendingNotificationNavRef.current;
@@ -1949,7 +2301,7 @@ export const OpenDesignApp: React.FC<{
 
   useEffect(() => {
     if (initialBootstrapMissingProjectRef.current) {
-      syncUrlPath('/', true);
+      syncUrlPath(getHomeSectionPath(homeSectionRef.current), true);
     }
     if (initialBootstrapHydratedRef.current) {
       if (initialBootstrapNeedsAuthRef.current) return;
@@ -1958,6 +2310,157 @@ export const OpenDesignApp: React.FC<{
     }
     void loadWorkspaceData();
   }, [loadWorkspaceData, syncUrlPath]);
+
+  // Client-only fallback when mounted without SSR route props (e.g. client router mount without initialBootstrap)
+  const standaloneLocationParsedRef = useRef(false);
+  useEffect(() => {
+    if (standaloneLocationParsedRef.current) return;
+    standaloneLocationParsedRef.current = true;
+    if (initialBootstrap || initialProjectId || initialHomeSection || initialHomeQuery) return;
+    const parsed = parseStudioLocation(window.location.pathname, window.location.search);
+    if (parsed.view === 'home' && parsed.homeSection !== homeSectionRef.current) {
+      homeSectionRef.current = parsed.homeSection;
+      setHomeSection(parsed.homeSection);
+    }
+  }, [initialBootstrap, initialHomeQuery, initialHomeSection, initialProjectId]);
+
+  // Hydrate full historical versions or comments when deep-linked directly into ?panel=versions or ?panel=share
+  const ensureProjectVersionsHydratedRef = useRef<((projectId: string) => Promise<void>) | null>(
+    null
+  );
+  const hydrateSummaryProjectRef = useRef<
+    ((projectId: string) => Promise<ProjectRecord | null>) | null
+  >(null);
+  const refreshActiveProjectCommentsRef = useRef<((projectId: string) => Promise<void>) | null>(
+    null
+  );
+  const restoredInitialPanelForProjectRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (authRequired && !user) return;
+    if (pendingUrlPanelRef.current && activeView === 'project' && activeProjectId) {
+      const deferredPanel = pendingUrlPanelRef.current;
+      pendingUrlPanelRef.current = null;
+      if (deferredPanel === 'versions') setVersionsOpen(true);
+      else if (deferredPanel === 'critique') setCritiqueOpen(true);
+      else if (deferredPanel === 'share') setShareModalOpen(true);
+      else if (deferredPanel === 'tweaks') {
+        setWorkspaceSyncQuery((prev) => ({ ...(prev || {}), panel: 'tweaks' }));
+        setWorkspaceQuerySyncRev((r) => r + 1);
+      }
+    }
+    if (pendingUrlHomeModalRef.current && activeView === 'home') {
+      const deferredModal = pendingUrlHomeModalRef.current;
+      pendingUrlHomeModalRef.current = null;
+      const allowWriteDs = hasWorkspacePermission(
+        user?.role || 'owner',
+        'design_system:write',
+        { isWorkspaceOwner: user?.isWorkspaceOwner }
+      );
+      if (deferredModal === 'create-ds' && allowWriteDs) setCreateDsOpen(true);
+      else if (deferredModal === 'extract-url' && allowWriteDs) setExtractUrlDsOpen(true);
+      else if (deferredModal === 'import-ds' && allowWriteDs) setImportDsOpen(true);
+      else if (deferredModal === 'subscriptions') setSubscriptionsModalOpen(true);
+      else if (deferredModal === 'brand-assets') setBrandAssetsModalState({ open: true });
+    }
+  }, [activeProjectId, activeView, authRequired, user]);
+
+  useEffect(() => {
+    if (authRequired && !user) return;
+    if (activeView !== 'project' || !activeProjectId) return;
+    const key = `${activeProjectId}:${versionsOpen ? 'v' : ''}:${shareModalOpen ? 's' : ''}`;
+    if (restoredInitialPanelForProjectRef.current === key) return;
+    restoredInitialPanelForProjectRef.current = key;
+    if (versionsOpen) {
+      void ensureProjectVersionsHydratedRef.current?.(activeProjectId);
+    }
+    if (shareModalOpen) {
+      void refreshActiveProjectCommentsRef.current?.(activeProjectId);
+    }
+  }, [
+    activeProjectId,
+    activeView,
+    authRequired,
+    shareModalOpen,
+    user,
+    versionsOpen,
+  ]);
+
+  // Keep Design System subscriptions fresh when landing on /design-systems or ?modal=subscriptions via SSR bootstrap
+  useEffect(() => {
+    if (authRequired && !user) return;
+    if (
+      (activeView === 'home' && homeSection === 'design-systems') ||
+      subscriptionsModalOpen
+    ) {
+      void refreshDesignSystemSubscriptions();
+    }
+  }, [
+    activeView,
+    authRequired,
+    homeSection,
+    refreshDesignSystemSubscriptions,
+    subscriptionsModalOpen,
+    user,
+  ]);
+
+  // Resolve deep-linked ?ds=<slug>&tab=<tab> once catalog is ready
+  const canWriteDsForUrlRestore = hasWorkspacePermission(
+    user?.role || 'owner',
+    'design_system:write',
+    { isWorkspaceOwner: user?.isWorkspaceOwner }
+  );
+  useEffect(() => {
+    const pendingDs = pendingUrlDsRef.current;
+    if (!pendingDs) return;
+    if (authRequired && !user) return;
+    if (!catalog) return;
+    pendingUrlDsRef.current = null;
+    const found = findDesignSystemBySlug(pendingDs.slug, catalog.designSystems);
+    if (found) {
+      const safeTab: DesignSystemModalTab =
+        pendingDs.tab === 'edit' && (!found.isCustom || !canWriteDsForUrlRestore)
+          ? 'specimen'
+          : pendingDs.tab;
+      setPreviewDsState({ item: found, initialTab: safeTab });
+    } else {
+      setPreviewDsState(null);
+      syncCurrentRouteQueryInPlace();
+    }
+  }, [authRequired, canWriteDsForUrlRestore, catalog, syncCurrentRouteQueryInPlace, user]);
+
+  // Declarative URL synchronization for active section, project stage/screen, filters, panels & DS modal
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (initialBootstrapMissingProjectRef.current && activeView === 'project') return;
+    if (authRequired && !user) return;
+    const shouldPush = pushNextUrlSyncRef.current;
+    pushNextUrlSyncRef.current = false;
+    syncUrlPath(buildCurrentBrowserUrlFromRefs(), !shouldPush);
+  }, [
+    activeView,
+    homeSection,
+    activeProjectId,
+    stage,
+    activeProject?.activeScreenFilePath,
+    prototypeViewState,
+    homeProjectSort,
+    homeProjectSearch,
+    shareModalOpen,
+    critiqueOpen,
+    versionsOpen,
+    previewDsState,
+    createDsOpen,
+    extractUrlDsOpen,
+    importDsOpen,
+    subscriptionsModalOpen,
+    brandAssetsModalState.open,
+    isMobileViewport,
+    mobilePane,
+    authRequired,
+    user,
+    buildCurrentBrowserUrlFromRefs,
+    syncUrlPath,
+  ]);
 
   useEffect(() => {
     if (activeView === 'project' && stage === 'sketch') {
@@ -2023,22 +2526,133 @@ export const OpenDesignApp: React.FC<{
       });
   }, [projectTokenSlugs, tokensBySlug]);
 
-  // Browser Back / Forward URL synchronization (/ and /p/[id])
+  // Browser Back / Forward URL synchronization (/, /projects, /design-systems, /trash, and /p/[id])
   useEffect(() => {
     const onPopState = () => {
-      const match = window.location.pathname.match(/^\/p\/([^/]+)/);
-      if (match?.[1]) {
-        const pid = decodeURIComponent(match[1]);
+      const parsed = parseStudioLocation(window.location.pathname, window.location.search);
+      const allowWriteDsNow = hasWorkspacePermission(
+        userRef.current?.role || 'owner',
+        'design_system:write',
+        { isWorkspaceOwner: userRef.current?.isWorkspaceOwner }
+      );
+      const resolveDsModalFromQuery = (dsSlug?: string, dsTab?: DesignSystemModalTab) => {
+        if (!dsSlug) {
+          pendingUrlDsRef.current = null;
+          setPreviewDsState(null);
+          return;
+        }
+        const targetTab: DesignSystemModalTab = dsTab || 'specimen';
+        const curCatalog = catalogRef.current;
+        if (!curCatalog) {
+          pendingUrlDsRef.current = { slug: dsSlug, tab: targetTab };
+          return;
+        }
+        pendingUrlDsRef.current = null;
+        const found = findDesignSystemBySlug(dsSlug, curCatalog.designSystems);
+        if (found) {
+          const safeTab: DesignSystemModalTab =
+            targetTab === 'edit' && (!found.isCustom || !allowWriteDsNow)
+              ? 'specimen'
+              : targetTab;
+          setPreviewDsState({ item: found, initialTab: safeTab });
+        } else {
+          setPreviewDsState(null);
+        }
+      };
+
+      if (parsed.view === 'project') {
+        const pid = parsed.projectId;
+        if (activeProjectIdRef.current && activeProjectIdRef.current !== pid) {
+          flushSyncLocalDrafts();
+        }
+        const pq = parsed.projectQuery;
+        projectUrlNavOverridesRef.current.set(pid, {
+          includeStage: Boolean(pq.stage),
+          includeScreen: Boolean(pq.screen),
+        });
+        const existing = projectsRef.current.find((p) => p.id === pid);
+        if (existing && !existing.listSummaryOnly) {
+          pendingUrlProjectQueryRef.current = null;
+          const nextStage = pq.stage;
+          const nextScreen =
+            pq.screen && pq.screen in (existing.files || {}) ? pq.screen : undefined;
+          if (
+            (nextStage && nextStage !== existing.activeStage) ||
+            (nextScreen && nextScreen !== existing.activeScreenFilePath)
+          ) {
+            updateProjectsState((prev) =>
+              prev.map((p) =>
+                p.id === pid
+                  ? {
+                      ...p,
+                      ...(nextStage ? { activeStage: nextStage } : {}),
+                      ...(nextScreen ? { activeScreenFilePath: nextScreen } : {}),
+                    }
+                  : p
+              )
+            );
+          }
+        } else {
+          if (pq.stage || pq.screen) {
+            pendingUrlProjectQueryRef.current = { projectId: pid, query: pq };
+          }
+          void hydrateSummaryProjectRef.current?.(pid);
+        }
+        prevActiveProjectIdForViewStateRef.current = pid;
         setOpenProjectIds((prev) => (prev.includes(pid) ? prev : [...prev, pid]));
         setActiveProjectId(pid);
         setActiveView('project');
+        setPrototypeViewState(pq.state ?? 'populated');
+        setMobilePane(pq.pane === 'chat' ? 'chat' : 'canvas');
+        setShareModalOpen(pq.panel === 'share');
+        setCritiqueOpen(pq.panel === 'critique');
+        setVersionsOpen(pq.panel === 'versions');
+        if (pq.panel === 'versions') {
+          void ensureProjectVersionsHydratedRef.current?.(pid);
+        }
+        setCreateDsOpen(false);
+        setExtractUrlDsOpen(false);
+        setImportDsOpen(false);
+        setSubscriptionsModalOpen(false);
+        setBrandAssetsModalState((prev) => (prev.open ? { open: false } : prev));
+        setWorkspaceSyncQuery(pq);
+        setWorkspaceQuerySyncRev((r) => r + 1);
+        resolveDsModalFromQuery(pq.ds, pq.tab);
       } else {
+        if (activeViewRef.current === 'project') {
+          flushSyncLocalDrafts();
+        }
+        const hq = parsed.homeQuery;
+        homeSectionRef.current = parsed.homeSection;
+        setHomeSection(parsed.homeSection);
         setActiveView('home');
+        setShareModalOpen(false);
+        setCritiqueOpen(false);
+        setVersionsOpen(false);
+        setHomeProjectSort(hq.sort ?? 'updated-desc');
+        setHomeProjectSearch(parsed.homeSection === 'projects' && hq.q ? hq.q : '');
+        homeFiltersRef.current = {
+          statusFilter: hq.status ?? 'all',
+          folderFilter: hq.folder ?? 'all',
+          tagFilter: hq.tag ?? 'all',
+          dsSearch: parsed.homeSection === 'design-systems' && hq.q ? hq.q : '',
+          dsCategory: hq.category ?? 'all',
+          dsPolarityFilter: hq.polarity ?? 'all',
+          dsSourceFilter: hq.source ?? 'all',
+        };
+        setHomeSyncQuery(hq);
+        setHomeQuerySyncRev((r) => r + 1);
+        setCreateDsOpen(Boolean(allowWriteDsNow && hq.modal === 'create-ds'));
+        setExtractUrlDsOpen(Boolean(allowWriteDsNow && hq.modal === 'extract-url'));
+        setImportDsOpen(Boolean(allowWriteDsNow && hq.modal === 'import-ds'));
+        setSubscriptionsModalOpen(hq.modal === 'subscriptions');
+        setBrandAssetsModalState({ open: hq.modal === 'brand-assets' });
+        resolveDsModalFromQuery(hq.ds, hq.tab);
       }
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, []);
+  }, [flushSyncLocalDrafts, updateProjectsState]);
 
   // Replay any pre-hydration Cmd/Ctrl+K or Home rail section click captured while chunks streamed
   useEffect(() => {
@@ -2056,7 +2670,9 @@ export const OpenDesignApp: React.FC<{
       queued.section === 'design-systems' ||
       queued.section === 'trash'
     ) {
+      homeSectionRef.current = queued.section;
       setHomeSection(queued.section);
+      syncUrlPath(getHomeSectionPath(queued.section));
     }
     if (queued.cmdK && !(authRequired && !user)) {
       setCmdOpen(true);
@@ -2294,6 +2910,7 @@ export const OpenDesignApp: React.FC<{
     },
     [updateProjectsState]
   );
+  ensureProjectVersionsHydratedRef.current = ensureProjectVersionsHydrated;
 
   const hydrateSummaryProject = useCallback(
     async (projectId: string): Promise<ProjectRecord | null> => {
@@ -2334,26 +2951,42 @@ export const OpenDesignApp: React.FC<{
           const mutatedDuringFetch =
             (projectMutationSeqRef.current.get(projectId) || 0) !== seqAtStart;
           let resolvedRecord: ProjectRecord = { ...hydrated, listSummaryOnly: false };
+          const pendingProjQ =
+            pendingUrlProjectQueryRef.current?.projectId === projectId
+              ? pendingUrlProjectQueryRef.current.query
+              : undefined;
+          if (pendingProjQ) {
+            pendingUrlProjectQueryRef.current = null;
+          }
           updateProjectsState((prev) =>
             prev.map((p) => {
               if (p.id !== projectId) return p;
+              const pendingStage = pendingProjQ?.stage;
+              const pendingScreen =
+                pendingProjQ?.screen && pendingProjQ.screen in (hydrated.files || {})
+                  ? pendingProjQ.screen
+                  : undefined;
               const nameChanged = mutatedDuringFetch || (initialName !== undefined && p.name !== initialName);
               const stageChanged =
-                mutatedDuringFetch || (initialStage !== undefined && p.activeStage !== initialStage);
-              const screenChanged =
-                Boolean(
-                  p.activeScreenFilePath &&
+                Boolean(pendingStage) ||
+                mutatedDuringFetch ||
+                (initialStage !== undefined && p.activeStage !== initialStage);
+              const screenChanged = Boolean(
+                pendingScreen ||
+                  (p.activeScreenFilePath &&
                     (mutatedDuringFetch ||
                       (initialScreen !== undefined && p.activeScreenFilePath !== initialScreen)) &&
-                    p.activeScreenFilePath in (hydrated.files || {})
-                );
+                    p.activeScreenFilePath in (hydrated.files || {}))
+              );
               const baseHydrated: ProjectRecord =
                 nameChanged || stageChanged || screenChanged
                   ? {
                       ...hydrated,
                       ...(nameChanged ? { name: p.name } : {}),
-                      ...(stageChanged ? { activeStage: p.activeStage } : {}),
-                      ...(screenChanged ? { activeScreenFilePath: p.activeScreenFilePath } : {}),
+                      ...(stageChanged ? { activeStage: pendingStage || p.activeStage } : {}),
+                      ...(screenChanged
+                        ? { activeScreenFilePath: pendingScreen || p.activeScreenFilePath }
+                        : {}),
                       listSummaryOnly: false,
                     }
                   : { ...hydrated, listSummaryOnly: false };
@@ -2384,16 +3017,26 @@ export const OpenDesignApp: React.FC<{
     },
     [handleUnauthorized, updateProjectsState]
   );
+  hydrateSummaryProjectRef.current = hydrateSummaryProject;
 
   const openProjectTab = useCallback(
     (projectId: string) => {
       if (activeProjectIdRef.current && activeProjectIdRef.current !== projectId) {
         flushSyncLocalDrafts();
       }
+      pendingUrlDsRef.current = null;
+      pendingUrlHomeModalRef.current = null;
+      setPreviewDsState(null);
+      setCreateDsOpen(false);
+      setExtractUrlDsOpen(false);
+      setImportDsOpen(false);
+      setSubscriptionsModalOpen(false);
+      setBrandAssetsModalState((prev) => (prev.open ? { open: false } : prev));
       setOpenProjectIds((prev) => (prev.includes(projectId) ? prev : [...prev, projectId]));
       setActiveProjectId(projectId);
       setActiveView('project');
       setQuotedContext(null);
+      setShareModalOpen(false);
       setCritiqueOpen(false);
       setVersionsOpen(false);
       syncUrlPath(`/p/${encodeURIComponent(projectId)}`);
@@ -2416,12 +3059,29 @@ export const OpenDesignApp: React.FC<{
   const goHomeView = useCallback(
     (sec: HomeSection = 'home') => {
       flushSyncLocalDrafts();
+      pendingUrlDsRef.current = null;
+      pendingUrlPanelRef.current = null;
+      pendingUrlHomeModalRef.current = null;
+      homeSectionRef.current = sec;
       setHomeSection(sec);
       setActiveView('home');
       setQuotedContext(null);
+      setShareModalOpen(false);
       setCritiqueOpen(false);
       setVersionsOpen(false);
-      syncUrlPath('/');
+      setPreviewDsState(null);
+      setCreateDsOpen(false);
+      setExtractUrlDsOpen(false);
+      setImportDsOpen(false);
+      setSubscriptionsModalOpen(false);
+      setBrandAssetsModalState((prev) => (prev.open ? { open: false } : prev));
+      syncUrlPath(
+        buildHomeSectionUrl(sec, {
+          projectSearch: homeProjectSearchRef.current,
+          projectSort: homeProjectSortRef.current,
+          filters: homeFiltersRef.current,
+        })
+      );
     },
     [flushSyncLocalDrafts, syncUrlPath]
   );
@@ -2567,7 +3227,7 @@ export const OpenDesignApp: React.FC<{
         setSubscriptionsModalOpen(false);
         setDsSubscriptions([]);
         setSyncingSubscriptions(false);
-        syncUrlPath('/', true);
+        syncUrlPath(getHomeSectionPath(homeSectionRef.current), true);
       }
       if (payload.user) {
         setUser(payload.user);
@@ -2668,7 +3328,13 @@ export const OpenDesignApp: React.FC<{
           } else {
             setActiveProjectId(null);
             setActiveView('home');
-            syncUrlPath('/');
+            syncUrlPath(
+              buildHomeSectionUrl(homeSectionRef.current, {
+                projectSearch: homeProjectSearchRef.current,
+                projectSort: homeProjectSortRef.current,
+                filters: homeFiltersRef.current,
+              })
+            );
           }
         }
         return next;
@@ -3353,35 +4019,44 @@ export const OpenDesignApp: React.FC<{
     return () => window.removeEventListener(LOCALE_CHANGE_EVENT, onLocaleChanged);
   }, [authMode, locale, user?.id, user?.preferredLocale]);
 
-  const refreshTrashedProjects = useCallback(async () => {
-    setTrashLoading(true);
-    try {
-      const res = await fetch('/api/projects/trash', { cache: 'no-store' });
-      if (res.status === 401) {
-        handleUnauthorized();
-        return;
+  const refreshTrashedProjects = useCallback(
+    async (opts?: { silent?: boolean }) => {
+      if (!opts?.silent) {
+        setTrashLoading(true);
       }
-      if (!res.ok) return;
-      const json = (await res.json().catch(() => ({}))) as {
-        projects?: ProjectRecord[];
-        trashedCount?: number;
-      };
-      if (Array.isArray(json.projects)) {
-        setTrashedProjects(json.projects);
-        setTrashedCount(
-          typeof json.trashedCount === 'number' ? json.trashedCount : json.projects.length
-        );
+      try {
+        const res = await fetch('/api/projects/trash', { cache: 'no-store' });
+        if (res.status === 401) {
+          handleUnauthorized();
+          return;
+        }
+        if (!res.ok) return;
+        const json = (await res.json().catch(() => ({}))) as {
+          projects?: ProjectRecord[];
+          trashedCount?: number;
+        };
+        if (Array.isArray(json.projects)) {
+          setTrashedProjects(json.projects);
+          setTrashedCount(
+            typeof json.trashedCount === 'number' ? json.trashedCount : json.projects.length
+          );
+        }
+      } catch {
+        // non-fatal
+      } finally {
+        if (!opts?.silent) {
+          setTrashLoading(false);
+        }
       }
-    } catch {
-      // non-fatal
-    } finally {
-      setTrashLoading(false);
-    }
-  }, [handleUnauthorized]);
+    },
+    [handleUnauthorized]
+  );
 
   useEffect(() => {
     if (activeView === 'home' && homeSection === 'trash') {
-      void refreshTrashedProjects();
+      const useSilent = hasInitialTrashedBootstrapRef.current;
+      hasInitialTrashedBootstrapRef.current = false;
+      void refreshTrashedProjects({ silent: useSilent });
     }
   }, [activeView, homeSection, refreshTrashedProjects]);
 
@@ -5792,10 +6467,19 @@ export const OpenDesignApp: React.FC<{
     (item: DesignSystemCatalogItem, initialTab: DesignSystemModalTab = 'specimen') => {
       const safeTab: DesignSystemModalTab =
         initialTab === 'edit' && !canWriteDesignSystem ? 'specimen' : initialTab;
+      if (!previewDsStateRef.current) {
+        pushNextUrlSyncRef.current = true;
+      }
       setPreviewDsState({ item, initialTab: safeTab });
     },
     [canWriteDesignSystem]
   );
+
+  const handlePreviewDsTabChange = useCallback((nextTab: DesignSystemModalTab) => {
+    setPreviewDsState((curr) =>
+      curr && curr.initialTab !== nextTab ? { ...curr, initialTab: nextTab } : curr
+    );
+  }, []);
 
   const handleDuplicateDesignSystem = useCallback(
     async (source: DesignSystemCatalogItem) => {
@@ -5877,6 +6561,7 @@ export const OpenDesignApp: React.FC<{
   const handleChangeStage = useCallback(
     (nextStage: StageMode) => {
       if (!activeProjectId) return;
+      markProjectUrlNavOverride(activeProjectId, { stage: true });
       if (nextStage === 'sketch') {
         flushOffstageSketchOpsRef.current?.(activeProjectId);
       }
@@ -5884,7 +6569,7 @@ export const OpenDesignApp: React.FC<{
         latest.activeStage === nextStage ? latest : { ...latest, activeStage: nextStage }
       );
     },
-    [activeProjectId, mutateAndPersistProject]
+    [activeProjectId, markProjectUrlNavOverride, mutateAndPersistProject]
   );
 
   // Explicit user-triggered forward / sync: Stage 1 (想法) -> Stage 2 (草图)
@@ -6315,6 +7000,7 @@ export const OpenDesignApp: React.FC<{
     },
     [handleUnauthorized, updateProjectsState]
   );
+  refreshActiveProjectCommentsRef.current = refreshActiveProjectComments;
 
   const refreshActiveProject = useCallback(
     async (projectId: string, opts?: { notifyResult?: boolean; lite?: boolean }) => {
@@ -7714,12 +8400,13 @@ export const OpenDesignApp: React.FC<{
     (filePath: string) => {
       const targetId = activeProjectRef.current?.id;
       if (!targetId) return;
+      markProjectUrlNavOverride(targetId, { stage: true, screen: true });
       void mutateAndPersistProject(targetId, (latest) => ({
         ...latest,
         activeScreenFilePath: filePath,
       }));
     },
-    [mutateAndPersistProject]
+    [markProjectUrlNavOverride, mutateAndPersistProject]
   );
   const handleUpdateTweaks = useCallback(
     (patch: Partial<DesignTweaks>, explicitProjectId?: string) => {
@@ -8609,6 +9296,7 @@ export const OpenDesignApp: React.FC<{
           {/* Top Multi-Tab Studio Chrome */}
           <WorkspaceChrome
             activeView={activeView}
+            homeSection={homeSection}
             activeProjectId={activeProjectId}
             openProjectIds={openProjectIds}
             projects={projects}
@@ -8662,7 +9350,11 @@ export const OpenDesignApp: React.FC<{
               onChangeProjectSort={setHomeProjectSort}
               projectSearch={homeProjectSearch}
               onChangeProjectSearch={setHomeProjectSearch}
-              onChangeSection={setHomeSection}
+              onChangeSection={goHomeView}
+              projectsHydrated={!workspaceLoading && (!authRequired || Boolean(user))}
+              initialHomeQuery={homeSyncQuery}
+              homeQuerySyncRev={homeQuerySyncRev}
+              onHomeFiltersChange={handleHomeFiltersChange}
               onOpenProject={openProjectTab}
               onRenameProject={handleRenameProject}
               onDuplicateProject={handleDuplicateProject}
@@ -8924,6 +9616,10 @@ export const OpenDesignApp: React.FC<{
                   viewState={prototypeViewState}
                   onViewStateChange={setPrototypeViewState}
                   onViewportChange={handlePrototypeViewportChange}
+                  initialWorkspaceQuery={workspaceSyncQuery}
+                  workspaceQuerySyncRev={workspaceQuerySyncRev}
+                  externalOverlayOpen={shareModalOpen || critiqueOpen || versionsOpen}
+                  onWorkspaceViewChange={handleWorkspaceViewChange}
                   onUpdateTweaks={handleUpdateTweaks}
                   onCommitManualEdit={handleCommitManualEdit}
                   onSubmitDrawAnnotation={handleSubmitDrawAnnotation}
@@ -9031,6 +9727,10 @@ export const OpenDesignApp: React.FC<{
               visibleActiveProject
                 ? (filePath) => {
                     setMobilePane('canvas');
+                    markProjectUrlNavOverride(visibleActiveProject.id, {
+                      stage: true,
+                      screen: true,
+                    });
                     void mutateAndPersistProject(visibleActiveProject.id, (latest) => ({
                       ...latest,
                       activeStage: 'prototype',
@@ -9176,7 +9876,7 @@ export const OpenDesignApp: React.FC<{
                   applyDesignSystemToActive(item.slug, item.name);
                 } else {
                   handleSelectHeroDs(item.slug);
-                  setHomeSection('home');
+                  goHomeView('home');
                   notify(`已选中「${item.name}」`);
                 }
               }}
@@ -9244,6 +9944,7 @@ export const OpenDesignApp: React.FC<{
                 }
                 notify('已删除自定义设计规范');
               }}
+              onTabChange={handlePreviewDsTabChange}
               onRequireAuth={handleOpenAuth}
               onClose={() => setPreviewDsState(null)}
             />
@@ -9392,6 +10093,10 @@ export const OpenDesignApp: React.FC<{
                   }}
                   onSelectScreenFile={(filePath) => {
                     setMobilePane('canvas');
+                    markProjectUrlNavOverride(activeProject.id, {
+                      stage: true,
+                      screen: true,
+                    });
                     void mutateAndPersistProject(activeProject.id, (latest) => ({
                       ...latest,
                       activeStage: 'prototype',
@@ -9407,6 +10112,10 @@ export const OpenDesignApp: React.FC<{
                       activeProject.activeScreenFilePath ||
                       'index.html';
                     setMobilePane('canvas');
+                    markProjectUrlNavOverride(activeProject.id, {
+                      stage: true,
+                      screen: true,
+                    });
                     void mutateAndPersistProject(activeProject.id, (latest) => ({
                       ...latest,
                       activeStage: 'prototype',
@@ -9450,6 +10159,10 @@ export const OpenDesignApp: React.FC<{
                 canManageVault={canManageVault}
                 onSelectScreenFile={(filePath) => {
                   setMobilePane('canvas');
+                  markProjectUrlNavOverride(activeProject.id, {
+                    stage: true,
+                    screen: true,
+                  });
                   void mutateAndPersistProject(activeProject.id, (latest) => ({
                     ...latest,
                     activeStage: 'prototype',
@@ -9724,6 +10437,7 @@ export const OpenDesignApp: React.FC<{
                 onFocusLiveArtifact={(target) => {
                   setMobilePane('canvas');
                   if (target.stage === 'sketch') {
+                    markProjectUrlNavOverride(activeProject.id, { stage: true });
                     flushOffstageSketchOpsRef.current?.(activeProject.id);
                     void mutateAndPersistProject(
                       activeProject.id,
@@ -9734,6 +10448,10 @@ export const OpenDesignApp: React.FC<{
                       { silent: true }
                     );
                   } else {
+                    markProjectUrlNavOverride(activeProject.id, {
+                      stage: true,
+                      screen: true,
+                    });
                     void mutateAndPersistProject(
                       activeProject.id,
                       (latest) =>
