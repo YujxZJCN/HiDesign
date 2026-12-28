@@ -15,6 +15,8 @@ import {
   MessageSquarePlus,
   Monitor,
   Moon,
+  PanelRightClose,
+  PanelRightOpen,
   Send,
   Smartphone,
   Sun,
@@ -144,6 +146,7 @@ export default function PublicSharePage() {
   const [submitting, setSubmitting] = useState(false);
   const [pinMode, setPinMode] = useState(false);
   const [showPins, setShowPins] = useState(true);
+  const [commentsOpen, setCommentsOpen] = useState(true);
   const [viewport, setViewport] = useState<'desktop' | 'tablet' | 'mobile'>('desktop');
   const [pendingPin, setPendingPin] = useState<GuestPendingPin | null>(null);
   const [activePinId, setActivePinId] = useState<string | null>(null);
@@ -276,21 +279,23 @@ export default function PublicSharePage() {
       setProject(normalized);
       setTokensCss(json.tokensCss || '');
       setDesignSystemLabel(json.designSystemLabel || '');
-      setAllowGuestComments(
+      const effectiveAllowComments =
         json.shareMeta?.allowComments !== undefined
           ? Boolean(json.shareMeta.allowComments)
-          : normalized.shareConfig?.allowComments !== false
-      );
+          : normalized.shareConfig?.allowComments !== false;
+      setAllowGuestComments(effectiveAllowComments);
+      setCommentsOpen(effectiveAllowComments || normalized.comments.length > 0);
       setIsPinnedSnapshot(
         Boolean(json.shareMeta?.isPinnedSnapshot || normalized.shareConfig?.pinnedVersionId)
       );
       setRequiresPasscode(false);
       setPasscodeError(null);
 
-      // Respect project target device for initial viewport
+      // Respect project target device and natural HTML shell layout for initial viewport
       const defaultVp = resolveInitialPrototypeViewport(
         normalized.productGraph.wireframeTemplateSlug,
-        normalized.productGraph.wireframeConfig
+        normalized.productGraph.wireframeConfig,
+        normalized
       );
       projectDefaultViewportRef.current = defaultVp;
       let initialVp: PrototypeDeviceViewport = defaultVp;
@@ -591,7 +596,7 @@ export default function PublicSharePage() {
     }
   }, [needsAnchorTracking, activeFile]);
 
-  // Re-sync DOM comment anchors after switching desktop / tablet / mobile frame width
+  // Re-sync DOM comment anchors after switching desktop / tablet / mobile frame width or comments sidebar
   useEffect(() => {
     if (!needsAnchorTracking) return;
     const sync = () => {
@@ -606,7 +611,7 @@ export default function PublicSharePage() {
       window.cancelAnimationFrame(rafId);
       window.clearTimeout(timer);
     };
-  }, [viewport, activeFile, needsAnchorTracking]);
+  }, [viewport, activeFile, needsAnchorTracking, commentsOpen]);
 
   useEffect(() => {
     if (!pendingPin && !activePinId) return;
@@ -735,7 +740,7 @@ export default function PublicSharePage() {
     shareStageRef,
     shareFrameRef,
     Boolean(project && rawHtml),
-    `${viewport}:${activeFile}:${Boolean(project && rawHtml)}`
+    `${viewport}:${activeFile}:${Boolean(project && rawHtml)}:${commentsOpen ? 1 : 0}`
   );
 
   // Build initial srcDoc strictly per (project, rawHtml, tokensCss, activeFile) — viewState & themePolarity hot-sync at 0ms via postMessage!
@@ -1038,9 +1043,9 @@ export default function PublicSharePage() {
     : null;
 
   return localizeNode(
-    <div className="od-viewport-shell od-safe-page-pad thin-scroll h-screen overflow-y-auto overflow-x-hidden bg-[#f4f3ef] p-2.5 sm:p-4 md:p-6">
-      <div className="mx-auto max-w-[1360px] space-y-3.5">
-        <header className="flex flex-wrap items-center justify-between gap-2.5 rounded-[10px] border border-black/[0.08] bg-white px-3 py-2.5 sm:px-4">
+    <div className="od-viewport-shell od-safe-page-pad thin-scroll h-screen overflow-y-auto overflow-x-hidden bg-[#f4f3ef]">
+      <div className="mx-auto flex min-h-full w-full max-w-[1600px] flex-col gap-2.5 lg:h-full">
+        <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-[10px] border border-black/[0.08] bg-white px-3 py-2 sm:px-3.5">
           <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1.5">
             <Link
               href="/"
@@ -1110,26 +1115,30 @@ export default function PublicSharePage() {
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
-            {project.productGraph.screens.map((s) => (
-              <button
-                key={s.id}
-                type="button"
-                title={s.filePath}
-                onClick={() => navigateToScreen(s.filePath)}
-                className={`rounded-[6px] px-2.5 py-1 text-[12px] whitespace-nowrap transition ${
-                  activeFile === s.filePath
-                    ? 'bg-[#181715] font-medium text-white'
-                    : 'text-[#68665f] hover:bg-black/[0.04] hover:text-[#181715]'
-                }`}
-              >
-                <RawText>{s.title}</RawText>
-              </button>
-            ))}
+          <div className="flex max-w-full flex-wrap items-center gap-1.5">
+            {project.productGraph.screens.length > 0 && (
+              <div className="no-scrollbar -m-1 flex max-w-full items-center gap-1 overflow-x-auto p-1 sm:max-w-[36vw] xl:max-w-[40vw]">
+                {project.productGraph.screens.map((s) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    title={s.filePath}
+                    onClick={() => navigateToScreen(s.filePath)}
+                    className={`shrink-0 rounded-[6px] px-2.5 py-1 text-[12px] whitespace-nowrap transition ${
+                      activeFile === s.filePath
+                        ? 'bg-[#181715] font-medium text-white'
+                        : 'text-[#68665f] hover:bg-black/[0.04] hover:text-[#181715]'
+                    }`}
+                  >
+                    <RawText>{s.title}</RawText>
+                  </button>
+                ))}
+              </div>
+            )}
 
             {rawHtml && (
               <>
-                <span className="mx-1 h-4 w-px bg-black/[0.08]" />
+                <span className="mx-0.5 h-4 w-px bg-black/[0.08]" />
 
                 {/* Orthogonal View State Popover */}
                 <div ref={stateMenuRef} className="relative">
@@ -1217,18 +1226,33 @@ export default function PublicSharePage() {
               </>
             )}
 
-            <span className="mx-1 h-4 w-px bg-black/[0.08]" />
+            <span className="mx-0.5 h-4 w-px bg-black/[0.08]" />
 
             <div
               role="group"
               aria-label="预览设备尺寸"
-              className="inline-flex items-center gap-0.5"
+              className="inline-flex items-center rounded-[6px] border border-black/[0.08] bg-[#f4f3ef] p-0.5"
             >
               {(
                 [
-                  { id: 'desktop', icon: <Monitor className="h-3.5 w-3.5" />, title: '桌面端' },
-                  { id: 'tablet', icon: <Tablet className="h-3.5 w-3.5" />, title: '平板 (768px)' },
-                  { id: 'mobile', icon: <Smartphone className="h-3.5 w-3.5" />, title: '移动端 (390px)' },
+                  {
+                    id: 'desktop',
+                    icon: <Monitor className="h-3.5 w-3.5 shrink-0" />,
+                    title: '桌面端',
+                    shortLabel: '桌面',
+                  },
+                  {
+                    id: 'tablet',
+                    icon: <Tablet className="h-3.5 w-3.5 shrink-0" />,
+                    title: '平板 (768px)',
+                    shortLabel: '平板',
+                  },
+                  {
+                    id: 'mobile',
+                    icon: <Smartphone className="h-3.5 w-3.5 shrink-0" />,
+                    title: '移动端 (390px)',
+                    shortLabel: '移动',
+                  },
                 ] as const
               ).map((v) => (
                 <button
@@ -1238,18 +1262,19 @@ export default function PublicSharePage() {
                   title={v.title}
                   aria-label={v.title}
                   aria-pressed={viewport === v.id}
-                  className={`grid h-7 w-7 place-items-center rounded-[6px] transition ${
+                  className={`inline-flex h-6 items-center gap-1 rounded-[4px] px-1.5 text-[11px] whitespace-nowrap transition ${
                     viewport === v.id
-                      ? 'bg-black/[0.08] text-[#181715]'
-                      : 'text-[#8a8880] hover:bg-black/[0.04] hover:text-[#181715]'
+                      ? 'bg-white font-medium text-[#181715] shadow-xs'
+                      : 'text-[#68665f] hover:text-[#181715]'
                   }`}
                 >
                   {v.icon}
+                  <span className="hidden xl:inline">{v.shortLabel}</span>
                 </button>
               ))}
             </div>
 
-            <span className="mx-1 h-4 w-px bg-black/[0.08]" />
+            <span className="mx-0.5 h-4 w-px bg-black/[0.08]" />
 
             <button
               type="button"
@@ -1265,12 +1290,37 @@ export default function PublicSharePage() {
               <span>{pinMode ? '退出插图钉' : '画布插图钉'}</span>
             </button>
 
+            <button
+              type="button"
+              onClick={() => setCommentsOpen((v) => !v)}
+              title={commentsOpen ? '收起批注面板' : '展开批注面板'}
+              aria-label={commentsOpen ? '收起批注面板' : '展开批注面板'}
+              aria-pressed={commentsOpen}
+              className={`hidden h-7 items-center gap-1 whitespace-nowrap rounded-[6px] border px-2 text-[12px] transition lg:inline-flex ${
+                commentsOpen
+                  ? 'border-black/[0.12] bg-[#f4f3ef] font-medium text-[#181715]'
+                  : 'border-black/[0.1] bg-white text-[#3d3c37] hover:border-black/[0.24]'
+              }`}
+            >
+              {commentsOpen ? (
+                <PanelRightClose className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <PanelRightOpen className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span>批注</span>
+              {project.comments.length > 0 && (
+                <span className="rounded-full bg-black/[0.08] px-1.5 font-mono text-[10.5px] leading-[16px] text-[#181715]">
+                  {project.comments.length}
+                </span>
+              )}
+            </button>
+
             <LanguageSwitcher variant="surface" />
           </div>
         </header>
 
         {missingNotice && (
-          <div className="flex items-center justify-between gap-2 rounded-[8px] border border-amber-200 bg-amber-50 px-3.5 py-2 text-[12px] text-amber-900">
+          <div className="flex shrink-0 items-center justify-between gap-2 rounded-[8px] border border-amber-200 bg-amber-50 px-3.5 py-2 text-[12px] text-amber-900">
             <span>{t(missingNotice)}</span>
             <button
               type="button"
@@ -1282,25 +1332,70 @@ export default function PublicSharePage() {
           </div>
         )}
 
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+        <div className="flex flex-col gap-3 lg:min-h-[480px] lg:flex-1 lg:flex-row">
           <div
             ref={shareStageRef}
             data-share-stage="true"
-            className={`relative flex h-[62vh] items-center justify-center overflow-hidden rounded-[10px] border border-black/[0.08] transition-colors duration-200 sm:h-[78vh] lg:col-span-9 ${
-              viewport === 'desktop' ? `${shareSurfaceBgClass} p-0` : 'bg-[#ebe9e3]/60 p-3 sm:p-4'
+            className={`relative flex h-[72dvh] min-h-[460px] w-full shrink-0 items-center justify-center overflow-hidden rounded-[12px] border border-black/[0.08] transition-colors duration-200 sm:h-[78dvh] lg:h-full lg:min-h-0 lg:min-w-0 lg:flex-1 ${
+              shareEffectiveDark
+                ? 'bg-[#1b1b19] bg-[radial-gradient(rgba(255,255,255,0.06)_1px,transparent_1px)] [background-size:16px_16px]'
+                : 'bg-[#eae8e1] bg-[radial-gradient(rgba(24,23,21,0.075)_1px,transparent_1px)] [background-size:16px_16px]'
+            } ${
+              viewport === 'desktop'
+                ? 'p-1.5 sm:p-2.5 lg:p-3.5'
+                : 'p-1.5 sm:p-3.5 lg:px-6 lg:py-3.5'
             }`}
           >
             <div
-              ref={shareFrameRef}
-              data-share-viewport={viewport}
-              className={`relative mx-auto h-full w-full overflow-hidden ${shareSurfaceBgClass} transition-[max-width,border-radius,box-shadow] duration-200 ${
+              data-share-device-shell={viewport}
+              className={`relative mx-auto flex h-full w-full flex-col transition-[max-width,max-height,border-radius,padding,box-shadow] duration-200 ${
                 viewport === 'mobile'
-                  ? 'max-w-[390px] rounded-[16px] border border-black/[0.14] shadow-[0_10px_28px_rgba(24,23,21,0.1)]'
+                  ? 'max-h-[858px] max-w-[392px] overflow-hidden rounded-[14px] border border-black/[0.12] sm:max-w-[404px] sm:overflow-visible sm:rounded-[30px] sm:border-black/[0.22] sm:bg-[#2c2b28] sm:p-[6px] sm:shadow-[0_22px_52px_-14px_rgba(24,23,21,0.25),0_4px_14px_-2px_rgba(24,23,21,0.09),inset_0_1px_0_rgba(255,255,255,0.14)]'
                   : viewport === 'tablet'
-                    ? 'max-w-[768px] rounded-[12px] border border-black/[0.12] shadow-[0_8px_24px_rgba(24,23,21,0.08)]'
-                    : 'max-w-full rounded-none border-0'
+                    ? 'max-h-[1038px] max-w-[770px] overflow-hidden rounded-[12px] border border-black/[0.12] sm:max-w-[782px] sm:overflow-visible sm:rounded-[20px] sm:border-black/[0.22] sm:bg-[#2c2b28] sm:p-[6px] sm:shadow-[0_20px_48px_-14px_rgba(24,23,21,0.22),0_4px_14px_-2px_rgba(24,23,21,0.08),inset_0_1px_0_rgba(255,255,255,0.12)]'
+                    : `max-w-full overflow-hidden rounded-[11px] border ${
+                        shareEffectiveDark
+                          ? 'border-white/[0.12] bg-[#181816] shadow-[0_20px_50px_-14px_rgba(0,0,0,0.48)]'
+                          : 'border-black/[0.11] bg-white shadow-[0_18px_44px_-14px_rgba(24,23,21,0.16),0_2px_8px_rgba(24,23,21,0.05)]'
+                      }`
               }`}
             >
+              {viewport === 'desktop' && Boolean(rawHtml) && (
+                <div
+                  aria-hidden="true"
+                  className={`hidden h-[26px] shrink-0 select-none items-center justify-between border-b px-3 sm:flex ${
+                    shareEffectiveDark
+                      ? 'border-white/[0.08] bg-[#1f1f1c] text-white/45'
+                      : 'border-black/[0.06] bg-[#f8f7f4] text-[#8a8880]'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5">
+                    <span className="h-2 w-2 rounded-full bg-current opacity-25" />
+                    <span className="h-2 w-2 rounded-full bg-current opacity-25" />
+                    <span className="h-2 w-2 rounded-full bg-current opacity-25" />
+                  </div>
+                  <div className="max-w-[65%] truncate font-mono text-[10.5px]">
+                    <RawText>
+                      {titleByPath.get(activeFile)
+                        ? `${titleByPath.get(activeFile)} · /${activeFile}`
+                        : `/${activeFile}`}
+                    </RawText>
+                  </div>
+                  <div className="w-8" />
+                </div>
+              )}
+
+              <div
+                ref={shareFrameRef}
+                data-share-viewport={viewport}
+                className={`relative h-full min-h-0 w-full flex-1 overflow-hidden border-0 ${shareSurfaceBgClass} ${
+                  viewport === 'mobile'
+                    ? 'sm:rounded-[24px]'
+                    : viewport === 'tablet'
+                      ? 'sm:rounded-[14px]'
+                      : 'rounded-none'
+                }`}
+              >
               {!rawHtml ? (
                 <div className="grid h-full place-items-center bg-[#faf9f6] px-6 text-center">
                   <div className="space-y-1">
@@ -1436,6 +1531,7 @@ export default function PublicSharePage() {
                 )}
                 </div>
               )}
+              </div>
             </div>
 
             {/* Floating Guest Pin Detail & Composer Popovers (escaped from 390px/768px overflow-hidden frame) */}
@@ -1556,7 +1652,11 @@ export default function PublicSharePage() {
             )}
           </div>
 
-          <aside className="flex min-h-0 flex-col overflow-hidden rounded-[10px] border border-black/[0.08] bg-white p-4 lg:col-span-3 lg:h-[78vh]">
+          <aside
+            className={`flex min-h-0 flex-col overflow-hidden rounded-[12px] border border-black/[0.08] bg-white p-3.5 lg:h-full lg:w-[304px] lg:shrink-0 xl:w-[320px] ${
+              commentsOpen ? 'lg:flex' : 'lg:hidden'
+            }`}
+          >
             <div className="flex items-center justify-between border-b border-black/[0.06] pb-2.5 text-[12.5px] font-medium text-[#181715]">
               <span className="inline-flex items-center gap-1.5">
                 <MessageSquarePlus className="h-3.5 w-3.5 text-[#57554e]" />
@@ -1568,13 +1668,24 @@ export default function PublicSharePage() {
                   content="点击顶栏「画布插图钉」定位具体元素，或在下方提交整页反馈。"
                 />
               </span>
-              <button
-                type="button"
-                onClick={() => setShowPins((v) => !v)}
-                className="text-[11px] font-normal text-[#8a8880] hover:text-[#181715]"
-              >
-                {showPins ? '隐藏图钉' : '显示图钉'}
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowPins((v) => !v)}
+                  className="text-[11px] font-normal text-[#8a8880] hover:text-[#181715]"
+                >
+                  {showPins ? '隐藏图钉' : '显示图钉'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCommentsOpen(false)}
+                  title="收起批注面板"
+                  aria-label="收起批注面板"
+                  className="hidden rounded-[5px] p-1 text-[#8a8880] hover:bg-black/[0.05] hover:text-[#181715] lg:inline-flex"
+                >
+                  <PanelRightClose className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
 
             <div className="thin-scroll -mx-1 my-2 flex-1 space-y-3 overflow-y-auto p-1 text-[12px]">

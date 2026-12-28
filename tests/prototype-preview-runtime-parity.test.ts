@@ -13,6 +13,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import {
   analyzePrototypeFlowGraph,
   detectPrototypeNaturalViewport,
+  resolveInitialPrototypeViewport,
+  translateUiText,
   type ProjectRecord,
 } from '../packages/shared/src/index.ts';
 import {
@@ -2297,3 +2299,112 @@ test(
     }
   }
 );
+
+test('Public Share & Stage 3 auto-detect natural mobile shells, guard multi-page desktop login+dashboard apps, and preserve full-height framed stage proportions', () => {
+  const baseGraph: ProjectRecord['productGraph'] = {
+    brief: '社区烘焙每日出炉预约',
+    designSystemSlug: 'duolingo',
+    wireframeTemplateSlug: 'wireframe-sketch',
+    prototypeTemplateSlug: 'web-prototype',
+    coreFeatures: [],
+    tensionCards: [],
+    genuiSurfaces: [],
+    tweaks: { densityScale: 1, fontMood: 'design-system', darkMode: false, themePolarity: 'auto' },
+    screens: [
+      { id: '1', code: '01', title: '今日出炉表', route: '/index', filePath: 'index.html' },
+      { id: '2', code: '02', title: '确认预订', route: '/checkout', filePath: 'checkout.html' },
+    ],
+  };
+
+  // 1. Auto-device mobile portrait prototype (all screens <= 520px shell) resolves initial viewport to 'mobile'
+  const mobileShellHtml = `<!doctype html><html><head><style>.shell{max-width:520px;min-height:100dvh;margin:auto}</style></head><body><div class="shell"><header>巷口烘焙</header><main>今日出炉</main></div></body></html>`;
+  const autoMobileProject = {
+    files: {
+      'index.html': mobileShellHtml,
+      'checkout.html': mobileShellHtml,
+    },
+    activeScreenFilePath: 'index.html',
+    productGraph: baseGraph,
+  };
+  assert.equal(
+    resolveInitialPrototypeViewport('wireframe-sketch', undefined, autoMobileProject),
+    'mobile'
+  );
+  assert.equal(
+    resolveInitialPrototypeViewport('wireframe-sketch', { device: 'auto' }, autoMobileProject),
+    'mobile'
+  );
+
+  // 2. Explicit desktop device override still opens in 'desktop' even if HTML has a narrow shell
+  assert.equal(
+    resolveInitialPrototypeViewport('wireframe-sketch', { device: 'desktop' }, autoMobileProject),
+    'desktop'
+  );
+
+  // 3. Unhydrated summary project (files: {}) under device: 'auto' defaults safely to 'desktop'
+  assert.equal(
+    resolveInitialPrototypeViewport('wireframe-sketch', undefined, {
+      files: {},
+      activeScreenFilePath: 'index.html',
+      listSummaryOnly: true,
+      productGraph: baseGraph,
+    }),
+    'desktop'
+  );
+
+  // 4. Multi-page desktop web app whose entry screen is a narrow login card (420px) + wide sibling dashboard (1200px) stays 'desktop'
+  const loginPlusDashboardProject = {
+    files: {
+      'login.html': `<!doctype html><html><head><style>.auth-card{max-width:420px;margin:auto}</style></head><body><main class="auth-card">Sign in</main></body></html>`,
+      'dashboard.html': `<!doctype html><html><head><style>.workspace{max-width:1280px;margin:auto}</style></head><body><div class="workspace">Board</div></body></html>`,
+    },
+    activeScreenFilePath: 'login.html',
+    productGraph: {
+      ...baseGraph,
+      prototypeConfig: { architecture: 'multi-page' as const, entryFilePath: 'login.html' },
+      screens: [
+        { id: '1', code: '01', title: 'Login', route: '/login', filePath: 'login.html' },
+        { id: '2', code: '02', title: 'Dashboard', route: '/dashboard', filePath: 'dashboard.html' },
+      ],
+    },
+  };
+  assert.equal(detectPrototypeNaturalViewport(loginPlusDashboardProject).device, 'desktop');
+  assert.equal(
+    resolveInitialPrototypeViewport('wireframe-sketch', undefined, loginPlusDashboardProject),
+    'desktop'
+  );
+
+  // 5. Public Share & ProjectRightWorkspace structural & bilingual contracts
+  const shareSrc = fs.readFileSync(
+    path.join(process.cwd(), 'apps/web/app/share/[slug]/page.tsx'),
+    'utf8'
+  );
+  const workspaceSrc = fs.readFileSync(
+    path.join(process.cwd(), 'apps/web/src/components/od/ProjectRightWorkspace.tsx'),
+    'utf8'
+  );
+
+  assert.match(
+    shareSrc,
+    /resolveInitialPrototypeViewport\(\s*normalized\.productGraph\.wireframeTemplateSlug,\s*normalized\.productGraph\.wireframeConfig,\s*normalized\s*\)/,
+    'Public Share page must pass normalized project into resolveInitialPrototypeViewport'
+  );
+  assert.match(
+    workspaceSrc,
+    /resolveInitialPrototypeViewport\(\s*project\.productGraph\.wireframeTemplateSlug,\s*project\.productGraph\.wireframeConfig,\s*project\s*\)/,
+    'ProjectRightWorkspace must pass project into resolveInitialPrototypeViewport'
+  );
+  assert.match(
+    shareSrc,
+    /data-share-device-shell=\{viewport\}/,
+    'Public Share page must wrap shareFrameRef in an outer device shell so inner pin coordinates stay 0px-offset aligned'
+  );
+  assert.match(
+    shareSrc,
+    /max-w-\[1600px\][\s\S]{0,120}?lg:h-full/,
+    'Public Share page must use a full-height desktop flex container instead of wasted 78vh fixed floor'
+  );
+  assert.equal(translateUiText('批注', 'en'), 'Comments');
+  assert.equal(translateUiText('收起批注面板', 'en'), 'Hide comments panel');
+  assert.equal(translateUiText('展开批注面板', 'en'), 'Show comments panel');
+});

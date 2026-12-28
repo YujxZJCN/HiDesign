@@ -615,18 +615,6 @@ export function formatWireframeLayoutLabel(layout: WireframeLayoutScope): string
 }
 
 /**
- * Maps a project's resolved wireframe target device to the initial Stage 3 (Prototype)
- * preview viewport preset so mobile-targeted projects open directly in the 390px mobile frame.
- */
-export function resolveInitialPrototypeViewport(
-  templateSlug?: string | null,
-  config?: WireframeLayoutConfig | null
-): 'desktop' | 'mobile' {
-  const resolved = resolveWireframeConfig(templateSlug || 'wireframe-sketch', config);
-  return resolved.effectiveDevice === 'mobile' ? 'mobile' : 'desktop';
-}
-
-/**
  * Compact badge text describing non-auto orthogonal settings (e.g. "桌面端 · 多屏流程").
  */
 export function formatWireframeConfigLabel(
