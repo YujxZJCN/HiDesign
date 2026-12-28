@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import vm from 'node:vm';
 import {
   applyDesignTweaksPatch,
   buildBrandAssetsFontFaceCss,
@@ -17,6 +18,7 @@ import {
 import { createWorkspaceBrandAsset } from '../packages/db/src/index';
 import { auditPrototypeHtml } from '../packages/agent-core/src/orchestrator';
 import {
+  buildRuntimeDynamicWebFontLoaderJs,
   buildStreamingPreviewShellHtml,
   countFirstFrameTelemetryIssues,
   formatSelfHealPromptFromTelemetry,
@@ -26,6 +28,7 @@ import {
   INJECT_MANAGED_TOKEN_KEYS,
   injectHiDesignPreviewBridges,
   resolveAutoGoogleFontLinkTag,
+  resolveAutoGoogleFontResolution,
   resolveAutoGoogleFontsHref,
 } from '../packages/open-design-kit/src/edit-mode/inject';
 import {
@@ -449,5 +452,171 @@ test('Workspace Brand Font Assets support .woff2, .woff, .ttf, and .otf magic-by
     if (prevDir === undefined) delete process.env.HIDESIGN_DATA_DIR;
     else process.env.HIDESIGN_DATA_DIR = prevDir;
     await fs.rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('Review hardening: malformed % URLs, commented @imports, cascade priority, custom font vars, CSSOM aliases & dynamic runtime loader', async () => {
+  // 1. Malformed percent-sequences in <link> or @import must never throw URIError, and commented-out @import must not suppress loading
+  const malformedHtml = `<!doctype html><html><head>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=100%Pure">
+    <style>
+      /* @import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;700&display=swap"); */
+      body { font-family: Inter, sans-serif; }
+    </style>
+  </head><body>Hi</body></html>`;
+  const safeInjected = injectHiDesignPreviewBridges(malformedHtml);
+  assert.ok(
+    safeInjected.includes('family=Inter:'),
+    'must survive malformed % in <link> and ignore commented-out @import'
+  );
+
+  // 2. Cascade priority + primary-before-secondary selection: 4+ author fonts must never starve active artistic Tweaks CJK/body faces
+  const fourAuthorFontsHtml = `<!doctype html><html lang="zh-CN"><head><style>
+    :root {
+      --font-a: "Plus Jakarta Sans", sans-serif;
+      --font-b: "Space Grotesk", sans-serif;
+      --font-c: "JetBrains Mono", monospace;
+      --font-d: "Outfit", sans-serif;
+    }
+    h1 { font-family: var(--font-display); }
+  </style></head><body><h1>巷口烘焙</h1></body></html>`;
+  const artisticTweaksCss = buildExplicitTweaksCss({
+    densityScale: 1,
+    fontMood: 'artistic',
+    darkMode: false,
+  });
+  const priorityHref = resolveAutoGoogleFontsHref(fourAuthorFontsHtml, [artisticTweaksCss, '']);
+  assert.ok(
+    priorityHref.includes('ZCOOL+XiaoWei') && priorityHref.includes('family=Inter:'),
+    `active artistic Tweaks CJK & body fonts must never be dropped: ${priorityHref}`
+  );
+
+  // 3. Non-web-exposed / single-OS font names ("SF Pro Display", "SF Mono", "Segoe UI") must not block cross-platform web fonts
+  const sfStackHtml = `<!doctype html><html><head><style>
+    body { font-family: "SF Pro Display", "Segoe UI", "Inter", sans-serif; }
+    code { font-family: "SF Mono", "JetBrains Mono", monospace; }
+  </style></head><body>Hi</body></html>`;
+  const sfHref = resolveAutoGoogleFontsHref(sfStackHtml);
+  assert.ok(sfHref.includes('family=Inter:'), 'SF Pro Display / Segoe UI must not suppress Inter');
+  assert.ok(sfHref.includes('JetBrains+Mono'), 'SF Mono must not suppress JetBrains Mono');
+
+  // 4. Common custom font CSS variables (--font, --mono, --display-font, --ff-sans) are detected & managed
+  const customVarsHtml = `<!doctype html><html><head><style>
+    :root {
+      --font: "Plus Jakarta Sans", sans-serif;
+      --mono: "JetBrains Mono", monospace;
+      --display-font: "LXGW WenKai", serif;
+      --ff-accent: "Syne", sans-serif;
+    }
+  </style></head><body>Hi</body></html>`;
+  const customRes = resolveAutoGoogleFontResolution(customVarsHtml);
+  assert.ok(customRes.href.includes('Plus+Jakarta+Sans'));
+  assert.ok(customRes.href.includes('JetBrains+Mono'));
+  assert.ok(customRes.href.includes('LXGW+WenKai+TC'));
+  assert.ok(customRes.href.includes('family=Syne:'));
+  assert.ok(
+    customRes.aliases.some(([alias, canon]) => alias === 'LXGW WenKai' && canon === 'LXGW WenKai TC'),
+    'LXGW WenKai must bridge to LXGW WenKai TC via CSSOM alias'
+  );
+  assert.ok(MANAGED_PREVIEW_TOKEN_KEYS.includes('--font') && MANAGED_PREVIEW_TOKEN_KEYS.includes('--mono'));
+  const monoTweakVars = buildExplicitTweaksVars({ densityScale: 1, fontMood: 'mono', darkMode: false });
+  assert.ok(monoTweakVars['--font'] && monoTweakVars['--mono']);
+
+  // 5. Spelling aliases (GeistMono, Feather Bold) emit data-hd-font-aliases unless provided via workspace @font-face
+  const featherLink = resolveAutoGoogleFontLinkTag(
+    `<style>:root { --font-display: "Feather Bold", "PingFang SC", sans-serif; --font-mono: "GeistMono", ui-monospace, monospace; }</style>`
+  );
+  assert.ok(featherLink.includes('family=Nunito:'));
+  assert.ok(featherLink.includes('family=Geist+Mono:'));
+  assert.ok(featherLink.includes('Feather Bold=Nunito'));
+  assert.ok(featherLink.includes('GeistMono=Geist Mono'));
+
+  const customFeatherFace = `@font-face { font-family: "Feather Bold"; src: url("data:font/woff2;base64,AAAA") format("woff2"); }`;
+  assert.equal(
+    resolveAutoGoogleFontsHref(
+      `<style>:root { --font-display: "Feather Bold", "PingFang SC", sans-serif; }</style>`,
+      [customFeatherFace]
+    ),
+    '',
+    'uploaded Brand Font @font-face must never be overridden by Google Font substitute'
+  );
+
+  // 6. Standalone HTML export includes <noscript> stylesheet fallback and zero data-od-sandbox-shim attributes
+  const standaloneOut = buildStandaloneInlinedHtml(
+    `<!doctype html><html><head><style>h1{font-family:"Feather Bold",sans-serif}</style></head><body><h1>08:00</h1></body></html>`,
+    '',
+    { densityScale: 1, fontMood: 'design-system', darkMode: false }
+  );
+  assert.ok(standaloneOut.includes('<noscript><link rel="stylesheet"'));
+  assert.equal(standaloneOut.includes('data-od-sandbox-shim'), false);
+
+  // 7. Dynamic runtime loader handles Geist alongside Geist+Mono (zero prefix collision) and CSS `font:` shorthand
+  const links: Array<{ href: string; getAttribute: (k: string) => string }> = [
+    {
+      href: 'https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500;600&display=swap',
+      getAttribute(k: string) {
+        return k === 'href' ? this.href : '';
+      },
+    },
+  ];
+  const ctx: Record<string, unknown> = {
+    window: { addEventListener() {} },
+    document: {
+      head: {
+        querySelectorAll() {
+          return links;
+        },
+        appendChild(el: { href?: string }) {
+          if (el.href) {
+            const href = el.href;
+            links.push({
+              href,
+              getAttribute(k: string) {
+                return k === 'href' ? this.href : '';
+              },
+            });
+          }
+        },
+      },
+      querySelectorAll() {
+        return [];
+      },
+      getElementById() {
+        return null;
+      },
+      createElement() {
+        return { setAttribute() {} };
+      },
+    },
+  };
+  vm.createContext(ctx);
+  vm.runInContext(buildRuntimeDynamicWebFontLoaderJs(), ctx);
+  const ensureFn = ctx.ensureDynamicGoogleFonts as (css: string) => void;
+  ensureFn('--font-sans: "Geist", sans-serif; font: 700 28px/1.2 "Ma Shan Zheng", cursive;');
+  assert.equal(links.length, 2, 'must mount dynamic <link> for Geist and shorthand Ma Shan Zheng');
+  assert.ok(links[1].href.includes('family=Geist:'));
+  assert.ok(links[1].href.includes('family=Ma+Shan+Zheng'));
+
+  // 8. Built-in brand-inspired Design Systems resolve open-source pairings while system-native ones remain zero-webfont
+  for (const pairedSlug of ['claude', 'airbnb', 'spotify', 'supabase', 'cursor', 'discord', 'slack', 'figma', 'framer', 'elevenlabs', 'raycast']) {
+    const css = await fs.readFile(
+      path.join(process.cwd(), 'assets/design-systems', pairedSlug, 'tokens.css'),
+      'utf8'
+    );
+    assert.ok(
+      resolveAutoGoogleFontsHref('', [css]).startsWith('https://fonts.googleapis.com/css2?'),
+      `${pairedSlug}/tokens.css must resolve open-source Google Fonts`
+    );
+  }
+  for (const systemOnlySlug of ['apple', 'github', 'atelier-zero', 'brutalism']) {
+    const css = await fs.readFile(
+      path.join(process.cwd(), 'assets/design-systems', systemOnlySlug, 'tokens.css'),
+      'utf8'
+    );
+    assert.equal(
+      resolveAutoGoogleFontsHref('', [css]),
+      '',
+      `${systemOnlySlug}/tokens.css is intentionally system-native and must not fetch web fonts`
+    );
   }
 });

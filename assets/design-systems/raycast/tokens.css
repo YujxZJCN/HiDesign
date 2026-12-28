@@ -62,7 +62,7 @@
   /* ─── Typography ───────────────────────────────────────────────── */
   --font-display: "Inter", "Inter Fallback", "SF Pro Display", -apple-system, system-ui, "Segoe UI", Roboto, sans-serif;
   --font-body:    "Inter", "Inter Fallback", "SF Pro Text", -apple-system, system-ui, "Segoe UI", Roboto, sans-serif;
-  --font-mono:    "GeistMono", ui-monospace, "SF Mono", "Roboto Mono", Menlo, Monaco, Consolas, monospace;
+  --font-mono:    "GeistMono", "Geist Mono", ui-monospace, "SF Mono", "Roboto Mono", Menlo, Monaco, Consolas, monospace;
 
   /* Type scale — DESIGN.md §3 Typography Hierarchy.
    * Display Hero (64px) → text-4xl; Section Display (≈40–56px) → text-3xl;

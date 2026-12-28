@@ -54,7 +54,7 @@
    * This is the defining typographic choice: lightness creates intrigue.
    * Inter for all body/UI with positive letter-spacing for airy reading.
    * WaldenburgFH bold uppercase ONLY for specific CTA button labels. */
-  --font-display: "Waldenburg", "Waldenburg Fallback", system-ui, sans-serif;
+  --font-display: "Waldenburg", "Waldenburg Fallback", "Space Grotesk", system-ui, sans-serif;
   --font-body: "Inter", "Inter Fallback", system-ui, -apple-system, sans-serif;
   --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 

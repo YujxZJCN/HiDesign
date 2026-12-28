@@ -135,7 +135,7 @@
    * code. All three lead with the custom faces and fall back to
    * system sans/mono so artifacts render legibly even when the
    * Framer-licensed fonts are not loaded. */
-  --font-display: "GT Walsheim Framer Medium", "GT Walsheim Medium", "GT Walsheim", -apple-system, "Segoe UI", Inter, sans-serif;
+  --font-display: "GT Walsheim Framer Medium", "GT Walsheim Medium", "GT Walsheim", "Plus Jakarta Sans", Inter, -apple-system, "Segoe UI", sans-serif;
   --font-body: "Inter Variable", "Inter", -apple-system, "Segoe UI", Arial, sans-serif;
   --font-mono: "Azeret Mono", ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
 

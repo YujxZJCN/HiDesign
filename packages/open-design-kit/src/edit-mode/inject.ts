@@ -20,7 +20,10 @@ import {
   hoistCssImportsInHtmlStyles,
   hoistCssImportsInStyleText,
   resolveAutoGoogleFontLinkTag,
+  resolveAutoGoogleFontResolution,
   resolveAutoGoogleFontsHref,
+  type AutoGoogleFontResolution,
+  type GoogleFontEntry,
 } from './fontRuntime';
 
 export {
@@ -29,7 +32,10 @@ export {
   hoistCssImportsInHtmlStyles,
   hoistCssImportsInStyleText,
   resolveAutoGoogleFontLinkTag,
+  resolveAutoGoogleFontResolution,
   resolveAutoGoogleFontsHref,
+  type AutoGoogleFontResolution,
+  type GoogleFontEntry,
 };
 
 export type { ManualEditInjectorHooks };
@@ -161,20 +167,26 @@ export const INJECT_MANAGED_TOKEN_KEYS: readonly string[] = [
   '--radius-md',
   '--radius-lg',
   '--pad-scale',
+  '--font',
   '--font-body',
   '--font-display',
   '--font-sans',
   '--font-heading',
   '--font-sign',
   '--font-mono',
+  '--mono',
 ] as const;
 
 const HIDESIGN_TOKEN_ALIASES_STYLE = `<style data-od-sandbox-shim id="hidesign-token-aliases">
-  /* Map standard OpenDesign tokens (--fg, --radius-md) into artifact semantic aliases
+  /* Map standard OpenDesign tokens (--fg, --radius-md, --font-*) into artifact semantic aliases
      BEFORE the prototype's own <style> so custom prototype :root declarations always win. */
   :root {
     --ink: var(--fg, #141413);
     --radius: var(--radius-md, 6px);
+    --font: var(--font-body);
+    --font-sans: var(--font-body);
+    --font-heading: var(--font-display);
+    --mono: var(--font-mono);
   }
 </style>`;
 
@@ -1903,7 +1915,7 @@ function buildHiDesignRuntimeBridgeScript(
         } else {
           var strVal = String(msg.cssVars[k]);
           document.documentElement.style.setProperty(k, strVal);
-          if (k.indexOf('--font-') === 0) fontSamples.push(strVal);
+          if (k === '--font' || k === '--mono' || k.indexOf('--font-') === 0) fontSamples.push(strVal);
         }
       });
       if (fontSamples.length > 0) ensureDynamicGoogleFonts(fontSamples.join('; '));
@@ -4881,11 +4893,64 @@ export function buildStreamingPreviewShellHtml(
   function hoistStreamImports(css) {
     if (!css || css.indexOf('@import') === -1) return css;
     var imports = [];
-    var stripped = css.replace(/@import\\s+(?:url\\([^)]*\\)|"[^"]*"|'[^']*')[^;]*;/gi, function (m) {
-      imports.push(m.trim());
-      return '';
-    });
-    return imports.length ? imports.join('\\n') + '\\n' + stripped : css;
+    var out = '';
+    var i = 0;
+    var len = css.length;
+    var braceDepth = 0;
+    var parenDepth = 0;
+    function skipQ(pos) {
+      var q = css.charAt(pos);
+      var k = pos + 1;
+      while (k < len) {
+        if (css.charAt(k) === '\\\\') { k += 2; continue; }
+        if (css.charAt(k) === q) return k + 1;
+        k++;
+      }
+      return len;
+    }
+    while (i < len) {
+      var ch = css.charAt(i);
+      if (ch === '/' && css.charAt(i + 1) === '*') {
+        var ce = css.indexOf('*/', i + 2);
+        var nextEnd = ce === -1 ? len : ce + 2;
+        out += css.slice(i, nextEnd);
+        i = nextEnd;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        var qe = skipQ(i);
+        out += css.slice(i, qe);
+        i = qe;
+        continue;
+      }
+      if (ch === '{') { braceDepth++; out += ch; i++; continue; }
+      if (ch === '}') { braceDepth = Math.max(0, braceDepth - 1); out += ch; i++; continue; }
+      if (ch === '(') { parenDepth++; out += ch; i++; continue; }
+      if (ch === ')') { parenDepth = Math.max(0, parenDepth - 1); out += ch; i++; continue; }
+      if (braceDepth === 0 && parenDepth === 0 && ch === '@' && /^@import(?:\\s|["'(])/i.test(css.slice(i, i + 12))) {
+        var p = i + 7;
+        var pp = 0;
+        var ok = false;
+        while (p < len) {
+          var c = css.charAt(p);
+          if (c === '/' && css.charAt(p + 1) === '*') { var cEnd = css.indexOf('*/', p + 2); p = cEnd === -1 ? len : cEnd + 2; continue; }
+          if (c === '"' || c === "'") { p = skipQ(p); continue; }
+          if (c === '(') pp++;
+          else if (c === ')') pp = Math.max(0, pp - 1);
+          else if (c === '{' && pp === 0) break;
+          else if (c === ';' && pp === 0) { p++; ok = true; break; }
+          p++;
+        }
+        if (ok) {
+          imports.push(css.slice(i, p).trim());
+          i = p;
+          continue;
+        }
+      }
+      out += ch;
+      i++;
+    }
+    return imports.length ? imports.join('\\n') + '\\n' + out : css;
   }
   function scrubNodeTree(root) {
     if (!root || !root.querySelectorAll) return;

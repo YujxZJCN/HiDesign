@@ -47,12 +47,14 @@ export const MANAGED_PREVIEW_TOKEN_KEYS: readonly string[] = [
   '--radius-md',
   '--radius-lg',
   '--pad-scale',
+  '--font',
   '--font-body',
   '--font-display',
   '--font-sans',
   '--font-heading',
   '--font-sign',
   '--font-mono',
+  '--mono',
 ] as const;
 
 export function normalizePrototypeViewState(raw?: string | null): PrototypeViewState {
@@ -658,9 +660,10 @@ export function buildExplicitTweaksVars(
     // never hijack English words or numerals, and provide cross-platform macOS/Windows/Linux CJK fallbacks.
     if (safeTweaks.fontMood === 'editorial') {
       const displayStack =
-        '"Source Serif 4", Newsreader, Georgia, "Noto Serif SC", "Songti SC", "STSong", SimSun, serif';
+        '"Source Serif 4", Georgia, "Noto Serif SC", "Songti SC", "STSong", SimSun, serif';
       const bodyStack =
         '"Source Serif 4", Georgia, "Noto Serif SC", "Songti SC", "STSong", SimSun, serif';
+      vars['--font'] = bodyStack;
       vars['--font-display'] = displayStack;
       vars['--font-heading'] = displayStack;
       vars['--font-sign'] = displayStack;
@@ -669,17 +672,20 @@ export function buildExplicitTweaksVars(
     } else if (safeTweaks.fontMood === 'mono') {
       const monoStack =
         '"JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, "PingFang SC", "Microsoft YaHei", monospace';
+      vars['--font'] = monoStack;
       vars['--font-display'] = monoStack;
       vars['--font-heading'] = monoStack;
       vars['--font-sign'] = monoStack;
       vars['--font-body'] = monoStack;
       vars['--font-sans'] = monoStack;
       vars['--font-mono'] = monoStack;
+      vars['--mono'] = monoStack;
     } else if (safeTweaks.fontMood === 'rounded') {
       const displayStack =
-        'Nunito, Fredoka, "ZCOOL KuaiLe", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif';
+        'Nunito, "ZCOOL KuaiLe", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif';
       const bodyStack =
         'Nunito, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif';
+      vars['--font'] = bodyStack;
       vars['--font-display'] = displayStack;
       vars['--font-heading'] = displayStack;
       vars['--font-sign'] = displayStack;
@@ -687,9 +693,10 @@ export function buildExplicitTweaksVars(
       vars['--font-sans'] = bodyStack;
     } else if (safeTweaks.fontMood === 'artistic') {
       const displayStack =
-        'Fraunces, "Playfair Display", "ZCOOL XiaoWei", "Ma Shan Zheng", "LXGW WenKai TC", "Kaiti SC", STKaiti, KaiTi, serif';
+        'Fraunces, "ZCOOL XiaoWei", "Kaiti SC", STKaiti, KaiTi, Georgia, serif';
       const bodyStack =
         'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif';
+      vars['--font'] = bodyStack;
       vars['--font-display'] = displayStack;
       vars['--font-heading'] = displayStack;
       vars['--font-sign'] = displayStack;
@@ -698,6 +705,7 @@ export function buildExplicitTweaksVars(
     } else {
       const sansStack =
         'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif';
+      vars['--font'] = sansStack;
       vars['--font-display'] = sansStack;
       vars['--font-heading'] = sansStack;
       vars['--font-sign'] = sansStack;

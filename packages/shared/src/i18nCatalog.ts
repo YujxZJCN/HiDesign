@@ -3217,4 +3217,8 @@ export const ZH_TO_EN_EXACT: Readonly<Record<string, string>> = {
     'Artistic Signage (ZCOOL XiaoWei / Ma Shan Zheng / Fraunces)',
   '圆润亲和标题（Nunito / 站酷快乐体）':
     'Rounded Friendly Display (Nunito / ZCOOL KuaiLe)',
+  '自定义品牌字体仅支持 .woff2 / .woff / .ttf / .otf 格式':
+    'Custom brand fonts only support .woff2, .woff, .ttf, or .otf formats',
+  '无效的字体文件（需包含有效的 wOF2 / wOFF / TTF / OTTO 文件头签名）':
+    'Invalid font file (missing valid wOF2 / wOFF / TTF / OTTO header signature)',
 };

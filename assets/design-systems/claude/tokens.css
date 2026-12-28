@@ -57,9 +57,9 @@
    * Anthropic Serif (Georgia fallback) for all headlines — the single
    * weight (500) gives every heading the gravitas of a published title.
    * Anthropic Sans for all UI/body — quiet functional efficiency. */
-  --font-display: "Anthropic Serif", Georgia, "Times New Roman", serif;
-  --font-body: "Anthropic Sans", "Arial", system-ui, -apple-system, sans-serif;
-  --font-mono: "Anthropic Mono", ui-monospace, "JetBrains Mono", Menlo, monospace;
+  --font-display: "Anthropic Serif", "Newsreader", Georgia, "Times New Roman", serif;
+  --font-body: "Anthropic Sans", "Plus Jakarta Sans", system-ui, -apple-system, "Arial", sans-serif;
+  --font-mono: "Anthropic Mono", "JetBrains Mono", ui-monospace, Menlo, monospace;
 
   /* Type scale — DESIGN.md §3 Typography Rules.
    * 64px hero → 52px section → 36px sub → 32px card → 25px small */

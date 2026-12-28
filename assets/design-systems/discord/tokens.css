@@ -55,9 +55,9 @@
   --danger:  #f23f43;                  /* status-dnd / destructive red */
 
   /* ─── Typography ───────────────────────────────────────────────── */
-  --font-display: "gg sans", "Helvetica Neue", Helvetica, Arial, sans-serif;
-  --font-body:    "gg sans", "Helvetica Neue", Helvetica, Arial, sans-serif;
-  --font-mono:    "gg mono", Consolas, "Andale Mono", "Courier New", Courier, monospace;
+  --font-display: "gg sans", "Plus Jakarta Sans", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --font-body:    "gg sans", "Plus Jakarta Sans", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --font-mono:    "gg mono", "JetBrains Mono", Consolas, "Andale Mono", "Courier New", Courier, monospace;
 
   /* Type scale — DESIGN.md §Typography Hierarchy.
    * Discord: 56px display, 24px page heading, 16px body (never shrinks).

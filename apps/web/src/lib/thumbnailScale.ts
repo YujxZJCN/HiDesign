@@ -24,6 +24,7 @@ import { makeExternalFontLinksNonBlocking } from './versionPreviewDoc';
 import {
   buildOpaqueOriginBrowserApiShimsJs,
   buildPrototypeSandboxCspMetaTag,
+  buildRuntimeDynamicWebFontLoaderJs,
   hoistCssImportsInHtmlStyles,
   hoistCssImportsInStyleText,
   resolveAutoGoogleFontLinkTag,
@@ -794,9 +795,35 @@ function buildThumbnailReadonlyShimScript(opts: {
     }
 
     origSetTimeout(freezeIdleTimers, 2200);
+    ${buildRuntimeDynamicWebFontLoaderJs()}
     window.addEventListener('load', function(){
       silenceMedia();
       applyThumbViewState();
+      var notifyThumbFontsReady = function () {
+        try {
+          if (window.parent && window.parent !== window && typeof window.parent.postMessage === 'function') {
+            window.parent.postMessage({ type: 'HIDESIGN_THUMB_FONTS_READY', filePath: SCREEN }, '*');
+          }
+        } catch (_) {}
+      };
+      try {
+        var pendingFontLinks = document.head
+          ? Array.prototype.slice.call(document.head.querySelectorAll('link[rel="stylesheet"][href*="fonts."]'))
+          : [];
+        for (var fl = 0; fl < pendingFontLinks.length; fl++) {
+          if (pendingFontLinks[fl].media === 'print' && pendingFontLinks[fl].sheet) {
+            pendingFontLinks[fl].media = 'all';
+          }
+        }
+        __hdSyncFontAliases();
+        if (document.fonts && document.fonts.ready && typeof document.fonts.ready.then === 'function') {
+          document.fonts.ready.then(notifyThumbFontsReady, notifyThumbFontsReady);
+        } else {
+          notifyThumbFontsReady();
+        }
+      } catch (_) {
+        notifyThumbFontsReady();
+      }
       origSetTimeout(freezeIdleTimers, 600);
     }, { once: true });
   } catch (e) {}

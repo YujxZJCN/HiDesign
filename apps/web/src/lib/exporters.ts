@@ -11,6 +11,7 @@ import {
 } from '@hidesign/shared';
 import {
   buildOpaqueOriginBrowserApiShimsJs,
+  buildRuntimeDynamicWebFontLoaderJs,
   HIDESIGN_DECLARATIVE_STATE_CORE_CSS,
   hoistCssImportsInHtmlStyles,
   hoistCssImportsInStyleText,
@@ -148,7 +149,7 @@ export function buildZipArchive(
 }
 
 export const BASE_TOKEN_ALIASES_CSS =
-  ':root { --ink: var(--fg, #141413); --radius: var(--radius-md, 6px); }';
+  ':root { --ink: var(--fg, #141413); --radius: var(--radius-md, 6px); --font: var(--font-body); --font-sans: var(--font-body); --font-heading: var(--font-display); --mono: var(--font-mono); }';
 
 export const DECLARATIVE_STATE_DEFAULT_CSS = HIDESIGN_DECLARATIVE_STATE_CORE_CSS.trim();
 
@@ -165,6 +166,7 @@ export function buildExplicitTweaksCss(
 }
 
 const OFFLINE_MULTI_PAGE_NAV_SCRIPT = `<script id="hidesign-offline-nav">(function(){
+  ${buildRuntimeDynamicWebFontLoaderJs({ includeSandboxShimAttr: false })}
   try {
     function makeMemStorage(){
       var store = Object.create(null);

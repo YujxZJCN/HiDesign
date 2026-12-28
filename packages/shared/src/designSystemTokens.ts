@@ -74,7 +74,7 @@ export const DESIGN_SYSTEM_DISPLAY_FONT_PRESETS: readonly FontStackPreset[] = [
     id: 'cjk-serif',
     label: '人文编辑衬线（宋体 / 思源宋体 / Georgia）',
     stack:
-      '"Source Serif 4", Newsreader, Georgia, "Noto Serif SC", "Songti SC", "STSong", SimSun, serif',
+      '"Source Serif 4", Georgia, "Noto Serif SC", "Songti SC", "STSong", SimSun, serif',
   },
   {
     id: 'geometric-bold',
@@ -85,13 +85,13 @@ export const DESIGN_SYSTEM_DISPLAY_FONT_PRESETS: readonly FontStackPreset[] = [
     id: 'artistic-sign',
     label: '艺术手写招牌（站酷小薇 / 马善政 / Fraunces）',
     stack:
-      'Fraunces, "Playfair Display", "ZCOOL XiaoWei", "Ma Shan Zheng", "LXGW WenKai TC", "Kaiti SC", STKaiti, KaiTi, serif',
+      'Fraunces, "ZCOOL XiaoWei", "Kaiti SC", STKaiti, KaiTi, Georgia, serif',
   },
   {
     id: 'rounded-friendly',
     label: '圆润亲和标题（Nunito / 站酷快乐体）',
     stack:
-      'Nunito, Fredoka, "ZCOOL KuaiLe", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif',
+      'Nunito, "ZCOOL KuaiLe", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif',
   },
   {
     id: 'system-ui',
