@@ -532,7 +532,7 @@ export function formatModelErrorForUser(
     if (/timeout|timed out|超时|econnrefused|enotfound|network/i.test(lower)) {
       return {
         error: `${cliName} 执行超时或网络连接异常`,
-        hint: '请检查本机网络/代理配置，或打开右上角「模型配置」点击「测试连通性」排查。',
+        hint: '请检查本机网络/代理配置，或打开右上角「模型配置」点击「测试连接」排查。',
       };
     }
     if (/mcp|hidesign/i.test(lower) && /failed|error/i.test(lower)) {

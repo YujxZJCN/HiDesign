@@ -245,6 +245,7 @@ const ZH_TO_EN_PATTERNS: readonly PatternRule[] = [
   [/^确认导入\s*\((\d+)\s*套\)$/, (_m, n) => `Import (${pluralEn(n, 'system')})`],
   [/^已识别\s*(\d+)\s*套设计规范$/, (_m, n) => `Detected ${pluralEn(n, 'design system')}`],
   [/^已添加的模型\s*\((\d+)\)$/, (_m, n) => `Saved Models (${n})`],
+  [/^已配置模型\s*\((\d+)\)$/, (_m, n) => `Configured Models (${n})`],
   [/^我的工作空间\s*\((\d+)\)$/, (_m, n) => `My Workspaces (${n})`],
   [/^空间成员\s*[（(](\d+)[）)]$/, (_m, n) => `Members (${n})`],
   [/^全部成员\s*\((\d+)\)$/, (_m, n) => `All Members (${n})`],

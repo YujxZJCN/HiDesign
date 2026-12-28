@@ -39,6 +39,7 @@ import {
   evaluateStageWorkflow,
   extractHtmlTitle,
   formatModelDisplayLabel,
+  getAiProviderLabel,
   getAiProviderShortTag,
   getArtifactVersionKey,
   getBranchDisplayLabel,
@@ -5570,7 +5571,7 @@ export const OpenDesignApp: React.FC<{
       notify(
         isLocalCliProvider(savedProvider)
           ? `已启用本地 CLI：${formatModelDisplayLabel(savedProvider, savedModel)}`
-          : `已保存模型配置：${savedProvider} / ${savedModel}`
+          : `已保存模型配置：${getAiProviderLabel(savedProvider)} / ${savedModel}`
       );
     } else {
       const saveErr = new Error(json.error || '配置保存失败') as Error & { hint?: string };
@@ -5658,7 +5659,7 @@ export const OpenDesignApp: React.FC<{
         };
         if (res.ok && json.vault) {
           setVaultStatus(json.vault);
-          notify('已更新多模型智能路由与容灾策略');
+          notify('已更新任务模型分配');
         } else {
           notify(json.error || '更新模型路由策略失败');
         }
@@ -5712,7 +5713,11 @@ export const OpenDesignApp: React.FC<{
     ? formatModelDisplayLabel(activeProvider, vaultStatus.model || byok.model, locale)
     : '';
   const activeChromeModelLabel = isLiveModel
-    ? getAiProviderShortTag(activeProvider, locale)
+    ? isLocalCliProvider(activeProvider)
+      ? getAiProviderShortTag(activeProvider, locale)
+      : getAiProviderLabel(activeProvider, locale) === 'Google AI Studio'
+        ? 'Google'
+        : getAiProviderLabel(activeProvider, locale)
     : '';
 
   const openDesignSystemModal = useCallback(

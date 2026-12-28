@@ -49,6 +49,7 @@ import {
 import {
   countSanitizedSemanticSketchElements,
   formatModelDisplayLabel,
+  getAiProviderLabel,
   getAiProviderShortTag,
   getDesignSystemSourceShortBadge,
   isLocalCliProvider,
@@ -2632,7 +2633,6 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
             >
               <div className="px-2 py-1 text-[10.5px] font-medium text-[#8a8880]">
                 {isEn ? 'Configured Models' : '已配置模型'}
-                {vaultProvider ? ` · ${getAiProviderShortTag(vaultProvider)}` : ''}
               </div>
               {configuredModels.length === 0 ? (
                 <div className="px-2 py-2 text-[11.5px] text-[#8a8880]">
@@ -2686,7 +2686,13 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
                           <RawText>{itemLabel}</RawText>
                         </span>
                         <span className="shrink-0 font-mono text-[10px] opacity-70">
-                          {active ? tx('当前', 'Active') : getAiProviderShortTag(m.provider)}
+                          {`${
+                            isLocalCliProvider(m.provider)
+                              ? getAiProviderShortTag(m.provider, locale)
+                              : getAiProviderLabel(m.provider, locale) === 'Google AI Studio'
+                                ? 'Google'
+                                : getAiProviderLabel(m.provider, locale)
+                          }${active ? ` · ${tx('默认', 'Default')}` : ''}`}
                         </span>
                       </button>
                     );

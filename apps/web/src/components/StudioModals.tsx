@@ -86,6 +86,75 @@ import { StudioSelect } from './od/StudioSelect';
 import { LanguageSwitcher } from './od/LanguageSwitcher';
 import { RawText, useI18n } from '../lib/i18n';
 
+function normalizeUiBaseUrl(baseUrl?: string): string {
+  return (baseUrl || '').trim().replace(/\/+$/, '').toLowerCase();
+}
+
+function formatLocalCliAuthDetail(detail: string | undefined, isEn: boolean, t: (s: string) => string): string {
+  const trimmed = (detail || '').trim();
+  if (!trimmed) return isEn ? 'Local auth ready' : '本地授权就绪';
+  if (!isEn) {
+    if (/^logged in using chatgpt$/i.test(trimmed)) return '已通过 ChatGPT 账号登录';
+    if (/^logged in using api key$/i.test(trimmed)) return '已通过 API Key 登录';
+  }
+  return t(trimmed);
+}
+
+function formatProviderBadgeLabel(provider: AiProviderId, locale: 'zh' | 'en'): string {
+  switch (provider) {
+    case 'local-codex':
+      return locale === 'en' ? 'Codex Local' : 'Codex 本地';
+    case 'local-claude':
+      return locale === 'en' ? 'Claude Local' : 'Claude 本地';
+    case 'openrouter':
+      return 'OpenRouter';
+    case 'anthropic':
+      return 'Anthropic';
+    case 'google':
+      return 'Google';
+    case 'openai':
+      return 'OpenAI';
+    case 'deepseek':
+      return 'DeepSeek';
+  }
+}
+
+function formatSavedModelGatewaySuffix(
+  m: Pick<SavedModelProfile, 'id' | 'provider' | 'model' | 'baseUrl'>,
+  list: ReadonlyArray<Pick<SavedModelProfile, 'id' | 'provider' | 'model'>>,
+  locale: 'zh' | 'en'
+): string {
+  if (isLocalCliProvider(m.provider)) return '';
+  const hasCollision = list.some(
+    (other) => other.id !== m.id && other.provider === m.provider && other.model === m.model
+  );
+  if (!hasCollision) return '';
+  if (m.baseUrl) {
+    try {
+      return ` (${new URL(m.baseUrl).host})`;
+    } catch {
+      return ` (${m.baseUrl})`;
+    }
+  }
+  return locale === 'en' ? ' (Official)' : ' (官方直连)';
+}
+
+function formatRoutingModelOptionLabel(
+  m: Pick<SavedModelProfile, 'id' | 'provider' | 'model' | 'baseUrl'>,
+  list: ReadonlyArray<Pick<SavedModelProfile, 'id' | 'provider' | 'model'>>,
+  locale: 'zh' | 'en'
+): string {
+  const modelLabel =
+    isLocalCliProvider(m.provider) && m.model === LOCAL_CLI_DEFAULT_MODEL
+      ? locale === 'en'
+        ? 'CLI Default'
+        : 'CLI 默认'
+      : formatModelDisplayLabel(m.provider, m.model, locale);
+  const gatewaySuffix = formatSavedModelGatewaySuffix(m, list, locale);
+  const providerLabel = formatProviderBadgeLabel(m.provider, locale);
+  return `${modelLabel}${gatewaySuffix} · ${providerLabel}`;
+}
+
 export const ModelSettingsModal: React.FC<{
   open: boolean;
   config: ByokProviderConfig;
@@ -123,6 +192,7 @@ export const ModelSettingsModal: React.FC<{
 }) => {
   const { locale, isEn, t, tx, localizeNode } = useI18n();
   const [draft, setDraft] = useState<ByokProviderConfig>(config);
+  const [isAddingNew, setIsAddingNew] = useState(false);
   const [liveUsage, setLiveUsage] = useState<UsageSummaryRecord | null>(usage);
   const onUsageChangeRef = useRef(onUsageChange);
   onUsageChangeRef.current = onUsageChange;
@@ -130,6 +200,9 @@ export const ModelSettingsModal: React.FC<{
   onRequireAuthRef.current = onRequireAuth;
   const usageFetchAbortRef = useRef<AbortController | null>(null);
   const usageSeqRef = useRef(0);
+  const modelInputRef = useRef<HTMLInputElement | null>(null);
+  const wasOpenRef = useRef(false);
+  const prevActiveSigRef = useRef('');
   const [authTab, setAuthTab] = useState<'cloud' | 'local'>(
     isLocalCliProvider(config.provider) ? 'local' : 'cloud'
   );
@@ -158,6 +231,84 @@ export const ModelSettingsModal: React.FC<{
     [vaultStatus.savedModels]
   );
 
+  const effectiveSavedModels: SavedModelProfile[] = useMemo(() => {
+    if (savedModels.length > 0) return savedModels;
+    if (vaultStatus.configured && vaultStatus.provider && vaultStatus.model) {
+      const trimmedModel = vaultStatus.model.trim();
+      return [
+        {
+          id: vaultStatus.activeModelId || `${vaultStatus.provider}::${trimmedModel}`,
+          provider: vaultStatus.provider,
+          model: trimmedModel,
+          baseUrl: vaultStatus.baseUrl,
+          keyPreview: vaultStatus.keyPreview || '',
+          visionOverride: vaultStatus.visionOverride,
+          visionSupported: vaultStatus.visionSupported,
+          updatedAt: vaultStatus.updatedAt || '',
+        },
+      ];
+    }
+    return [];
+  }, [savedModels, vaultStatus]);
+
+  const resolvedActiveModelId = useMemo(() => {
+    if (vaultStatus.activeModelId) return vaultStatus.activeModelId;
+    if (vaultStatus.configured && vaultStatus.provider && vaultStatus.model) {
+      const exact = effectiveSavedModels.find(
+        (m) =>
+          m.provider === vaultStatus.provider &&
+          m.model.trim() === vaultStatus.model!.trim() &&
+          (isLocalCliProvider(m.provider) ||
+            normalizeUiBaseUrl(m.baseUrl) === normalizeUiBaseUrl(vaultStatus.baseUrl))
+      );
+      return exact?.id || `${vaultStatus.provider}::${vaultStatus.model.trim()}`;
+    }
+    return effectiveSavedModels[0]?.id || '';
+  }, [vaultStatus, effectiveSavedModels]);
+
+  const buildDefaultDraft = (): { tab: 'cloud' | 'local'; nextDraft: ByokProviderConfig } => {
+    const activeProfile =
+      effectiveSavedModels.find((m) => m.id === resolvedActiveModelId) || effectiveSavedModels[0];
+    const effectiveProvider =
+      activeProfile?.provider || config.provider || vaultStatus.provider || 'openrouter';
+    const isLocal = isLocalCliProvider(effectiveProvider);
+    const sameVaultProvider = Boolean(
+      vaultStatus.configured && vaultStatus.provider === effectiveProvider
+    );
+    const matchingSaved =
+      activeProfile && activeProfile.provider === effectiveProvider
+        ? activeProfile
+        : effectiveSavedModels.find(
+            (m) => m.provider === effectiveProvider && (!config.model || m.model === config.model)
+          );
+    return {
+      tab: isLocal ? 'local' : 'cloud',
+      nextDraft: {
+        provider: effectiveProvider,
+        model:
+          matchingSaved?.model ||
+          config.model?.trim() ||
+          (sameVaultProvider ? vaultStatus.model?.trim() || '' : '') ||
+          (isLocal ? LOCAL_CLI_DEFAULT_MODEL : ''),
+        baseUrl: isLocal
+          ? ''
+          : matchingSaved
+            ? matchingSaved.baseUrl ?? ''
+            : sameVaultProvider
+              ? config.baseUrl ?? vaultStatus.baseUrl ?? ''
+              : config.baseUrl ?? '',
+        apiKey: isLocal ? '' : config.apiKey || '',
+        visionSupported: matchingSaved
+          ? matchingSaved.visionOverride
+          : sameVaultProvider
+            ? typeof config.visionSupported === 'boolean'
+              ? config.visionSupported
+              : vaultStatus.visionOverride
+            : config.visionSupported,
+      },
+    };
+  };
+
   const fetchLocalRuntimes = async (forceRefresh = false, signal?: AbortSignal) => {
     setDetectingLocal(true);
     try {
@@ -183,46 +334,41 @@ export const ModelSettingsModal: React.FC<{
   };
 
   useEffect(() => {
-    if (!open) return;
-    const effectiveProvider = config.provider || vaultStatus.provider || 'openrouter';
-    const isLocal = isLocalCliProvider(effectiveProvider);
-    const sameVaultProvider = Boolean(
-      vaultStatus.configured && vaultStatus.provider === effectiveProvider
-    );
-    const matchingSaved = savedModels.find(
-      (m) => m.provider === effectiveProvider && (!config.model || m.model === config.model)
-    );
-    setAuthTab(isLocal ? 'local' : 'cloud');
-    setDraft({
-      provider: effectiveProvider,
-      model:
-        config.model?.trim() ||
-        (sameVaultProvider ? vaultStatus.model?.trim() : '') ||
-        matchingSaved?.model ||
-        (isLocal ? LOCAL_CLI_DEFAULT_MODEL : ''),
-      baseUrl: isLocal
-        ? ''
-        : sameVaultProvider
-          ? config.baseUrl ?? vaultStatus.baseUrl ?? ''
-          : matchingSaved
-            ? config.baseUrl ?? matchingSaved.baseUrl ?? ''
-            : config.baseUrl ?? '',
-      apiKey: isLocal ? '' : config.apiKey || '',
-      visionSupported: sameVaultProvider
-        ? typeof config.visionSupported === 'boolean'
-          ? config.visionSupported
-          : vaultStatus.visionOverride
-        : matchingSaved
-          ? typeof config.visionSupported === 'boolean'
-            ? config.visionSupported
-            : matchingSaved.visionOverride
-          : config.visionSupported,
-    });
-    cancelPendingTest();
-    setConfirmClear(false);
-    setSaveError(null);
-    setSaveHint(null);
-    setTestResult(null);
+    if (!open) {
+      wasOpenRef.current = false;
+      prevActiveSigRef.current = '';
+      cancelPendingTest();
+      return;
+    }
+    const activeSig = `${Boolean(vaultStatus.configured)}|${resolvedActiveModelId}|${effectiveSavedModels.length}`;
+    if (!wasOpenRef.current) {
+      wasOpenRef.current = true;
+      prevActiveSigRef.current = activeSig;
+      const { tab, nextDraft } = buildDefaultDraft();
+      setIsAddingNew(false);
+      setAuthTab(tab);
+      setDraft(nextDraft);
+      cancelPendingTest();
+      setConfirmClear(false);
+      setSaveError(null);
+      setSaveHint(null);
+      setTestResult(null);
+    } else if (activeSig !== prevActiveSigRef.current) {
+      prevActiveSigRef.current = activeSig;
+      if (!vaultStatus.configured) {
+        setIsAddingNew(false);
+        const { tab, nextDraft } = buildDefaultDraft();
+        setAuthTab(tab);
+        setDraft(nextDraft);
+      } else if (!isAddingNew) {
+        const { tab, nextDraft } = buildDefaultDraft();
+        setAuthTab(tab);
+        setDraft(nextDraft);
+      }
+    }
+  }, [config, vaultStatus, effectiveSavedModels, resolvedActiveModelId, isAddingNew, open]);
+
+  useEffect(() => {
     return () => {
       testSeqRef.current += 1;
       if (testAbortRef.current) {
@@ -230,7 +376,7 @@ export const ModelSettingsModal: React.FC<{
         testAbortRef.current = null;
       }
     };
-  }, [config, vaultStatus, savedModels, open]);
+  }, []);
 
   useEffect(() => {
     setLiveUsage(usage);
@@ -313,6 +459,10 @@ export const ModelSettingsModal: React.FC<{
   };
 
   const isLocalDraft = isLocalCliProvider(draft.provider);
+  const normalizedDraftModel = isLocalDraft
+    ? draft.model.trim() || LOCAL_CLI_DEFAULT_MODEL
+    : draft.model.trim();
+  const normalizedDraftBaseUrl = isLocalDraft ? '' : normalizeUiBaseUrl(draft.baseUrl);
   const localPolicyDisabled = Boolean(isLocalDraft && localRuntimes && !localRuntimes.enabled);
   const selectedLocalRuntime = isLocalDraft
     ? localRuntimes?.runtimes.find((r) => r.provider === draft.provider)
@@ -321,17 +471,77 @@ export const ModelSettingsModal: React.FC<{
     localRuntimes?.enabled && localRuntimes.runtimes.some((r) => r.authenticated)
   );
 
-  const matchedProviderSaved = savedModels.find((m) => m.provider === draft.provider);
+  const matchedDraftSavedModel = normalizedDraftModel
+    ? effectiveSavedModels.find(
+        (m) =>
+          m.provider === draft.provider &&
+          m.model.trim() === normalizedDraftModel &&
+          (isLocalDraft || normalizeUiBaseUrl(m.baseUrl) === normalizedDraftBaseUrl)
+      )
+    : undefined;
+
+  const cloudSavedModels = effectiveSavedModels.filter((m) => !isLocalCliProvider(m.provider));
   const hasSavedCloudKey = Boolean(
-    savedModels.some((m) => !isLocalCliProvider(m.provider)) ||
+    cloudSavedModels.length > 0 ||
       (vaultStatus.configured &&
         vaultStatus.provider &&
         !isLocalCliProvider(vaultStatus.provider))
   );
-  const canReuseProviderKey = Boolean(
-    !isLocalDraft &&
-      ((vaultStatus.configured && draft.provider === vaultStatus.provider) || matchedProviderSaved)
+
+  // Mirror vault.ts's exact 4-step cloud API key fallback precedence so inline key hints are 100% accurate
+  const sameBaseUrlCloudSaved =
+    !isLocalDraft && normalizedDraftBaseUrl
+      ? cloudSavedModels.find((m) => normalizeUiBaseUrl(m.baseUrl) === normalizedDraftBaseUrl)
+      : undefined;
+  const sameProviderCloudSaved = !isLocalDraft
+    ? cloudSavedModels.find(
+        (m) =>
+          m.provider === draft.provider &&
+          normalizeUiBaseUrl(m.baseUrl) === normalizedDraftBaseUrl
+      ) || cloudSavedModels.find((m) => m.provider === draft.provider)
+    : undefined;
+  const directReusableKeySource = !isLocalDraft
+    ? (matchedDraftSavedModel && !isLocalCliProvider(matchedDraftSavedModel.provider)
+        ? matchedDraftSavedModel
+        : undefined) ||
+      sameBaseUrlCloudSaved ||
+      sameProviderCloudSaved
+    : undefined;
+  const canReuseCrossProviderRelayKey = Boolean(
+    !isLocalDraft && !directReusableKeySource && normalizedDraftBaseUrl && hasSavedCloudKey
   );
+  const canReuseAnySavedKey = Boolean(directReusableKeySource || canReuseCrossProviderRelayKey);
+
+  const isDraftDirty = Boolean(
+    draft.apiKey.trim() ||
+      (effectiveSavedModels.length > 0 &&
+        (!matchedDraftSavedModel ||
+          matchedDraftSavedModel.visionOverride !== draft.visionSupported))
+  );
+
+  const handleStartAddNew = () => {
+    setIsAddingNew(true);
+    setDraft((prev) => ({
+      ...prev,
+      model: isLocalCliProvider(prev.provider) ? LOCAL_CLI_DEFAULT_MODEL : '',
+      apiKey: '',
+      visionSupported: undefined,
+    }));
+    clearFeedback();
+    if (typeof window !== 'undefined') {
+      window.requestAnimationFrame(() => {
+        modelInputRef.current?.focus();
+      });
+    }
+  };
+
+  const handleCancelAddNew = () => {
+    setIsAddingNew(false);
+    const { tab, nextDraft } = buildDefaultDraft();
+    setAuthTab(tab);
+    setDraft(nextDraft);
+    clearFeedback();
+  };
 
   const switchToMode = (nextTab: 'cloud' | 'local') => {
     if (nextTab === authTab) return;
@@ -339,14 +549,16 @@ export const ModelSettingsModal: React.FC<{
     clearFeedback();
 
     if (nextTab === 'local') {
-      const savedLocal = savedModels.find((m) => isLocalCliProvider(m.provider));
+      const savedLocal = effectiveSavedModels.find((m) => isLocalCliProvider(m.provider));
       const authedRuntime = localRuntimes?.runtimes.find((r) => r.authenticated);
       const nextProvider: LocalCliProviderId =
         (isLocalCliProvider(vaultStatus.provider) ? vaultStatus.provider : undefined) ||
         (savedLocal && isLocalCliProvider(savedLocal.provider) ? savedLocal.provider : undefined) ||
         authedRuntime?.provider ||
         'local-codex';
-      const matchingLocal = savedModels.find((m) => m.provider === nextProvider);
+      const matchingLocal = isAddingNew
+        ? undefined
+        : effectiveSavedModels.find((m) => m.provider === nextProvider);
       setDraft({
         provider: nextProvider,
         model: matchingLocal?.model || LOCAL_CLI_DEFAULT_MODEL,
@@ -355,20 +567,20 @@ export const ModelSettingsModal: React.FC<{
         visionSupported: matchingLocal?.visionOverride,
       });
     } else {
-      const savedCloud = savedModels.find((m) => !isLocalCliProvider(m.provider));
+      const savedCloud = cloudSavedModels[0];
       const nextProvider: AiProviderId =
         (vaultStatus.provider && !isLocalCliProvider(vaultStatus.provider)
           ? vaultStatus.provider
           : undefined) ||
         savedCloud?.provider ||
         'openrouter';
-      const matchingCloud = savedModels.find((m) => m.provider === nextProvider);
+      const matchingCloud = cloudSavedModels.find((m) => m.provider === nextProvider);
       setDraft({
         provider: nextProvider,
-        model: matchingCloud?.model || '',
+        model: isAddingNew ? '' : matchingCloud?.model || '',
         baseUrl: matchingCloud?.baseUrl || '',
         apiKey: '',
-        visionSupported: matchingCloud?.visionOverride,
+        visionSupported: isAddingNew ? undefined : matchingCloud?.visionOverride,
       });
     }
   };
@@ -394,6 +606,7 @@ export const ModelSettingsModal: React.FC<{
       setSaveError('请填写 API Key 后再保存');
       return;
     }
+    const stayOpenAfterAdd = isAddingNew && effectiveSavedModels.length > 0;
     setSaving(true);
     try {
       await onSaveVault({
@@ -402,7 +615,16 @@ export const ModelSettingsModal: React.FC<{
         apiKey: isLocalDraft ? '' : draft.apiKey,
         baseUrl: isLocalDraft ? undefined : draft.baseUrl,
       });
-      onClose();
+      if (stayOpenAfterAdd) {
+        setIsAddingNew(false);
+        setDraft((prev) => ({
+          ...prev,
+          model: normalizedModel,
+          apiKey: '',
+        }));
+      } else {
+        onClose();
+      }
     } catch (err) {
       setTestResult((prev) => (prev?.ok ? prev : null));
       setSaveError(err instanceof Error ? err.message : '保存配置失败');
@@ -416,7 +638,7 @@ export const ModelSettingsModal: React.FC<{
   const handleTestConnectivity = async () => {
     clearFeedback();
     if (!canManageVault) {
-      setSaveError('仅空间所有者或管理员可测试模型连通性');
+      setSaveError('仅空间所有者或管理员可测试模型连接');
       return;
     }
     if (localPolicyDisabled) {
@@ -427,7 +649,7 @@ export const ModelSettingsModal: React.FC<{
       ? draft.model.trim() || LOCAL_CLI_DEFAULT_MODEL
       : draft.model.trim();
     if (!normalizedModel) {
-      setSaveError('请先填写模型名称后再测试连通性');
+      setSaveError('请先填写模型名称后再测试连接');
       return;
     }
     const controller = new AbortController();
@@ -510,6 +732,7 @@ export const ModelSettingsModal: React.FC<{
   };
 
   const vaultIsLocal = isLocalCliProvider(vaultStatus.provider);
+  const failoverEnabled = vaultStatus.autoFailoverEnabled !== false;
 
   return localizeNode(
     <div
@@ -533,14 +756,32 @@ export const ModelSettingsModal: React.FC<{
             <span>模型配置</span>
             <InfoTip
               align="start"
-              label="密钥安全与本地 CLI 说明"
-              content="云端 API Key 通过 AES-256-GCM 加密托管在服务端工作区；本地 CLI 模式直接复用宿主机已登录的 Codex / Claude Code 会话，不存储密钥。"
+              label="密钥与本地模式说明"
+              content="API Key 仅加密保存在当前工作区服务端；本地 CLI 直接调用本机已登录的 Codex 或 Claude Code，无需填写密钥。"
             />
           </div>
-          <button onClick={onClose} className="rounded p-1 text-[#8a8880] hover:bg-black/[0.04]">
+          <button
+            type="button"
+            aria-label="关闭"
+            onClick={onClose}
+            className="rounded p-1 text-[#8a8880] hover:bg-black/[0.04]"
+          >
             <X className="h-4 w-4" />
           </button>
         </div>
+
+        {liveUsage && (
+          <div className="mt-2.5 flex items-center justify-between px-0.5 text-[11px] text-[#8a8880]">
+            <span>
+              {liveUsage.dailyRunLimit != null &&
+              Number.isFinite(liveUsage.dailyRunLimit) &&
+              liveUsage.dailyRunLimit > 0
+                ? `今日运行次数：${liveUsage.agentRuns} / ${liveUsage.dailyRunLimit}`
+                : `今日运行：${liveUsage.agentRuns} 次`}
+            </span>
+            <span className="font-mono">≈ {liveUsage.estimatedTokens} tokens</span>
+          </div>
+        )}
 
         {!canManageVault && (
           <div
@@ -554,132 +795,88 @@ export const ModelSettingsModal: React.FC<{
           </div>
         )}
 
-        {vaultStatus.configured && (
-          <div className="mt-3 flex items-center justify-between rounded-[8px] border border-black/[0.08] bg-[#faf9f6] px-3 py-2 text-[11.5px]">
-            <div className="flex flex-wrap items-center gap-1.5 text-[#181715]">
-              {vaultIsLocal ? (
-                <Terminal className="h-3.5 w-3.5 text-[#15803d]" />
-              ) : (
-                <ShieldCheck className="h-3.5 w-3.5 text-[#15803d]" />
-              )}
-              <span>
-                {vaultIsLocal && vaultStatus.provider
-                  ? `本地接入：${getAiProviderLabel(vaultStatus.provider, locale)}`
-                  : `已加密托管：${vaultStatus.provider}`}
-              </span>
-              {vaultIsLocal ? (
-                <span className="font-mono text-[#68665f]">
-                  {vaultStatus.model === LOCAL_CLI_DEFAULT_MODEL
-                    ? tx('CLI 默认', 'CLI default')
-                    : <RawText>{vaultStatus.model}</RawText>}
+        {!canManageVault && effectiveSavedModels.length === 0 && (
+          <div className="mt-3 rounded-[8px] border border-black/[0.08] bg-[#faf9f6] px-3 py-3 text-[12px] text-[#68665f]">
+            当前工作区尚未配置模型，请联系空间所有者或管理员添加。
+          </div>
+        )}
+
+        {/* Section 1: Configured Workspace Models */}
+        {effectiveSavedModels.length > 0 && (
+          <div className="mt-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <span className="text-[12px] font-medium text-[#181715]">
+                  {`已配置模型 (${effectiveSavedModels.length})`}
                 </span>
-              ) : (
-                <span className="font-mono text-[#68665f]"><RawText>{vaultStatus.keyPreview}</RawText></span>
-              )}
-              <span className="rounded bg-black/[0.06] px-1.5 py-0.5 text-[10px] text-[#57554e]">
-                {vaultStatus.visionSupported === false ? '纯文本' : '支持多模态识图'}
-              </span>
-            </div>
-            {canManageVault && (!confirmClear ? (
-              <button
-                type="button"
-                onClick={() => setConfirmClear(true)}
-                className="shrink-0 text-[11px] text-[#8a8880] hover:text-red-600"
-              >
-                {savedModels.length > 1 ? '清除全部' : vaultIsLocal ? '清除配置' : '清除密钥'}
-              </button>
-            ) : (
-              <div className="flex shrink-0 items-center gap-1 text-[11px]">
-                <span className="text-red-700">确认？</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setConfirmClear(false);
-                    clearFeedback();
-                    void onClearVault();
-                  }}
-                  className="rounded bg-red-600 px-1.5 py-0.5 text-[10.5px] font-medium text-white hover:bg-red-700"
-                >
-                  清除
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmClear(false)}
-                  className="rounded px-1 py-0.5 text-[10.5px] text-[#68665f] hover:bg-black/[0.05]"
-                >
-                  取消
-                </button>
+                {canManageVault && effectiveSavedModels.length > 1 && (
+                  <span className="text-[11px] text-[#8a8880]">· 点击设为默认</span>
+                )}
               </div>
-            ))}
-          </div>
-        )}
 
-        {liveUsage && (
-          <div className="mt-2.5 flex items-center justify-between rounded-[8px] border border-black/[0.06] bg-[#faf9f6] px-3 py-1.5 text-[11px] text-[#68665f]">
-            <span>
-              {liveUsage.dailyRunLimit != null &&
-              Number.isFinite(liveUsage.dailyRunLimit) &&
-              liveUsage.dailyRunLimit > 0
-                ? `今日运行次数：${liveUsage.agentRuns} / ${liveUsage.dailyRunLimit}`
-                : `今日运行：${liveUsage.agentRuns} 次`}
-            </span>
-            <span className="font-mono">≈ {liveUsage.estimatedTokens} tokens</span>
-          </div>
-        )}
-
-        {savedModels.length > 0 && (
-          <div className="mt-3 space-y-1.5">
-            <div className="flex items-center justify-between text-[11px] text-[#8a8880]">
-              <span>已添加的模型 ({savedModels.length})</span>
-              {canManageVault && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDraft((prev) => ({
-                      ...prev,
-                      model: '',
-                      apiKey: '',
-                      visionSupported: undefined,
-                    }));
-                    clearFeedback();
-                  }}
-                  className="text-[11px] text-[#57554e] hover:text-[#181715]"
-                >
-                  + 新增模型
-                </button>
-              )}
+              {canManageVault &&
+                (!confirmClear ? (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClear(true)}
+                    className="shrink-0 text-[11px] text-[#8a8880] transition hover:text-red-600"
+                  >
+                    {effectiveSavedModels.length > 1
+                      ? '清空全部'
+                      : vaultIsLocal
+                        ? '清除配置'
+                        : '清除密钥'}
+                  </button>
+                ) : (
+                  <div className="flex shrink-0 items-center gap-1.5 text-[11px]">
+                    <span className="text-red-700">
+                      {effectiveSavedModels.length > 1 ? '确认清空全部？' : '确认清除？'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmClear(false);
+                        setIsAddingNew(false);
+                        clearFeedback();
+                        void onClearVault();
+                      }}
+                      className="rounded bg-red-600 px-1.5 py-0.5 text-[10.5px] font-medium text-white hover:bg-red-700"
+                    >
+                      清除
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClear(false)}
+                      className="rounded px-1.5 py-0.5 text-[10.5px] text-[#68665f] hover:bg-black/[0.05]"
+                    >
+                      取消
+                    </button>
+                  </div>
+                ))}
             </div>
-            <div className="flex flex-wrap gap-1.5">
-              {savedModels.map((m) => {
-                const isActive = m.id === vaultStatus.activeModelId;
+
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {effectiveSavedModels.map((m) => {
+                const isActive = m.id === resolvedActiveModelId;
                 const mIsLocal = isLocalCliProvider(m.provider);
-                const hasSameModelCollision =
-                  !mIsLocal &&
-                  savedModels.some(
-                    (other) =>
-                      other.id !== m.id &&
-                      other.provider === m.provider &&
-                      other.model === m.model
-                  );
-                let gatewaySuffix = '';
-                if (hasSameModelCollision) {
-                  if (m.baseUrl) {
-                    try {
-                      gatewaySuffix = ` (${new URL(m.baseUrl).host})`;
-                    } catch {
-                      gatewaySuffix = ` (${m.baseUrl})`;
-                    }
-                  } else {
-                    gatewaySuffix = locale === 'en' ? ' (Official)' : ' (官方直连)';
-                  }
-                }
+                const gatewaySuffix = formatSavedModelGatewaySuffix(
+                  m,
+                  effectiveSavedModels,
+                  locale
+                );
+                const isSelectedInForm =
+                  canManageVault && !isAddingNew && matchedDraftSavedModel?.id === m.id;
+                const highlightDark = canManageVault ? isSelectedInForm : isActive;
+
                 return (
                   <div
                     key={m.id}
-                    className={`inline-flex max-w-full items-center gap-1 rounded-[7px] border px-2 py-1 text-[11.5px] transition ${
-                      isActive
+                    className={`inline-flex max-w-full items-center gap-1 rounded-[7px] border px-2.5 py-1 text-[11.5px] transition ${
+                      highlightDark
                         ? 'border-[#181715] bg-[#181715] text-white'
-                        : 'border-black/[0.1] bg-[#faf9f6] text-[#181715] hover:border-black/[0.25]'
+                        : isActive
+                          ? 'border-black/[0.22] bg-[#f4f3ef] text-[#181715]'
+                          : 'border-black/[0.1] bg-[#faf9f6] text-[#181715] hover:border-black/[0.25]'
                     }`}
                   >
                     <button
@@ -687,6 +884,7 @@ export const ModelSettingsModal: React.FC<{
                       disabled={!canManageVault}
                       onClick={() => {
                         if (!canManageVault) return;
+                        setIsAddingNew(false);
                         setAuthTab(mIsLocal ? 'local' : 'cloud');
                         setDraft({
                           provider: m.provider,
@@ -702,16 +900,33 @@ export const ModelSettingsModal: React.FC<{
                       }}
                       className="flex min-w-0 items-center gap-1.5 text-left disabled:cursor-default"
                     >
-                      <span className="max-w-[185px] truncate font-mono text-[11px]">
-                        {mIsLocal && m.model === LOCAL_CLI_DEFAULT_MODEL
-                          ? tx('默认模型', 'Default model')
-                          : <RawText>{`${formatModelDisplayLabel(m.provider, m.model, locale)}${gatewaySuffix}`}</RawText>}
+                      <span className="max-w-[180px] truncate font-mono text-[11px] sm:max-w-[210px]">
+                        {mIsLocal && m.model === LOCAL_CLI_DEFAULT_MODEL ? (
+                          tx('CLI 默认', 'CLI Default')
+                        ) : (
+                          <RawText>{`${formatModelDisplayLabel(m.provider, m.model, locale)}${gatewaySuffix}`}</RawText>
+                        )}
                       </span>
-                      <span className="shrink-0 text-[10px] opacity-65">
-                        {getAiProviderShortTag(m.provider, locale)}
+                      <span
+                        className={`shrink-0 text-[10.5px] ${
+                          highlightDark ? 'text-white/70' : 'text-[#68665f]'
+                        }`}
+                      >
+                        {formatProviderBadgeLabel(m.provider, locale)}
                       </span>
+                      {isActive && (
+                        <span
+                          className={`shrink-0 rounded px-1.5 py-0.2 text-[9.5px] font-medium ${
+                            highlightDark
+                              ? 'bg-white/18 text-white'
+                              : 'bg-emerald-600/12 text-[#15803d]'
+                          }`}
+                        >
+                          默认
+                        </span>
+                      )}
                     </button>
-                    {canManageVault && onDeleteSavedModel && savedModels.length > 1 && (
+                    {canManageVault && onDeleteSavedModel && effectiveSavedModels.length > 1 && (
                       <button
                         type="button"
                         onClick={() => {
@@ -719,7 +934,7 @@ export const ModelSettingsModal: React.FC<{
                           void onDeleteSavedModel(m.id);
                         }}
                         className={`ml-0.5 rounded p-0.5 transition ${
-                          isActive
+                          highlightDark
                             ? 'text-white/70 hover:bg-white/15 hover:text-white'
                             : 'text-[#8a8880] hover:bg-black/[0.06] hover:text-red-600'
                         }`}
@@ -731,595 +946,735 @@ export const ModelSettingsModal: React.FC<{
                   </div>
                 );
               })}
+
+              {canManageVault && (
+                <button
+                  type="button"
+                  onClick={handleStartAddNew}
+                  className={`inline-flex items-center rounded-[7px] border px-2.5 py-1 text-[11.5px] transition ${
+                    isAddingNew
+                      ? 'border-[#181715] bg-[#181715] font-medium text-white'
+                      : 'border-dashed border-black/[0.2] bg-white text-[#57554e] hover:border-black/[0.35] hover:text-[#181715]'
+                  }`}
+                >
+                  + 新增模型
+                </button>
+              )}
             </div>
-
-            {savedModels.length >= 2 && canManageVault && onUpdateModelRouting && (
-              <div
-                data-hidesign-model-routing="true"
-                className="mt-2 rounded-[8px] border border-black/[0.08] bg-[#faf9f6] p-2.5 text-[11px]"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 font-medium text-[#181715]">
-                    <span>多模型智能路由与容灾</span>
-                    <InfoTip
-                      size="xs"
-                      label="智能路由说明"
-                      content="可为轻量问答与方向洗牌指定响应更快的模型，为原型编码指定主力旗舰模型；开启容灾后遇到 429 限流或 5xx 故障将自动切换备用模型。"
-                    />
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const rankOf = (m: SavedModelProfile) => {
-                          const lower = m.model.toLowerCase();
-                          if (/(?:haiku|mini|nano|flash|lite|small|instant|8b|7b)/i.test(lower)) return 0;
-                          if (
-                            isLocalCliProvider(m.provider) ||
-                            /(?:opus|sonnet|pro|reasoner|r1|gpt-5|gpt-4\.1|gpt-4o|o1|o3|o4)/i.test(lower)
-                          ) {
-                            return 2;
-                          }
-                          return 1;
-                        };
-                        const byFast = [...savedModels].sort((a, b) => rankOf(a) - rankOf(b));
-                        const byStrong = [...savedModels].sort((a, b) => rankOf(b) - rankOf(a));
-                        const fastId = byFast[0]?.id || null;
-                        const flagId =
-                          byStrong[0] && byStrong[0].id !== fastId
-                            ? byStrong[0].id
-                            : byStrong[1]?.id || byStrong[0]?.id || null;
-                        void onUpdateModelRouting({
-                          fastModelId: fastId,
-                          flagshipModelId: flagId,
-                          autoFailoverEnabled: true,
-                        });
-                      }}
-                      className="text-[10.5px] text-[#57554e] underline decoration-black/20 underline-offset-2 hover:text-[#181715]"
-                    >
-                      自动匹配分级
-                    </button>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={vaultStatus.autoFailoverEnabled !== false}
-                      onClick={() => {
-                        void onUpdateModelRouting({
-                          autoFailoverEnabled: vaultStatus.autoFailoverEnabled === false,
-                        });
-                      }}
-                      className={`inline-flex items-center gap-1 rounded-[5px] border px-1.5 py-0.5 text-[10.5px] transition ${
-                        vaultStatus.autoFailoverEnabled !== false
-                          ? 'border-[#15803d]/30 bg-emerald-50/80 text-[#15803d]'
-                          : 'border-black/[0.1] bg-white text-[#68665f]'
-                      }`}
-                    >
-                      <span>429/5xx 容灾</span>
-                      <span className="font-mono text-[9.5px]">
-                        {vaultStatus.autoFailoverEnabled !== false ? 'ON' : 'OFF'}
-                      </span>
-                    </button>
-                  </div>
-                </div>
-
-                <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  <div className="flex flex-col gap-1">
-                    <span className="text-[10.5px] text-[#68665f]">问答 / 方向洗牌（快模型）</span>
-                    <StudioSelect
-                      size="xs"
-                      value={vaultStatus.fastModelId || ''}
-                      onChange={(e) => {
-                        void onUpdateModelRouting({
-                          fastModelId: e.target.value || null,
-                        });
-                      }}
-                      wrapperClassName="w-full rounded-[6px] border border-black/[0.1] bg-white px-2 py-1 text-[11px] text-[#181715]"
-                    >
-                      <option value="">{tx('跟随当前主模型', 'Follow active model')}</option>
-                      {savedModels.map((m) => (
-                        <option key={`fast-${m.id}`} value={m.id}>
-                          {formatModelDisplayLabel(m.provider, m.model, locale)}
-                        </option>
-                      ))}
-                    </StudioSelect>
-                  </div>
-
-                  <div className="flex flex-col gap-1">
-                    <span className="text-[10.5px] text-[#68665f]">原型编码 / 审查（旗舰模型）</span>
-                    <StudioSelect
-                      size="xs"
-                      value={vaultStatus.flagshipModelId || ''}
-                      onChange={(e) => {
-                        void onUpdateModelRouting({
-                          flagshipModelId: e.target.value || null,
-                        });
-                      }}
-                      wrapperClassName="w-full rounded-[6px] border border-black/[0.1] bg-white px-2 py-1 text-[11px] text-[#181715]"
-                    >
-                      <option value="">{tx('跟随当前主模型', 'Follow active model')}</option>
-                      {savedModels.map((m) => (
-                        <option key={`flagship-${m.id}`} value={m.id}>
-                          {formatModelDisplayLabel(m.provider, m.model, locale)}
-                        </option>
-                      ))}
-                    </StudioSelect>
-                  </div>
-                </div>
-              </div>
-            )}
           </div>
         )}
 
-        {/* Access Mode Toggle & Editable Form: Owner / Admin only */}
-        {canManageVault && (
-          <>
-        <div className="mt-3.5 grid grid-cols-2 rounded-[7px] bg-[#f4f3ef] p-0.5 text-[12px]">
-          <button
-            type="button"
-            data-model-mode-tab="cloud"
-            onClick={() => switchToMode('cloud')}
-            className={`rounded-[5px] py-1.5 transition ${
-              authTab === 'cloud'
-                ? 'bg-white font-medium text-[#181715] shadow-xs'
-                : 'text-[#68665f] hover:text-[#181715]'
-            }`}
+        {/* Section 2: Optional Per-Task Model Assignment (2+ saved models) */}
+        {effectiveSavedModels.length >= 2 && canManageVault && onUpdateModelRouting && (
+          <div
+            data-hidesign-model-routing="true"
+            className="mt-3 rounded-[9px] border border-black/[0.08] bg-[#faf9f6] p-3 text-[11px]"
           >
-            云端 API
-          </button>
-          <button
-            type="button"
-            data-model-mode-tab="local"
-            onClick={() => switchToMode('local')}
-            className={`inline-flex items-center justify-center gap-1.5 rounded-[5px] py-1.5 transition ${
-              authTab === 'local'
-                ? 'bg-white font-medium text-[#181715] shadow-xs'
-                : 'text-[#68665f] hover:text-[#181715]'
-            }`}
-          >
-            <span>本地 CLI</span>
-            {anyLocalAuthenticated && (
-              <span className="h-1.5 w-1.5 rounded-full bg-[#15803d]" aria-hidden="true" />
-            )}
-          </button>
-        </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11.5px] font-medium text-[#181715]">按任务分配模型</span>
+                <span className="rounded bg-black/[0.05] px-1.5 py-0.5 text-[10px] text-[#68665f]">
+                  可选
+                </span>
+                <InfoTip
+                  size="xs"
+                  label="分任务调用说明"
+                  content="可为轻量问答选速度更快的模型，为画草图和写原型选主力模型。开启「异常自动切备用」后，遇到限流或报错会自动改用其他已配置模型。"
+                />
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const rankOf = (m: SavedModelProfile) => {
+                      const lower = m.model.toLowerCase();
+                      if (/(?:haiku|mini|nano|flash|lite|small|instant|8b|7b)/i.test(lower)) return 0;
+                      if (
+                        isLocalCliProvider(m.provider) ||
+                        /(?:opus|sonnet|pro|reasoner|r1|gpt-5|gpt-4\.1|gpt-4o|o1|o3|o4)/i.test(lower)
+                      ) {
+                        return 2;
+                      }
+                      return 1;
+                    };
+                    const byFast = [...effectiveSavedModels].sort((a, b) => rankOf(a) - rankOf(b));
+                    const byStrong = [...effectiveSavedModels].sort((a, b) => rankOf(b) - rankOf(a));
+                    const fastId = byFast[0]?.id || null;
+                    const flagId =
+                      byStrong[0] && byStrong[0].id !== fastId
+                        ? byStrong[0].id
+                        : byStrong[1]?.id || byStrong[0]?.id || null;
+                    void onUpdateModelRouting({
+                      fastModelId: fastId,
+                      flagshipModelId: flagId,
+                      autoFailoverEnabled: true,
+                    });
+                  }}
+                  className="text-[11px] text-[#57554e] underline decoration-black/20 underline-offset-2 hover:text-[#181715]"
+                >
+                  自动分配
+                </button>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={failoverEnabled}
+                  onClick={() => {
+                    void onUpdateModelRouting({
+                      autoFailoverEnabled: !failoverEnabled,
+                    });
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-[6px] border px-2 py-0.5 text-[10.5px] transition ${
+                    failoverEnabled
+                      ? 'border-[#15803d]/30 bg-emerald-50/80 font-medium text-[#15803d]'
+                      : 'border-black/[0.1] bg-white text-[#68665f]'
+                  }`}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      failoverEnabled ? 'bg-[#15803d]' : 'bg-[#b5b3ab]'
+                    }`}
+                  />
+                  <span>异常自动切备用</span>
+                </button>
+              </div>
+            </div>
 
-        <div className="mt-3.5 space-y-3 text-[12px]">
-          {authTab === 'local' ? (
-            <>
-              <div>
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-1.5">
-                    <span className="font-medium text-[#181715]">本机运行时（Codex / Claude）</span>
-                    <InfoTip
-                      size="xs"
-                      align="start"
-                      label="本地 CLI 工作机制"
-                      content="通过本机受控的隔离临时目录与单次 MCP 工具通道调用已登录的 Codex CLI 或 Claude Code，无需填写 API Key。"
-                    />
+            <p className="mt-1 text-[10.5px] leading-relaxed text-[#68665f]">
+              未单独指定的任务（如「1 想法」生成简报）使用上方的默认模型。
+            </p>
+
+            <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <div className="flex flex-col gap-1">
+                <span className="text-[10.5px] font-medium text-[#57554e]">
+                  日常问答 / 换方向
+                </span>
+                <StudioSelect
+                  size="xs"
+                  value={vaultStatus.fastModelId || ''}
+                  onChange={(e) => {
+                    void onUpdateModelRouting({
+                      fastModelId: e.target.value || null,
+                    });
+                  }}
+                  wrapperClassName="w-full rounded-[6px] border border-black/[0.1] bg-white px-2.5 py-1.5 text-[11px] text-[#181715]"
+                >
+                  <option value="">{tx('使用默认模型', 'Use default model')}</option>
+                  {effectiveSavedModels.map((m) => (
+                    <option key={`fast-${m.id}`} value={m.id}>
+                      {formatRoutingModelOptionLabel(m, effectiveSavedModels, locale)}
+                    </option>
+                  ))}
+                </StudioSelect>
+              </div>
+
+              <div className="flex flex-col gap-1">
+                <span className="text-[10.5px] font-medium text-[#57554e]">
+                  草图 / 原型生成 / 走查
+                </span>
+                <StudioSelect
+                  size="xs"
+                  value={vaultStatus.flagshipModelId || ''}
+                  onChange={(e) => {
+                    void onUpdateModelRouting({
+                      flagshipModelId: e.target.value || null,
+                    });
+                  }}
+                  wrapperClassName="w-full rounded-[6px] border border-black/[0.1] bg-white px-2.5 py-1.5 text-[11px] text-[#181715]"
+                >
+                  <option value="">{tx('使用默认模型', 'Use default model')}</option>
+                  {effectiveSavedModels.map((m) => (
+                    <option key={`flagship-${m.id}`} value={m.id}>
+                      {formatRoutingModelOptionLabel(m, effectiveSavedModels, locale)}
+                    </option>
+                  ))}
+                </StudioSelect>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Section 3: Model Configuration Editor (Owner / Admin only) */}
+        {canManageVault && (
+          <div className="mt-3.5 rounded-[9px] border border-black/[0.09] bg-[#fcfbf9] p-3.5">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-black/[0.06] pb-2.5 text-[11.5px]">
+              {effectiveSavedModels.length === 0 ? (
+                <>
+                  <span className="font-medium text-[#181715]">添加第一个模型</span>
+                  <span className="inline-flex items-center gap-1 text-[10.5px] text-[#68665f]">
+                    <ShieldCheck className="h-3.5 w-3.5 text-[#15803d]" />
+                    <span>密钥加密保存</span>
+                  </span>
+                </>
+              ) : isAddingNew ? (
+                <>
+                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                    <span className="font-medium text-[#181715]">新增模型</span>
+                    <span className="text-[11px] text-[#68665f]">
+                      · 保存后加入列表并设为默认
+                    </span>
                   </div>
                   <button
                     type="button"
-                    disabled={detectingLocal}
-                    onClick={() => void fetchLocalRuntimes(true)}
-                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[#68665f] hover:bg-black/[0.04] hover:text-[#181715] disabled:opacity-50"
+                    onClick={handleCancelAddNew}
+                    className="shrink-0 text-[11px] text-[#57554e] underline decoration-black/20 underline-offset-2 hover:text-[#181715]"
                   >
-                    <RefreshCw className={`h-3 w-3 ${detectingLocal ? 'animate-spin' : ''}`} />
-                    <span>{detectingLocal ? '检测中...' : '重新检测'}</span>
+                    返回默认模型
                   </button>
-                </div>
-
-                {localPolicyDisabled && (
-                  <div className="mt-2 flex items-start gap-1.5 rounded-[8px] border border-amber-200 bg-amber-50/75 px-3 py-2 text-[11.5px] leading-relaxed text-amber-900">
-                    <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700" />
-                    <span>{t(localRuntimes?.disabledReason || '')}</span>
+                </>
+              ) : matchedDraftSavedModel ? (
+                <>
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <span className="shrink-0 font-medium text-[#181715]">当前模型参数</span>
+                    <span className="text-[#8a8880]">·</span>
+                    <span className="truncate font-mono text-[11px] text-[#57554e]">
+                      {isLocalCliProvider(matchedDraftSavedModel.provider) &&
+                      matchedDraftSavedModel.model === LOCAL_CLI_DEFAULT_MODEL ? (
+                        tx('CLI 默认', 'CLI Default')
+                      ) : (
+                        <RawText>{formatModelDisplayLabel(matchedDraftSavedModel.provider, matchedDraftSavedModel.model, locale)}</RawText>
+                      )}
+                    </span>
                   </div>
+                  <div className="flex shrink-0 items-center gap-1.5 text-[10.5px] text-[#57554e]">
+                    <span className="inline-flex items-center gap-1 rounded bg-black/[0.05] px-1.5 py-0.5">
+                      {isLocalCliProvider(matchedDraftSavedModel.provider) ? (
+                        <>
+                          <Terminal className="h-3 w-3 text-[#15803d]" />
+                          <span>本机授权</span>
+                        </>
+                      ) : (
+                        <>
+                          <ShieldCheck className="h-3 w-3 text-[#15803d]" />
+                          <span>密钥已保存</span>
+                        </>
+                      )}
+                    </span>
+                    <span className="rounded bg-black/[0.05] px-1.5 py-0.5">
+                      {matchedDraftSavedModel.visionSupported === false ? '仅文本' : '支持图片'}
+                    </span>
+                  </div>
+                </>
+              ) : (
+                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                  <span className="font-medium text-[#181715]">将新增为独立模型</span>
+                  <span className="text-[11px] text-[#68665f]">· 原模型仍会保留</span>
+                </div>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 rounded-[7px] bg-[#f1f0ec] p-0.5 text-[12px]">
+              <button
+                type="button"
+                data-model-mode-tab="cloud"
+                onClick={() => switchToMode('cloud')}
+                className={`rounded-[5px] py-1.5 transition ${
+                  authTab === 'cloud'
+                    ? 'bg-white font-medium text-[#181715] shadow-xs'
+                    : 'text-[#68665f] hover:text-[#181715]'
+                }`}
+              >
+                云端 API
+              </button>
+              <button
+                type="button"
+                data-model-mode-tab="local"
+                onClick={() => switchToMode('local')}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-[5px] py-1.5 transition ${
+                  authTab === 'local'
+                    ? 'bg-white font-medium text-[#181715] shadow-xs'
+                    : 'text-[#68665f] hover:text-[#181715]'
+                }`}
+              >
+                <span>本地 CLI</span>
+                {anyLocalAuthenticated && (
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#15803d]" aria-hidden="true" />
                 )}
+              </button>
+            </div>
 
-                <div className="mt-2 grid grid-cols-2 gap-2">
-                  {(['local-codex', 'local-claude'] as const).map((cliProvider) => {
-                    const rt = localRuntimes?.runtimes.find((r) => r.provider === cliProvider);
-                    const selected = draft.provider === cliProvider;
-                    const title = cliProvider === 'local-codex' ? 'Codex CLI' : 'Claude Code';
-                    const statusDotClass = !rt
-                      ? 'bg-[#b5b3ab]'
-                      : rt.authenticated
-                        ? 'bg-[#15803d]'
-                        : rt.installed
-                          ? 'bg-amber-500'
-                          : 'bg-[#b5b3ab]';
-                    const statusLabel = !rt
-                      ? detectingLocal
-                        ? '检测中...'
-                        : '待检测'
-                      : !rt.enabled
-                        ? '已禁用'
-                        : rt.authenticated
-                          ? '已登录'
-                          : rt.installed
-                            ? '未登录'
-                            : '未安装';
-
-                    return (
+            <div className="mt-3 space-y-3 text-[12px]">
+              {authTab === 'local' ? (
+                <>
+                  <div>
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-medium text-[#181715]">选择本机工具</span>
+                        <InfoTip
+                          size="xs"
+                          align="start"
+                          label="本地 CLI 工作机制"
+                          content="直接调用本机已登录的 Codex CLI 或 Claude Code，在隔离临时目录中安全运行，无需填写 API Key。"
+                        />
+                      </div>
                       <button
-                        key={cliProvider}
                         type="button"
-                        data-local-cli-option={cliProvider}
-                        onClick={() => {
-                          const savedForCli = savedModels.find((m) => m.provider === cliProvider);
-                          setDraft({
-                            provider: cliProvider,
-                            model: savedForCli?.model || LOCAL_CLI_DEFAULT_MODEL,
-                            baseUrl: '',
-                            apiKey: '',
-                            visionSupported: savedForCli?.visionOverride,
-                          });
-                          clearFeedback();
-                        }}
-                        className={`flex flex-col items-start rounded-[8px] border p-2.5 text-left transition ${
-                          selected
-                            ? 'border-[#181715] bg-[#faf9f6] ring-1 ring-[#181715]'
-                            : 'border-black/[0.1] bg-white hover:border-black/[0.25]'
+                        disabled={detectingLocal}
+                        onClick={() => void fetchLocalRuntimes(true)}
+                        className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[#68665f] hover:bg-black/[0.04] hover:text-[#181715] disabled:opacity-50"
+                      >
+                        <RefreshCw className={`h-3 w-3 ${detectingLocal ? 'animate-spin' : ''}`} />
+                        <span>{detectingLocal ? '检测中...' : '重新检测'}</span>
+                      </button>
+                    </div>
+
+                    {localPolicyDisabled && (
+                      <div className="mt-2 flex items-start gap-1.5 rounded-[8px] border border-amber-200 bg-amber-50/75 px-3 py-2 text-[11.5px] leading-relaxed text-amber-900">
+                        <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700" />
+                        <span>{t(localRuntimes?.disabledReason || '')}</span>
+                      </div>
+                    )}
+
+                    <div className="mt-2 grid grid-cols-2 gap-2">
+                      {(['local-codex', 'local-claude'] as const).map((cliProvider) => {
+                        const rt = localRuntimes?.runtimes.find((r) => r.provider === cliProvider);
+                        const selected = draft.provider === cliProvider;
+                        const title = cliProvider === 'local-codex' ? 'Codex CLI' : 'Claude Code';
+                        const statusDotClass = !rt
+                          ? 'bg-[#b5b3ab]'
+                          : rt.authenticated
+                            ? 'bg-[#15803d]'
+                            : rt.installed
+                              ? 'bg-amber-500'
+                              : 'bg-[#b5b3ab]';
+                        const statusLabel = !rt
+                          ? detectingLocal
+                            ? '检测中...'
+                            : '待检测'
+                          : !rt.enabled
+                            ? '已禁用'
+                            : rt.authenticated
+                              ? '已登录'
+                              : rt.installed
+                                ? '未登录'
+                                : '未安装';
+
+                        return (
+                          <button
+                            key={cliProvider}
+                            type="button"
+                            data-local-cli-option={cliProvider}
+                            onClick={() => {
+                              const savedForCli = isAddingNew
+                                ? undefined
+                                : effectiveSavedModels.find((m) => m.provider === cliProvider);
+                              setDraft({
+                                provider: cliProvider,
+                                model: savedForCli?.model || LOCAL_CLI_DEFAULT_MODEL,
+                                baseUrl: '',
+                                apiKey: '',
+                                visionSupported: savedForCli?.visionOverride,
+                              });
+                              clearFeedback();
+                            }}
+                            className={`flex flex-col items-start rounded-[8px] border p-2.5 text-left transition ${
+                              selected
+                                ? 'border-[#181715] bg-white ring-1 ring-[#181715]'
+                                : 'border-black/[0.1] bg-white hover:border-black/[0.25]'
+                            }`}
+                          >
+                            <div className="flex w-full items-center justify-between gap-1">
+                              <span className="font-medium text-[#181715]">{title}</span>
+                              {rt?.version && (
+                                <span className="font-mono text-[10px] text-[#8a8880]">
+                                  v{rt.version}
+                                </span>
+                              )}
+                            </div>
+                            <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-[#57554e]">
+                              <span className={`h-1.5 w-1.5 rounded-full ${statusDotClass}`} />
+                              <span>{statusLabel}</span>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {selectedLocalRuntime && selectedLocalRuntime.enabled && (
+                      <div
+                        className={`mt-2 rounded-[7px] border px-2.5 py-2 text-[11px] leading-relaxed ${
+                          selectedLocalRuntime.authenticated
+                            ? 'border-emerald-200/80 bg-emerald-50/50 text-emerald-950'
+                            : 'border-amber-200 bg-amber-50/70 text-amber-950'
                         }`}
                       >
-                        <div className="flex w-full items-center justify-between gap-1">
-                          <span className="font-medium text-[#181715]">{title}</span>
-                          {rt?.version && (
-                            <span className="font-mono text-[10px] text-[#8a8880]">
-                              v{rt.version}
+                        {selectedLocalRuntime.authenticated ? (
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="truncate">
+                              {formatLocalCliAuthDetail(selectedLocalRuntime.authDetail, isEn, t)}
                             </span>
-                          )}
-                        </div>
-                        <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-[#57554e]">
-                          <span className={`h-1.5 w-1.5 rounded-full ${statusDotClass}`} />
-                          <span>{statusLabel}</span>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {selectedLocalRuntime && selectedLocalRuntime.enabled && (
-                  <div
-                    className={`mt-2 rounded-[7px] border px-2.5 py-2 text-[11px] leading-relaxed ${
-                      selectedLocalRuntime.authenticated
-                        ? 'border-emerald-200/80 bg-emerald-50/50 text-emerald-950'
-                        : 'border-amber-200 bg-amber-50/70 text-amber-950'
-                    }`}
-                  >
-                    {selectedLocalRuntime.authenticated ? (
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="truncate">
-                          {t(selectedLocalRuntime.authDetail || '本地授权就绪')}
-                        </span>
-                        {selectedLocalRuntime.defaultModel && (
-                          <span className="shrink-0 font-mono text-[10.5px] opacity-75">
-                            {isEn ? `Default ${selectedLocalRuntime.defaultModel}` : `默认 ${selectedLocalRuntime.defaultModel}`}
-                          </span>
+                            {selectedLocalRuntime.defaultModel && (
+                              <span className="shrink-0 font-mono text-[10.5px] opacity-75">
+                                {isEn
+                                  ? `Default ${selectedLocalRuntime.defaultModel}`
+                                  : `默认 ${selectedLocalRuntime.defaultModel}`}
+                              </span>
+                            )}
+                          </div>
+                        ) : (
+                          <div>{t(selectedLocalRuntime.loginHint || '')}</div>
                         )}
                       </div>
-                    ) : (
-                      <div>{t(selectedLocalRuntime.loginHint || '')}</div>
                     )}
                   </div>
-                )}
-              </div>
 
-              <label className="block">
-                <span className="font-medium text-[#181715]">模型名称（可选）</span>
-                <input
-                  value={draft.model === LOCAL_CLI_DEFAULT_MODEL ? '' : draft.model}
-                  onChange={(e) => {
-                    setDraft({
-                      ...draft,
-                      model: e.target.value,
-                      visionSupported: undefined,
-                    });
-                    clearFeedback();
-                  }}
-                  placeholder={
-                    selectedLocalRuntime?.defaultModel
-                      ? `留空使用 CLI 默认（${selectedLocalRuntime.defaultModel}）`
-                      : modelPlaceholders[draft.provider]
-                  }
-                  className="mt-1 w-full rounded-[7px] border border-black/[0.1] bg-[#faf9f6] px-3 py-2 font-mono text-[11.5px] outline-none focus:border-black/[0.3] focus:bg-white"
-                />
-              </label>
-
-              {selectedLocalRuntime?.suggestedModels &&
-                selectedLocalRuntime.suggestedModels.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDraft((prev) => ({
-                          ...prev,
-                          model: LOCAL_CLI_DEFAULT_MODEL,
+                  <label className="block">
+                    <span className="font-medium text-[#181715]">模型名称（选填）</span>
+                    <input
+                      ref={modelInputRef}
+                      value={draft.model === LOCAL_CLI_DEFAULT_MODEL ? '' : draft.model}
+                      onChange={(e) => {
+                        setDraft({
+                          ...draft,
+                          model: e.target.value,
                           visionSupported: undefined,
-                        }));
+                        });
                         clearFeedback();
                       }}
-                      className={`rounded-[6px] border px-2 py-0.5 text-[10.5px] transition ${
-                        !draft.model.trim() || draft.model === LOCAL_CLI_DEFAULT_MODEL
-                          ? 'border-[#181715] bg-[#181715] text-white'
-                          : 'border-black/[0.1] bg-[#faf9f6] text-[#57554e] hover:border-black/[0.25]'
-                      }`}
-                    >
-                      CLI 默认
-                    </button>
-                    {selectedLocalRuntime.suggestedModels.map((modelOpt) => {
-                      const active = draft.model.trim() === modelOpt;
-                      return (
+                      placeholder={
+                        selectedLocalRuntime?.defaultModel
+                          ? `留空使用 CLI 默认（${selectedLocalRuntime.defaultModel}）`
+                          : modelPlaceholders[draft.provider]
+                      }
+                      className="mt-1 w-full rounded-[7px] border border-black/[0.1] bg-white px-3 py-2 font-mono text-[11.5px] outline-none focus:border-black/[0.3]"
+                    />
+                  </label>
+
+                  {selectedLocalRuntime?.suggestedModels &&
+                    selectedLocalRuntime.suggestedModels.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <button
-                          key={modelOpt}
                           type="button"
                           onClick={() => {
                             setDraft((prev) => ({
                               ...prev,
-                              model: modelOpt,
+                              model: LOCAL_CLI_DEFAULT_MODEL,
                               visionSupported: undefined,
                             }));
                             clearFeedback();
                           }}
-                          className={`rounded-[6px] border px-2 py-0.5 font-mono text-[10.5px] transition ${
-                            active
+                          className={`rounded-[6px] border px-2 py-0.5 text-[10.5px] transition ${
+                            !draft.model.trim() || draft.model === LOCAL_CLI_DEFAULT_MODEL
                               ? 'border-[#181715] bg-[#181715] text-white'
-                              : 'border-black/[0.1] bg-[#faf9f6] text-[#57554e] hover:border-black/[0.25]'
+                              : 'border-black/[0.1] bg-white text-[#57554e] hover:border-black/[0.25]'
                           }`}
                         >
-                          {modelOpt}
+                          CLI 默认
                         </button>
-                      );
-                    })}
-                  </div>
-                )}
-            </>
-          ) : (
-            <>
-              <label className="block">
-                <span className="font-medium text-[#181715]">供应商</span>
-                <StudioSelect
-                  size="md"
-                  wrapperClassName="mt-1 w-full"
-                  value={isLocalDraft ? 'openrouter' : draft.provider}
-                  onChange={(e) => {
-                    const p = e.target.value as AiProviderId;
-                    const savedForProvider = savedModels.find((m) => m.provider === p);
-                    const matchesVault = Boolean(
-                      vaultStatus.configured && vaultStatus.provider === p
-                    );
-                    setDraft({
-                      ...draft,
-                      provider: p,
-                      model:
-                        matchesVault && vaultStatus.model
-                          ? vaultStatus.model
-                          : savedForProvider
-                            ? savedForProvider.model
-                            : '',
-                      baseUrl: matchesVault
-                        ? vaultStatus.baseUrl || ''
-                        : savedForProvider
-                          ? savedForProvider.baseUrl || ''
-                          : '',
-                      visionSupported: matchesVault
-                        ? vaultStatus.visionOverride
-                        : savedForProvider
-                          ? savedForProvider.visionOverride
-                          : undefined,
-                    });
-                    clearFeedback();
-                  }}
-                  className="rounded-[7px] border border-black/[0.1] bg-[#faf9f6] px-3 py-2 transition focus-within:border-black/[0.3] focus-within:bg-white"
-                >
-                  <option value="openrouter">OpenRouter</option>
-                  <option value="anthropic">Anthropic</option>
-                  <option value="google">Google AI Studio</option>
-                  <option value="openai">OpenAI</option>
-                  <option value="deepseek">DeepSeek</option>
-                </StudioSelect>
-              </label>
-
-              <label className="block">
-                <span className="font-medium text-[#181715]">模型名称</span>
-                <input
-                  value={draft.model}
-                  onChange={(e) => {
-                    setDraft({ ...draft, model: e.target.value, visionSupported: undefined });
-                    clearFeedback();
-                  }}
-                  placeholder={modelPlaceholders[draft.provider]}
-                  className="mt-1 w-full rounded-[7px] border border-black/[0.1] bg-[#faf9f6] px-3 py-2 font-mono text-[11.5px] outline-none focus:border-black/[0.3] focus:bg-white"
-                />
-              </label>
-
-              <div className="block">
-                <div className="flex items-center gap-1.5">
-                  <label htmlFor="hidesign-byok-apikey" className="font-medium text-[#181715]">
-                    API Key
+                        {selectedLocalRuntime.suggestedModels.map((modelOpt) => {
+                          const active = draft.model.trim() === modelOpt;
+                          return (
+                            <button
+                              key={modelOpt}
+                              type="button"
+                              onClick={() => {
+                                setDraft((prev) => ({
+                                  ...prev,
+                                  model: modelOpt,
+                                  visionSupported: undefined,
+                                }));
+                                clearFeedback();
+                              }}
+                              className={`rounded-[6px] border px-2 py-0.5 font-mono text-[10.5px] transition ${
+                                active
+                                  ? 'border-[#181715] bg-[#181715] text-white'
+                                  : 'border-black/[0.1] bg-white text-[#57554e] hover:border-black/[0.25]'
+                              }`}
+                            >
+                              {modelOpt}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                </>
+              ) : (
+                <>
+                  <label className="block">
+                    <span className="font-medium text-[#181715]">供应商</span>
+                    <StudioSelect
+                      size="md"
+                      wrapperClassName="mt-1 w-full"
+                      value={isLocalDraft ? 'openrouter' : draft.provider}
+                      onChange={(e) => {
+                        const p = e.target.value as AiProviderId;
+                        const savedForProvider = cloudSavedModels.find((m) => m.provider === p);
+                        const matchesVault = Boolean(
+                          vaultStatus.configured && vaultStatus.provider === p
+                        );
+                        setDraft({
+                          ...draft,
+                          provider: p,
+                          model: isAddingNew
+                            ? ''
+                            : matchesVault && vaultStatus.model
+                              ? vaultStatus.model
+                              : savedForProvider
+                                ? savedForProvider.model
+                                : '',
+                          baseUrl: matchesVault
+                            ? vaultStatus.baseUrl || ''
+                            : savedForProvider
+                              ? savedForProvider.baseUrl || ''
+                              : isAddingNew
+                                ? draft.baseUrl || ''
+                                : '',
+                          visionSupported: isAddingNew
+                            ? undefined
+                            : matchesVault
+                              ? vaultStatus.visionOverride
+                              : savedForProvider
+                                ? savedForProvider.visionOverride
+                                : undefined,
+                        });
+                        clearFeedback();
+                      }}
+                      className="rounded-[7px] border border-black/[0.1] bg-white px-3 py-2 transition focus-within:border-black/[0.3]"
+                    >
+                      <option value="openrouter">OpenRouter</option>
+                      <option value="anthropic">Anthropic</option>
+                      <option value="google">Google AI Studio</option>
+                      <option value="openai">OpenAI</option>
+                      <option value="deepseek">DeepSeek</option>
+                    </StudioSelect>
                   </label>
-                  {hasSavedCloudKey && (
+
+                  <label className="block">
+                    <span className="font-medium text-[#181715]">模型名称</span>
+                    <input
+                      ref={modelInputRef}
+                      value={draft.model}
+                      onChange={(e) => {
+                        setDraft({ ...draft, model: e.target.value, visionSupported: undefined });
+                        clearFeedback();
+                      }}
+                      placeholder={modelPlaceholders[draft.provider]}
+                      className="mt-1 w-full rounded-[7px] border border-black/[0.1] bg-white px-3 py-2 font-mono text-[11.5px] outline-none focus:border-black/[0.3]"
+                    />
+                  </label>
+
+                  <div className="block">
+                    <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
+                      <label htmlFor="hidesign-byok-apikey" className="font-medium text-[#181715]">
+                        API Key
+                      </label>
+                      {directReusableKeySource?.keyPreview ? (
+                        <span className="text-[11px] text-[#68665f]">
+                          {tx('已存 ', 'Saved ')}
+                          <span className="font-mono text-[#57554e]">
+                            <RawText>{directReusableKeySource.keyPreview}</RawText>
+                          </span>
+                          {tx('，不改可留空', ' — leave blank to keep')}
+                        </span>
+                      ) : canReuseCrossProviderRelayKey ? (
+                        <span className="text-[11px] text-[#68665f]">留空可复用已存中转密钥</span>
+                      ) : hasSavedCloudKey ? (
+                        <span className="text-[11px] text-[#8a8880]">新供应商需填写密钥</span>
+                      ) : null}
+                    </div>
+                    <input
+                      id="hidesign-byok-apikey"
+                      type="password"
+                      value={draft.apiKey}
+                      onChange={(e) => {
+                        setDraft({ ...draft, apiKey: e.target.value });
+                        clearFeedback();
+                      }}
+                      placeholder={
+                        canReuseAnySavedKey
+                          ? '留空沿用已存密钥，或粘贴新密钥替换'
+                          : '粘贴 API Key（如 sk-... / AIza...）'
+                      }
+                      className="mt-1 w-full rounded-[7px] border border-black/[0.1] bg-white px-3 py-2 font-mono text-[11.5px] outline-none focus:border-black/[0.3]"
+                    />
+                  </div>
+
+                  <label className="block">
+                    <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
+                      <span>
+                        <span className="font-medium text-[#181715]">接口地址 Base URL</span>
+                        <span className="ml-1 text-[11px] text-[#8a8880]">（选填）</span>
+                      </span>
+                      <span className="text-[11px] text-[#8a8880]">直连官方可留空</span>
+                    </div>
+                    <input
+                      value={draft.baseUrl || ''}
+                      onChange={(e) => {
+                        setDraft({ ...draft, baseUrl: e.target.value });
+                        clearFeedback();
+                      }}
+                      placeholder={
+                        baseUrlPlaceholders[draft.provider] || 'https://openrouter.ai/api/v1'
+                      }
+                      className="mt-1 w-full rounded-[7px] border border-black/[0.1] bg-white px-3 py-2 font-mono text-[11.5px] outline-none focus:border-black/[0.3]"
+                    />
+                  </label>
+                </>
+              )}
+
+              <div>
+                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-medium text-[#181715]">图片输入</span>
                     <InfoTip
                       size="xs"
                       align="start"
-                      label="API Key 说明"
-                      content={
-                        canReuseProviderKey
-                          ? '留空将沿用当前已加密托管的密钥。'
-                          : '切换供应商需填写对应密钥；若使用中转服务，填写下方自定义 Base URL 即可复用密钥。'
-                      }
+                      label="图片输入说明"
+                      content="默认自动判断；点击「测试连接」会发送测试图实测模型是否支持图片。"
                     />
-                  )}
+                  </div>
+                  <span className="text-[11px] text-[#8a8880]">能否读取参考图与截图</span>
                 </div>
-                <input
-                  id="hidesign-byok-apikey"
-                  type="password"
-                  value={draft.apiKey}
-                  onChange={(e) => {
-                    setDraft({ ...draft, apiKey: e.target.value });
-                    clearFeedback();
-                  }}
-                  placeholder={
-                    canReuseProviderKey
-                      ? matchedProviderSaved?.keyPreview || vaultStatus.keyPreview
-                      : 'sk-... / AIza...'
-                  }
-                  className="mt-1 w-full rounded-[7px] border border-black/[0.1] bg-[#faf9f6] px-3 py-2 font-mono text-[11.5px] outline-none focus:border-black/[0.3] focus:bg-white"
-                />
+                <div className="mt-1 grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { id: 'auto', label: '自动判断', val: undefined },
+                      { id: 'yes', label: '支持图片', val: true },
+                      { id: 'no', label: '仅文本', val: false },
+                    ] as const
+                  ).map((opt) => {
+                    const active = draft.visionSupported === opt.val;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          setDraft({ ...draft, visionSupported: opt.val });
+                          clearFeedback({ keepOkTest: true });
+                        }}
+                        className={`rounded-[7px] border px-2 py-1.5 text-[11.5px] transition ${
+                          active
+                            ? 'border-[#181715] bg-[#181715] font-medium text-white'
+                            : 'border-black/[0.1] bg-white text-[#57554e] hover:border-black/[0.25] hover:text-[#181715]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
-
-              <label className="block">
-                <span className="font-medium text-[#181715]">自定义 Base URL（可选）</span>
-                <input
-                  value={draft.baseUrl || ''}
-                  onChange={(e) => {
-                    setDraft({ ...draft, baseUrl: e.target.value });
-                    clearFeedback();
-                  }}
-                  placeholder={baseUrlPlaceholders[draft.provider] || 'https://openrouter.ai/api/v1'}
-                  className="mt-1 w-full rounded-[7px] border border-black/[0.1] bg-[#faf9f6] px-3 py-2 font-mono text-[11.5px] outline-none focus:border-black/[0.3] focus:bg-white"
-                />
-              </label>
-            </>
-          )}
-
-          <div>
-            <div className="flex items-center gap-1.5">
-              <span className="font-medium text-[#181715]">多模态识图</span>
-              <InfoTip
-                size="xs"
-                align="start"
-                label="多模态识图说明"
-                content="默认自动判断；点击下方「测试连通性」时会发送测试图以实测是否支持识图。"
-              />
             </div>
-            <div className="mt-1 grid grid-cols-3 gap-1.5">
-              {(
-                [
-                  { id: 'auto', label: '自动判断', val: undefined },
-                  { id: 'yes', label: '支持图片', val: true },
-                  { id: 'no', label: '仅纯文本', val: false },
-                ] as const
-              ).map((opt) => {
-                const active = draft.visionSupported === opt.val;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => {
-                      setDraft({ ...draft, visionSupported: opt.val });
-                      clearFeedback({ keepOkTest: true });
-                    }}
-                    className={`rounded-[7px] border px-2 py-1.5 text-[11.5px] transition ${
-                      active
-                        ? 'border-[#181715] bg-[#181715] font-medium text-white'
-                        : 'border-black/[0.1] bg-[#faf9f6] text-[#57554e] hover:border-black/[0.25] hover:text-[#181715]'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-          </>
-        )}
 
-        {saveError && (
-          <div className="mt-3 rounded-[8px] border border-red-200 bg-red-50/80 px-3 py-2 text-[11.5px] leading-relaxed text-red-900">
-            <div className="flex items-start gap-1.5 font-medium">
-              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-600" />
-              <span>{t(saveError)}</span>
-            </div>
-            {saveHint && <p className="mt-1 text-[11px] opacity-85">{t(saveHint)}</p>}
-          </div>
-        )}
-
-        {testResult && (testResult.ok || !saveError) && (
-          <div
-            className={`mt-3 rounded-[8px] border px-3 py-2 text-[11.5px] leading-relaxed ${
-              testResult.ok
-                ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
-                : 'border-red-200 bg-red-50/80 text-red-900'
-            }`}
-          >
-            {testResult.ok ? (
-              <div className="flex items-center gap-1.5 font-medium">
-                <Check className="h-3.5 w-3.5 shrink-0 text-emerald-700" />
-                <span>
-                  连接成功 · {testResult.latencyMs}ms ·{' '}
-                  {testResult.visionSource === 'probed'
-                    ? testResult.visionSupported
-                      ? '实测支持多模态识图'
-                      : '实测为纯文本模型（识图将自动降级）'
-                    : testResult.visionSupported
-                      ? '支持多模态识图'
-                      : '纯文本模型（识图将自动降级）'}
-                </span>
-              </div>
-            ) : (
-              <div>
+            {saveError && (
+              <div className="mt-3 rounded-[8px] border border-red-200 bg-red-50/80 px-3 py-2 text-[11.5px] leading-relaxed text-red-900">
                 <div className="flex items-start gap-1.5 font-medium">
                   <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-600" />
-                  <span>{t(testResult.error || '')}</span>
+                  <span>{t(saveError)}</span>
                 </div>
-                {testResult.hint && <p className="mt-1 text-[11px] opacity-85">{t(testResult.hint)}</p>}
+                {saveHint && <p className="mt-1 text-[11px] opacity-85">{t(saveHint)}</p>}
               </div>
             )}
+
+            {testResult && (testResult.ok || !saveError) && (
+              <div
+                className={`mt-3 rounded-[8px] border px-3 py-2 text-[11.5px] leading-relaxed ${
+                  testResult.ok
+                    ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
+                    : 'border-red-200 bg-red-50/80 text-red-900'
+                }`}
+              >
+                {testResult.ok ? (
+                  <div className="flex items-center gap-1.5 font-medium">
+                    <Check className="h-3.5 w-3.5 shrink-0 text-emerald-700" />
+                    <span>
+                      连接成功 · {testResult.latencyMs}ms ·{' '}
+                      {testResult.visionSource === 'probed'
+                        ? testResult.visionSupported
+                          ? '实测支持图片输入'
+                          : '实测仅支持文本（传图自动转为文字上下文）'
+                        : testResult.visionSupported
+                          ? '支持图片输入'
+                          : '仅支持文本（传图自动转为文字上下文）'}
+                    </span>
+                  </div>
+                ) : (
+                  <div>
+                    <div className="flex items-start gap-1.5 font-medium">
+                      <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-600" />
+                      <span>{t(testResult.error || '')}</span>
+                    </div>
+                    {testResult.hint && (
+                      <p className="mt-1 text-[11px] opacity-85">{t(testResult.hint)}</p>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-black/[0.06] pt-3 sm:flex-nowrap">
+              <button
+                type="button"
+                disabled={
+                  testing ||
+                  saving ||
+                  localPolicyDisabled ||
+                  (!isLocalDraft && !draft.apiKey.trim() && !hasSavedCloudKey)
+                }
+                onClick={() => void handleTestConnectivity()}
+                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[7px] border border-black/[0.12] bg-white px-2.5 py-1.5 text-[12px] text-[#181715] hover:bg-[#f4f3ef] disabled:opacity-40 sm:px-3"
+              >
+                {testing ? (
+                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                ) : (
+                  <Activity className="h-3.5 w-3.5 shrink-0" />
+                )}
+                <span>{testing ? '测试中...' : '测试连接'}</span>
+              </button>
+
+              <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+                {isAddingNew && effectiveSavedModels.length > 0 ? (
+                  <button
+                    type="button"
+                    onClick={handleCancelAddNew}
+                    className="shrink-0 whitespace-nowrap rounded-[7px] border border-black/[0.1] bg-white px-3 py-1.5 text-[12px] text-[#57554e] hover:bg-[#f4f3ef] sm:px-3.5"
+                  >
+                    取消新增
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="shrink-0 whitespace-nowrap rounded-[7px] border border-black/[0.1] bg-white px-3 py-1.5 text-[12px] text-[#57554e] hover:bg-[#f4f3ef] sm:px-3.5"
+                  >
+                    {isDraftDirty || effectiveSavedModels.length === 0 ? '取消' : '关闭'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={saving || localPolicyDisabled}
+                  onClick={() => void handleSave()}
+                  className="shrink-0 whitespace-nowrap rounded-[7px] bg-[#181715] px-3 py-1.5 text-[12px] font-medium text-white hover:bg-[#2e2c29] disabled:opacity-40 sm:px-4"
+                >
+                  {saving ? (
+                    '保存中...'
+                  ) : isAddingNew && effectiveSavedModels.length > 0 ? (
+                    '添加并设为默认'
+                  ) : isEn ? (
+                    <>
+                      <span className="sm:hidden">Save</span>
+                      <span className="hidden sm:inline">Save Configuration</span>
+                    </>
+                  ) : (
+                    '保存配置'
+                  )}
+                </button>
+              </div>
+            </div>
           </div>
         )}
 
-        <div className="mt-5 flex flex-wrap items-center justify-between gap-2 sm:flex-nowrap">
-          {canManageVault ? (
+        {!canManageVault && (
+          <div className="mt-4 flex items-center justify-end">
             <button
               type="button"
-              disabled={
-                testing ||
-                saving ||
-                localPolicyDisabled ||
-                (!isLocalDraft && !draft.apiKey.trim() && !hasSavedCloudKey)
-              }
-              onClick={() => void handleTestConnectivity()}
-              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[7px] border border-black/[0.12] px-2.5 py-1.5 text-[12px] text-[#181715] hover:bg-[#f4f3ef] disabled:opacity-40 sm:px-3"
-            >
-              {testing ? (
-                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
-              ) : (
-                <Activity className="h-3.5 w-3.5 shrink-0" />
-              )}
-              <span>{testing ? '检测连通与识图...' : '测试连通性'}</span>
-            </button>
-          ) : (
-            <span />
-          )}
-
-          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-            <button
               onClick={onClose}
-              className="shrink-0 whitespace-nowrap rounded-[7px] border border-black/[0.1] px-3 py-1.5 text-[12px] text-[#57554e] hover:bg-[#f4f3ef] sm:px-3.5"
+              className="shrink-0 whitespace-nowrap rounded-[7px] border border-black/[0.1] px-3.5 py-1.5 text-[12px] text-[#57554e] hover:bg-[#f4f3ef]"
             >
-              {canManageVault ? '取消' : '关闭'}
+              关闭
             </button>
-            {canManageVault && (
-              <button
-                disabled={saving || localPolicyDisabled}
-                onClick={() => void handleSave()}
-                className="shrink-0 whitespace-nowrap rounded-[7px] bg-[#181715] px-3 py-1.5 text-[12px] font-medium text-white hover:bg-[#2e2c29] disabled:opacity-40 sm:px-4"
-              >
-                {saving ? (
-                  '保存中...'
-                ) : isEn ? (
-                  <>
-                    <span className="sm:hidden">Save</span>
-                    <span className="hidden sm:inline">Save Configuration</span>
-                  </>
-                ) : (
-                  '保存配置'
-                )}
-              </button>
-            )}
           </div>
-        </div>
+        )}
       </div>
     </div>
   );
