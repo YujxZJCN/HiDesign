@@ -1,4 +1,5 @@
 import {
+  detectPrototypeNaturalViewport,
   extractHtmlTitle,
   formatCollaboratorDisplayName,
   getProjectLifecycleStatusLabel,
@@ -21,15 +22,17 @@ import {
   type ProjectRecord,
   type StageMode,
   type UiLocale,
+  type WorkspaceBrandAssetRecord,
 } from '@hidesign/shared';
 import type { FallbackPdfSection } from '@hidesign/agent-core';
-import { buildStandaloneInlinedHtml } from './exporters';
+import { buildPrototypeThumbnailSrcDoc } from './thumbnailScale';
 import { buildStandaloneSketchSvgMarkup } from './sketchRasterizer';
 
 export interface ProductSpecBuildOptions {
   tokensCss: string;
   designMd?: string;
   designSystemLabel?: string;
+  brandAssets?: readonly WorkspaceBrandAssetRecord[];
   locale?: UiLocale;
   exportedAtIso?: string;
 }
@@ -579,23 +582,32 @@ function buildPrintSafePrototypeSrcDoc(
   rawHtml: string,
   tokensCss: string,
   tweaks: ProjectRecord['productGraph']['tweaks'],
-  polarity: 'light' | 'dark'
+  polarity: 'light' | 'dark',
+  filePath: string,
+  locale: UiLocale,
+  brandAssets?: readonly WorkspaceBrandAssetRecord[]
 ): string {
-  // Strip executable <script> tags so server-side PDF rendering never runs untrusted JS,
-  // while preserving 100% of CSS, Design System tokens, SVG icons, and populated view state.
-  const staticHtml = (rawHtml || '')
-    .replace(/<script\b[\s\S]*?<\/script\s*>/gi, '')
-    .replace(/<\/?script\b[^>]*\/?>/gi, '');
-  const standalone = buildStandaloneInlinedHtml(staticHtml, tokensCss, {
-    ...tweaks,
-    darkMode: polarity === 'dark',
+  // Render inside an opaque null-origin `sandbox="allow-scripts"` iframe using the unified
+  // pre-author <head> runtime parity shim + strict `connect-src 'none'` CSP (further locked down
+  // by Headless Chromium's CDP Fetch SSRF firewall in pdfRenderer.ts) so JS-driven prototypes
+  // initialize their populated DOM faithfully in both Light and Dark viewports.
+  return buildPrototypeThumbnailSrcDoc({
+    html: rawHtml || '',
+    tokensCss,
+    tweaks: {
+      ...tweaks,
+      darkMode: polarity === 'dark',
+      themePolarity: polarity,
+    },
     themePolarity: polarity,
+    filePath,
+    brandAssets,
+    locale,
+    allowExternalAssets: false,
+    extraCspOrigins: ['https://hidesign-pdf.invalid'],
+    extraCss:
+      'html,body{-webkit-print-color-adjust:exact!important;print-color-adjust:exact!important;}',
   });
-  const printReset =
-    '<style id="hidesign-pdf-frame-fit">html,body{overflow:hidden !important;min-height:100% !important;-webkit-print-color-adjust:exact !important;print-color-adjust:exact !important;}</style>';
-  return /<\/head>/i.test(standalone)
-    ? standalone.replace(/<\/head>/i, `${printReset}</head>`)
-    : `${printReset}${standalone}`;
 }
 
 export interface MergedProductSpecDocument {
@@ -752,14 +764,44 @@ export function buildMergedProductSpecDocument(
     },
   ];
 
+  const naturalViewport = detectPrototypeNaturalViewport(project);
+  const specVirtualW =
+    naturalViewport.device === 'mobile' ? naturalViewport.virtualWidth : 1280;
+  const specVirtualH =
+    naturalViewport.device === 'mobile' ? naturalViewport.virtualHeight : 800;
+  const specScale =
+    naturalViewport.device === 'mobile'
+      ? Number((338 / specVirtualW).toFixed(4))
+      : 0.265;
+  const specFrameHeightPx =
+    naturalViewport.device === 'mobile'
+      ? Math.min(540, Math.round(specVirtualH * specScale))
+      : 220;
+
   const screenBlocksHtml = project.productGraph.screens
     .map((scr, idx) => {
       const rawHtml = project.files[scr.filePath] || '';
       const lightSrcDoc = escapeSrcDocAttr(
-        buildPrintSafePrototypeSrcDoc(rawHtml, opts.tokensCss, project.productGraph.tweaks, 'light')
+        buildPrintSafePrototypeSrcDoc(
+          rawHtml,
+          opts.tokensCss,
+          project.productGraph.tweaks,
+          'light',
+          scr.filePath,
+          locale,
+          opts.brandAssets
+        )
       );
       const darkSrcDoc = escapeSrcDocAttr(
-        buildPrintSafePrototypeSrcDoc(rawHtml, opts.tokensCss, project.productGraph.tweaks, 'dark')
+        buildPrintSafePrototypeSrcDoc(
+          rawHtml,
+          opts.tokensCss,
+          project.productGraph.tweaks,
+          'dark',
+          scr.filePath,
+          locale,
+          opts.brandAssets
+        )
       );
       const digest = analyzeScreenHtmlDigest(rawHtml);
       const outgoing = linkScan.outgoingByFile[scr.filePath] || [];
@@ -774,15 +816,15 @@ export function buildMergedProductSpecDocument(
         ${scr.purpose ? `<p class="lead-p">${escapeHtml(scr.purpose)}</p>` : ''}
         <div class="dual-viewport-grid">
           <div class="viewport-card">
-            <div class="viewport-bar"><span>☀️ ${isEn ? 'Light Polarity' : '浅色主题视口 (Light)'}</span><span>1280 × 800</span></div>
-            <div class="viewport-frame-scale">
-              <iframe sandbox="" title="${escapeHtml(scr.title)}-light" srcdoc="${lightSrcDoc}"></iframe>
+            <div class="viewport-bar"><span>☀️ ${isEn ? 'Light Polarity' : '浅色主题视口 (Light)'}</span><span>${specVirtualW} × ${specVirtualH}</span></div>
+            <div class="viewport-frame-scale" style="height:${specFrameHeightPx}px">
+              <iframe sandbox="allow-scripts" onload="this.dataset.hdLoaded='1'" title="${escapeHtml(scr.title)}-light" srcdoc="${lightSrcDoc}" style="width:${specVirtualW}px;height:${specVirtualH}px;transform:scale(${specScale})"></iframe>
             </div>
           </div>
           <div class="viewport-card viewport-card-dark">
-            <div class="viewport-bar viewport-bar-dark"><span>🌙 ${isEn ? 'Dark Polarity' : '深色主题视口 (Dark)'}</span><span>1280 × 800</span></div>
-            <div class="viewport-frame-scale">
-              <iframe sandbox="" title="${escapeHtml(scr.title)}-dark" srcdoc="${darkSrcDoc}"></iframe>
+            <div class="viewport-bar viewport-bar-dark"><span>🌙 ${isEn ? 'Dark Polarity' : '深色主题视口 (Dark)'}</span><span>${specVirtualW} × ${specVirtualH}</span></div>
+            <div class="viewport-frame-scale" style="height:${specFrameHeightPx}px">
+              <iframe sandbox="allow-scripts" onload="this.dataset.hdLoaded='1'" title="${escapeHtml(scr.title)}-dark" srcdoc="${darkSrcDoc}" style="width:${specVirtualW}px;height:${specVirtualH}px;transform:scale(${specScale})"></iframe>
             </div>
           </div>
         </div>

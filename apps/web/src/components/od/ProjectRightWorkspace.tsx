@@ -103,6 +103,7 @@ import {
   countLiveFreedrawElements,
   countSketchScreenFrames,
   DEFAULT_DESIGN_TWEAKS,
+  detectPrototypeNaturalViewport,
   evaluateStageWorkflow,
   formatCollaboratorDisplayName,
   generateSafeScreenFilePath,
@@ -1548,6 +1549,9 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
   const [viewport, setViewport] = useState<'desktop' | 'tablet' | 'mobile'>(
     () => initialWorkspaceQuery?.viewport ?? defaultProjectViewport
   );
+  const [explicitViewportSelected, setExplicitViewportSelected] = useState<boolean>(() =>
+    Boolean(initialWorkspaceQuery?.viewport)
+  );
   useEffect(() => {
     onViewportChange?.(viewport);
   }, [viewport, onViewportChange]);
@@ -1722,6 +1726,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     if (prevWorkspaceQuerySyncRevRef.current === workspaceQuerySyncRev) return;
     prevWorkspaceQuerySyncRevRef.current = workspaceQuerySyncRev;
     setViewport(initialWorkspaceQuery?.viewport ?? defaultProjectViewport);
+    setExplicitViewportSelected(Boolean(initialWorkspaceQuery?.viewport));
     setShowTweaks(Boolean(canWriteProject && initialWorkspaceQuery?.panel === 'tweaks'));
     setShowFiles(initialWorkspaceQuery?.files ?? defaultShowFiles);
     setInspectMetaFile(initialWorkspaceQuery?.file ?? null);
@@ -2704,6 +2709,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
           project.productGraph.wireframeConfig
         )
     );
+    setExplicitViewportSelected(Boolean(initialWorkspaceQuery?.viewport));
     setWarmFilePaths(project.files[activeFilePath] ? [activeFilePath] : []);
     setViewState(initialWorkspaceQuery?.state ?? 'populated');
     setStateCapsByFile({});
@@ -2756,8 +2762,10 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     prevWireframeDeviceRef.current = resolvedWireframeDevice;
     if (resolvedWireframeDevice === 'mobile') {
       setViewport('mobile');
+      setExplicitViewportSelected(true);
     } else if (resolvedWireframeDevice === 'desktop' || prevDevice === 'mobile') {
       setViewport('desktop');
+      setExplicitViewportSelected(resolvedWireframeDevice === 'desktop');
     }
   }, [resolvedWireframeDevice]);
 
@@ -5110,8 +5118,19 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       : viewport === 'tablet'
         ? 'max-w-[768px]'
         : 'max-w-full';
-  const isDeviceFramedView = !showCode && !inspectMetaFile && hasPrototypeFiles;
+  const isDeviceFramedView = !showCode && !inspectMetaFile && !flowCanvasMode && hasPrototypeFiles;
   const effectiveFrameWidthClass = isDeviceFramedView ? frameWidthClass : 'max-w-full';
+  const naturalFlowDevice = useMemo(
+    () => (flowCanvasMode ? detectPrototypeNaturalViewport(project).device : 'desktop'),
+    [flowCanvasMode, project]
+  );
+  const flowViewportPreset: 'auto' | 'desktop' | 'tablet' | 'mobile' = explicitViewportSelected
+    ? viewport
+    : 'auto';
+  const flowInitialStore = useMemo(
+    () => (flowCanvasMode ? { ...sharedStoreRef.current } : undefined),
+    [flowCanvasMode, project.id, navEnvRev]
+  );
   const hasAnySideDrawerOpen = showFiles || (canWriteProject && (showTweaks || editMode));
   const drawerLayoutKey = `${stage}:${showFiles ? 1 : 0}:${showTweaks ? 1 : 0}:${editMode ? 1 : 0}:${selectedEditTarget ? 1 : 0}:${showCode ? 1 : 0}:${inspectMetaFile ? 1 : 0}`;
   const overlayDrawerInsets = useOverlayDrawerInsets(
@@ -7910,20 +7929,27 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                     { id: 'tablet', icon: <Tablet className="h-3.5 w-3.5" />, title: '平板' },
                     { id: 'mobile', icon: <Smartphone className="h-3.5 w-3.5" />, title: '移动端' },
                   ] as const
-                ).map((v) => (
-                  <button
-                    key={v.id}
-                    onClick={() => setViewport(v.id)}
-                    title={v.title}
-                    className={`grid h-6 w-6 place-items-center rounded-[5px] transition ${
-                      viewport === v.id
-                        ? 'bg-black/[0.08] text-[#141413]'
-                        : 'text-[#8e8d87] hover:bg-black/[0.04] hover:text-[#141413]'
-                    }`}
-                  >
-                    {v.icon}
-                  </button>
-                ))}
+                ).map((v) => {
+                  const activeToolbarVp =
+                    flowCanvasMode && !explicitViewportSelected ? naturalFlowDevice : viewport;
+                  return (
+                    <button
+                      key={v.id}
+                      onClick={() => {
+                        setExplicitViewportSelected(true);
+                        setViewport(v.id);
+                      }}
+                      title={v.title}
+                      className={`grid h-6 w-6 place-items-center rounded-[5px] transition ${
+                        activeToolbarVp === v.id
+                          ? 'bg-black/[0.08] text-[#141413]'
+                          : 'text-[#8e8d87] hover:bg-black/[0.04] hover:text-[#141413]'
+                      }`}
+                    >
+                      {v.icon}
+                    </button>
+                  );
+                })}
               </div>
 
               <span className="hidden h-3.5 w-px bg-black/[0.08] sm:block" />
@@ -9652,6 +9678,12 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                     activeFilePath={activeFilePath}
                     tokensCss={rawTokensCssProp}
                     brandFontCss={brandFontCss}
+                    brandAssets={brandAssets}
+                    tweaks={tweaks}
+                    themePolarity={themePolarity}
+                    viewState={viewState}
+                    viewportPreset={flowViewportPreset}
+                    initialStore={flowInitialStore}
                     canWriteProject={canWriteProject}
                     isLiveModel={isLiveModel}
                     agentBusy={agentBusy}

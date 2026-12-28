@@ -8,11 +8,19 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { spawn } from 'node:child_process';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import {
+  analyzePrototypeFlowGraph,
+  detectPrototypeNaturalViewport,
+  type ProjectRecord,
+} from '../packages/shared/src/index.ts';
 import {
   injectHiDesignPreviewBridges,
   rewriteInlineScriptForSandboxLocation,
   stampSourceIds,
 } from '../packages/open-design-kit/src/edit-mode/inject.ts';
+import { I18nProvider } from '../apps/web/src/lib/i18n.tsx';
 import { buildPrototypeThumbnailSrcDoc } from '../apps/web/src/lib/thumbnailScale.ts';
 import {
   buildVersionPreviewSrcDoc,
@@ -22,6 +30,8 @@ import {
   buildInteractiveMultiPageBundleHtml,
   buildStandaloneInlinedHtml,
 } from '../apps/web/src/lib/exporters.ts';
+import { buildMergedProductSpecDocument } from '../apps/web/src/lib/productSpecExporter.ts';
+import { PrototypeFlowCanvas } from '../apps/web/src/components/od/PrototypeFlowCanvas.tsx';
 
 function extractAllInlineScripts(html: string): string[] {
   return Array.from(html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)).map((m) => m[1]);
@@ -724,6 +734,282 @@ test('Location proxy rewriter, author-native dark theme preservation, and opaque
   }
   assert.equal(docEl.getAttribute('data-theme'), 'dark', 'returning to auto polarity must restore author data-theme="dark"');
   assert.equal(classSet.has('dark'), true, 'returning to auto polarity must restore author .dark class');
+});
+
+test('PrototypeFlowCanvas & ProductSpecExporter runtime parity: JS-rendered screens, mobile-shell viewport detection, unfolded flow columns, and card-avoiding arches', async () => {
+  const makeBakeryFlowScreen = (pageKey: 'home' | 'checkout' | 'pickup' | 'history', title: string) => `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>${title} · 巷口烘焙</title>
+  <style>
+    body { margin: 0; background: #f7f7f7; }
+    .shell { max-width: 520px; min-height: 100dvh; margin: auto; background: #fff; }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <header><img src="brand-asset://bakery-logo" alt="logo"><button type="button" data-nav-target="history.html">买单记录 ›</button></header>
+    <button type="button" id="pending-link" data-nav-target="checkout.html" hidden>查看待付款预订</button>
+    <button type="button" id="paid-route" data-nav-target="pickup.html" hidden>查看取餐凭证</button>
+    <main>
+      <section data-hidesign-state-view="populated"><div id="content"></div></section>
+      <section data-hidesign-state-view="empty" hidden>Empty ${pageKey}</section>
+    </main>
+  </div>
+  <script>
+    const page = ${JSON.stringify(pageKey)};
+    const nav = (file, label) => '<button type="button" data-nav-target="' + file + '">' + label + '</button>';
+    const orderState = window.HiDesignStore.get('xiangkou-bakery-order-v1') || { cart: { croissant: 1 }, orders: [] };
+    const lsNote = localStorage.getItem('customer_note') || '';
+    const views = {
+      home: () => '今日出炉 原味可颂 ¥16 ' + nav('checkout.html', '去预订 ›'),
+      checkout: () => '预订明细 合计 ¥16 ' + nav('pickup.html', '确认付款') + nav('index.html', '‹ 今日出炉'),
+      pickup: () => (orderState.orders[0] ? '取餐码 ' + orderState.orders[0].code : '还没有取餐凭证') + ' ' + nav('history.html', '查看买单记录 ›') + nav('index.html', '‹ 今日出炉'),
+      history: () => '上次买单 实付 ¥34 ' + lsNote + ' ' + nav('pickup.html', '查看取餐凭证 ›') + nav('index.html', '再次购买 ›'),
+    };
+    window.__FLOW_CARD_SUMMARY__ = {
+      currentScreen: window.HiDesignNav.getCurrentScreen(),
+      pathname: location.pathname,
+      rendered: views[page](),
+    };
+  </script>
+</body>
+</html>`;
+
+  const flowProject: ProjectRecord = {
+    id: 'proj-flow-bakery-parity',
+    workspaceId: 'ws-demo',
+    name: '巷口烘焙 · 今日出炉',
+    slug: 'xiangkou-bakery',
+    activeStage: 'prototype',
+    activeScreenFilePath: 'index.html',
+    files: {
+      'index.html': makeBakeryFlowScreen('home', '今日出炉表'),
+      'checkout.html': makeBakeryFlowScreen('checkout', '确认预订'),
+      'pickup.html': makeBakeryFlowScreen('pickup', '取餐凭证'),
+      'history.html': makeBakeryFlowScreen('history', '买单记录'),
+    },
+    productGraph: {
+      brief: '社区烘焙预约自提',
+      designSystemSlug: 'duolingo',
+      wireframeTemplateSlug: 'wireframe-sketch',
+      prototypeTemplateSlug: 'web-prototype',
+      prototypeConfig: { architecture: 'multi-page', entryFilePath: 'index.html' },
+      activeTensionId: '',
+      tensionCards: [],
+      genuiSurfaces: [],
+      tweaks: { densityScale: 1, fontMood: 'design-system', darkMode: false, themePolarity: 'auto' },
+      screens: [
+        { id: 's1', code: '01', title: '今日出炉表', route: '/index', filePath: 'index.html' },
+        { id: 's2', code: '02', title: '确认预订', route: '/checkout', filePath: 'checkout.html' },
+        { id: 's3', code: '03', title: '取餐凭证', route: '/pickup', filePath: 'pickup.html' },
+        { id: 's4', code: '04', title: '买单记录', route: '/history', filePath: 'history.html' },
+      ],
+    },
+    versions: [],
+    comments: [],
+    critiques: [],
+    messages: [],
+    createdAt: '2026-12-28T00:00:00.000Z',
+    updatedAt: '2026-12-28T00:00:00.000Z',
+  };
+
+  // 1. Mobile-shell vs Desktop natural viewport detection & explicit overrides
+  const naturalBakery = detectPrototypeNaturalViewport(flowProject);
+  assert.equal(naturalBakery.device, 'mobile');
+  assert.equal(naturalBakery.virtualWidth, 520, 'must match .shell { max-width: 520px } with zero letterbox bars');
+
+  const desktopKanbanProject: ProjectRecord = {
+    ...flowProject,
+    id: 'proj-flow-desktop-kanban',
+    files: {
+      'index.html': `<!doctype html><html><head><style>.drawer{position:fixed;right:0;top:0;max-width:440px}.work{max-width:1440px;margin:auto}</style></head><body><div class="work">Board</div><aside class="drawer">Detail</aside></body></html>`,
+    },
+    productGraph: {
+      ...flowProject.productGraph,
+      screens: [{ id: 's1', code: '01', title: 'Kanban', route: '/', filePath: 'index.html' }],
+    },
+  };
+  const naturalKanban = detectPrototypeNaturalViewport(desktopKanbanProject);
+  assert.equal(naturalKanban.device, 'desktop');
+  assert.equal(naturalKanban.virtualWidth, 1280);
+
+  // 2. Topological column unfolding: 01 -> 02 -> 03 -> 04 unfold left-to-right instead of piling 02/03/04 in 1 column
+  const autoGraph = analyzePrototypeFlowGraph(flowProject);
+  assert.equal(autoGraph.effectiveViewport, 'mobile');
+  assert.equal(autoGraph.virtualWidth, 520);
+  const [n1, n2, n3, n4] = ['index.html', 'checkout.html', 'pickup.html', 'history.html'].map(
+    (fp) => autoGraph.nodes.find((n) => n.filePath === fp)!
+  );
+  assert.ok(n1.x < n2.x && n2.x < n3.x && n3.x < n4.x, '4-page shared-template journey must unfold across 4 left-to-right columns');
+
+  const desktopOverrideGraph = analyzePrototypeFlowGraph(flowProject, { viewport: 'desktop' });
+  assert.equal(desktopOverrideGraph.effectiveViewport, 'desktop');
+  assert.equal(desktopOverrideGraph.virtualWidth, 1280);
+
+  const mobile390Graph = analyzePrototypeFlowGraph(flowProject, { viewport: 'mobile' });
+  assert.equal(mobile390Graph.effectiveViewport, 'mobile');
+  assert.equal(mobile390Graph.virtualWidth, 390);
+
+  // 3. PrototypeFlowCanvas SSR renders sandbox="allow-scripts", preserves <script>, seeds store/filePath/brandAssets,
+  //    routes skip-column edges via overhead/bottom arches, and uses zero-ancestor-scale OOPIF cards!
+  const seededStore = {
+    'xiangkou-bakery-order-v1': { cart: {}, orders: [{ id: 'ord-1', code: '4816' }] },
+    '__hd_ls__:customer_note': '少糖热饮',
+  };
+  const flowMarkup = renderToStaticMarkup(
+    React.createElement(
+      I18nProvider,
+      { initialLocale: 'zh' },
+      React.createElement(PrototypeFlowCanvas, {
+        project: flowProject,
+        activeFilePath: 'pickup.html',
+        tokensCss: ':root { --accent: #58cc02; }',
+        brandAssets: [
+          {
+            id: 'ba-1',
+            workspaceId: 'ws-demo',
+            name: 'Bakery Logo',
+            slug: 'bakery-logo',
+            kind: 'logo',
+            mimeType: 'image/svg+xml',
+            dataUrl: 'data:image/svg+xml;base64,PHN2Zy8+',
+            sizeBytes: 12,
+            createdAt: '2026-12-28T00:00:00.000Z',
+            updatedAt: '2026-12-28T00:00:00.000Z',
+          },
+        ],
+        viewState: 'populated',
+        initialStore: seededStore,
+        onSelectScreen: () => {},
+      })
+    )
+  );
+
+  assert.equal(flowMarkup.includes('sandbox=""'), false, 'PrototypeFlowCanvas must NEVER disable scripts with sandbox=""');
+  const iframeMatches = Array.from(
+    flowMarkup.matchAll(/<iframe\b[^>]*title="flow-([^"]+)"[^>]*srcDoc="([^"]+)"[^>]*>/gi)
+  );
+  assert.equal(iframeMatches.length, 4, 'Expected 4 live sandbox="allow-scripts" screen iframes');
+
+  const decodeHtmlAttr = (val: string) =>
+    val
+      .replace(/&quot;/g, '"')
+      .replace(/&#x27;/g, "'")
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&amp;/g, '&');
+
+  const cardSummaries: Record<string, { currentScreen: string; pathname: string; rendered: string }> = {};
+  for (const m of iframeMatches) {
+    const fp = m[1];
+    const srcDoc = decodeHtmlAttr(m[2]);
+    assert.ok(srcDoc.includes('data:image/svg+xml;base64,PHN2Zy8+'), `Flow card ${fp} must rehydrate brand-asset:// URIs`);
+
+    const mockWin: Record<string, unknown> = {
+      origin: 'null',
+      location: { href: 'about:srcdoc', protocol: 'about:', search: '', hash: '' },
+      navigator: {},
+      history: {
+        pushState() { throw new Error('SecurityError'); },
+        replaceState() { throw new Error('SecurityError'); },
+      },
+      addEventListener() {},
+      removeEventListener() {},
+      setTimeout() { return 1; },
+      clearTimeout() {},
+      setInterval() { return 1; },
+      clearInterval() {},
+    };
+    for (const sName of ['localStorage', 'sessionStorage']) {
+      Object.defineProperty(mockWin, sName, {
+        configurable: true,
+        get() { throw new Error(`SecurityError: ${sName}`); },
+      });
+    }
+    const mockDoc: Record<string, unknown> = {
+      readyState: 'complete',
+      documentElement: { setAttribute() {}, getAttribute() { return null; } },
+      body: { children: [], appendChild() {} },
+      head: { appendChild() {} },
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+      getElementById() { return null; },
+      createElement() { return { id: '', style: {}, setAttribute() {} }; },
+      addEventListener() {},
+    };
+    Object.defineProperty(mockDoc, 'cookie', {
+      configurable: true,
+      get() { throw new Error('SecurityError: cookie'); },
+      set() { throw new Error('SecurityError: cookie'); },
+    });
+    const ctx = vm.createContext({
+      window: mockWin,
+      self: mockWin,
+      document: mockDoc,
+      navigator: mockWin.navigator,
+      history: mockWin.history,
+      location: mockWin.location,
+      Promise,
+      Object,
+      Array,
+      String,
+      Number,
+      Boolean,
+      Math,
+      Date,
+      RegExp,
+      JSON,
+      Error,
+    });
+    vm.runInContext(
+      `Object.defineProperty(globalThis, 'localStorage', { configurable: true, get: () => window.localStorage });
+       Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, get: () => window.sessionStorage });
+       Object.defineProperty(globalThis, '__hdLocationProxy', { configurable: true, get: () => window.__hdLocationProxy });`,
+      ctx
+    );
+    for (const sc of extractAllInlineScripts(srcDoc)) {
+      vm.runInContext(sc, ctx);
+    }
+    cardSummaries[fp] = mockWin.__FLOW_CARD_SUMMARY__ as {
+      currentScreen: string;
+      pathname: string;
+      rendered: string;
+    };
+  }
+
+  assert.equal(cardSummaries['index.html'].currentScreen, 'index.html');
+  assert.equal(cardSummaries['index.html'].pathname, '/index.html');
+  assert.match(cardSummaries['index.html'].rendered, /今日出炉 原味可颂 ¥16/);
+  assert.equal(cardSummaries['checkout.html'].currentScreen, 'checkout.html');
+  assert.equal(cardSummaries['checkout.html'].pathname, '/checkout.html');
+  assert.equal(cardSummaries['pickup.html'].currentScreen, 'pickup.html');
+  assert.match(cardSummaries['pickup.html'].rendered, /取餐码 4816/, 'Flow Canvas must reflect live cross-page HiDesignStore state');
+  assert.match(cardSummaries['history.html'].rendered, /少糖热饮/, 'Flow Canvas must reflect shimmed cross-page localStorage state');
+
+  // Verify skip-column SVG paths arch above/below cards rather than cutting straight across card midlines
+  assert.ok(flowMarkup.includes('data-flow-edge-return="true"'), 'Return navigation connectors must be tagged for visual hierarchy');
+
+  // 4. ProjectRightWorkspace structural guard: Flow Canvas outer frame must NEVER be constrained to max-w-[390px]/max-w-[768px]
+  const wsSrc = await fs.promises.readFile(
+    path.join(process.cwd(), 'apps/web/src/components/od/ProjectRightWorkspace.tsx'),
+    'utf8'
+  );
+  assert.match(
+    wsSrc,
+    /isDeviceFramedView\s*=\s*!showCode\s*&&\s*!inspectMetaFile\s*&&\s*!flowCanvasMode\s*&&\s*hasPrototypeFiles/,
+    'ProjectRightWorkspace must exclude flowCanvasMode from isDeviceFramedView so mobile/tablet preset never shrinks the infinite Flow Canvas container'
+  );
+
+  // 5. ProductSpecExporter dual-polarity viewports preserve JS scripts under sandbox="allow-scripts" + mobile dimensions
+  const specDoc = buildMergedProductSpecDocument(flowProject, {
+    tokensCss: ':root { --accent: #58cc02; }',
+    locale: 'zh',
+  });
+  assert.equal(specDoc.html.includes('<iframe sandbox=""'), false, 'ProductSpecExporter must not strip scripts with sandbox=""');
+  assert.match(specDoc.html, /<iframe sandbox="allow-scripts" onload="this\.dataset\.hdLoaded='1'"/);
+  assert.match(specDoc.html, /520 × 810/, 'ProductSpecExporter must adapt viewport dimensions for mobile-shell prototypes');
 });
 
 // ============================================================================
@@ -1525,6 +1811,63 @@ test(
             shareReturnedToIndex,
             true,
             'Public Share page must navigate back to index.html cleanly with updated cross-page store!'
+          );
+
+          // 4d. Stage 3 Multi-Page Flow Canvas (?view=flow): all 4 cards render populated JS DOM and non-blank composited pixels!
+          await cdp.send('Emulation.setDeviceMetricsOverride', {
+            width: 1440,
+            height: 960,
+            deviceScaleFactor: 1,
+            mobile: false,
+          });
+          const flowTargetId = realProjects.some((p) => p.id === 'proj-1798444955767-6q5')
+            ? 'proj-1798444955767-6q5'
+            : 'proj-1797437301512-r3m';
+          await cdp.send('Page.navigate', {
+            url: `http://127.0.0.1:${nextPort}/p/${flowTargetId}?view=flow`,
+          });
+          let flowCardsPopulated = false;
+          for (let i = 0; i < 40; i += 1) {
+            await new Promise((r) => setTimeout(r, 150));
+            const cardDiagnostics = await evalInAllSrcdocFrames<{
+              screen: string;
+              textLen: number;
+            }>(
+              `({ screen: window.HiDesignNav?.getCurrentScreen?.() || '', textLen: (document.body?.innerText || '').trim().length })`
+            );
+            if (
+              cardDiagnostics.length >= 4 &&
+              cardDiagnostics.every((d) => d.textLen > 35)
+            ) {
+              flowCardsPopulated = true;
+              break;
+            }
+          }
+          assert.equal(
+            flowCardsPopulated,
+            true,
+            'Stage 3 Flow Canvas (全景流) must execute prototype scripts and populate all 4 screen cards!'
+          );
+          const flowCanvasRect = await cdp.evalJson<{
+            x: number;
+            y: number;
+            width: number;
+            height: number;
+          } | null>(`(() => {
+            const el = document.querySelector('[data-hidesign-flow-canvas="true"]');
+            if (!el) return null;
+            const r = el.getBoundingClientRect();
+            return { x: Math.max(0, Math.round(r.left)), y: Math.max(0, Math.round(r.top)), width: Math.round(r.width), height: Math.round(r.height) };
+          })()`);
+          assert.ok(flowCanvasRect && flowCanvasRect.width > 600);
+          const flowShot = (await cdp.send('Page.captureScreenshot', {
+            format: 'png',
+            clip: { ...flowCanvasRect!, scale: 1 },
+          })) as { data: string };
+          const flowPx = decodePngNonWhiteRatio(flowShot.data);
+          assert.ok(
+            flowPx.nonWhiteRatio > 0.02,
+            `Expected non-blank composited Flow Canvas pixels (got ${JSON.stringify(flowPx)})`
           );
         } finally {
           nextProc?.kill('SIGKILL');

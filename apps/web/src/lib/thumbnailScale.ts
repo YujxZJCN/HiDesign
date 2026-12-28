@@ -4,10 +4,16 @@ import {
   extractLiveSketchElements,
   extractNormalizedSketchItemsRaw,
   getHtmlThemeAttributes,
+  normalizePrototypeViewState,
+  rehydrateBrandAssetUrisInHtml,
   sanitizeExcalidrawSceneJson,
   type DesignTweaks,
   type NormalizedSketchItem,
+  type PrototypeViewState,
   type StageMode,
+  type ThemePolarity,
+  type UiLocale,
+  type WorkspaceBrandAssetRecord,
 } from '@hidesign/shared';
 import {
   BASE_TOKEN_ALIASES_CSS,
@@ -288,11 +294,60 @@ function findFirstMatchOutsideRawText(
   return null;
 }
 
-const THUMBNAIL_READONLY_SHIM_SCRIPT = `<script data-hidesign-thumb-shim="true">
+function safeInlineThumbJson(value: unknown): string {
+  return JSON.stringify(value).replace(/</g, '\\u003c');
+}
+
+function hasNativeThumbnailStateInMarkup(html: string, stateMode: PrototypeViewState): boolean {
+  if (stateMode === 'populated') return true;
+  if (/__HIDESIGN_SET_STATE__/.test(html)) return true;
+  const re = new RegExp(
+    `\\bdata-hidesign-state-view\\s*=\\s*(?:"${stateMode}"|'${stateMode}'|${stateMode}\\b)`,
+    'i'
+  );
+  for (const seg of splitHtmlRawBlocks(html)) {
+    if (!seg.isRaw && re.test(seg.text)) return true;
+  }
+  return false;
+}
+
+function buildThumbnailReadonlyShimScript(opts: {
+  filePath: string;
+  initialStore?: Record<string, unknown>;
+  viewState: PrototypeViewState;
+  stateIsNative: boolean;
+  locale: UiLocale;
+}): string {
+  const cleanScreen = (opts.filePath || 'index.html').trim().replace(/^\/+/, '') || 'index.html';
+  const hasSeedStore =
+    Boolean(opts.initialStore) && Object.keys(opts.initialStore || {}).length > 0;
+  const envJson = safeInlineThumbJson({
+    screen: cleanScreen,
+    store: hasSeedStore ? opts.initialStore : null,
+    viewState: opts.viewState,
+    stateIsNative: opts.stateIsNative,
+    locale: opts.locale,
+  });
+
+  return `<script data-hidesign-thumb-shim="true">
 (function(){
+  var ENV = ${envJson};
+  var SCREEN = String((ENV && ENV.screen) || 'index.html').replace(/^\\/+/, '') || 'index.html';
+  var SEED = (ENV && ENV.store && typeof ENV.store === 'object') ? ENV.store : null;
+  var LS_PREFIX = '__hd_ls__:';
+  var SS_PREFIX = '__hd_ss__:';
   try {
-    function makeMemStorage(){
+    function makeMemStorage(prefix){
       var store = Object.create(null);
+      if (SEED && prefix) {
+        var sks = Object.keys(SEED);
+        for (var i = 0; i < sks.length; i++) {
+          var ik = sks[i];
+          if (ik.indexOf(prefix) === 0 && SEED[ik] !== undefined && SEED[ik] !== null) {
+            store[ik.slice(prefix.length)] = String(SEED[ik]);
+          }
+        }
+      }
       return {
         getItem: function(k){ k = String(k); return Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null; },
         setItem: function(k, v){ store[String(k)] = String(v); },
@@ -302,13 +357,15 @@ const THUMBNAIL_READONLY_SHIM_SCRIPT = `<script data-hidesign-thumb-shim="true">
         get length(){ return Object.keys(store).length; }
       };
     }
-    ['localStorage', 'sessionStorage'].forEach(function(name){
+    [['localStorage', LS_PREFIX], ['sessionStorage', SS_PREFIX]].forEach(function(pair){
+      var name = pair[0], pfx = pair[1], ok = false;
       try {
         var s = window[name];
-        if (s) s.getItem('__hd_thumb_probe__');
-      } catch (e) {
+        if (s) { s.getItem('__hd_thumb_probe__'); ok = true; }
+      } catch (e) { ok = false; }
+      if (!ok || SEED) {
         try {
-          Object.defineProperty(window, name, { configurable: true, value: makeMemStorage() });
+          Object.defineProperty(window, name, { configurable: true, value: makeMemStorage(pfx) });
         } catch (_) {}
       }
     });
@@ -337,11 +394,12 @@ const THUMBNAIL_READONLY_SHIM_SCRIPT = `<script data-hidesign-thumb-shim="true">
     }
     ${buildOpaqueOriginBrowserApiShimsJs()}
     if (!window.__hdLocationProxy) {
+      var fullHref = 'https://hidesign.local/' + SCREEN;
       var thumbLocProxy = {
-        href: 'https://hidesign.local/index.html',
+        href: fullHref,
         search: '',
         hash: '',
-        pathname: '/index.html',
+        pathname: '/' + SCREEN,
         protocol: 'https:',
         host: 'hidesign.local',
         hostname: 'hidesign.local',
@@ -350,7 +408,7 @@ const THUMBNAIL_READONLY_SHIM_SCRIPT = `<script data-hidesign-thumb-shim="true">
         assign: function(){},
         replace: function(){},
         reload: function(){},
-        toString: function(){ return 'https://hidesign.local/index.html'; }
+        toString: function(){ return fullHref; }
       };
       Object.defineProperty(window, '__hdLocationProxy', {
         configurable: true,
@@ -363,7 +421,7 @@ const THUMBNAIL_READONLY_SHIM_SCRIPT = `<script data-hidesign-thumb-shim="true">
         go: function(){ return false; },
         back: function(){},
         forward: function(){},
-        getCurrentScreen: function(){ return 'index.html'; },
+        getCurrentScreen: function(){ return SCREEN; },
         getQuery: function(){ return ''; },
         getParams: function(){ return {}; },
         getHash: function(){ return ''; }
@@ -371,6 +429,15 @@ const THUMBNAIL_READONLY_SHIM_SCRIPT = `<script data-hidesign-thumb-shim="true">
     }
     if (!window.HiDesignStore) {
       var thumbMemStore = Object.create(null);
+      if (SEED) {
+        var initKeys = Object.keys(SEED);
+        for (var si = 0; si < initKeys.length; si++) {
+          var sik = initKeys[si];
+          if (sik.indexOf(LS_PREFIX) !== 0 && sik.indexOf(SS_PREFIX) !== 0 && SEED[sik] !== undefined) {
+            thumbMemStore[sik] = SEED[sik];
+          }
+        }
+      }
       var thumbListeners = [];
       window.HiDesignStore = {
         get: function(k, fb){ return Object.prototype.hasOwnProperty.call(thumbMemStore, k) ? thumbMemStore[k] : fb; },
@@ -583,7 +650,61 @@ const THUMBNAIL_READONLY_SHIM_SCRIPT = `<script data-hidesign-thumb-shim="true">
     } catch (_) {}
   } catch (e) {}
 
-  document.addEventListener('DOMContentLoaded', silenceMedia, { once: true });
+  function applyThumbViewState(){
+    var mode = (ENV && ENV.viewState) || 'populated';
+    if (!mode || mode === 'populated') return;
+    try {
+      var hasHook = typeof window.__HIDESIGN_SET_STATE__ === 'function';
+      var nativeSlots = document.querySelectorAll('[data-hidesign-state-view="' + mode + '"]');
+      var isNative = Boolean(hasHook || (nativeSlots && nativeSlots.length > 0));
+      document.documentElement.setAttribute('data-hidesign-state', mode);
+      document.documentElement.setAttribute('data-hidesign-state-native', isNative ? 'true' : 'false');
+      if (hasHook) {
+        try { window.__HIDESIGN_SET_STATE__(mode); } catch (_) {}
+      } else if (nativeSlots && nativeSlots.length > 0) {
+        for (var ni = 0; ni < nativeSlots.length; ni++) {
+          nativeSlots[ni].hidden = false;
+          nativeSlots[ni].removeAttribute('hidden');
+        }
+      }
+      if (typeof window.dispatchEvent === 'function' && typeof window.CustomEvent === 'function') {
+        window.dispatchEvent(new window.CustomEvent('hidesign:statechange', { detail: { mode: mode, state: mode } }));
+      }
+      if (!isNative && document.body) {
+        var mainEl = document.querySelector('[data-hidesign-main]') || document.querySelector('main');
+        if (!mainEl && document.body.children) {
+          for (var ci = 0; ci < document.body.children.length; ci++) {
+            var ch = document.body.children[ci];
+            var tg = (ch.tagName || '').toLowerCase();
+            if (tg !== 'script' && tg !== 'style' && tg !== 'header' && tg !== 'nav' && tg !== 'aside' && tg !== 'footer' && ch.id !== 'hidesign-thumb-state-overlay') {
+              mainEl = ch;
+              break;
+            }
+          }
+        }
+        if (mainEl) mainEl.setAttribute('data-hidesign-main', 'true');
+        if (!document.getElementById('hidesign-thumb-state-overlay')) {
+          var box = document.createElement('div');
+          box.id = 'hidesign-thumb-state-overlay';
+          var isEn = ENV && ENV.locale === 'en';
+          if (mode === 'loading') {
+            box.innerHTML = '<div style="display:grid;gap:12px"><div style="height:22px;width:48%;border-radius:6px;background:rgba(128,128,128,0.16)"></div><div style="height:68px;border-radius:10px;background:rgba(128,128,128,0.12)"></div><div style="height:68px;border-radius:10px;background:rgba(128,128,128,0.12)"></div></div>';
+          } else if (mode === 'error') {
+            box.innerHTML = '<strong style="display:block;font-size:15px;margin-bottom:6px">' + (isEn ? 'Unable to load content' : '内容暂时无法加载') + '</strong><p style="margin:0;font-size:13px;opacity:0.72">' + (isEn ? 'Fallback error state preview' : '系统兜底异常态预览') + '</p>';
+          } else {
+            box.innerHTML = '<strong style="display:block;font-size:15px;margin-bottom:6px">' + (isEn ? 'No items yet' : '当前暂无内容') + '</strong><p style="margin:0;font-size:13px;opacity:0.72">' + (isEn ? 'Fallback empty state preview' : '系统兜底空状态预览') + '</p>';
+          }
+          if (mainEl && mainEl.parentNode) mainEl.parentNode.insertBefore(box, mainEl.nextSibling);
+          else document.body.appendChild(box);
+        }
+      }
+    } catch (_) {}
+  }
+
+  document.addEventListener('DOMContentLoaded', function(){
+    silenceMedia();
+    applyThumbViewState();
+  }, { once: true });
 
   try {
     var origSetInterval = window.setInterval.bind(window);
@@ -670,26 +791,70 @@ const THUMBNAIL_READONLY_SHIM_SCRIPT = `<script data-hidesign-thumb-shim="true">
     origSetTimeout(freezeIdleTimers, 2200);
     window.addEventListener('load', function(){
       silenceMedia();
+      applyThumbViewState();
       origSetTimeout(freezeIdleTimers, 600);
     }, { once: true });
   } catch (e) {}
 })();
 </script>`;
+}
+
+const THUMBNAIL_NON_POPULATED_STATE_CSS = `
+html[data-hidesign-state="empty"][data-hidesign-state-native="true"] :has(> [data-hidesign-state-view="empty"]:not([hidden])) > [data-hidesign-state-view]:not([data-hidesign-state-view="empty"]),
+html[data-hidesign-state="empty"][data-hidesign-state-native="true"] :not([data-hidesign-state-view]):has(> :not([data-hidesign-state-view]) > [data-hidesign-state-view="empty"]:not([hidden])) > :not([data-hidesign-state-view]) > [data-hidesign-state-view]:not([data-hidesign-state-view="empty"]),
+html[data-hidesign-state="loading"][data-hidesign-state-native="true"] :has(> [data-hidesign-state-view="loading"]:not([hidden])) > [data-hidesign-state-view]:not([data-hidesign-state-view="loading"]),
+html[data-hidesign-state="loading"][data-hidesign-state-native="true"] :not([data-hidesign-state-view]):has(> :not([data-hidesign-state-view]) > [data-hidesign-state-view="loading"]:not([hidden])) > :not([data-hidesign-state-view]) > [data-hidesign-state-view]:not([data-hidesign-state-view="loading"]),
+html[data-hidesign-state="error"][data-hidesign-state-native="true"] :has(> [data-hidesign-state-view="error"]:not([hidden])) > [data-hidesign-state-view]:not([data-hidesign-state-view="error"]),
+html[data-hidesign-state="error"][data-hidesign-state-native="true"] :not([data-hidesign-state-view]):has(> :not([data-hidesign-state-view]) > [data-hidesign-state-view="error"]:not([hidden])) > :not([data-hidesign-state-view]) > [data-hidesign-state-view]:not([data-hidesign-state-view="error"]),
+html[data-hidesign-state="empty"][data-hidesign-state-native="false"] [data-hidesign-state-view],
+html[data-hidesign-state="loading"][data-hidesign-state-native="false"] [data-hidesign-state-view],
+html[data-hidesign-state="error"][data-hidesign-state-native="false"] [data-hidesign-state-view],
+html[data-hidesign-state="empty"][data-hidesign-state-native="false"] [data-hidesign-main],
+html[data-hidesign-state="loading"][data-hidesign-state-native="false"] [data-hidesign-main],
+html[data-hidesign-state="error"][data-hidesign-state-native="false"] [data-hidesign-main] {
+  display: none !important;
+}
+#hidesign-thumb-state-overlay {
+  display: none;
+  box-sizing: border-box;
+  width: min(100%, 480px);
+  margin: 36px auto;
+  padding: 24px 20px;
+  border-radius: var(--radius-lg, var(--radius, 12px));
+  background: var(--surface, #ffffff);
+  color: var(--fg, var(--ink, #18181b));
+  border: 1px solid var(--border, rgba(24, 24, 27, 0.12));
+  font-family: var(--font-body, "PingFang SC", system-ui, sans-serif);
+}
+html[data-hidesign-state="empty"][data-hidesign-state-native="false"] #hidesign-thumb-state-overlay,
+html[data-hidesign-state="loading"][data-hidesign-state-native="false"] #hidesign-thumb-state-overlay,
+html[data-hidesign-state="error"][data-hidesign-state-native="false"] #hidesign-thumb-state-overlay {
+  display: block !important;
+}`;
 
 const THUMBNAIL_LAYOUT_GUARD_STYLE =
-  `<style id="hidesign-thumb-layout">html{width:100%!important;height:100%!important;overflow:hidden!important;pointer-events:none!important;user-select:none!important;}body{width:100%!important;overflow:hidden!important;pointer-events:none!important;user-select:none!important;}html[data-theme="dark"]{color-scheme:dark;}html[data-theme="light"]{color-scheme:light;}\n${DECLARATIVE_STATE_DEFAULT_CSS}</style>`;
+  `<style id="hidesign-thumb-layout">html{width:100%!important;height:100%!important;overflow:hidden!important;pointer-events:none!important;user-select:none!important;}body{width:100%!important;overflow-x:clip!important;pointer-events:none!important;user-select:none!important;}html[data-theme="dark"]{color-scheme:dark;}html[data-theme="light"]{color-scheme:light;}\n${DECLARATIVE_STATE_DEFAULT_CSS}</style>`;
 
 function syncThumbnailHtmlTagTheme(
   doc: string,
-  themeAttrs: ReturnType<typeof getHtmlThemeAttributes>
+  themeAttrs: ReturnType<typeof getHtmlThemeAttributes>,
+  viewState: PrototypeViewState,
+  stateIsNative: boolean
 ): string {
-  if (!themeAttrs.isOverridingPolarity && !themeAttrs.hasDarkClass) return doc;
+  const needsStateAttrs = viewState !== 'populated';
+  if (!themeAttrs.isOverridingPolarity && !themeAttrs.hasDarkClass && !needsStateAttrs) return doc;
   const htmlMatch = findFirstMatchOutsideRawText(doc, /<html\b(?:"[^"]*"|'[^']*'|[^>"'])*>/i);
   if (!htmlMatch) return doc;
   const openTag = htmlMatch.text;
   const attrsStart = openTag.toLowerCase().indexOf('<html') + 5;
   const rawAttrs = openTag.slice(attrsStart, -1);
   let nextAttrs = rawAttrs;
+  if (needsStateAttrs) {
+    nextAttrs = nextAttrs
+      .replace(/\sdata-hidesign-state\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
+      .replace(/\sdata-hidesign-state-native\s*=\s*(?:"[^"]*"|'[^']*')/gi, '');
+    nextAttrs += ` data-hidesign-state="${viewState}" data-hidesign-state-native="${stateIsNative ? 'true' : 'false'}"`;
+  }
   const ensureDark = (raw: string): string => {
     if (/\bclass\s*=\s*"([^"]*)"/i.test(raw)) {
       return raw.replace(/\bclass\s*=\s*"([^"]*)"/i, (_m, cls: string) =>
@@ -727,12 +892,13 @@ function syncThumbnailHtmlTagTheme(
 }
 
 const PROTO_SRCDOC_CACHE_LIMIT = 64;
-const MAX_VARIANTS_PER_PROTO_HTML = 4;
+const MAX_VARIANTS_PER_PROTO_HTML = 6;
 
 interface CachedProtoSrcDocVariant {
   tokensCss: string;
   tweaksKey: string;
   allowExternalAssets: boolean;
+  extraVariantKey: string;
   srcDoc: string;
 }
 
@@ -752,32 +918,59 @@ function serializeThumbnailTweaksKey(tweaks?: DesignTweaks): string {
   return out;
 }
 
+export interface BuildPrototypeThumbnailSrcDocOptions {
+  html: string;
+  tokensCss?: string;
+  tweaks?: DesignTweaks;
+  themePolarity?: ThemePolarity;
+  viewState?: PrototypeViewState;
+  filePath?: string;
+  initialStore?: Record<string, unknown>;
+  brandAssets?: readonly WorkspaceBrandAssetRecord[];
+  locale?: UiLocale;
+  allowExternalAssets?: boolean;
+  extraCspOrigins?: readonly string[];
+  extraCss?: string;
+}
+
 /**
- * Builds a sandbox-ready (`sandbox="allow-scripts"`) srcDoc for Home prototype thumbnails:
+ * Builds a sandbox-ready (`sandbox="allow-scripts"`) srcDoc for read-only miniature hosts
+ * (Home prototype thumbnails, Stage 3 Multi-Page Flow Canvas cards, and Product Spec dual-polarity frames):
  * - Preserves prototype scripts so dynamic UI/state initializes faithfully.
  * - Rewrites HTML markup ONLY outside `<script>`/`<style>`/`<textarea>`/`<title>`/comments
  *   so author JS expressions (`t <audio.duration`, `<head>` string templates, etc.) are never corrupted.
  * - Prepends base Design System tokens + read-only safety shim BEFORE any author script
  *   (blocking dialogs, media autoplay/detached `new Audio()`/AudioContext, form submits/navigation,
- *   focus-stealing/autofocus, polyfilling opaque-origin storage/cookies, and freezing idle timers + CSS animations).
+ *   focus-stealing/autofocus, polyfilling opaque-origin storage/cookies/HiDesignStore/HiDesignNav,
+ *   and freezing idle timers + CSS animations).
  * - Converts blocking external font CDNs to non-blocking stylesheets and strips `<base>` / meta refresh.
  * - Sets definite `html { height: 100% !important }` + default pre-author `body { min-height: 100% }`
  *   so `body { min-height: 100vh }` / `100dvh` layouts never collapse, and places user tweaks +
  *   layout guard AFTER all author `<style>` blocks (even when `<head>` is absent or `<style>` is in `<body>`).
  * - Memoized in a bounded O(1) LRU cache so tab switches, searches, and offscreen remounts never re-parse 90KB HTML.
  */
-export function buildPrototypeThumbnailSrcDoc(opts: {
-  html: string;
-  tokensCss?: string;
-  tweaks?: DesignTweaks;
-  allowExternalAssets?: boolean;
-}): string {
-  const source = opts.html || '';
-  if (!source.trim()) return '';
+export function buildPrototypeThumbnailSrcDoc(opts: BuildPrototypeThumbnailSrcDocOptions): string {
+  const rawInput = opts.html || '';
+  if (!rawInput.trim()) return '';
+  const source =
+    opts.brandAssets && opts.brandAssets.length > 0 && rawInput.includes('brand-asset://')
+      ? rehydrateBrandAssetUrisInHtml(rawInput, opts.brandAssets)
+      : rawInput;
 
   const normTokens = opts.tokensCss || '';
   const tweaksKey = serializeThumbnailTweaksKey(opts.tweaks);
   const allowExternalAssets = Boolean(opts.allowExternalAssets);
+  const viewState = normalizePrototypeViewState(opts.viewState);
+  const filePath = (opts.filePath || 'index.html').trim() || 'index.html';
+  const locale: UiLocale = opts.locale === 'en' ? 'en' : 'zh';
+  const storeKey =
+    opts.initialStore && Object.keys(opts.initialStore).length > 0
+      ? JSON.stringify(opts.initialStore)
+      : '';
+  const extraVariantKey = `${filePath}|${viewState}|${opts.themePolarity || ''}|${locale}|${
+    opts.extraCspOrigins?.join(',') || ''
+  }|${opts.extraCss || ''}|${storeKey}`;
+
   const existingVariants = protoSrcDocCache.get(source);
   if (existingVariants) {
     protoSrcDocCache.delete(source);
@@ -787,7 +980,8 @@ export function buildPrototypeThumbnailSrcDoc(opts: {
       if (
         entry.tokensCss === normTokens &&
         entry.tweaksKey === tweaksKey &&
-        entry.allowExternalAssets === allowExternalAssets
+        entry.allowExternalAssets === allowExternalAssets &&
+        entry.extraVariantKey === extraVariantKey
       ) {
         return entry.srcDoc;
       }
@@ -797,16 +991,41 @@ export function buildPrototypeThumbnailSrcDoc(opts: {
   let doc = rewriteHtmlScriptsForSandboxLocation(
     transformHtmlOutsideRawText(source, sanitizeThumbnailHtmlChunk)
   );
-  const themeAttrs = getHtmlThemeAttributes(opts.tweaks, opts.tokensCss);
-  doc = syncThumbnailHtmlTagTheme(doc, themeAttrs);
+  const stateIsNative = hasNativeThumbnailStateInMarkup(doc, viewState);
+  const themeAttrs = getHtmlThemeAttributes(opts.tweaks, opts.tokensCss, opts.themePolarity);
+  doc = syncThumbnailHtmlTagTheme(doc, themeAttrs, viewState, stateIsNative);
 
-  const cspMetaTag = buildPrototypeSandboxCspMetaTag({ allowExternalAssets });
+  const cspMetaTag = buildPrototypeSandboxCspMetaTag({
+    allowExternalAssets,
+    extraTrustedOrigins: opts.extraCspOrigins,
+  });
   const safeTokensCss = escapeCssStyleClose(normTokens);
-  const baseTokenBlock = `${cspMetaTag}\n<style id="hidesign-design-tokens">${safeTokensCss}\n${BASE_TOKEN_ALIASES_CSS}\nhtml{height:100%;}body{min-height:100%;}</style>\n${THUMBNAIL_READONLY_SHIM_SCRIPT}`;
-  const explicitTweaks = opts.tweaks
-    ? escapeCssStyleClose(buildExplicitTweaksCss(opts.tweaks, opts.tokensCss))
+  const shimScript = buildThumbnailReadonlyShimScript({
+    filePath,
+    initialStore: opts.initialStore,
+    viewState,
+    stateIsNative,
+    locale,
+  });
+  const baseTokenBlock = `${cspMetaTag}\n<style id="hidesign-design-tokens">${safeTokensCss}\n${BASE_TOKEN_ALIASES_CSS}\nhtml{height:100%;}body{min-height:100%;}</style>\n${shimScript}`;
+  const explicitTweaks =
+    opts.tweaks || opts.themePolarity
+      ? escapeCssStyleClose(
+          buildExplicitTweaksCss(
+            opts.tweaks || { densityScale: 1, fontMood: 'design-system', darkMode: false },
+            opts.tokensCss,
+            opts.themePolarity
+          )
+        )
+      : '';
+  const stateExtraStyle =
+    viewState !== 'populated'
+      ? `<style id="hidesign-thumb-state-css">${THUMBNAIL_NON_POPULATED_STATE_CSS}</style>`
+      : '';
+  const extraCustomStyle = opts.extraCss
+    ? `<style id="hidesign-thumb-extra-css">${escapeCssStyleClose(opts.extraCss)}</style>`
     : '';
-  const tailBlock = `${explicitTweaks ? `<style id="hidesign-user-tweaks">${explicitTweaks}</style>` : ''}${THUMBNAIL_LAYOUT_GUARD_STYLE}`;
+  const tailBlock = `${explicitTweaks ? `<style id="hidesign-user-tweaks">${explicitTweaks}</style>` : ''}${THUMBNAIL_LAYOUT_GUARD_STYLE}${stateExtraStyle}${extraCustomStyle}`;
 
   let hadRealHead = false;
   const headMatch = findFirstMatchOutsideRawText(doc, /<head\b(?:"[^"]*"|'[^']*'|[^>"'])*>/i);
@@ -851,14 +1070,26 @@ export function buildPrototypeThumbnailSrcDoc(opts: {
     if (existingVariants.length >= MAX_VARIANTS_PER_PROTO_HTML) {
       existingVariants.shift();
     }
-    existingVariants.push({ tokensCss: normTokens, tweaksKey, allowExternalAssets, srcDoc: built });
+    existingVariants.push({
+      tokensCss: normTokens,
+      tweaksKey,
+      allowExternalAssets,
+      extraVariantKey,
+      srcDoc: built,
+    });
   } else {
     if (protoSrcDocCache.size >= PROTO_SRCDOC_CACHE_LIMIT) {
       const oldestKey = protoSrcDocCache.keys().next().value;
       if (oldestKey !== undefined) protoSrcDocCache.delete(oldestKey);
     }
     protoSrcDocCache.set(source, [
-      { tokensCss: normTokens, tweaksKey, allowExternalAssets, srcDoc: built },
+      {
+        tokensCss: normTokens,
+        tweaksKey,
+        allowExternalAssets,
+        extraVariantKey,
+        srcDoc: built,
+      },
     ]);
   }
 

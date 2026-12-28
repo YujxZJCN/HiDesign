@@ -74,7 +74,14 @@ export const ALLOWED_PROTOTYPE_FONT_BINARY_ORIGINS: readonly string[] = [
  */
 export function buildPrototypeSandboxCspContent(opts?: {
   allowExternalAssets?: boolean;
+  extraTrustedOrigins?: readonly string[];
 }): string {
+  const extraOrigins = Array.isArray(opts?.extraTrustedOrigins)
+    ? opts.extraTrustedOrigins
+        .map((o) => (typeof o === 'string' ? o.trim() : ''))
+        .filter((o) => /^https:\/\/[a-z0-9.-]+(?::\d+)?$/i.test(o))
+    : [];
+  const extraSuffix = extraOrigins.length > 0 ? ` ${extraOrigins.join(' ')}` : '';
   if (opts?.allowExternalAssets) {
     return [
       "default-src 'none'",
@@ -93,10 +100,10 @@ export function buildPrototypeSandboxCspContent(opts?: {
   return [
     "default-src 'none'",
     "script-src 'unsafe-inline' 'unsafe-eval' blob:",
-    `style-src 'unsafe-inline' ${ALLOWED_PROTOTYPE_FONT_STYLE_ORIGINS.join(' ')}`,
-    `font-src data: blob: ${ALLOWED_PROTOTYPE_FONT_BINARY_ORIGINS.join(' ')}`,
-    'img-src data: blob:',
-    'media-src data: blob:',
+    `style-src 'unsafe-inline' ${ALLOWED_PROTOTYPE_FONT_STYLE_ORIGINS.join(' ')}${extraSuffix}`,
+    `font-src data: blob: ${ALLOWED_PROTOTYPE_FONT_BINARY_ORIGINS.join(' ')}${extraSuffix}`,
+    `img-src data: blob:${extraSuffix}`,
+    `media-src data: blob:${extraSuffix}`,
     "connect-src 'none'",
     "frame-src 'none'",
     "object-src 'none'",
@@ -107,6 +114,7 @@ export function buildPrototypeSandboxCspContent(opts?: {
 
 export function buildPrototypeSandboxCspMetaTag(opts?: {
   allowExternalAssets?: boolean;
+  extraTrustedOrigins?: readonly string[];
 }): string {
   const content = buildPrototypeSandboxCspContent(opts);
   return `<meta data-od-sandbox-shim id="hidesign-sandbox-csp" http-equiv="Content-Security-Policy" content="${content}">`;
