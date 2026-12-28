@@ -28,8 +28,10 @@ import {
   type GoogleFontEntry,
   type RuntimeDynamicWebFontLoaderOptions,
 } from './fontRuntime';
+import { buildPrototypeDesignSystemCompatCss } from './dsOverrideCompat';
 
 export {
+  buildPrototypeDesignSystemCompatCss,
   buildRuntimeDynamicWebFontLoaderJs,
   CURATED_GOOGLE_FONT_MAP,
   hasInitialWebFontsToAwait,
@@ -170,6 +172,7 @@ export const INJECT_MANAGED_TOKEN_KEYS: readonly string[] = [
   '--accent-on',
   '--accent-hover',
   '--accent-active',
+  '--accent-ink',
   '--radius',
   '--radius-sm',
   '--radius-md',
@@ -1125,6 +1128,11 @@ function buildHiDesignRuntimeBridgeScript(
     var docEl = document.documentElement;
     if (!docEl) return;
     var resolvedEffective = effectivePolarity || (polarity === 'dark' ? 'dark' : 'light');
+    if (designSystemOverride) {
+      docEl.setAttribute('data-hidesign-ds-override', 'true');
+    } else if (typeof docEl.removeAttribute === 'function') {
+      docEl.removeAttribute('data-hidesign-ds-override');
+    }
     if (polarity === 'light' || polarity === 'dark') {
       docEl.setAttribute('data-theme', polarity);
       docEl.setAttribute('data-mode', polarity);
@@ -4404,9 +4412,13 @@ function applyInitialHtmlTagAttributes(
 ): string {
   let attrs = htmlTagAttrs
     .replace(/\sdata-hidesign-state\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
-    .replace(/\sdata-hidesign-state-native\s*=\s*(?:"[^"]*"|'[^']*')/gi, '');
+    .replace(/\sdata-hidesign-state-native\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
+    .replace(/\sdata-hidesign-ds-override\s*=\s*(?:"[^"]*"|'[^']*')/gi, '');
 
   attrs += ` data-hidesign-state="${stateMode}" data-hidesign-state-native="${stateIsNative ? 'true' : 'false'}"`;
+  if (designSystemOverride) {
+    attrs += ' data-hidesign-ds-override="true"';
+  }
 
   const ensureDarkClass = (raw: string): string => {
     if (/\bclass\s*=\s*"([^"]*)"/i.test(raw)) {
@@ -4537,8 +4549,35 @@ export function injectPreviewBridgesWithHooks(
   const preAuthorScripts = manualEditHooks
     ? `${preAuthorBootstrap}\n${manualEditHooks.buildManualEditKeyboardGuard()}`
     : preAuthorBootstrap;
+  const fallbackForcedPolarity =
+    resolvedThemePolarity === 'dark' || resolvedThemePolarity === 'light'
+      ? resolvedThemePolarity
+      : designSystemOverride && (effectiveTheme === 'dark' || effectiveTheme === 'light')
+        ? effectiveTheme
+        : undefined;
+  const htmlLessAttrSyncScript =
+    !htmlOpenMatch &&
+    (designSystemOverride ||
+      fallbackForcedPolarity === 'dark' ||
+      fallbackForcedPolarity === 'light' ||
+      effectiveTheme === 'dark')
+      ? `<script data-od-sandbox-shim>(function(){var d=document.documentElement;if(!d)return;d.setAttribute('data-hidesign-state',${JSON.stringify(normalizedState)});d.setAttribute('data-hidesign-state-native',${JSON.stringify(initialStateIsNative ? 'true' : 'false')});${
+          designSystemOverride ? "d.setAttribute('data-hidesign-ds-override','true');" : ''
+        }${
+          fallbackForcedPolarity
+            ? `d.setAttribute('data-theme',${JSON.stringify(fallbackForcedPolarity)});d.setAttribute('data-mode',${JSON.stringify(fallbackForcedPolarity)});${
+                fallbackForcedPolarity === 'dark'
+                  ? "d.classList&&d.classList.add('dark');"
+                  : "d.classList&&d.classList.remove('dark');"
+              }`
+            : effectiveTheme === 'dark'
+              ? "d.classList&&d.classList.add('dark');"
+              : ''
+        }})();</script>`
+      : '';
   const baseHeadInject = [
     cspMetaTag,
+    htmlLessAttrSyncScript,
     autoWebFontLink,
     tokenTag,
     HIDESIGN_TOKEN_ALIASES_STYLE,
@@ -4547,13 +4586,17 @@ export function injectPreviewBridgesWithHooks(
     .filter(Boolean)
     .join('\n');
 
+  const safeCompatCss = escapeInjectCssStyleClose(buildPrototypeDesignSystemCompatCss(html));
+  const compatTag = safeCompatCss.trim()
+    ? `<style data-od-sandbox-shim id="hidesign-ds-compat">\n${safeCompatCss}\n</style>\n`
+    : '';
   const safeTweaksCss = escapeInjectCssStyleClose(explicitTweaksCss);
   const tweaksTag = safeTweaksCss.trim()
     ? `<style data-od-sandbox-shim id="hidesign-user-tweaks">\n${safeTweaksCss}\n</style>\n`
     : '';
   const tailHeadInject = manualEditHooks
-    ? `${tweaksTag}${HIDESIGN_RUNTIME_BRIDGE_STYLE}\n${manualEditHooks.buildManualEditBridgeStyle()}`
-    : `${tweaksTag}${HIDESIGN_RUNTIME_BRIDGE_STYLE}`;
+    ? `${compatTag}${tweaksTag}${HIDESIGN_RUNTIME_BRIDGE_STYLE}\n${manualEditHooks.buildManualEditBridgeStyle()}`
+    : `${compatTag}${tweaksTag}${HIDESIGN_RUNTIME_BRIDGE_STYLE}`;
   const runtimeBridgeScript = buildHiDesignRuntimeBridgeScript(
     filePath,
     parentOrigin,
@@ -4907,6 +4950,7 @@ export function buildStreamingPreviewShellHtml(
     effectiveTheme,
     parentOrigin = '*',
     allowExternalAssets = false,
+    designSystemOverride = false,
   } = options;
 
   const cspMetaTag = buildPrototypeSandboxCspMetaTag({ allowExternalAssets });
@@ -4965,7 +5009,8 @@ export function buildStreamingPreviewShellHtml(
     'populated',
     true,
     themePolarity,
-    effectiveTheme
+    effectiveTheme,
+    designSystemOverride
   );
 
   let initialBodyAttrs = '';

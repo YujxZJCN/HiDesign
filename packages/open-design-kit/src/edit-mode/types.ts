@@ -338,4 +338,5 @@ export interface StreamingPreviewShellOptions {
   effectiveTheme?: 'light' | 'dark';
   parentOrigin?: string;
   allowExternalAssets?: boolean;
+  designSystemOverride?: boolean;
 }

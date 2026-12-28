@@ -1,4 +1,5 @@
 import {
+  buildPrototypeDesignSystemCompatCss,
   computeUnifiedSketchViewBox,
   countSemanticSketchElementsFromArray,
   extractLiveSketchElements,
@@ -929,7 +930,10 @@ function syncThumbnailHtmlTagTheme(
   const openTag = htmlMatch.text;
   const attrsStart = openTag.toLowerCase().indexOf('<html') + 5;
   const rawAttrs = openTag.slice(attrsStart, -1);
-  let nextAttrs = rawAttrs;
+  let nextAttrs = rawAttrs.replace(/\sdata-hidesign-ds-override\s*=\s*(?:"[^"]*"|'[^']*')/gi, '');
+  if (themeAttrs.designSystemOverride) {
+    nextAttrs += ' data-hidesign-ds-override="true"';
+  }
   if (needsStateAttrs) {
     nextAttrs = nextAttrs
       .replace(/\sdata-hidesign-state\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
@@ -1112,8 +1116,31 @@ export function buildPrototypeThumbnailSrcDoc(opts: BuildPrototypeThumbnailSrcDo
     awaitInitialFonts,
     initialAliases: autoFontResolution.aliases,
   });
+  const hadHtmlOpenTag = Boolean(
+    findFirstMatchOutsideRawText(doc, /<html\b(?:"[^"]*"|'[^']*'|[^>"'])*>/i)
+  );
+  const htmlLessThumbAttrScript =
+    !hadHtmlOpenTag && (themeAttrs.isOverridingPolarity || themeAttrs.hasDarkClass || dsOverride)
+      ? `<script>(function(){var d=document.documentElement;if(!d)return;${
+          dsOverride ? "d.setAttribute('data-hidesign-ds-override','true');" : ''
+        }${
+          themeAttrs.isOverridingPolarity
+            ? `d.setAttribute('data-theme',${JSON.stringify(themeAttrs.effectivePolarity)});d.setAttribute('data-mode',${JSON.stringify(themeAttrs.effectivePolarity)});${
+                themeAttrs.effectivePolarity === 'dark'
+                  ? "d.classList&&d.classList.add('dark');"
+                  : "d.classList&&d.classList.remove('dark');"
+              }`
+            : themeAttrs.hasDarkClass
+              ? "d.classList&&d.classList.add('dark');"
+              : ''
+        }})();</script>`
+      : '';
+  const dsCompatCss = dsOverride
+    ? escapeCssStyleClose(buildPrototypeDesignSystemCompatCss(doc))
+    : '';
   const baseTokenBlock = [
     cspMetaTag,
+    htmlLessThumbAttrScript,
     autoWebFontLink,
     `<style id="hidesign-design-tokens">${safeTokensCss}\n${BASE_TOKEN_ALIASES_CSS}\n${HIDESIGN_FONT_GATE_CSS}\nhtml{height:100%;}body{min-height:100%;}</style>`,
     shimScript,
@@ -1127,7 +1154,7 @@ export function buildPrototypeThumbnailSrcDoc(opts: BuildPrototypeThumbnailSrcDo
   const extraCustomStyle = opts.extraCss
     ? `<style id="hidesign-thumb-extra-css">${escapeCssStyleClose(opts.extraCss)}</style>`
     : '';
-  const tailBlock = `${explicitTweaks ? `<style id="hidesign-user-tweaks">${explicitTweaks}</style>` : ''}${THUMBNAIL_LAYOUT_GUARD_STYLE}${stateExtraStyle}${extraCustomStyle}`;
+  const tailBlock = `${dsCompatCss ? `<style id="hidesign-ds-compat">${dsCompatCss}</style>` : ''}${explicitTweaks ? `<style id="hidesign-user-tweaks">${explicitTweaks}</style>` : ''}${THUMBNAIL_LAYOUT_GUARD_STYLE}${stateExtraStyle}${extraCustomStyle}`;
 
   let hadRealHead = false;
   const headMatch = findFirstMatchOutsideRawText(doc, /<head\b(?:"[^"]*"|'[^']*'|[^>"'])*>/i);

@@ -42,6 +42,7 @@ export const MANAGED_PREVIEW_TOKEN_KEYS: readonly string[] = [
   '--accent-on',
   '--accent-hover',
   '--accent-active',
+  '--accent-ink',
   '--radius',
   '--radius-sm',
   '--radius-md',
@@ -571,6 +572,137 @@ export interface BuildExplicitTweaksOptions {
   designSystemOverride?: boolean;
 }
 
+/**
+ * Computes a WCAG AA text-legible (>= 4.5:1 against `canvasBg`) accent ink color while preserving
+ * brand hue — used for `--accent-ink` / `--brand-ink` / `--primary-ink` and remapped accent text
+ * tokens (such as Duolingo `--green` or Ant `--blue`) when switching Design Systems.
+ */
+export function computeContrastSafeAccentInk(
+  rawAccent: string,
+  targetPolarity: 'light' | 'dark',
+  canvasBg: string
+): string {
+  const safeAccent = isValidCssColorInput(rawAccent) ? rawAccent.trim() : '';
+  const safeBg = isValidCssColorInput(canvasBg)
+    ? canvasBg.trim()
+    : targetPolarity === 'dark'
+      ? '#121316'
+      : '#ffffff';
+  if (!safeAccent) {
+    return targetPolarity === 'dark' ? '#60a5fa' : '#2563eb';
+  }
+  const ratio = computeContrastRatio(safeAccent, safeBg);
+  if (ratio !== null && ratio >= 4.5) {
+    return safeAccent;
+  }
+
+  const hex6 = normalizeToHex6(safeAccent, targetPolarity === 'dark' ? '#60a5fa' : '#2563eb');
+  const [r, g, b] = hex6ToRgb(hex6);
+  const [h, s, l] = rgbToHsl(r, g, b);
+
+  if (s < 0.1) {
+    return targetPolarity === 'dark' ? '#f2f2f4' : '#18181b';
+  }
+
+  if (targetPolarity === 'dark') {
+    let nextL = Math.max(l, 0.56);
+    const nextS = Math.min(0.92, Math.max(s, 0.5));
+    let candidate = hslToHex6(h, nextS, nextL);
+    for (let step = 0; step < 14; step += 1) {
+      const rNow = computeContrastRatio(candidate, safeBg);
+      if (rNow !== null && rNow >= 4.6) break;
+      nextL = Math.min(0.88, nextL + 0.035);
+      candidate = hslToHex6(h, nextS, nextL);
+    }
+    return candidate;
+  }
+
+  let nextL = Math.min(l, 0.44);
+  const nextS = Math.min(0.9, Math.max(s * 0.94, 0.46));
+  let candidate = hslToHex6(h, nextS, nextL);
+  for (let step = 0; step < 14; step += 1) {
+    const rNow = computeContrastRatio(candidate, safeBg);
+    if (rNow !== null && rNow >= 4.6) break;
+    nextL = Math.max(0.18, nextL - 0.035);
+    candidate = hslToHex6(h, nextS, nextL);
+  }
+  return candidate;
+}
+
+function populateDsOverrideAccentAliases(
+  vars: Record<string, string>,
+  activeDsMap: Record<string, string>,
+  accent: string,
+  canvasBg: string,
+  baseBorder: string,
+  effectivePolarity: 'light' | 'dark',
+  useDsTokensWherePresent: boolean
+): void {
+  const pickDs = (key: string): string | undefined =>
+    useDsTokensWherePresent ? resolveCssVarFromMap(activeDsMap[key], activeDsMap) : undefined;
+
+  const rawDsAccentInk = pickDs('--accent-ink');
+  const dsAccentInkRatio =
+    rawDsAccentInk && isValidCssColorInput(rawDsAccentInk)
+      ? computeContrastRatio(rawDsAccentInk, canvasBg)
+      : null;
+  const accentInk =
+    rawDsAccentInk && dsAccentInkRatio !== null && dsAccentInkRatio >= 4.5
+      ? rawDsAccentInk
+      : computeContrastSafeAccentInk(accent, effectivePolarity, canvasBg);
+
+  vars['--accent-ink'] = accentInk;
+  vars['--accent-fg'] = pickDs('--accent-fg') || accentInk;
+  vars['--accent-text'] = pickDs('--accent-text') || accentInk;
+  vars['--accent-strong'] = pickDs('--accent-strong') || accentInk;
+
+  vars['--tint'] = pickDs('--tint') || `color-mix(in srgb, ${accent} 11%, ${canvasBg})`;
+  vars['--selected'] = pickDs('--selected') || `color-mix(in srgb, ${accent} 12%, ${canvasBg})`;
+  vars['--accent-soft'] =
+    pickDs('--accent-soft') || `color-mix(in srgb, ${accent} 12%, ${canvasBg})`;
+  vars['--accent-subtle'] =
+    pickDs('--accent-subtle') || `color-mix(in srgb, ${accent} 10%, ${canvasBg})`;
+  vars['--accent-bg'] = pickDs('--accent-bg') || `color-mix(in srgb, ${accent} 12%, ${canvasBg})`;
+  vars['--accent-tint'] = pickDs('--accent-tint') || vars['--tint'];
+  vars['--accent-line'] =
+    pickDs('--accent-line') || `color-mix(in srgb, ${accent} 34%, ${baseBorder})`;
+  vars['--accent-border'] = pickDs('--accent-border') || vars['--accent-line'];
+  vars['--deep'] = pickDs('--deep') || vars['--accent-active'];
+  vars['--press'] = pickDs('--press') || vars['--accent-active'];
+  vars['--pressed'] = pickDs('--pressed') || vars['--accent-active'];
+
+  vars['--brand'] = pickDs('--brand') || accent;
+  vars['--brand-color'] = pickDs('--brand-color') || accent;
+  vars['--brand-on'] = pickDs('--brand-on') || vars['--accent-on'];
+  vars['--brand-ink'] = pickDs('--brand-ink') || accentInk;
+  vars['--brand-fg'] = pickDs('--brand-fg') || accentInk;
+  vars['--brand-text'] = pickDs('--brand-text') || accentInk;
+  vars['--brand-hover'] = pickDs('--brand-hover') || vars['--accent-hover'];
+  vars['--brand-active'] = pickDs('--brand-active') || vars['--accent-active'];
+  vars['--brand-tint'] = pickDs('--brand-tint') || vars['--tint'];
+  vars['--brand-soft'] = pickDs('--brand-soft') || vars['--accent-soft'];
+  vars['--brand-bg'] = pickDs('--brand-bg') || vars['--accent-bg'];
+  vars['--brand-border'] = pickDs('--brand-border') || vars['--accent-line'];
+
+  vars['--primary'] = pickDs('--primary') || accent;
+  vars['--primary-color'] = pickDs('--primary-color') || accent;
+  vars['--primary-on'] = pickDs('--primary-on') || vars['--accent-on'];
+  vars['--primary-ink'] = pickDs('--primary-ink') || accentInk;
+  vars['--primary-fg'] = pickDs('--primary-fg') || accentInk;
+  vars['--primary-text'] = pickDs('--primary-text') || accentInk;
+  vars['--primary-hover'] = pickDs('--primary-hover') || vars['--accent-hover'];
+  vars['--primary-active'] = pickDs('--primary-active') || vars['--accent-active'];
+  vars['--primary-tint'] = pickDs('--primary-tint') || vars['--tint'];
+  vars['--primary-soft'] = pickDs('--primary-soft') || vars['--accent-soft'];
+  vars['--primary-bg'] = pickDs('--primary-bg') || vars['--accent-bg'];
+  vars['--primary-border'] = pickDs('--primary-border') || vars['--accent-line'];
+
+  vars['--on-accent'] = pickDs('--on-accent') || vars['--accent-on'];
+  vars['--on-brand'] = pickDs('--on-brand') || vars['--accent-on'];
+  vars['--on-primary'] = pickDs('--on-primary') || vars['--accent-on'];
+  vars['--wash'] = pickDs('--wash') || vars['--tint'];
+}
+
 const STANDARD_SPACE_SCALE_BASE_PX: ReadonlyArray<readonly [string, number]> = [
   ['--space-1', 4],
   ['--space-2', 8],
@@ -693,32 +825,15 @@ export function buildExplicitTweaksVars(
       vars['--focus-ring'] =
         resolveCssVarFromMap(activeDsMap['--focus-ring'], activeDsMap) ||
         `0 0 0 2px color-mix(in srgb, ${accent}, transparent 55%)`;
-      vars['--tint'] =
-        resolveCssVarFromMap(activeDsMap['--tint'], activeDsMap) ||
-        `color-mix(in srgb, ${accent} 11%, ${bg})`;
-      vars['--selected'] =
-        resolveCssVarFromMap(activeDsMap['--selected'], activeDsMap) ||
-        `color-mix(in srgb, ${accent} 12%, ${bg})`;
-      vars['--accent-soft'] =
-        resolveCssVarFromMap(activeDsMap['--accent-soft'], activeDsMap) ||
-        `color-mix(in srgb, ${accent} 12%, ${bg})`;
-      vars['--accent-subtle'] =
-        resolveCssVarFromMap(activeDsMap['--accent-subtle'], activeDsMap) ||
-        `color-mix(in srgb, ${accent} 10%, ${bg})`;
-      vars['--accent-bg'] =
-        resolveCssVarFromMap(activeDsMap['--accent-bg'], activeDsMap) ||
-        `color-mix(in srgb, ${accent} 12%, ${bg})`;
-      vars['--accent-tint'] =
-        resolveCssVarFromMap(activeDsMap['--accent-tint'], activeDsMap) || vars['--tint'];
-      vars['--accent-line'] =
-        resolveCssVarFromMap(activeDsMap['--accent-line'], activeDsMap) ||
-        `color-mix(in srgb, ${accent} 34%, ${border})`;
-      vars['--deep'] =
-        resolveCssVarFromMap(activeDsMap['--deep'], activeDsMap) || vars['--accent-active'];
-      vars['--press'] =
-        resolveCssVarFromMap(activeDsMap['--press'], activeDsMap) || vars['--accent-active'];
-      vars['--pressed'] =
-        resolveCssVarFromMap(activeDsMap['--pressed'], activeDsMap) || vars['--accent-active'];
+      populateDsOverrideAccentAliases(
+        vars,
+        activeDsMap,
+        accent,
+        bg,
+        border,
+        info.effectivePolarity,
+        true
+      );
     }
 
     const radiusSm = resolveCssVarFromMap(activeDsMap['--radius-sm'], activeDsMap);
@@ -765,6 +880,10 @@ export function buildExplicitTweaksVars(
       vars['--font-display'] = fontDisplay;
       vars['--font-heading'] =
         resolveCssVarFromMap(activeDsMap['--font-heading'], activeDsMap) || fontDisplay;
+      const dsFontSign = resolveCssVarFromMap(activeDsMap['--font-sign'], activeDsMap);
+      if (dsFontSign) {
+        vars['--font-sign'] = dsFontSign;
+      }
     }
     const fontMono = resolveCssVarFromMap(
       activeDsMap['--font-mono'] || activeDsMap['--mono'],
@@ -822,16 +941,15 @@ export function buildExplicitTweaksVars(
     vars['--focus-ring'] = `0 0 0 2px color-mix(in srgb, ${adapted.accent}, transparent 55%)`;
     if (dsOverride) {
       const baseBorder = vars['--border'] || 'rgba(20, 21, 24, 0.12)';
-      vars['--tint'] = `color-mix(in srgb, ${adapted.accent} 11%, ${canvasBg})`;
-      vars['--selected'] = `color-mix(in srgb, ${adapted.accent} 12%, ${canvasBg})`;
-      vars['--accent-soft'] = `color-mix(in srgb, ${adapted.accent} 12%, ${canvasBg})`;
-      vars['--accent-subtle'] = `color-mix(in srgb, ${adapted.accent} 10%, ${canvasBg})`;
-      vars['--accent-bg'] = `color-mix(in srgb, ${adapted.accent} 12%, ${canvasBg})`;
-      vars['--accent-tint'] = vars['--tint'];
-      vars['--accent-line'] = `color-mix(in srgb, ${adapted.accent} 34%, ${baseBorder})`;
-      vars['--deep'] = vars['--accent-active'];
-      vars['--press'] = vars['--accent-active'];
-      vars['--pressed'] = vars['--accent-active'];
+      populateDsOverrideAccentAliases(
+        vars,
+        activeDsMap,
+        adapted.accent,
+        canvasBg,
+        baseBorder,
+        info.effectivePolarity,
+        false
+      );
     }
   } else if (info.isOverridingPolarity) {
     const canvasBg = vars['--bg'] || (info.effectivePolarity === 'dark' ? '#121316' : '#ffffff');
@@ -853,16 +971,15 @@ export function buildExplicitTweaksVars(
         })`;
         if (dsOverride) {
           const baseBorder = vars['--border'] || 'rgba(20, 21, 24, 0.12)';
-          vars['--tint'] = `color-mix(in srgb, ${adapted.accent} 11%, ${canvasBg})`;
-          vars['--selected'] = `color-mix(in srgb, ${adapted.accent} 12%, ${canvasBg})`;
-          vars['--accent-soft'] = `color-mix(in srgb, ${adapted.accent} 12%, ${canvasBg})`;
-          vars['--accent-subtle'] = `color-mix(in srgb, ${adapted.accent} 10%, ${canvasBg})`;
-          vars['--accent-bg'] = `color-mix(in srgb, ${adapted.accent} 12%, ${canvasBg})`;
-          vars['--accent-tint'] = vars['--tint'];
-          vars['--accent-line'] = `color-mix(in srgb, ${adapted.accent} 34%, ${baseBorder})`;
-          vars['--deep'] = vars['--accent-active'];
-          vars['--press'] = vars['--accent-active'];
-          vars['--pressed'] = vars['--accent-active'];
+          populateDsOverrideAccentAliases(
+            vars,
+            activeDsMap,
+            adapted.accent,
+            canvasBg,
+            baseBorder,
+            info.effectivePolarity,
+            false
+          );
         }
       }
       vars['--focus-ring'] =
@@ -1001,6 +1118,7 @@ export interface HtmlThemeAttributeSync {
   colorScheme: 'light' | 'dark' | null;
   effectivePolarity: 'light' | 'dark';
   isOverridingPolarity: boolean;
+  designSystemOverride: boolean;
 }
 
 export function getHtmlThemeAttributes(
@@ -1010,7 +1128,8 @@ export function getHtmlThemeAttributes(
   options?: BuildExplicitTweaksOptions
 ): HtmlThemeAttributeSync {
   const info = resolveEffectiveThemePolarity(tweaks, tokensCss, overridePolarity);
-  if (!info.isOverridingPolarity && !options?.designSystemOverride) {
+  const dsOverride = Boolean(options?.designSystemOverride);
+  if (!info.isOverridingPolarity && !dsOverride) {
     return {
       dataTheme: null,
       dataMode: null,
@@ -1018,6 +1137,7 @@ export function getHtmlThemeAttributes(
       colorScheme: null,
       effectivePolarity: info.effectivePolarity,
       isOverridingPolarity: false,
+      designSystemOverride: false,
     };
   }
   return {
@@ -1026,6 +1146,1286 @@ export function getHtmlThemeAttributes(
     hasDarkClass: info.effectivePolarity === 'dark',
     colorScheme: info.effectivePolarity,
     effectivePolarity: info.effectivePolarity,
-    isOverridingPolarity: info.isOverridingPolarity || Boolean(options?.designSystemOverride),
+    isOverridingPolarity: info.isOverridingPolarity || dsOverride,
+    designSystemOverride: dsOverride,
   };
+}
+
+// ============================================================================
+// Post-Generation Prototype Design System Override Harmonizer
+// ============================================================================
+//
+// Real-world generated prototypes often define custom `:root` brand/surface tokens
+// (e.g. Duolingo `--green: #326205`, Ant `--blue: #095cce` / `--bluewash: #eaf3ff`,
+// Claude `--white: #fff` / `--sand: #ebe8de` / `--peach: #f9e7dc`) as well as
+// hardcoded accent borders/hovers (`#9dd56c`, `#b9dca2`, `#89e219`), neutral heading
+// inks (`h1 { color: #292929 }`, `.time { color: #292929 }`), and tactile shadows
+// (`box-shadow: 0 4px 0 #d7d7d7`).
+//
+// `buildPrototypeDesignSystemCompatCss` analyzes the prototype's own `<style>` blocks
+// without mutating author markup and emits zero-specificity-bump `:where([data-hidesign-ds-override="true"])`
+// rules that ONLY activate while a post-generation Design System switch/override is active
+// (and automatically deactivate in 0ms when returning to the baseline Design System).
+
+interface ParsedCompatColor {
+  r: number;
+  g: number;
+  b: number;
+  a: number;
+  h: number;
+  s: number;
+  l: number;
+  chroma: number;
+  hex6: string;
+}
+
+function isNearNeutralCompatColor(c: ParsedCompatColor, maxSat = 0.2): boolean {
+  return c.chroma <= 0.085 || (c.s <= maxSat && c.chroma <= 0.15);
+}
+
+const SKIP_ROOT_COMPAT_REMAP_KEYS = new Set<string>([
+  ...MANAGED_PREVIEW_TOKEN_KEYS,
+  '--surface-2',
+  '--surface-3',
+  '--hover',
+  '--hover-strong',
+  '--off',
+  '--faint',
+  '--border-strong',
+  '--hair',
+  '--hair-2',
+  '--accent-fg',
+  '--accent-text',
+  '--accent-strong',
+  '--tint',
+  '--selected',
+  '--accent-soft',
+  '--accent-subtle',
+  '--accent-bg',
+  '--accent-tint',
+  '--accent-line',
+  '--accent-border',
+  '--deep',
+  '--press',
+  '--pressed',
+  '--brand',
+  '--brand-color',
+  '--brand-on',
+  '--brand-ink',
+  '--brand-fg',
+  '--brand-text',
+  '--brand-hover',
+  '--brand-active',
+  '--brand-tint',
+  '--brand-soft',
+  '--brand-bg',
+  '--brand-border',
+  '--primary',
+  '--primary-color',
+  '--primary-on',
+  '--primary-ink',
+  '--primary-fg',
+  '--primary-text',
+  '--primary-hover',
+  '--primary-active',
+  '--primary-tint',
+  '--primary-soft',
+  '--primary-bg',
+  '--primary-border',
+  '--on-accent',
+  '--on-brand',
+  '--on-primary',
+  '--wash',
+  '--radius-pill',
+  '--r-sm',
+  '--r-md',
+  '--r-card',
+  '--r-lg',
+  '--r-pill',
+]);
+
+function hueDistanceDeg(h1: number, h2: number): number {
+  const diff = Math.abs(h1 - h2) % 360;
+  return diff > 180 ? 360 - diff : diff;
+}
+
+function parseCompatCssColor(raw: string | undefined): ParsedCompatColor | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 96) return null;
+
+  const build = (r: number, g: number, b: number, a: number): ParsedCompatColor => {
+    const cr = Math.max(0, Math.min(255, Math.round(r)));
+    const cg = Math.max(0, Math.min(255, Math.round(g)));
+    const cb = Math.max(0, Math.min(255, Math.round(b)));
+    const ca = Math.max(0, Math.min(1, a));
+    const [h, s, l] = rgbToHsl(cr, cg, cb);
+    const chroma = (Math.max(cr, cg, cb) - Math.min(cr, cg, cb)) / 255;
+    return {
+      r: cr,
+      g: cg,
+      b: cb,
+      a: ca,
+      h,
+      s,
+      l,
+      chroma,
+      hex6: rgbToHex6(cr, cg, cb),
+    };
+  };
+
+  const lower = trimmed.toLowerCase();
+  if (lower === 'white') return build(255, 255, 255, 1);
+  if (lower === 'black') return build(0, 0, 0, 1);
+
+  if (trimmed.startsWith('#')) {
+    const hex = trimmed.slice(1);
+    if (!/^[0-9a-f]{3,8}$/i.test(hex)) return null;
+    if (hex.length === 3 || hex.length === 4) {
+      const r = parseInt(hex[0] + hex[0], 16);
+      const g = parseInt(hex[1] + hex[1], 16);
+      const b = parseInt(hex[2] + hex[2], 16);
+      const a = hex.length === 4 ? parseInt(hex[3] + hex[3], 16) / 255 : 1;
+      return build(r, g, b, a);
+    }
+    if (hex.length === 6 || hex.length === 8) {
+      const r = parseInt(hex.slice(0, 2), 16);
+      const g = parseInt(hex.slice(2, 4), 16);
+      const b = parseInt(hex.slice(4, 6), 16);
+      const a = hex.length === 8 ? parseInt(hex.slice(6, 8), 16) / 255 : 1;
+      return build(r, g, b, a);
+    }
+    return null;
+  }
+
+  const rgbMatch = trimmed.match(/^rgba?\(\s*([^()]+)\s*\)$/i);
+  if (rgbMatch) {
+    const inner = rgbMatch[1].trim();
+    const slashSplit = inner.split('/');
+    if (slashSplit.length > 2) return null;
+    const chanTokens = slashSplit[0].includes(',')
+      ? slashSplit[0].split(',').map((t) => t.trim()).filter(Boolean)
+      : slashSplit[0].trim().split(/\s+/).filter(Boolean);
+    if (chanTokens.length < 3 || chanTokens.length > 4) return null;
+    const parseChan = (tok: string): number | null => {
+      const m = tok.match(/^([+-]?(?:\d+\.?\d*|\.\d+))(%?)$/);
+      if (!m) return null;
+      const n = Number(m[1]);
+      if (!Number.isFinite(n)) return null;
+      return m[2] === '%' ? (n / 100) * 255 : n;
+    };
+    const parseAlpha = (tok: string): number | null => {
+      const m = tok.match(/^([+-]?(?:\d+\.?\d*|\.\d+))(%?)$/);
+      if (!m) return null;
+      const n = Number(m[1]);
+      if (!Number.isFinite(n)) return null;
+      return m[2] === '%' ? n / 100 : n;
+    };
+    const r = parseChan(chanTokens[0]);
+    const g = parseChan(chanTokens[1]);
+    const b = parseChan(chanTokens[2]);
+    if (r === null || g === null || b === null) return null;
+    let a: number | null = 1;
+    if (slashSplit.length === 2) {
+      a = parseAlpha(slashSplit[1].trim());
+    } else if (chanTokens.length === 4) {
+      a = parseAlpha(chanTokens[3]);
+    }
+    if (a === null) return null;
+    return build(r, g, b, a);
+  }
+
+  const hslMatch = trimmed.match(/^hsla?\(\s*([^()]+)\s*\)$/i);
+  if (hslMatch) {
+    const inner = hslMatch[1].trim();
+    const slashSplit = inner.split('/');
+    if (slashSplit.length > 2) return null;
+    const chanTokens = slashSplit[0].includes(',')
+      ? slashSplit[0].split(',').map((t) => t.trim()).filter(Boolean)
+      : slashSplit[0].trim().split(/\s+/).filter(Boolean);
+    if (chanTokens.length < 3 || chanTokens.length > 4) return null;
+    const hm = chanTokens[0].match(/^([+-]?(?:\d+\.?\d*|\.\d+))(deg|rad|grad|turn)?$/i);
+    const sm = chanTokens[1].match(/^([+-]?(?:\d+\.?\d*|\.\d+))%$/);
+    const lm = chanTokens[2].match(/^([+-]?(?:\d+\.?\d*|\.\d+))%$/);
+    if (!hm || !sm || !lm) return null;
+    let hDeg = Number(hm[1]);
+    const unit = (hm[2] || 'deg').toLowerCase();
+    if (unit === 'rad') hDeg = (hDeg * 180) / Math.PI;
+    else if (unit === 'grad') hDeg *= 0.9;
+    else if (unit === 'turn') hDeg *= 360;
+    const s = Math.max(0, Math.min(1, Number(sm[1]) / 100));
+    const l = Math.max(0, Math.min(1, Number(lm[1]) / 100));
+    let a = 1;
+    const rawAlpha = slashSplit.length === 2 ? slashSplit[1].trim() : chanTokens[3];
+    if (rawAlpha !== undefined) {
+      const am = rawAlpha.match(/^([+-]?(?:\d+\.?\d*|\.\d+))(%?)$/);
+      if (!am) return null;
+      a = am[2] === '%' ? Number(am[1]) / 100 : Number(am[1]);
+    }
+    const hex6 = hslToHex6(hDeg, s, l);
+    const [r, g, b] = hex6ToRgb(hex6);
+    return build(r, g, b, a);
+  }
+
+  return null;
+}
+
+function extractAuthorStyleBlocksFromHtmlOrCss(source: string): string[] {
+  if (!source || !source.trim()) return [];
+  if (/<style\b/i.test(source)) {
+    const blocks: string[] = [];
+    const len = source.length;
+    let i = 0;
+    while (i < len) {
+      if (source.startsWith('<!--', i)) {
+        const endComment = source.indexOf('-->', i + 4);
+        i = endComment >= 0 ? endComment + 3 : len;
+        continue;
+      }
+      if (source[i] === '<') {
+        const rest = source.slice(i);
+        const rawSkip = rest.match(/^<(script|textarea|title)\b(?:"[^"]*"|'[^']*'|[^>"'])*>/i);
+        if (rawSkip) {
+          const tag = rawSkip[1].toLowerCase();
+          const closeRe = new RegExp(`</${tag}\\s*>`, 'i');
+          const afterOpen = i + rawSkip[0].length;
+          const closeMatch = closeRe.exec(source.slice(afterOpen));
+          i = closeMatch ? afterOpen + closeMatch.index + closeMatch[0].length : len;
+          continue;
+        }
+        const styleOpen = rest.match(/^<style\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/i);
+        if (styleOpen) {
+          const attrs = styleOpen[1] || '';
+          const afterOpen = i + styleOpen[0].length;
+          const closeMatch = /<\/style\s*>/i.exec(source.slice(afterOpen));
+          const content = closeMatch
+            ? source.slice(afterOpen, afterOpen + closeMatch.index)
+            : source.slice(afterOpen);
+          i = closeMatch ? afterOpen + closeMatch.index + closeMatch[0].length : len;
+          const isShim =
+            /\bdata-od-sandbox-shim\b/i.test(attrs) ||
+            /\bid\s*=\s*["']?hidesign-(?:design-tokens|user-tweaks|ds-compat|token-aliases|thumb-layout|thumb-state-css|thumb-extra-css)\b/i.test(
+              attrs
+            );
+          if (!isShim && content.trim()) {
+            blocks.push(content);
+          }
+          continue;
+        }
+      }
+      i += 1;
+    }
+    return blocks;
+  }
+  if (/^\s*(?:<!--[\s\S]*?-->\s*)*<(?:!doctype|[a-z])/i.test(source)) {
+    return [];
+  }
+  return [source];
+}
+
+function stripCssCommentsSafe(css: string): string {
+  let out = '';
+  let i = 0;
+  const len = css.length;
+  let quote: '"' | "'" | null = null;
+  while (i < len) {
+    const ch = css[i];
+    if (quote) {
+      out += ch;
+      if (ch === '\\' && i + 1 < len) {
+        out += css[i + 1];
+        i += 2;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      i += 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === '/' && css[i + 1] === '*') {
+      const end = css.indexOf('*/', i + 2);
+      out += ' ';
+      i = end >= 0 ? end + 2 : len;
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+interface ParsedCssBlock {
+  prelude: string;
+  body: string;
+}
+
+function parseTopLevelCssBlocks(css: string): ParsedCssBlock[] {
+  const blocks: ParsedCssBlock[] = [];
+  let i = 0;
+  const len = css.length;
+  let start = 0;
+  let quote: '"' | "'" | null = null;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+
+  while (i < len) {
+    const ch = css[i];
+    if (quote) {
+      if (ch === '\\' && i + 1 < len) {
+        i += 2;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      i += 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      i += 1;
+      continue;
+    }
+    if (ch === '(') {
+      parenDepth += 1;
+      i += 1;
+      continue;
+    }
+    if (ch === ')') {
+      parenDepth = Math.max(0, parenDepth - 1);
+      i += 1;
+      continue;
+    }
+    if (ch === '[') {
+      bracketDepth += 1;
+      i += 1;
+      continue;
+    }
+    if (ch === ']') {
+      bracketDepth = Math.max(0, bracketDepth - 1);
+      i += 1;
+      continue;
+    }
+    if (ch === ';' && parenDepth === 0 && bracketDepth === 0) {
+      // Top-level @import / @charset / @layer statement without braces
+      start = i + 1;
+      i += 1;
+      continue;
+    }
+    if (ch === '{' && parenDepth === 0 && bracketDepth === 0) {
+      const prelude = css.slice(start, i).trim();
+      let depth = 1;
+      let j = i + 1;
+      let innerQuote: '"' | "'" | null = null;
+      while (j < len && depth > 0) {
+        const c = css[j];
+        if (innerQuote) {
+          if (c === '\\' && j + 1 < len) {
+            j += 2;
+            continue;
+          }
+          if (c === innerQuote) innerQuote = null;
+          j += 1;
+          continue;
+        }
+        if (c === '"' || c === "'") {
+          innerQuote = c;
+          j += 1;
+          continue;
+        }
+        if (c === '{') depth += 1;
+        else if (c === '}') depth -= 1;
+        j += 1;
+      }
+      const bodyEnd = depth === 0 ? j - 1 : len;
+      const body = css.slice(i + 1, bodyEnd);
+      if (prelude) {
+        blocks.push({ prelude, body });
+      }
+      i = j;
+      start = j;
+      continue;
+    }
+    i += 1;
+  }
+  return blocks;
+}
+
+interface ParsedCssDecl {
+  prop: string;
+  val: string;
+  important: boolean;
+}
+
+function parseRuleDeclarationsOnly(body: string): ParsedCssDecl[] {
+  const decls: ParsedCssDecl[] = [];
+  let i = 0;
+  const len = body.length;
+  let chunkStart = 0;
+  let quote: '"' | "'" | null = null;
+  let parenDepth = 0;
+  let braceDepth = 0;
+
+  const pushChunk = (rawChunk: string) => {
+    const trimmed = rawChunk.trim();
+    if (!trimmed) return;
+    const colonIdx = trimmed.indexOf(':');
+    if (colonIdx <= 0) return;
+    const prop = trimmed.slice(0, colonIdx).trim();
+    if (!/^(?:--[a-zA-Z0-9_-]+|-?[a-zA-Z][a-zA-Z0-9-]*)$/.test(prop)) return;
+    let val = trimmed.slice(colonIdx + 1).trim();
+    if (!val) return;
+    let important = false;
+    if (/!\s*important\s*$/i.test(val)) {
+      important = true;
+      val = val.replace(/!\s*important\s*$/i, '').trim();
+    }
+    if (!val) return;
+    decls.push({ prop: prop.startsWith('--') ? prop.toLowerCase() : prop.toLowerCase(), val, important });
+  };
+
+  while (i < len) {
+    const ch = body[i];
+    if (quote) {
+      if (ch === '\\' && i + 1 < len) {
+        i += 2;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      i += 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      i += 1;
+      continue;
+    }
+    if (ch === '{') {
+      braceDepth += 1;
+      i += 1;
+      continue;
+    }
+    if (ch === '}') {
+      if (braceDepth > 0) {
+        braceDepth -= 1;
+        if (braceDepth === 0) {
+          chunkStart = i + 1;
+        }
+      }
+      i += 1;
+      continue;
+    }
+    if (braceDepth > 0) {
+      i += 1;
+      continue;
+    }
+    if (ch === '(') {
+      parenDepth += 1;
+      i += 1;
+      continue;
+    }
+    if (ch === ')') {
+      parenDepth = Math.max(0, parenDepth - 1);
+      i += 1;
+      continue;
+    }
+    if (ch === ';' && parenDepth === 0) {
+      pushChunk(body.slice(chunkStart, i));
+      chunkStart = i + 1;
+    }
+    i += 1;
+  }
+  if (braceDepth === 0 && chunkStart < len) {
+    pushChunk(body.slice(chunkStart));
+  }
+  return decls;
+}
+
+function splitTopLevelSelectors(selectorList: string): string[] {
+  const parts: string[] = [];
+  let i = 0;
+  const len = selectorList.length;
+  let start = 0;
+  let quote: '"' | "'" | null = null;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+
+  while (i < len) {
+    const ch = selectorList[i];
+    if (quote) {
+      if (ch === '\\' && i + 1 < len) {
+        i += 2;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      i += 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === '(') parenDepth += 1;
+    else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
+    else if (ch === '[') bracketDepth += 1;
+    else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1);
+    else if (ch === ',' && parenDepth === 0 && bracketDepth === 0) {
+      const part = selectorList.slice(start, i).trim();
+      if (part) parts.push(part);
+      start = i + 1;
+    }
+    i += 1;
+  }
+  const tail = selectorList.slice(start).trim();
+  if (tail) parts.push(tail);
+  return parts;
+}
+
+function scopeSelectorForDsOverride(
+  selectorList: string,
+  themeFilter?: 'light' | 'dark'
+): string {
+  const attr = themeFilter
+    ? `[data-hidesign-ds-override="true"][data-theme="${themeFilter}"]`
+    : '[data-hidesign-ds-override="true"]';
+  const zeroGate = `:where(${attr})`;
+  const parts = splitTopLevelSelectors(selectorList);
+  const scoped: string[] = [];
+
+  for (const s of parts) {
+    if (/^:root(?=$|[\s.#:[])/i.test(s)) {
+      scoped.push(`${s}${zeroGate}`);
+      if (s === ':root') {
+        scoped.push(
+          themeFilter
+            ? `[data-hidesign-ds-override="true"]:where([data-theme="${themeFilter}"])`
+            : attr
+        );
+      }
+    } else if (/^html(?=$|[\s.#:[])/i.test(s)) {
+      scoped.push(`${s}${zeroGate}`);
+    } else if (/^body(?=$|[\s.#:[])/i.test(s)) {
+      scoped.push(`${zeroGate} ${s}`, `${s}${zeroGate}`);
+    } else {
+      scoped.push(`${zeroGate} ${s}`);
+    }
+  }
+  return scoped.join(', ');
+}
+
+function replaceCompositeColorsSafe(
+  rawVal: string,
+  mapper: (c: ParsedCompatColor, rawToken: string) => string | null
+): string | null {
+  let out = '';
+  let changed = false;
+  let i = 0;
+  const len = rawVal.length;
+  let quote: '"' | "'" | null = null;
+
+  while (i < len) {
+    const ch = rawVal[i];
+    if (quote) {
+      out += ch;
+      if (ch === '\\' && i + 1 < len) {
+        out += rawVal[i + 1];
+        i += 2;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      i += 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      out += ch;
+      i += 1;
+      continue;
+    }
+
+    const rest = rawVal.slice(i);
+    // Skip url(...) and var(...) intact
+    const skipFn = rest.match(/^(?:url|var)\s*\(/i);
+    if (skipFn) {
+      let depth = 1;
+      let j = i + skipFn[0].length;
+      let fnQuote: '"' | "'" | null = null;
+      while (j < len && depth > 0) {
+        const c = rawVal[j];
+        if (fnQuote) {
+          if (c === '\\' && j + 1 < len) {
+            j += 2;
+            continue;
+          }
+          if (c === fnQuote) fnQuote = null;
+          j += 1;
+          continue;
+        }
+        if (c === '"' || c === "'") fnQuote = c;
+        else if (c === '(') depth += 1;
+        else if (c === ')') depth -= 1;
+        j += 1;
+      }
+      out += rawVal.slice(i, j);
+      i = j;
+      continue;
+    }
+
+    // Functional rgb/rgba/hsl/hsla
+    const colorFn = rest.match(/^(?:rgba?|hsla?)\(\s*[^()]+\s*\)/i);
+    if (colorFn && (i === 0 || !/[a-zA-Z0-9_-]/.test(rawVal[i - 1]))) {
+      const token = colorFn[0];
+      const parsed = parseCompatCssColor(token);
+      const mapped = parsed ? mapper(parsed, token) : null;
+      if (mapped) {
+        out += mapped;
+        changed = true;
+      } else {
+        out += token;
+      }
+      i += token.length;
+      continue;
+    }
+
+    // Hex token
+    if (ch === '#' && (i === 0 || !/[a-zA-Z0-9_-]/.test(rawVal[i - 1]))) {
+      const hm = rest.match(/^#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})(?![0-9a-fA-F_-])/);
+      if (hm) {
+        const token = hm[0];
+        const parsed = parseCompatCssColor(token);
+        const mapped = parsed ? mapper(parsed, token) : null;
+        if (mapped) {
+          out += mapped;
+          changed = true;
+        } else {
+          out += token;
+        }
+        i += token.length;
+        continue;
+      }
+    }
+
+    out += ch;
+    i += 1;
+  }
+
+  return changed ? out : null;
+}
+
+function formatDeclValue(val: string, important: boolean): string {
+  return important ? `${val} !important` : val;
+}
+
+function isOppositeThemeOnlySelector(selector: string, oppositePolarity: 'light' | 'dark'): boolean {
+  const parts = splitTopLevelSelectors(selector);
+  if (parts.length === 0) return false;
+  return parts.every((part) => {
+    if (oppositePolarity === 'dark') {
+      return /(?:\[data-(?:theme|mode)\s*=\s*["']?dark["']?\]|\.dark\b)/i.test(part);
+    }
+    return /(?:\[data-(?:theme|mode)\s*=\s*["']?light["']?\]|\.light\b)/i.test(part);
+  });
+}
+
+/**
+ * Analyzes an HTML prototype's `<style>` blocks (or raw CSS string) and emits a non-destructive
+ * compatibility stylesheet gated by `[data-hidesign-ds-override="true"]` (with `:where(...)`
+ * zero-specificity wrappers so the prototype's original selector hierarchy stays intact).
+ *
+ * When `designSystemOverride` is inactive (`[data-hidesign-ds-override="true"]` absent),
+ * zero rules in the returned stylesheet match.
+ */
+export function buildPrototypeDesignSystemCompatCss(sourceHtmlOrCss: string): string {
+  const blocks = extractAuthorStyleBlocksFromHtmlOrCss(sourceHtmlOrCss);
+  if (blocks.length === 0) return '';
+  const combinedCss = stripCssCommentsSafe(blocks.join('\n'));
+  if (!combinedCss.trim()) return '';
+
+  const topBlocks = parseTopLevelCssBlocks(combinedCss);
+  if (topBlocks.length === 0) return '';
+
+  // 1. Collect baseline `:root` / `html` custom properties (outside explicit dark-override selectors)
+  const protoRootVars: Record<string, string> = {};
+  const collectRootVars = (items: ParsedCssBlock[]) => {
+    for (const item of items) {
+      if (item.prelude.startsWith('@')) {
+        if (/^@(?:media|supports|layer|container)\b/i.test(item.prelude) && !/prefers-color-scheme\s*:\s*dark/i.test(item.prelude)) {
+          collectRootVars(parseTopLevelCssBlocks(item.body));
+        }
+        continue;
+      }
+      const selParts = splitTopLevelSelectors(item.prelude);
+      const hasBaseRoot = selParts.some(
+        (s) =>
+          (s === ':root' || s === 'html') &&
+          !/(?:\[data-(?:theme|mode)\s*=\s*["']?dark["']?\]|\.dark\b)/i.test(s)
+      );
+      if (!hasBaseRoot) continue;
+      for (const d of parseRuleDeclarationsOnly(item.body)) {
+        if (d.prop.startsWith('--')) {
+          protoRootVars[d.prop] = d.val;
+        }
+      }
+    }
+  };
+  collectRootVars(topBlocks);
+
+  const protoBgRaw = resolveCssVarFromMap(
+    protoRootVars['--bg'] || protoRootVars['--surface'],
+    protoRootVars
+  );
+  const protoBgColor = parseCompatCssColor(protoBgRaw);
+  const protoPolarity: 'light' | 'dark' =
+    protoBgColor && isDarkHexColor(protoBgColor.hex6) ? 'dark' : 'light';
+  const oppositePolarity: 'light' | 'dark' = protoPolarity === 'light' ? 'dark' : 'light';
+
+  const protoAccentRaw = resolveCssVarFromMap(
+    protoRootVars['--accent'] || protoRootVars['--brand'] || protoRootVars['--primary'],
+    protoRootVars
+  );
+  const protoAccentColor = parseCompatCssColor(protoAccentRaw);
+  const hasChromaticAccent = Boolean(
+    protoAccentColor && protoAccentColor.a >= 0.5 && protoAccentColor.s >= 0.16
+  );
+
+  // Identify explicit semantic status variables (e.g. --ok, --success, --warn, --danger) and their referenced var() targets
+  const statusVarKeys = new Set<string>();
+  for (const k of Object.keys(protoRootVars)) {
+    if (/^--(?:ok|success|warn|warning|danger|error|critical|info)(?:$|[-_])/i.test(k)) {
+      statusVarKeys.add(k);
+    }
+  }
+  for (let hop = 0; hop < 3; hop += 1) {
+    for (const sk of Array.from(statusVarKeys)) {
+      const raw = protoRootVars[sk];
+      if (!raw) continue;
+      const varRefs = raw.match(/var\(\s*(--[a-zA-Z0-9_-]+)/g) || [];
+      for (const ref of varRefs) {
+        const m = ref.match(/--[a-zA-Z0-9_-]+/);
+        if (m) statusVarKeys.add(m[0].toLowerCase());
+      }
+    }
+  }
+  const hueNamedStatusPeers = ['--green', '--red', '--amber', '--yellow', '--orange'].filter(
+    (k) => k in protoRootVars
+  );
+  if (hueNamedStatusPeers.length >= 2) {
+    for (const pk of hueNamedStatusPeers) {
+      const resolved = resolveCssVarFromMap(protoRootVars[pk], protoRootVars);
+      const pc = parseCompatCssColor(resolved);
+      if (
+        !hasChromaticAccent ||
+        !pc ||
+        hueDistanceDeg(pc.h, protoAccentColor!.h) > 26
+      ) {
+        statusVarKeys.add(pk);
+      }
+    }
+  }
+
+  const emittedRules: string[] = [];
+
+  // 2. Harmonize custom `:root` variables not already covered by `buildExplicitTweaksVars`
+  const alwaysRootDecls: string[] = [];
+  const oppositeRootDecls: string[] = [];
+
+  for (const [k, rawVal] of Object.entries(protoRootVars)) {
+    if (SKIP_ROOT_COMPAT_REMAP_KEYS.has(k)) continue;
+    const resolved = resolveCssVarFromMap(rawVal, protoRootVars) || rawVal;
+    const c = parseCompatCssColor(resolved);
+    if (!c) {
+      // Elevation/ring shadow custom tokens using dark black rings on light prototypes
+      if (
+        protoPolarity === 'light' &&
+        /(?:ring|shadow|^--e-\d|^--elev)/i.test(k) &&
+        /0\s+0\s+0\s+1px\s+(?:rgba?\(\s*0\s*,\s*0\s*,\s*0|#000)/i.test(resolved)
+      ) {
+        const replaced = resolved.replace(
+          /0\s+0\s+0\s+1px\s+(?:rgba?\(\s*0\s*,\s*0\s*,\s*0[^)]*\)|#000(?:000)?[0-9a-fA-F]{0,2})/gi,
+          '0 0 0 1px var(--border)'
+        );
+        if (replaced !== resolved) {
+          oppositeRootDecls.push(`${k}:${replaced}`);
+        }
+      }
+      continue;
+    }
+
+    if (statusVarKeys.has(k)) {
+      if (protoPolarity === 'light' && c.a >= 0.7) {
+        if (c.l >= 0.84) {
+          const lifted = computeContrastSafeAccentInk(c.hex6, 'dark', '#121316');
+          oppositeRootDecls.push(`${k}:color-mix(in srgb, ${lifted} 15%, var(--surface))`);
+        } else if ((computeContrastRatio(c.hex6, '#121316') ?? 21) < 4.5) {
+          oppositeRootDecls.push(`${k}:${computeContrastSafeAccentInk(c.hex6, 'dark', '#121316')}`);
+        }
+      } else if (protoPolarity === 'dark' && c.a >= 0.7) {
+        if ((computeContrastRatio(c.hex6, '#ffffff') ?? 21) < 4.5) {
+          oppositeRootDecls.push(
+            `${k}:${computeContrastSafeAccentInk(c.hex6, 'light', '#ffffff')}`
+          );
+        }
+      }
+      continue;
+    }
+
+    // Baseline-accent-derived custom `:root` variables (e.g. Duolingo `--green: #326205`, Ant `--blue: #095cce` / `--bluewash`, Claude `--peach`)
+    if (
+      hasChromaticAccent &&
+      c.chroma >= 0.03 &&
+      c.s >= 0.14 &&
+      hueDistanceDeg(c.h, protoAccentColor!.h) <= 26
+    ) {
+      if (
+        c.a < 0.28 ||
+        (protoPolarity === 'light' && c.l >= 0.85) ||
+        (protoPolarity === 'dark' && c.l <= 0.24)
+      ) {
+        alwaysRootDecls.push(`${k}:var(--tint)`);
+      } else if (
+        (protoPolarity === 'light' && c.l >= 0.6) ||
+        (protoPolarity === 'dark' && c.l <= 0.38 && c.a < 0.65) ||
+        /(?:line|border|edge|ring|stroke|handle)$/i.test(k)
+      ) {
+        alwaysRootDecls.push(`${k}:var(--accent-line)`);
+      } else {
+        alwaysRootDecls.push(`${k}:var(--accent-ink)`);
+      }
+      continue;
+    }
+
+    // Custom neutral surface / border / ink variables on cross-polarity switches (e.g. `--white`, `--sand`, `--blocked-bg`, `--board-bg`, `--quiet`, `--track`, `--tc`)
+    if (isNearNeutralCompatColor(c, 0.2) && c.a >= 0.75) {
+      if (protoPolarity === 'light') {
+        if (c.l >= 0.96) {
+          oppositeRootDecls.push(`${k}:var(--surface)`);
+        } else if (c.l >= 0.85) {
+          oppositeRootDecls.push(
+            `${k}:${/(?:border|line|hair|edge|divider)/i.test(k) ? 'var(--border)' : 'var(--surface-subtle)'}`
+          );
+        } else if (c.l >= 0.72) {
+          oppositeRootDecls.push(`${k}:var(--border)`);
+        } else if (c.l >= 0.36) {
+          oppositeRootDecls.push(`${k}:var(--muted)`);
+        } else {
+          oppositeRootDecls.push(`${k}:var(--fg)`);
+        }
+      } else {
+        if (c.l <= 0.16) {
+          oppositeRootDecls.push(`${k}:var(--surface)`);
+        } else if (c.l <= 0.28) {
+          oppositeRootDecls.push(`${k}:var(--surface-subtle)`);
+        } else if (c.l <= 0.45) {
+          oppositeRootDecls.push(`${k}:var(--border)`);
+        } else if (c.l < 0.78) {
+          oppositeRootDecls.push(`${k}:var(--muted)`);
+        } else {
+          oppositeRootDecls.push(`${k}:var(--fg)`);
+        }
+      }
+      continue;
+    }
+
+    // Standalone dark chromatic ink custom tokens (e.g. `--low: #98440F`, `--mark: #a86610`) without a paired light `*-bg` / base surface token
+    if (protoPolarity === 'light' && c.s > 0.2 && c.a >= 0.75 && c.l < 0.48) {
+      if (!/(?:-bg|-background|-surface|-wash|-tint|-line|-border)$/i.test(k)) {
+        const familyBase = k.replace(/-(?:fg|ink|text)$/i, '');
+        const pairedBgRaw =
+          (familyBase !== k && protoRootVars[familyBase]) || protoRootVars[`${familyBase}-bg`];
+        const pairedBg = parseCompatCssColor(resolveCssVarFromMap(pairedBgRaw, protoRootVars));
+        const hasSelfContainedLightSurface = Boolean(pairedBg && pairedBg.a >= 0.7 && pairedBg.l >= 0.75);
+        if (!hasSelfContainedLightSurface && (computeContrastRatio(c.hex6, '#121316') ?? 21) < 4.5) {
+          oppositeRootDecls.push(`${k}:${computeContrastSafeAccentInk(c.hex6, 'dark', '#121316')}`);
+        }
+      }
+    }
+  }
+
+  if (alwaysRootDecls.length > 0) {
+    emittedRules.push(`${scopeSelectorForDsOverride(':root')}{${alwaysRootDecls.join(';')};}`);
+  }
+  if (oppositeRootDecls.length > 0) {
+    emittedRules.push(
+      `${scopeSelectorForDsOverride(':root', oppositePolarity)}{${oppositeRootDecls.join(';')};}`
+    );
+  }
+
+  // 3. Harmonize non-`:root` CSS rules
+  const processBlocks = (items: ParsedCssBlock[]): string[] => {
+    const localOut: string[] = [];
+    for (const item of items) {
+      const prelude = item.prelude.trim();
+      if (!prelude) continue;
+
+      if (prelude.startsWith('@')) {
+        if (/^@(?:-webkit-)?keyframes\b|^@font-face\b|^@property\b|^@page\b/i.test(prelude)) {
+          continue;
+        }
+        if (/^@(?:media|supports|layer|container)\b/i.test(prelude)) {
+          const nested = processBlocks(parseTopLevelCssBlocks(item.body));
+          if (nested.length > 0) {
+            localOut.push(`${prelude}{${nested.join('')}}`);
+          }
+        }
+        continue;
+      }
+
+      if (prelude === ':root') continue;
+      if (isOppositeThemeOnlySelector(prelude, oppositePolarity)) continue;
+
+      const decls = parseRuleDeclarationsOnly(item.body);
+      if (decls.length === 0) continue;
+
+      const isBackdrop = /::backdrop\b/i.test(prelude);
+      const isSelection = /::-?(?:moz-)?selection\b/i.test(prelude);
+      const isExplicitErrorWarn = /\b(?:error|danger|warn|warning|alert|critical)\b/i.test(prelude);
+
+      // Locate last background / background-color and color declarations in the rule
+      let bgDecl: ParsedCssDecl | null = null;
+      let colorDecl: ParsedCssDecl | null = null;
+      for (const d of decls) {
+        if (d.prop === 'background' || d.prop === 'background-color') bgDecl = d;
+        else if (d.prop === 'color') colorDecl = d;
+      }
+
+      const bgColor = bgDecl ? parseCompatCssColor(bgDecl.val) : null;
+      const fgColor = colorDecl ? parseCompatCssColor(colorDecl.val) : null;
+
+      const isSelfContainedColorPair = Boolean(
+        bgColor &&
+          fgColor &&
+          bgColor.a >= 0.75 &&
+          fgColor.a >= 0.75 &&
+          (computeContrastRatio(fgColor.hex6, bgColor.hex6) ?? 0) >= 3.2
+      );
+
+      const hasAccentVarBg = Boolean(
+        bgDecl && /var\(\s*--(?:accent|brand|primary)\b/i.test(bgDecl.val)
+      );
+      const hasFgVarBg = Boolean(bgDecl && /var\(\s*--(?:fg|ink)\b/i.test(bgDecl.val));
+      const hasOpaqueLightBgInRule = Boolean(bgColor && bgColor.a >= 0.7 && bgColor.l >= 0.65);
+      const hasOpaqueDarkBgInRule = Boolean(bgColor && bgColor.a >= 0.7 && bgColor.l <= 0.35);
+      const hasOpaqueDarkFgInRule = Boolean(fgColor && fgColor.a >= 0.7 && fgColor.l <= 0.45);
+      const hasOpaqueLightFgInRule = Boolean(fgColor && fgColor.a >= 0.7 && fgColor.l >= 0.7);
+
+      const alwaysDecls: Array<[string, string]> = [];
+      const oppositeDecls: Array<[string, string]> = [];
+      const alwaysPropSet = new Set<string>();
+
+      const pushAlways = (prop: string, val: string) => {
+        alwaysPropSet.add(prop);
+        alwaysDecls.push([prop, val]);
+      };
+
+      // 3a. `background: var(--accent)` paired with hardcoded white/black `color` (or omitted `color` that relied on baseline body `--fg`) -> `var(--accent-on)`
+      if (hasAccentVarBg && bgDecl) {
+        if (!colorDecl) {
+          pushAlways(bgDecl.prop, formatDeclValue(bgDecl.val, bgDecl.important));
+          pushAlways('color', 'var(--accent-on)');
+        } else if (
+          fgColor &&
+          isNearNeutralCompatColor(fgColor, 0.15) &&
+          (fgColor.l >= 0.9 || fgColor.l <= 0.15)
+        ) {
+          pushAlways(bgDecl.prop, formatDeclValue(bgDecl.val, bgDecl.important));
+          pushAlways('color', formatDeclValue('var(--accent-on)', colorDecl.important));
+        }
+      }
+
+      // 3b. `background: var(--fg)` paired with hardcoded `#fff` / `white` / `#000` / `black` -> preserve `background: var(--fg)` cascade over `.btn` & set `color: var(--bg)` on cross-polarity
+      if (hasFgVarBg && bgDecl && colorDecl && fgColor && isNearNeutralCompatColor(fgColor, 0.15)) {
+        if (
+          (protoPolarity === 'light' && fgColor.l >= 0.85) ||
+          (protoPolarity === 'dark' && fgColor.l <= 0.18)
+        ) {
+          oppositeDecls.push([bgDecl.prop, formatDeclValue(bgDecl.val, bgDecl.important)]);
+          oppositeDecls.push(['color', formatDeclValue('var(--bg)', colorDecl.important)]);
+        }
+      }
+
+      // 3c. Baseline-accent-derived hardcoded colors (`#9dd56c`, `#b9dca2`, `#89e219`, `#284C3A`, `#f4f8ff`)
+      if (hasChromaticAccent && !isExplicitErrorWarn && !isSelfContainedColorPair) {
+        const accentH = protoAccentColor!.h;
+        for (const d of decls) {
+          if (d.prop === 'background' || d.prop === 'background-color') {
+            const c = parseCompatCssColor(d.val);
+            if (c && c.a >= 0.5 && c.s >= 0.18 && hueDistanceDeg(c.h, accentH) <= 26) {
+              const mapped =
+                (protoPolarity === 'light' && c.l >= 0.86) ||
+                (protoPolarity === 'dark' && c.l <= 0.22)
+                  ? 'var(--tint)'
+                  : /:active\b/i.test(prelude)
+                    ? 'var(--accent-active)'
+                    : /:hover\b/i.test(prelude)
+                      ? 'var(--accent-hover)'
+                      : 'var(--accent)';
+              pushAlways(d.prop, formatDeclValue(mapped, d.important));
+            }
+          } else if (d.prop === 'color' && !hasAccentVarBg && !alwaysPropSet.has('color')) {
+            const c = parseCompatCssColor(d.val);
+            if (c && c.a >= 0.6 && c.s >= 0.18 && hueDistanceDeg(c.h, accentH) <= 26) {
+              pushAlways('color', formatDeclValue('var(--accent-ink)', d.important));
+            }
+          } else if (d.prop === 'border-color' || d.prop === 'outline-color') {
+            const c = parseCompatCssColor(d.val);
+            if (c && c.a >= 0.4 && c.s >= 0.18 && hueDistanceDeg(c.h, accentH) <= 26) {
+              const mapped =
+                (protoPolarity === 'light' && c.l >= 0.55) ||
+                (protoPolarity === 'dark' && c.l <= 0.45)
+                  ? 'var(--accent-line)'
+                  : 'var(--accent)';
+              pushAlways(d.prop, formatDeclValue(mapped, d.important));
+            }
+          } else if (
+            d.prop === 'border' ||
+            d.prop === 'border-top' ||
+            d.prop === 'border-right' ||
+            d.prop === 'border-bottom' ||
+            d.prop === 'border-left' ||
+            d.prop === 'border-inline' ||
+            d.prop === 'border-block' ||
+            d.prop === 'outline' ||
+            d.prop === 'box-shadow'
+          ) {
+            const replaced = replaceCompositeColorsSafe(d.val, (c) => {
+              if (c.a >= 0.4 && c.s >= 0.18 && hueDistanceDeg(c.h, accentH) <= 26) {
+                return (protoPolarity === 'light' && c.l >= 0.55) ||
+                  (protoPolarity === 'dark' && c.l <= 0.45)
+                  ? 'var(--accent-line)'
+                  : 'var(--accent)';
+              }
+              return null;
+            });
+            if (replaced) {
+              pushAlways(d.prop, formatDeclValue(replaced, d.important));
+            }
+          }
+        }
+      }
+
+      // 3d. Neutral ink, borders, tactile shadows, surfaces & status legibility
+      if (!isSelfContainedColorPair && !isSelection) {
+        if (protoPolarity === 'light') {
+          // Dark neutral heading/body inks without hardcoded light bg (e.g. `h1 { color: #292929 }`, `.time { color: #292929 }`, `.lead { color: #3d3d3a }`)
+          if (
+            colorDecl &&
+            fgColor &&
+            fgColor.a >= 0.7 &&
+            !alwaysPropSet.has('color') &&
+            !hasFgVarBg &&
+            !hasAccentVarBg &&
+            !hasOpaqueLightBgInRule
+          ) {
+            if (fgColor.s <= 0.18) {
+              if (fgColor.l <= 0.26) {
+                pushAlways('color', formatDeclValue('var(--fg)', colorDecl.important));
+              } else if (fgColor.l <= 0.46) {
+                pushAlways('color', formatDeclValue('var(--fg-2)', colorDecl.important));
+              } else if (fgColor.l < 0.56) {
+                oppositeDecls.push(['color', formatDeclValue('var(--muted)', colorDecl.important)]);
+              }
+            } else if ((computeContrastRatio(fgColor.hex6, '#121316') ?? 21) < 4.5) {
+              // Chromatic dark ink (e.g. `.low { color: #875006 }`, `.error { color: #a02d2d }`) lifts on dark theme
+              oppositeDecls.push([
+                'color',
+                formatDeclValue(
+                  computeContrastSafeAccentInk(fgColor.hex6, 'dark', '#121316'),
+                  colorDecl.important
+                ),
+              ]);
+            }
+          }
+
+          // Light neutral container/hover backgrounds without dark fg -> adapt on `[data-theme="dark"]`
+          if (
+            bgDecl &&
+            !isBackdrop &&
+            !alwaysPropSet.has(bgDecl.prop) &&
+            !hasOpaqueDarkFgInRule
+          ) {
+            if (
+              bgColor &&
+              bgColor.a >= 0.75 &&
+              isNearNeutralCompatColor(bgColor, 0.18) &&
+              bgColor.l >= 0.82
+            ) {
+              const targetBgVar =
+                bgColor.l >= 0.96
+                  ? 'var(--surface)'
+                  : /:hover\b/i.test(prelude)
+                    ? 'var(--hover)'
+                    : 'var(--surface-subtle)';
+              oppositeDecls.push([bgDecl.prop, formatDeclValue(targetBgVar, bgDecl.important)]);
+            } else if (
+              /linear-gradient\([^)]*(?:#fff(?:fff)?\b|rgba?\(\s*255\s*,\s*255\s*,\s*255)/i.test(
+                bgDecl.val
+              )
+            ) {
+              const replacedGrad = replaceCompositeColorsSafe(bgDecl.val, (c) => {
+                if (c.s <= 0.1 && c.l >= 0.95) {
+                  if (c.a >= 0.98) return 'var(--bg)';
+                  const pct = Math.max(5, Math.min(99, Math.round(c.a * 100)));
+                  return `color-mix(in srgb, var(--bg) ${pct}%, transparent)`;
+                }
+                return null;
+              });
+              if (replacedGrad) {
+                oppositeDecls.push([bgDecl.prop, formatDeclValue(replacedGrad, bgDecl.important)]);
+              }
+            }
+          }
+
+          // Light neutral borders & tactile solid offset button shadows (`box-shadow: 0 4px 0 #d7d7d7`)
+          for (const d of decls) {
+            if (alwaysPropSet.has(d.prop)) continue;
+            if (d.prop === 'border-color') {
+              const c = parseCompatCssColor(d.val);
+              if (c && c.a >= 0.5 && c.s <= 0.22 && c.l >= 0.6) {
+                const targetBorder =
+                  c.l >= 0.8 ? 'var(--border)' : 'var(--border-strong, var(--border))';
+                pushAlways('border-color', formatDeclValue(targetBorder, d.important));
+              }
+            } else if (
+              d.prop === 'border' ||
+              d.prop === 'border-top' ||
+              d.prop === 'border-right' ||
+              d.prop === 'border-bottom' ||
+              d.prop === 'border-left' ||
+              d.prop === 'border-inline' ||
+              d.prop === 'border-block'
+            ) {
+              const replaced = replaceCompositeColorsSafe(d.val, (c) =>
+                c.a >= 0.5 && c.s <= 0.22 && c.l >= 0.68 ? 'var(--border)' : null
+              );
+              if (replaced) {
+                oppositeDecls.push([d.prop, formatDeclValue(replaced, d.important)]);
+              }
+            } else if (d.prop === 'box-shadow') {
+              const replaced = replaceCompositeColorsSafe(d.val, (c) =>
+                c.a >= 0.75 && c.s <= 0.2 && c.l >= 0.65 ? 'var(--border)' : null
+              );
+              if (replaced) {
+                pushAlways('box-shadow', formatDeclValue(replaced, d.important));
+              }
+            }
+          }
+        } else {
+          // Dark-authored prototype switched to Light Design System (`[data-theme="light"]`)
+          if (
+            colorDecl &&
+            fgColor &&
+            fgColor.a >= 0.7 &&
+            !alwaysPropSet.has('color') &&
+            !hasFgVarBg &&
+            !hasAccentVarBg &&
+            !hasOpaqueDarkBgInRule &&
+            !/\bavatar\b/i.test(prelude)
+          ) {
+            if (fgColor.s <= 0.18 && fgColor.l >= 0.72) {
+              oppositeDecls.push([
+                'color',
+                formatDeclValue(fgColor.l >= 0.9 ? 'var(--fg)' : 'var(--fg-2)', colorDecl.important),
+              ]);
+            } else if (fgColor.s > 0.18 && (computeContrastRatio(fgColor.hex6, '#ffffff') ?? 21) < 4.2) {
+              oppositeDecls.push([
+                'color',
+                formatDeclValue(
+                  computeContrastSafeAccentInk(fgColor.hex6, 'light', '#ffffff'),
+                  colorDecl.important
+                ),
+              ]);
+            }
+          }
+
+          if (
+            bgDecl &&
+            !isBackdrop &&
+            !alwaysPropSet.has(bgDecl.prop) &&
+            !hasOpaqueLightFgInRule
+          ) {
+            if (bgColor && bgColor.a >= 0.75 && bgColor.s <= 0.18 && bgColor.l <= 0.26) {
+              const targetBgVar =
+                /^(?:html|body)$/i.test(prelude) || bgColor.l <= 0.08
+                  ? 'var(--bg)'
+                  : bgColor.l <= 0.15
+                    ? 'var(--surface)'
+                    : 'var(--surface-subtle)';
+              oppositeDecls.push([bgDecl.prop, formatDeclValue(targetBgVar, bgDecl.important)]);
+            } else if (
+              bgColor &&
+              bgColor.a > 0.04 &&
+              bgColor.a <= 0.25 &&
+              bgColor.s <= 0.18 &&
+              bgColor.l >= 0.85
+            ) {
+              oppositeDecls.push([
+                bgDecl.prop,
+                formatDeclValue('var(--surface-subtle)', bgDecl.important),
+              ]);
+            }
+          }
+
+          for (const d of decls) {
+            if (alwaysPropSet.has(d.prop)) continue;
+            if (
+              d.prop === 'border-color' ||
+              d.prop === 'border' ||
+              d.prop === 'border-top' ||
+              d.prop === 'border-right' ||
+              d.prop === 'border-bottom' ||
+              d.prop === 'border-left' ||
+              d.prop === 'border-inline' ||
+              d.prop === 'border-block'
+            ) {
+              const replaced = replaceCompositeColorsSafe(d.val, (c) =>
+                (c.a >= 0.5 && c.s <= 0.18 && c.l <= 0.35) ||
+                (c.a > 0.04 && c.a <= 0.35 && c.s <= 0.18 && c.l >= 0.85)
+                  ? 'var(--border)'
+                  : null
+              );
+              if (replaced) {
+                oppositeDecls.push([d.prop, formatDeclValue(replaced, d.important)]);
+              }
+            }
+          }
+        }
+      }
+
+      if (alwaysDecls.length > 0) {
+        const bodyStr = alwaysDecls.map(([p, v]) => `${p}:${v}`).join(';');
+        localOut.push(`${scopeSelectorForDsOverride(prelude)}{${bodyStr};}`);
+      }
+      if (oppositeDecls.length > 0) {
+        const bodyStr = oppositeDecls.map(([p, v]) => `${p}:${v}`).join(';');
+        localOut.push(`${scopeSelectorForDsOverride(prelude, oppositePolarity)}{${bodyStr};}`);
+      }
+    }
+    return localOut;
+  };
+
+  emittedRules.push(...processBlocks(topBlocks));
+  return emittedRules.join('\n');
+}
+
+/**
+ * Multi-screen bundle variant of `buildPrototypeDesignSystemCompatCss`: analyzes each screen's
+ * HTML or extracted CSS individually (preserving per-screen `:root` context) and deduplicates
+ * identical rules across screens.
+ */
+export function buildPrototypeDesignSystemCompatCssForBundle(
+  sources: readonly string[]
+): string {
+  const seen = new Set<string>();
+  const rules: string[] = [];
+  for (const src of sources) {
+    const css = buildPrototypeDesignSystemCompatCss(src);
+    if (!css) continue;
+    for (const line of css.split('\n')) {
+      const trimmed = line.trim();
+      if (!trimmed || seen.has(trimmed)) continue;
+      seen.add(trimmed);
+      rules.push(trimmed);
+    }
+  }
+  return rules.join('\n');
 }

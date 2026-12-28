@@ -1,6 +1,7 @@
 import {
   buildExplicitTweaksCss as sharedBuildExplicitTweaksCss,
   buildExplicitTweaksVars,
+  buildPrototypeDesignSystemCompatCss,
   getHtmlThemeAttributes,
   isPrototypeDesignSystemOverridden,
   normalizeProjectScreens,
@@ -372,7 +373,10 @@ function syncExportedHtmlTagTheme(
   if (!/<html[^>]*>/i.test(html)) return html;
   if (!themeAttrs.isOverridingPolarity && !themeAttrs.hasDarkClass) return html;
   return html.replace(/<html([^>]*)>/i, (_m, attrs: string) => {
-    let nextAttrs = attrs;
+    let nextAttrs = attrs.replace(/\sdata-hidesign-ds-override\s*=\s*(?:"[^"]*"|'[^']*')/gi, '');
+    if (themeAttrs.designSystemOverride) {
+      nextAttrs += ' data-hidesign-ds-override="true"';
+    }
     const ensureDark = (raw: string): string => {
       if (/\bclass\s*=\s*"([^"]*)"/i.test(raw)) {
         return raw.replace(/\bclass\s*=\s*"([^"]*)"/i, (_cm, cls: string) =>
@@ -417,13 +421,22 @@ export function buildStandaloneInlinedHtml(
   options?: BuildExplicitTweaksOptions
 ): string {
   const safeTokens = hoistCssImportsInStyleText(tokensCss.replace(/<\/(style)/gi, '<\\/$1'));
+  const compatCss = options?.designSystemOverride
+    ? buildPrototypeDesignSystemCompatCss(html).replace(/<\/(style)/gi, '<\\/$1')
+    : '';
+  const compatBlock = compatCss
+    ? `<style id="hidesign-ds-compat">\n${compatCss}\n</style>`
+    : '';
   const explicitTweaks = buildExplicitTweaksCss(tweaks, tokensCss, undefined, options).replace(
     /<\/(style)/gi,
     '<\\/$1'
   );
-  const tweaksBlock = explicitTweaks
-    ? `<style id="hidesign-user-tweaks">\n${explicitTweaks}\n</style>`
-    : '';
+  const tweaksBlock = [
+    compatBlock,
+    explicitTweaks ? `<style id="hidesign-user-tweaks">\n${explicitTweaks}\n</style>` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
   const themeAttrs = getHtmlThemeAttributes(tweaks, tokensCss, undefined, options);
 
   let out = hoistCssImportsInHtmlStyles(syncExportedHtmlTagTheme(html, themeAttrs)).replace(
@@ -905,6 +918,9 @@ export function buildReactTailwindComponent(opts: {
   if (autoReactFontsHref) {
     authorFontImports.push(`@import url("${autoReactFontsHref}");`);
   }
+  const dsCompatForReact = opts.designSystemOverride
+    ? buildPrototypeDesignSystemCompatCss(styleMatches.join('\n\n'))
+    : '';
   const combinedCss = hoistCssImportsInStyleText(
     [
       ...authorFontImports,
@@ -913,6 +929,7 @@ export function buildReactTailwindComponent(opts: {
       BASE_TOKEN_ALIASES_CSS,
       DECLARATIVE_STATE_DEFAULT_CSS,
       ...styleMatches,
+      dsCompatForReact,
       explicitTweaksForReact,
     ]
       .filter(Boolean)
@@ -930,9 +947,12 @@ export function buildReactTailwindComponent(opts: {
   ]
     .filter(Boolean)
     .join(' ');
-  const wrapperThemeAttrs = themeAttrs.isOverridingPolarity
-    ? ` data-theme="${themeAttrs.effectivePolarity}" data-mode="${themeAttrs.effectivePolarity}"`
-    : '';
+  const wrapperThemeAttrs = [
+    themeAttrs.isOverridingPolarity
+      ? ` data-theme="${themeAttrs.effectivePolarity}" data-mode="${themeAttrs.effectivePolarity}"`
+      : '',
+    themeAttrs.designSystemOverride ? ' data-hidesign-ds-override="true"' : '',
+  ].join('');
 
   const hasStrippedInteractivity = strippedScriptCount > 0 || strippedHandlers.length > 0;
   const migrationNotes: string[] = [];
