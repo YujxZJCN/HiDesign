@@ -99,6 +99,7 @@ import {
   applyDesignTweaksPatch,
   buildExplicitTweaksCss,
   buildExplicitTweaksVars,
+  buildPrototypeDesignSystemCompatCss,
   computeSketchContentRev,
   countLiveFreedrawElements,
   countSketchScreenFrames,
@@ -3341,18 +3342,22 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     const win = streamingIframeRef.current?.contentWindow;
     if (!win) return;
     try {
+      const preparedStreamHtml = prepareStreamingPreviewHtml(streamingHtmlPreview.html);
       win.postMessage(
         {
           type: 'HIDESIGN_STREAM_HTML_UPDATE',
           filePath: streamingHtmlPreview.filePath,
-          html: prepareStreamingPreviewHtml(streamingHtmlPreview.html),
+          html: preparedStreamHtml,
+          ...(workflow.prototypeDesignSystemChanged
+            ? { compatCss: buildPrototypeDesignSystemCompatCss(preparedStreamHtml) }
+            : {}),
         },
         '*'
       );
     } catch {
       // ignore cross-frame teardown race
     }
-  }, [streamingHtmlPreview]);
+  }, [streamingHtmlPreview, workflow.prototypeDesignSystemChanged]);
 
   useEffect(() => {
     pushLatestStreamingHtmlToIframe();

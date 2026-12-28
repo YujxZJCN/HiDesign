@@ -148,7 +148,11 @@ export function sanitizePublicProject(project: ProjectRecord): PublicProjectReco
 
   return {
     ...publicBase,
-    ...(dsOverride ? { designSystemOverride: true } : {}),
+    ...(dsOverride
+      ? { designSystemOverride: true }
+      : isPinnedSnapshot
+        ? { designSystemOverride: false }
+        : {}),
     ...(safeShareCfg ? { shareConfig: safeShareCfg } : {}),
     sketchSceneJson: '{}',
     messages: [],

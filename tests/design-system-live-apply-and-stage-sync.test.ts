@@ -22,6 +22,7 @@ import {
   dismissPrototypeDesignSystemDrift,
   evaluateStageWorkflow,
   getHtmlThemeAttributes,
+  inferLegacyPrototypeBaselineDesignSystemSlug,
   isPrototypeDesignSystemOverridden,
   markPrototypeSynced,
   markReverseSyncedFromPrototype,
@@ -37,6 +38,7 @@ import {
 } from '../packages/shared/src/index';
 import {
   buildPrototypeDesignSystemCompatCss as kitBuildPrototypeDesignSystemCompatCss,
+  buildStreamingPreviewShellHtml,
   injectHiDesignPreviewBridges,
 } from '../packages/open-design-kit/src/edit-mode/inject';
 import {
@@ -995,9 +997,16 @@ test('Headless Chrome real computed-style proof: live 0ms Design System hot-swap
     assert.equal(snap.hasDark, false);
   } finally {
     pageCdp?.close();
-    chrome?.kill('SIGKILL');
+    if (chrome && chrome.exitCode === null && chrome.signalCode === null) {
+      const exited = new Promise<void>((resolve) => chrome?.once('exit', () => resolve()));
+      chrome.kill('SIGKILL');
+      await Promise.race([exited, new Promise<void>((r) => setTimeout(r, 1500))]);
+    }
+    srv.closeAllConnections?.();
     await new Promise<void>((resolve) => srv.close(() => resolve()));
-    await fsp.rm(profileDir, { recursive: true, force: true }).catch(() => undefined);
+    await fsp
+      .rm(profileDir, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 })
+      .catch(() => undefined);
   }
 });
 
@@ -2022,8 +2031,210 @@ test('Headless Chrome real computed-style & WCAG contrast proof on real bakery s
     assert.ok(snap.historyBtnShadow.includes('rgb(215, 215, 215)'), 'baseline reset restores #d7d7d7 button lip');
   } finally {
     pageCdp?.close();
-    chrome?.kill('SIGKILL');
+    if (chrome && chrome.exitCode === null && chrome.signalCode === null) {
+      const exited = new Promise<void>((resolve) => chrome?.once('exit', () => resolve()));
+      chrome.kill('SIGKILL');
+      await Promise.race([exited, new Promise<void>((r) => setTimeout(r, 1500))]);
+    }
+    srv.closeAllConnections?.();
     await new Promise<void>((resolve) => srv.close(() => resolve()));
-    await fsp.rm(profileDir, { recursive: true, force: true }).catch(() => undefined);
+    await fsp
+      .rm(profileDir, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 })
+      .catch(() => undefined);
   }
+});
+
+test('Cross-polarity multi-screen regressions: .btn.dark compound modifiers, ancestor accent/fg/dark surfaces, translucent/composite washes, status contrast, oklch/nesting, streaming/html-less hosts & legacy pre-stageSync DS switches', async () => {
+  const [claudeBundle, spotifyBundle, kumoBundle] = await Promise.all([
+    loadDesignSystemBundle('claude'),
+    loadDesignSystemBundle('spotify'),
+    loadDesignSystemBundle('cloudflare-kumo'),
+  ]);
+
+  // 1. Compound modifier `.btn.dark` must NOT be skipped as a root `.dark` theme selector;
+  //    descendant rules inside `background: var(--accent)`, `background: var(--fg)`, and `.phone--dark`
+  //    must harmonize against their ancestor surface while preserving child `.sent-flag` / `strong` badges.
+  const multiSurfaceHtml = `<!doctype html><html><head><style>
+    :root { --bg:#f5f1e8; --surface:#ffffff; --fg:#000000; --fg-2:#222222; --muted:#555555; --border:#000000; --accent:#ffef5a; --accent-on:#000000; }
+    .btn.dark { background:var(--accent); color:#fff; border-color:var(--accent); }
+    .sent.is-now { background:var(--accent); }
+    .sent.is-now .sent-x { color:#000; }
+    .sent-flag { background:#000; color:var(--accent); }
+    .note--key { background:var(--accent); }
+    .note p { color:var(--fg-2); }
+    .note strong { background:#000; color:var(--accent); }
+    .chip.active { background:var(--fg); color:#fff; }
+    .chip.active .chip-n { color:rgba(255,255,255,.62); }
+    .lane { background:rgba(255,255,255,.62); }
+    .track { background:linear-gradient(to right,var(--border) 1px,transparent 1px) 0 0/25% 100%,rgba(241,230,214,.45); }
+    .phone--dark { background:#000; }
+    .phone--dark .scr-note { color:#7a746a; }
+  </style></head><body></body></html>`;
+
+  const multiCompat = buildPrototypeDesignSystemCompatCss(multiSurfaceHtml);
+  assert.equal(kitBuildPrototypeDesignSystemCompatCss(multiSurfaceHtml), multiCompat);
+  assert.match(
+    multiCompat,
+    /\.btn\.dark\{background:var\(--accent\);color:var\(--accent-on\);\}/,
+    '.btn.dark compound modifier must remap color:#fff -> var(--accent-on)'
+  );
+  assert.match(
+    multiCompat,
+    /\.sent\.is-now \.sent-x\{color:var\(--accent-on\);\}/,
+    'child #000 text inside background:var(--accent) parent must map to var(--accent-on)'
+  );
+  assert.match(
+    multiCompat,
+    /\.note--key :where\([^)]*\):not\([^)]*\.sent-flag[^)]*strong[^)]*\)\{color:var\(--accent-on\);\}/,
+    'implicit-ink accent container companion rule must exclude child selectors with explicit backgrounds'
+  );
+  assert.match(
+    multiCompat,
+    /\[data-theme="dark"\][^{]*\.chip\.active \.chip-n\{color:color-mix\(in srgb, var\(--bg\) 62%, transparent\);\}/,
+    'translucent white counter inside background:var(--fg) pill must flip to var(--bg) mix on dark mode'
+  );
+  assert.match(
+    multiCompat,
+    /\[data-theme="dark"\][^{]*\.lane\{background:color-mix\(in srgb, var\(--surface\) 62%, transparent\);\}/,
+    'translucent light frosted lane must flip to dark surface mix on dark mode'
+  );
+  assert.match(
+    multiCompat,
+    /\[data-theme="dark"\][^{]*\.track\{[^}]*color-mix\(in srgb, var\(--surface\) 45%, transparent\)/,
+    'composite linear-gradient + rgba(241,230,214,.45) wash must adapt on dark mode'
+  );
+  assert.ok(
+    !multiCompat.includes('.phone--dark .scr-note'),
+    'medium grey text inside explicit .phone--dark section must not darken to var(--fg-2) on light mode'
+  );
+
+  // 2. Switched Design System status tokens (`--warn: #eab308`, `--success: #17a34a` in Claude)
+  //    must guarantee WCAG AA (>= 4.5:1) against effective `--bg`
+  const claudeOverrideVars = buildExplicitTweaksVars(
+    DEFAULT_DESIGN_TWEAKS,
+    claudeBundle.tokensCss,
+    'auto',
+    { designSystemOverride: true }
+  );
+  assert.ok(
+    (computeContrastRatio(claudeOverrideVars['--warn'], claudeOverrideVars['--bg']) ?? 0) >= 4.5,
+    `Expected contrast-safe Claude --warn on ${claudeOverrideVars['--bg']}, got ${claudeOverrideVars['--warn']}`
+  );
+  assert.ok(
+    (computeContrastRatio(claudeOverrideVars['--success'], claudeOverrideVars['--bg']) ?? 0) >= 4.5,
+    `Expected contrast-safe Claude --success on ${claudeOverrideVars['--bg']}, got ${claudeOverrideVars['--success']}`
+  );
+
+  // 3. Modern CSS `oklch(...)` / `oklab(...)` (built-in Cloudflare Kumo) & native CSS nesting (`& .title`, `&:hover`)
+  const kumoNestedCss = `
+    :root {
+      --bg: oklch(98.75% 0 0);
+      --accent: oklch(0.5772 0.2324 260);
+      --kumo-blue: oklch(0.45 0.22 260);
+      --kumo-tint: oklch(0.94 0.04 260);
+    }
+    .card {
+      background: oklab(0.99 0 0);
+      & .title {
+        color: oklch(0.21 0.006 285.885);
+      }
+      &:hover {
+        border-color: oklch(0.72 0.14 260);
+      }
+    }
+  `;
+  const kumoCompat = buildPrototypeDesignSystemCompatCss(kumoNestedCss);
+  assert.equal(kitBuildPrototypeDesignSystemCompatCss(kumoNestedCss), kumoCompat);
+  assert.match(kumoCompat, /--kumo-blue:var\(--accent-ink\)/);
+  assert.match(kumoCompat, /--kumo-tint:var\(--tint\)/);
+  assert.match(kumoCompat, /\.card \.title\{color:var\(--fg\);\}/);
+  assert.match(kumoCompat, /\.card:hover\{border-color:var\(--accent-line\);\}/);
+  assert.ok(
+    buildExplicitTweaksVars(DEFAULT_DESIGN_TWEAKS, kumoBundle.tokensCss, 'auto', {
+      designSystemOverride: true,
+    })['--accent']?.includes('oklch')
+  );
+
+  // 4. Streaming preview shell `#hidesign-ds-compat`, `<html>`-less standalone export attr sync, and `:has(...)` body scoping
+  const streamShell = buildStreamingPreviewShellHtml(REAL_BAKERY_GREEN_VAR_HTML, {
+    filePath: 'index.html',
+    designTokensCss: claudeBundle.tokensCss,
+    explicitTweaksCss: buildExplicitTweaksCss(DEFAULT_DESIGN_TWEAKS, claudeBundle.tokensCss, 'auto', {
+      designSystemOverride: true,
+    }),
+    effectiveTheme: 'light',
+    designSystemOverride: true,
+  });
+  assert.match(streamShell, /data-hidesign-ds-override="true"/);
+  assert.match(streamShell, /id="hidesign-ds-compat"/);
+  assert.match(streamShell, /--green:var\(--accent-ink\)/);
+
+  const htmlLessStandalone = buildStandaloneInlinedHtml(
+    '<style>:root{--accent:#58cc02;--green:#326205}.b{color:var(--green)}</style><div class="b">Hi</div>',
+    claudeBundle.tokensCss,
+    DEFAULT_DESIGN_TWEAKS,
+    { designSystemOverride: true }
+  );
+  assert.match(htmlLessStandalone, /setAttribute\('data-hidesign-ds-override','true'\)/);
+  assert.match(htmlLessStandalone, /id="hidesign-ds-compat"/);
+
+  const darkBodyCompat = buildPrototypeDesignSystemCompatCss(
+    ':root{--bg:#121212;--accent:#1ed760}body{background:#0a0a0a}.hint b{color:#a8a8a8}'
+  );
+  assert.match(
+    darkBodyCompat,
+    /body:where\(:has\(\[data-hidesign-ds-override="true"\]\[data-theme="light"\]\)\)/,
+    'body rules must match via :has(...) when data-hidesign-ds-override sits on inner React/Next/Vue wrapper'
+  );
+  assert.match(darkBodyCompat, /\.hint b\{color:var\(--fg-2\);\}/);
+
+  // 5. Legacy pre-`stageSync` project already switched from Spotify -> Claude (`proj-1795539452815-th2` shape)
+  const legacySpotifyHtml =
+    '<!doctype html><html><head><style>:root{--bg:#121212;--surface:#181818;--fg:#ffffff;--accent:#1ed760}</style></head><body><h1>Podcast</h1></body></html>';
+  const legacySwitchedProj: ProjectRecord = {
+    ...makeBakeryProject(),
+    stageSync: undefined,
+    activeStage: 'idea',
+    files: { 'index.html': legacySpotifyHtml },
+    productGraph: {
+      ...makeBakeryProject().productGraph,
+      designSystemSlug: 'claude',
+    },
+  };
+  assert.equal(
+    inferLegacyPrototypeBaselineDesignSystemSlug(legacySwitchedProj.files, 'claude'),
+    'spotify'
+  );
+  assert.equal(isPrototypeDesignSystemOverridden(legacySwitchedProj), true);
+  assert.equal(evaluateStageWorkflow(legacySwitchedProj).prototypeDesignSystemChanged, true);
+  assert.equal(
+    isPrototypeDesignSystemOverridden(
+      stripProjectForListSummary(toProjectListSummary(legacySwitchedProj))
+    ),
+    true,
+    'Home summary shell (even when activeStage=idea omits coverHtml) must preserve legacy DS override'
+  );
+  const seededSync = prepareStageSyncBeforeDesignSystemMutation(legacySwitchedProj, 'stripe');
+  assert.equal(
+    seededSync?.prototypeBaseline?.designSystemSlug,
+    'spotify',
+    'subsequent DS switches must preserve true authored baseline (spotify) rather than stamping claude'
+  );
+  assert.equal(
+    isPrototypeDesignSystemOverridden({
+      ...legacySwitchedProj,
+      stageSync: seededSync,
+      productGraph: { ...legacySwitchedProj.productGraph, designSystemSlug: 'claude' },
+    }),
+    true
+  );
+  assert.equal(
+    isPrototypeDesignSystemOverridden({
+      ...legacySwitchedProj,
+      stageSync: seededSync,
+      productGraph: { ...legacySwitchedProj.productGraph, designSystemSlug: 'spotify' },
+    }),
+    false
+  );
+  void spotifyBundle;
 });
