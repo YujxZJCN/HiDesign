@@ -20,7 +20,7 @@ export interface ProjectWorkspaceBootstrap {
   vaultStatus: ByokVaultStatus;
   usage: UsageSummaryRecord | null;
   catalog: AssetCatalog | null;
-  initialSubscriptions?: DesignSystemSubscriptionRecord[];
+  initialSubscriptions?: DesignSystemSubscriptionRecord[] | null;
   activeProject: ProjectRecord | null;
   initialProjects?: ProjectRecord[];
   initialTrashedProjects?: ProjectRecord[];

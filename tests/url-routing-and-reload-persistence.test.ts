@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
+import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,7 +10,12 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import test from 'node:test';
 import { loadAssetCatalog } from '@hidesign/agent-core';
-import { createNewProject, flushPendingProjectStoreWrites } from '@hidesign/db';
+import {
+  createNewProject,
+  deleteDsSubscription,
+  flushPendingProjectStoreWrites,
+  listDsSubscriptions,
+} from '@hidesign/db';
 import {
   ensureEnglishExactCatalogLoaded,
   evaluateStageWorkflow,
@@ -661,14 +667,77 @@ test('Design Systems Library (/design-systems) hydrates subscription count badge
     fs.readFile(path.join(root, 'apps/web/src/components/od/OpenDesignApp.tsx'), 'utf8'),
   ]);
 
-  assert.match(bootstrapTypesSrc, /initialSubscriptions\?:\s*DesignSystemSubscriptionRecord\[\]/);
+  assert.match(
+    bootstrapTypesSrc,
+    /initialSubscriptions\?:\s*DesignSystemSubscriptionRecord\[\]\s*\|\s*null/
+  );
   const subBootstrapMatches = bootstrapSrc.match(/listWorkspaceSubscriptions\(/g) || [];
   assert.ok(
     subBootstrapMatches.length >= 3,
     'workspaceBootstrap.ts must hydrate initialSubscriptions in loadHomePageBootstrap, loadProjectPageBootstrap, and post-switchedWorkspace project deep-link reload'
   );
+  assert.doesNotMatch(
+    bootstrapSrc,
+    /listWorkspaceSubscriptions\([^)]*\)\.catch\(\(\)\s*=>\s*\[\]\)/,
+    'workspaceBootstrap.ts must catch transient listWorkspaceSubscriptions errors to null (never []) so dsSubscriptionsHydrated stays false and inferredSubscriptionFeedCount fallback remains active'
+  );
   assert.match(appSrc, /initialBootstrap\?\.initialSubscriptions/);
   assert.match(appSrc, /subscriptionsHydrated=\{dsSubscriptionsHydrated\}/);
+  assert.match(
+    appSrc,
+    /Promise\.all\(\[\s*fetch\('\/api\/auth\/me'[\s\S]*?fetch\('\/api\/assets'[\s\S]*?fetch\('\/api\/assets\/subscriptions'/,
+    'Non-background loadWorkspaceData must fetch /api/assets/subscriptions in parallel inside Promise.all alongside /api/auth/me and /api/assets'
+  );
+  assert.match(
+    appSrc,
+    /syncDueSeq\s*!==\s*subscriptionsFetchSeqRef\.current/,
+    'Background sync-due completion must guard against newer subscriptionsFetchSeqRef mutations'
+  );
+  assert.match(
+    appSrc,
+    /if\s*\(skipInitialMountSubRefreshRef\.current\)\s*\{\s*skipInitialMountSubRefreshRef\.current\s*=\s*false;\s*return;\s*\}\s*if\s*\(authRequired\s*&&\s*!user\)\s*return;/,
+    'skipInitialMountSubRefreshRef must clear on initial mount before authRequired && !user early return'
+  );
+  assert.match(
+    appSrc,
+    /modalWorkspaceEpoch\s*!==\s*workspaceLoadEpochRef\.current/,
+    'DesignSystemSubscriptionsModal callbacks must drop stale cross-workspace responses via workspaceLoadEpochRef'
+  );
+
+  // Legacy local JSON subscription records without workspaceId default to ws-demo (matching customDesignSystems.ts) while staying isolated from other workspaces
+  const legacySubFile = path.join(ISOLATED_DATA_DIR, 'design-system-subscriptions.json');
+  await fs.writeFile(
+    legacySubFile,
+    JSON.stringify(
+      {
+        subscriptions: [
+          {
+            id: 'sub-legacy-no-ws',
+            name: 'Legacy Pre-Workspace Feed',
+            url: 'https://example.com/legacy-feed.json',
+            autoSync: false,
+            status: 'synced',
+            itemCount: 2,
+            syncedSlugs: ['custom-sub-linear', 'custom-sub-stripe'],
+            createdAt: '2026-12-01T00:00:00.000Z',
+            updatedAt: '2026-12-01T00:00:00.000Z',
+          },
+        ],
+      },
+      null,
+      2
+    ),
+    'utf8'
+  );
+  const wsDemoSubs = await listDsSubscriptions('ws-demo');
+  assert.equal(wsDemoSubs.length, 1);
+  assert.equal(wsDemoSubs[0]?.id, 'sub-legacy-no-ws');
+  assert.equal(wsDemoSubs[0]?.workspaceId, 'ws-demo');
+  const otherWsSubs = await listDsSubscriptions('ws-other');
+  assert.equal(otherWsSubs.length, 0);
+  const removedLegacy = await deleteDsSubscription('sub-legacy-no-ws', 'ws-demo');
+  assert.equal(removedLegacy?.id, 'sub-legacy-no-ws');
+  assert.equal((await listDsSubscriptions('ws-demo')).length, 0);
 
   const baseCatalog: AssetCatalog = await loadAssetCatalog('default');
   const nowIso = '2026-12-28T12:00:00.000Z';
@@ -2318,6 +2387,724 @@ test(
       chromeProc?.kill('SIGKILL');
       nextProc?.kill('SIGKILL');
       await fs.rm(tmpDataDir, { recursive: true, force: true }).catch(() => {});
+      await fs.rm(profileDir, { recursive: true, force: true }).catch(() => {});
+    }
+  }
+);
+
+test(
+  'Real Headless Chrome E2E (RUN_CHROME_E2E=1): SSR-boot 6-hour sync-due auto-sync, concurrent workspace switch during slow in-flight sync-due, and HIDESIGN_AUTH_MODE=password unlock directly onto /design-systems',
+  { skip: process.env.RUN_CHROME_E2E !== '1' },
+  async () => {
+    const chromeBin = findChromeBinary();
+    assert.ok(chromeBin, 'Expected Google Chrome / Chromium binary when RUN_CHROME_E2E=1');
+    assert.ok(
+      fsSync.existsSync(path.join(process.cwd(), 'apps/web/.next/BUILD_ID')),
+      'Expected apps/web/.next/BUILD_ID (run `npm run build` before RUN_CHROME_E2E=1)'
+    );
+
+    // Local controllable HTTP subscription feed server
+    let holdSlowFeed = false;
+    let slowFeedRequestedResolve: (() => void) | null = null;
+    let releaseSlowFeedResolve: (() => void) | null = null;
+    const resetSlowFeedGate = () => {
+      holdSlowFeed = true;
+      let reqRes!: () => void;
+      let relRes!: () => void;
+      const requested = new Promise<void>((r) => {
+        reqRes = r;
+      });
+      const released = new Promise<void>((r) => {
+        relRes = r;
+      });
+      slowFeedRequestedResolve = reqRes;
+      releaseSlowFeedResolve = relRes;
+      return { requested, release: () => { holdSlowFeed = false; relRes(); }, released };
+    };
+    let activeGate = resetSlowFeedGate();
+    holdSlowFeed = false;
+
+    const feedPayload = JSON.stringify({
+      name: 'Local Upstream Design Feed',
+      designSystems: [
+        {
+          slug: 'upstream-alpha',
+          name: 'Upstream Alpha Brand',
+          category: 'AI 与开发',
+          description: 'First system from upstream feed',
+          swatch: { accent: '#2563eb', bg: '#ffffff', ink: '#0f172a' },
+          designMd: '# Upstream Alpha Brand\nClean engineering system.',
+          tokensCss: ':root { --bg: #ffffff; --fg: #0f172a; --accent: #2563eb; }',
+        },
+        {
+          slug: 'upstream-beta',
+          name: 'Upstream Beta Brand',
+          category: '金融与商业',
+          description: 'Second newly added system synced via background sync-due',
+          swatch: { accent: '#059669', bg: '#f8fafc', ink: '#064e3b' },
+          designMd: '# Upstream Beta Brand\nPrecision financial tokens.',
+          tokensCss: ':root { --bg: #f8fafc; --fg: #064e3b; --accent: #059669; }',
+        },
+      ],
+    });
+
+    const feedServer = http.createServer(async (req, res) => {
+      if (req.url?.startsWith('/slow-feed.json')) {
+        slowFeedRequestedResolve?.();
+        if (holdSlowFeed && releaseSlowFeedResolve) {
+          await activeGate.released;
+        }
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(feedPayload);
+    });
+    const feedPort = await new Promise<number>((resolve, reject) => {
+      feedServer.once('error', reject);
+      feedServer.listen(0, '127.0.0.1', () => {
+        const addr = feedServer.address();
+        if (addr && typeof addr === 'object') resolve(addr.port);
+        else reject(new Error('Failed to bind feedServer'));
+      });
+    });
+
+    const tmpAcctDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hd-sub-race-acct-data-'));
+    const tmpPwDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hd-sub-pw-data-'));
+    const profileDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hd-sub-race-chrome-'));
+    const acctPort = await getFreePort();
+    const pwPort = await getFreePort();
+    const cdpPort = await getFreePort();
+    let acctProc: ReturnType<typeof spawn> | null = null;
+    let pwProc: ReturnType<typeof spawn> | null = null;
+    let chromeProc: ReturnType<typeof spawn> | null = null;
+    let ws: WebSocket | null = null;
+
+    try {
+      // Spawn accounts-mode server (with private outbound URL enabled for local feedServer) AND password-mode server in parallel
+      acctProc = spawn(process.execPath, ['server.mjs', '--prod', '--port', String(acctPort)], {
+        cwd: path.join(process.cwd(), 'apps/web'),
+        env: {
+          ...process.env,
+          NODE_ENV: 'production',
+          NODE_OPTIONS: '--no-experimental-webstorage',
+          HIDESIGN_DATA_DIR: tmpAcctDataDir,
+          HIDESIGN_AUTH_MODE: 'accounts',
+          HIDESIGN_ALLOW_SIGNUP: 'true',
+          HIDESIGN_ALLOW_PRIVATE_OUTBOUND_URL: 'true',
+          HIDESIGN_ENCRYPTION_KEY:
+            '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+        },
+        stdio: 'ignore',
+      });
+
+      const passwordSecret = 'Unlock-DesignSystems-2026!';
+      pwProc = spawn(process.execPath, ['server.mjs', '--prod', '--port', String(pwPort)], {
+        cwd: path.join(process.cwd(), 'apps/web'),
+        env: {
+          ...process.env,
+          NODE_ENV: 'production',
+          NODE_OPTIONS: '--no-experimental-webstorage',
+          HIDESIGN_DATA_DIR: tmpPwDataDir,
+          HIDESIGN_AUTH_MODE: 'password',
+          HIDESIGN_ACCESS_PASSWORD: passwordSecret,
+          HIDESIGN_ENCRYPTION_KEY:
+            '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+        },
+        stdio: 'ignore',
+      });
+
+      const acctBaseUrl = `http://127.0.0.1:${acctPort}`;
+      const pwBaseUrl = `http://127.0.0.1:${pwPort}`;
+      for (const targetUrl of [acctBaseUrl, pwBaseUrl]) {
+        let ready = false;
+        for (let i = 0; i < 80; i += 1) {
+          try {
+            const r = await fetch(`${targetUrl}/api/health`);
+            if (r.ok) {
+              ready = true;
+              break;
+            }
+          } catch {
+            // wait
+          }
+          await new Promise((r) => setTimeout(r, 150));
+        }
+        assert.ok(ready, `Server ${targetUrl} failed to become ready`);
+      }
+
+      // Seed password-mode workspace (`ws-demo`) with 2 subscriptions (1 synced item + 1 zero-item error feed)
+      // so inferredSubscriptionFeedCount alone would be 1 while authoritative hydrated count is 2!
+      const pwUnlockRes = await fetch(`${pwBaseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: passwordSecret }),
+      });
+      assert.equal(pwUnlockRes.ok, true);
+      const pwCookie = pwUnlockRes.headers.get('set-cookie')!.split(';')[0];
+      const pwSeedIso = new Date().toISOString();
+      const pwSubDsRes = await fetch(`${pwBaseUrl}/api/assets`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: pwCookie },
+        body: JSON.stringify({
+          name: 'Password Gate Subscribed Brand',
+          category: 'AI 与开发',
+          description: 'Synced in password-protected workspace',
+          accentColor: '#0284c7',
+          bgColor: '#ffffff',
+          inkColor: '#0f172a',
+          source: {
+            type: 'subscription',
+            subscriptionId: 'sub-pw-1',
+            subscriptionName: 'Primary Studio Feed',
+            url: 'https://example.com/pw-feed-1.json',
+            upstreamSlug: 'pw-gate-brand',
+            syncedAt: pwSeedIso,
+          },
+        }),
+      });
+      assert.equal(pwSubDsRes.ok, true);
+      const pwSubDsSlug = ((await pwSubDsRes.json()) as { designSystem: { slug: string } })
+        .designSystem.slug;
+      await fs.writeFile(
+        path.join(tmpPwDataDir, 'design-system-subscriptions.json'),
+        JSON.stringify(
+          {
+            subscriptions: [
+              {
+                id: 'sub-pw-1',
+                workspaceId: 'ws-demo',
+                name: 'Primary Studio Feed',
+                url: 'https://example.com/pw-feed-1.json',
+                autoSync: false,
+                status: 'synced',
+                lastSyncedAt: pwSeedIso,
+                itemCount: 1,
+                syncedSlugs: [pwSubDsSlug],
+                createdAt: pwSeedIso,
+                updatedAt: pwSeedIso,
+              },
+              {
+                id: 'sub-pw-2-empty',
+                workspaceId: 'ws-demo',
+                name: 'Pending Secondary Feed',
+                url: 'https://example.com/pw-feed-2.json',
+                autoSync: false,
+                status: 'error',
+                lastError: 'Upstream maintenance',
+                itemCount: 0,
+                syncedSlugs: [],
+                createdAt: pwSeedIso,
+                updatedAt: pwSeedIso,
+              },
+            ],
+          },
+          null,
+          2
+        ),
+        'utf8'
+      );
+
+      // Seed accounts-mode user with Workspace A (fast stale autoSync feed), Workspace B (clean, 0 subscriptions),
+      // and Workspace C (slow gated stale autoSync feed for cross-workspace switch race test)
+      const regRes = await fetch(`${acctBaseUrl}/api/auth/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Race Tester',
+          email: 'race@example.com',
+          password: 'Password123!',
+        }),
+      });
+      assert.equal(regRes.ok, true);
+      const acctCookie = regRes.headers.get('set-cookie')!.split(';')[0];
+      const wsAId = ((await regRes.json()) as { user: { workspaceId: string } }).user.workspaceId;
+
+      const createWsBRes = await fetch(`${acctBaseUrl}/api/workspaces`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: acctCookie },
+        body: JSON.stringify({ name: 'Clean Zero-Sub Space' }),
+      });
+      assert.equal(createWsBRes.ok, true);
+      const wsBId = ((await createWsBRes.json()) as { workspace: { id: string } }).workspace.id;
+
+      const createWsCRes = await fetch(`${acctBaseUrl}/api/workspaces`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: acctCookie },
+        body: JSON.stringify({ name: 'Slow Sync Space' }),
+      });
+      assert.equal(createWsCRes.ok, true);
+      const wsCId = ((await createWsCRes.json()) as { workspace: { id: string } }).workspace.id;
+
+      // Switch back to Workspace A so login starts in Workspace A
+      const backToARes = await fetch(
+        `${acctBaseUrl}/api/workspaces/${encodeURIComponent(wsAId)}/switch`,
+        { method: 'POST', headers: { Cookie: acctCookie } }
+      );
+      assert.equal(backToARes.ok, true);
+
+      // Seed 1 initial subscribed DS in Workspace A + stale (>8h old) autoSync subscription on both Workspace A (fast) and Workspace C (slow)
+      const staleIso = new Date(Date.now() - 8 * 60 * 60 * 1000).toISOString();
+      const seedAlphaRes = await fetch(`${acctBaseUrl}/api/assets`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: acctCookie },
+        body: JSON.stringify({
+          name: 'Upstream Alpha Brand',
+          category: 'AI 与开发',
+          description: 'Initial pre-sync alpha item',
+          accentColor: '#2563eb',
+          bgColor: '#ffffff',
+          inkColor: '#0f172a',
+          source: {
+            type: 'subscription',
+            subscriptionId: 'sub-fast-auto',
+            subscriptionName: 'Local Upstream Design Feed',
+            url: `http://127.0.0.1:${feedPort}/fast-feed.json`,
+            upstreamSlug: 'upstream-alpha',
+            syncedAt: staleIso,
+          },
+        }),
+      });
+      assert.equal(seedAlphaRes.ok, true);
+      const alphaSlug = ((await seedAlphaRes.json()) as { designSystem: { slug: string } })
+        .designSystem.slug;
+
+      await fs.writeFile(
+        path.join(tmpAcctDataDir, 'design-system-subscriptions.json'),
+        JSON.stringify(
+          {
+            subscriptions: [
+              {
+                id: 'sub-fast-auto',
+                workspaceId: wsAId,
+                name: 'Local Upstream Design Feed',
+                url: `http://127.0.0.1:${feedPort}/fast-feed.json`,
+                autoSync: true,
+                status: 'synced',
+                lastSyncedAt: staleIso,
+                itemCount: 1,
+                syncedSlugs: [alphaSlug],
+                createdAt: staleIso,
+                updatedAt: staleIso,
+              },
+              {
+                id: 'sub-slow-auto',
+                workspaceId: wsCId,
+                name: 'Slow Upstream Feed',
+                url: `http://127.0.0.1:${feedPort}/slow-feed.json`,
+                autoSync: true,
+                status: 'synced',
+                lastSyncedAt: staleIso,
+                itemCount: 0,
+                syncedSlugs: [],
+                createdAt: staleIso,
+                updatedAt: staleIso,
+              },
+            ],
+          },
+          null,
+          2
+        ),
+        'utf8'
+      );
+
+      chromeProc = spawn(
+        chromeBin,
+        [
+          '--headless=new',
+          '--no-sandbox',
+          '--disable-gpu',
+          '--disable-dev-shm-usage',
+          `--remote-debugging-port=${cdpPort}`,
+          `--user-data-dir=${profileDir}`,
+          'about:blank',
+        ],
+        { stdio: 'ignore' }
+      );
+
+      let wsUrl = '';
+      for (let i = 0; i < 60; i += 1) {
+        try {
+          const targets = (await fetch(`http://127.0.0.1:${cdpPort}/json/list`).then((r) =>
+            r.json()
+          )) as Array<{ type?: string; webSocketDebuggerUrl?: string }>;
+          const page = targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+          if (page?.webSocketDebuggerUrl) {
+            wsUrl = page.webSocketDebuggerUrl;
+            break;
+          }
+        } catch {
+          // wait
+        }
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      assert.ok(wsUrl, 'Failed to connect to Headless Chrome CDP target');
+
+      ws = new WebSocket(wsUrl);
+      await new Promise<void>((resolve, reject) => {
+        ws!.addEventListener('open', () => resolve(), { once: true });
+        ws!.addEventListener('error', (e) => reject(e), { once: true });
+      });
+
+      let idSeq = 1;
+      const pending = new Map<
+        number,
+        { resolve: (v: unknown) => void; reject: (e: Error) => void }
+      >();
+      const hydrationOrPageErrors: string[] = [];
+
+      ws.addEventListener('message', (ev) => {
+        const msg = JSON.parse(String(ev.data)) as {
+          id?: number;
+          method?: string;
+          params?: Record<string, unknown>;
+          result?: unknown;
+          error?: { message?: string };
+        };
+        if (msg.id) {
+          const p = pending.get(msg.id);
+          if (p) {
+            pending.delete(msg.id);
+            if (msg.error) p.reject(new Error(msg.error.message || 'CDP error'));
+            else p.resolve(msg.result);
+          }
+          return;
+        }
+        if (msg.method === 'Runtime.exceptionThrown') {
+          const details = msg.params?.exceptionDetails as
+            | { text?: string; exception?: { description?: string } }
+            | undefined;
+          hydrationOrPageErrors.push(
+            `Uncaught exception: ${details?.exception?.description || details?.text || 'unknown'}`
+          );
+        } else if (msg.method === 'Runtime.consoleAPICalled') {
+          const type = String(msg.params?.type || '');
+          if (type === 'error') {
+            const args =
+              (msg.params?.args as Array<{ value?: unknown; description?: string }>) || [];
+            const text = args.map((a) => String(a.value ?? a.description ?? '')).join(' ');
+            if (/hydration|minified react error #(?:418|423|425)|did not match/i.test(text)) {
+              hydrationOrPageErrors.push(`Hydration error: ${text}`);
+            }
+          }
+        }
+      });
+
+      const send = (method: string, params: Record<string, unknown> = {}) =>
+        new Promise<Record<string, unknown>>((resolve, reject) => {
+          const id = idSeq++;
+          pending.set(id, {
+            resolve: (v) => resolve((v || {}) as Record<string, unknown>),
+            reject,
+          });
+          ws!.send(JSON.stringify({ id, method, params }));
+        });
+
+      const evalJs = async <T = unknown>(expression: string): Promise<T> => {
+        const r = (await send('Runtime.evaluate', {
+          expression,
+          returnByValue: true,
+          awaitPromise: true,
+        })) as {
+          result?: { value?: T };
+          exceptionDetails?: { text?: string; exception?: { description?: string } };
+        };
+        if (r.exceptionDetails) {
+          throw new Error(
+            r.exceptionDetails.exception?.description ||
+              r.exceptionDetails.text ||
+              'Runtime.evaluate error'
+          );
+        }
+        return r.result?.value as T;
+      };
+
+      const waitFor = async (label: string, predicateExpr: string, timeoutMs = 12_000) => {
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+          try {
+            const ok = await evalJs<boolean>(predicateExpr);
+            if (ok) return;
+          } catch {
+            // ignore transient reload eval race
+          }
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        const diag = await evalJs<string>(
+          `JSON.stringify({ url: location.href, text: (document.querySelector('main')?.innerText || '').slice(0, 320) })`
+        ).catch(() => 'unavailable');
+        throw new Error(`Timed out waiting for [${label}] (${diag})`);
+      };
+
+      await send('Page.enable');
+      await send('Runtime.enable');
+      await send('Network.enable');
+      await send('Emulation.setDeviceMetricsOverride', {
+        width: 1360,
+        height: 860,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
+
+      // PART 1: HIDESIGN_AUTH_MODE=password direct unlock onto `/design-systems` immediately renders `[订阅 2]` without clicking `[订阅]`
+      await send('Page.navigate', { url: `${pwBaseUrl}/design-systems` });
+      await waitFor(
+        'Password gate opened on locked /design-systems without leaking subscription badge',
+        `Boolean(window.__odEarlyHydrated) &&
+          location.pathname === '/design-systems' &&
+          Boolean(document.querySelector('[role="dialog"] input[type="password"]')) &&
+          !(document.querySelector('main')?.innerText || '').includes('已订阅 2 个外部规范源')`
+      );
+      await evalJs(`(() => {
+        const input = document.querySelector('[role="dialog"] input[type="password"]');
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+        setter.call(input, ${JSON.stringify(passwordSecret)});
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        document.querySelector('[role="dialog"] button[type="submit"]').click();
+      })()`);
+      await waitFor(
+        'Password unlock onto /design-systems immediately displayed authoritative [订阅 2] badge & summary banner without clicking [订阅]',
+        `!document.querySelector('[role="dialog"]') &&
+          [...document.querySelectorAll('main button')].some((b) => {
+            const spans = b.querySelectorAll('span');
+            return spans.length >= 2 && spans[0].textContent?.trim() === '订阅' && spans[1].textContent?.trim() === '2';
+          }) &&
+          (document.querySelector('main')?.innerText || '').includes('已订阅 2 个外部规范源（共同步 1 套规范）')`
+      );
+
+      // PART 2: SSR-hydrated boot onto `/design-systems` in accounts mode triggers 6-hour `sync-due` auto-sync automatically
+      await send('Network.clearBrowserCookies');
+      const tokenVal = acctCookie.split('=')[1];
+      await send('Network.setCookie', {
+        name: 'hidesign_session',
+        value: tokenVal,
+        url: acctBaseUrl,
+        path: '/',
+      });
+      await send('Page.navigate', { url: `${acctBaseUrl}/design-systems` });
+      await waitFor(
+        'SSR-hydrated boot onto /design-systems ran background sync-due against upstream feed and updated synced count to 2 systems + Upstream Beta Brand card',
+        `Boolean(window.__odEarlyHydrated) &&
+          [...document.querySelectorAll('main button')].some((b) => {
+            const spans = b.querySelectorAll('span');
+            return spans.length >= 2 && spans[0].textContent?.trim() === '订阅' && spans[1].textContent?.trim() === '1';
+          }) &&
+          (document.querySelector('main')?.innerText || '').includes('已订阅 1 个外部规范源（共同步 2 套规范）') &&
+          (document.querySelector('main')?.innerText || '').includes('Upstream Beta Brand')`
+      );
+      if (process.env.HD_VERIFY_SCREENSHOT_PATH) {
+        const shot = (await send('Page.captureScreenshot', { format: 'png' })) as {
+          data?: string;
+        };
+        if (shot.data) {
+          await fs.writeFile(
+            process.env.HD_VERIFY_SCREENSHOT_PATH,
+            Buffer.from(shot.data, 'base64')
+          );
+        }
+      }
+
+      // PART 3: Concurrent workspace switch while a slow `sync-due` is in flight drops stale Workspace C mutations cleanly
+      activeGate = resetSlowFeedGate();
+      // Switch server session to Workspace C (`Slow Sync Space`) and hard-navigate `/design-systems` so SSR boots in Workspace C and fires slow `sync-due`
+      const switchToCRes = await fetch(
+        `${acctBaseUrl}/api/workspaces/${encodeURIComponent(wsCId)}/switch`,
+        { method: 'POST', headers: { Cookie: acctCookie } }
+      );
+      assert.equal(switchToCRes.ok, true);
+      await send('Page.navigate', { url: `${acctBaseUrl}/design-systems` });
+      await waitFor(
+        'Workspace C SSR-hydrated /design-systems with [订阅 1]',
+        `Boolean(window.__odEarlyHydrated) &&
+          (document.querySelector('main')?.innerText || '').includes('已订阅 1 个外部规范源')`
+      );
+      // Wait until the server's `sync-due` outbound fetch actually hits our slow HTTP feed server
+      await activeGate.requested;
+
+      // While Workspace C's `sync-due` is blocked in flight, switch in the browser UI to Workspace B (`Clean Zero-Sub Space`)!
+      await evalJs(`document.querySelector('[data-hidesign-account-trigger="true"]').click()`);
+      await waitFor(
+        'AccountWorkspacePanel listed Clean Zero-Sub Space',
+        `(document.querySelector('[role="dialog"]')?.innerText || '').includes('Clean Zero-Sub Space')`
+      );
+      await evalJs(`(() => {
+        const rows = [...document.querySelectorAll('[role="dialog"] div')];
+        const targetBtn = [...document.querySelectorAll('[role="dialog"] button')].find((btn) => {
+          if (!(btn.textContent || '').includes('切换')) return false;
+          let cur = btn.parentElement;
+          while (cur && cur.getAttribute('role') !== 'dialog') {
+            if ((cur.textContent || '').includes('Clean Zero-Sub Space') && !(cur.textContent || '').includes('Slow Sync Space')) {
+              return true;
+            }
+            cur = cur.parentElement;
+          }
+          return false;
+        });
+        if (!targetBtn) throw new Error('Could not locate Switch button for Clean Zero-Sub Space');
+        targetBtn.click();
+      })()`);
+      await waitFor(
+        'Browser switched to Clean Zero-Sub Space with 0 subscriptions',
+        `!(document.querySelector('main')?.innerText || '').includes('个外部规范源') &&
+          ![...document.querySelectorAll('main button')].some((b) => {
+            const spans = b.querySelectorAll('span');
+            return spans.length >= 2 && spans[0].textContent?.trim() === '订阅';
+          })`
+      );
+
+      // Release Workspace C's slow `sync-due` response and verify Workspace B stays completely untouched (0 subscriptions, 0 leaked cards)!
+      activeGate.release();
+      await new Promise((r) => setTimeout(r, 450));
+      const postReleaseState = await evalJs<{
+        hasBanner: boolean;
+        hasSubBadge: boolean;
+        hasLeakedCard: boolean;
+      }>(`({
+        hasBanner: (document.querySelector('main')?.innerText || '').includes('个外部规范源'),
+        hasSubBadge: [...document.querySelectorAll('main button')].some((b) => {
+          const spans = b.querySelectorAll('span');
+          return spans.length >= 2 && spans[0].textContent?.trim() === '订阅';
+        }),
+        hasLeakedCard: (document.querySelector('main')?.innerText || '').includes('Upstream Beta Brand'),
+      })`);
+      assert.deepEqual(postReleaseState, {
+        hasBanner: false,
+        hasSubBadge: false,
+        hasLeakedCard: false,
+      });
+
+      // PART 4: Same-workspace delayed `sync-due` completion NEVER resurrects a subscription deleted by the user while `sync-due` was in flight!
+      // Switch back to Workspace C (`Slow Sync Space`), mark its subscription stale again on disk so SSR boot triggers `sync-due`,
+      // and hold the client's `sync-due` response delivery until after the user unsubscribes via the modal UI.
+      await fs.writeFile(
+        path.join(tmpAcctDataDir, 'design-system-subscriptions.json'),
+        JSON.stringify(
+          {
+            subscriptions: [
+              {
+                id: 'sub-slow-auto',
+                workspaceId: wsCId,
+                name: 'Slow Upstream Feed',
+                url: `http://127.0.0.1:${feedPort}/fast-feed.json`,
+                autoSync: true,
+                status: 'synced',
+                lastSyncedAt: staleIso,
+                itemCount: 2,
+                syncedSlugs: [],
+                createdAt: staleIso,
+                updatedAt: staleIso,
+              },
+            ],
+          },
+          null,
+          2
+        ),
+        'utf8'
+      );
+      const switchBackToCRes = await fetch(
+        `${acctBaseUrl}/api/workspaces/${encodeURIComponent(wsCId)}/switch`,
+        { method: 'POST', headers: { Cookie: acctCookie } }
+      );
+      assert.equal(switchBackToCRes.ok, true);
+
+      const { identifier: syncDueDelayScriptId } = (await send(
+        'Page.addScriptToEvaluateOnNewDocument',
+        {
+          source: `(() => {
+            window.__syncDueHeld = false;
+            window.__releaseHeldSyncDue = null;
+            const origFetch = window.fetch.bind(window);
+            window.fetch = async (input, init) => {
+              const url = typeof input === 'string' ? input : (input && input.url) || '';
+              const bodyStr = init && typeof init.body === 'string' ? init.body : '';
+              if (url.includes('/api/assets/subscriptions') && bodyStr.includes('"sync-due"')) {
+                const realRes = await origFetch(input, init);
+                window.__syncDueHeld = true;
+                await new Promise((resolve) => {
+                  window.__releaseHeldSyncDue = resolve;
+                });
+                return realRes;
+              }
+              return origFetch(input, init);
+            };
+          })();`,
+        }
+      )) as { identifier: string };
+
+      await send('Page.navigate', { url: `${acctBaseUrl}/design-systems` });
+      await waitFor(
+        'Workspace C booted and captured in-flight sync-due response before client delivery',
+        `Boolean(window.__odEarlyHydrated) && Boolean(window.__syncDueHeld)`
+      );
+
+      // Open `[订阅]` modal and click `取消订阅` -> `取消并移除规范` while `sync-due` response is still held!
+      await evalJs(`(() => {
+        const subBtn = [...document.querySelectorAll('main button')].find((b) => {
+          const spans = b.querySelectorAll('span');
+          return spans.length >= 1 && spans[0].textContent?.trim() === '订阅';
+        });
+        if (!subBtn) throw new Error('Missing [订阅] button');
+        subBtn.click();
+      })()`);
+      await waitFor(
+        'Subscriptions modal opened with 取消订阅 button',
+        `Boolean(document.querySelector('[role="dialog"] button[aria-label="取消订阅"]'))`
+      );
+      await evalJs(`document.querySelector('[role="dialog"] button[aria-label="取消订阅"]').click()`);
+      await waitFor(
+        'Unsubscribe confirmation rendered 取消并移除规范 button',
+        `[...document.querySelectorAll('[role="dialog"] button')].some((b) => (b.textContent || '').includes('取消并移除规范'))`
+      );
+      await evalJs(`(() => {
+        const confirmBtn = [...document.querySelectorAll('[role="dialog"] button')].find((b) =>
+          (b.textContent || '').includes('取消并移除规范')
+        );
+        confirmBtn.click();
+      })()`);
+      await waitFor(
+        'Subscription deleted in UI (0 subscriptions)',
+        `!(document.querySelector('main')?.innerText || '').includes('个外部规范源')`
+      );
+
+      // Now release the stale `sync-due` response that already resolved on the server prior to delete!
+      await evalJs(`window.__releaseHeldSyncDue && window.__releaseHeldSyncDue()`);
+      await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: syncDueDelayScriptId });
+      await new Promise((r) => setTimeout(r, 400));
+
+      const afterStaleSyncDueState = await evalJs<{
+        hasBanner: boolean;
+        hasSubBadge: boolean;
+        hasResurrectedCard: boolean;
+      }>(`({
+        hasBanner: (document.querySelector('main')?.innerText || '').includes('个外部规范源'),
+        hasSubBadge: [...document.querySelectorAll('main button')].some((b) => {
+          const spans = b.querySelectorAll('span');
+          return spans.length >= 2 && spans[0].textContent?.trim() === '订阅';
+        }),
+        hasResurrectedCard: (document.querySelector('main')?.innerText || '').includes('Upstream Beta Brand'),
+      })`);
+      assert.deepEqual(afterStaleSyncDueState, {
+        hasBanner: false,
+        hasSubBadge: false,
+        hasResurrectedCard: false,
+      });
+
+      assert.deepEqual(
+        hydrationOrPageErrors,
+        [],
+        `Expected zero hydration/page errors across password unlock, sync-due auto-sync & workspace switch race, got:\n${hydrationOrPageErrors.join('\n')}`
+      );
+    } finally {
+      activeGate.release();
+      try {
+        ws?.close();
+      } catch {
+        // ignore
+      }
+      chromeProc?.kill('SIGKILL');
+      acctProc?.kill('SIGKILL');
+      pwProc?.kill('SIGKILL');
+      await new Promise<void>((resolve) => feedServer.close(() => resolve()));
+      await fs.rm(tmpAcctDataDir, { recursive: true, force: true }).catch(() => {});
+      await fs.rm(tmpPwDataDir, { recursive: true, force: true }).catch(() => {});
       await fs.rm(profileDir, { recursive: true, force: true }).catch(() => {});
     }
   }
