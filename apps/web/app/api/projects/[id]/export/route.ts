@@ -10,6 +10,7 @@ import {
 import {
   buildBrandAssetsFontFaceCss,
   buildW3cDtcgTokensJson,
+  isPrototypeDesignSystemOverridden,
   normalizeProjectScreens,
   resolveEntryScreenFilePath,
   resolveRequestUiLocale,
@@ -79,7 +80,8 @@ export async function GET(
     const standalone = buildStandaloneInlinedHtml(
       rawHtml,
       runtimeTokensCss,
-      project.productGraph.tweaks
+      project.productGraph.tweaks,
+      { designSystemOverride: isPrototypeDesignSystemOverridden(project) }
     );
     return new Response(standalone, {
       headers: {
@@ -99,6 +101,7 @@ export async function GET(
       tweaks: project.productGraph.tweaks,
       designSystemSlug: project.productGraph.designSystemSlug,
       designSystemLabel: dsHeaderLabel,
+      designSystemOverride: isPrototypeDesignSystemOverridden(project),
     });
     const inline = url.searchParams.get('preview') === '1';
     return new Response(tsx, {
@@ -305,11 +308,14 @@ export async function GET(
           .filter((fp) => fp in project.files)
       : Object.keys(project.files);
 
+  const zipDsOverride = isPrototypeDesignSystemOverridden(project);
   for (const filePath of orderedFiles) {
     const html = project.files[filePath] || '';
     entries.push({
       name: filePath,
-      content: buildStandaloneInlinedHtml(html, runtimeTokensCss, project.productGraph.tweaks),
+      content: buildStandaloneInlinedHtml(html, runtimeTokensCss, project.productGraph.tweaks, {
+        designSystemOverride: zipDsOverride,
+      }),
     });
     const baseName = filePath.replace(/\.html$/i, '') || 'screen';
     entries.push({
@@ -321,6 +327,7 @@ export async function GET(
         tweaks: project.productGraph.tweaks,
         designSystemSlug: project.productGraph.designSystemSlug,
         designSystemLabel: dsHeaderLabel,
+        designSystemOverride: zipDsOverride,
       }),
     });
   }

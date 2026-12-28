@@ -105,6 +105,7 @@ import {
   DEFAULT_DESIGN_TWEAKS,
   detectHtmlDeclarativeViewStates,
   detectPrototypeNaturalViewport,
+  detectSketchConfigMismatch,
   evaluateStageWorkflow,
   formatCollaboratorDisplayName,
   generateSafeScreenFilePath,
@@ -258,6 +259,7 @@ export interface ProjectRightWorkspaceProps {
   }) => Promise<void>;
   onDismissSketchDrift: () => void;
   onDismissPrototypeDrift: () => void;
+  onDismissPrototypeDesignSystemDrift?: () => void;
   onReverseSyncFromPrototype?: (target: 'idea' | 'sketch' | 'both') => Promise<void> | void;
   onDismissReverseDrift?: () => void;
   onGenerateWireframeSketch: () => Promise<void>;
@@ -437,6 +439,13 @@ interface TweaksInspectorDrawerProps {
   tweaks: DesignTweaks;
   themePolarity: ThemePolarity;
   dsIsNativeDark: boolean;
+  designSystems?: readonly DesignSystemCatalogItem[];
+  activeDesignSystemSlug?: string;
+  onSelectDesignSystem?: (slug: string, accent: string) => void;
+  prototypeDesignSystemChanged?: boolean;
+  isLiveModel?: boolean;
+  agentBusy?: boolean;
+  onRestylePrototypeWithDesignSystem?: () => void;
   onPreviewTweaks: (preview: DesignTweaks) => void;
   onCommitTweaks: (patch: Partial<DesignTweaks>, targetProjectId?: string) => void;
   onChangeThemePolarity: (polarity: ThemePolarity) => void;
@@ -474,6 +483,13 @@ const TweaksInspectorDrawer: React.FC<TweaksInspectorDrawerProps> = React.memo(
     tweaks,
     themePolarity,
     dsIsNativeDark,
+    designSystems = [],
+    activeDesignSystemSlug = '',
+    onSelectDesignSystem,
+    prototypeDesignSystemChanged = false,
+    isLiveModel = false,
+    agentBusy = false,
+    onRestylePrototypeWithDesignSystem,
     onPreviewTweaks,
     onCommitTweaks,
     onChangeThemePolarity,
@@ -484,7 +500,15 @@ const TweaksInspectorDrawer: React.FC<TweaksInspectorDrawerProps> = React.memo(
     bottomSplitBelowLg = false,
     onRegisterFlush,
   }) => {
-    const { isEn, localizeNode } = useI18n();
+    const { isEn, locale, localizeNode } = useI18n();
+    const groupedDsForTweaks = useMemo(
+      () => (designSystems.length > 0 ? groupDesignSystemsForSelect([...designSystems], locale) : []),
+      [designSystems, locale]
+    );
+    const resolvedActiveDs = useMemo(
+      () => findDesignSystemBySlug(activeDesignSystemSlug, [...designSystems]),
+      [activeDesignSystemSlug, designSystems]
+    );
     const [draft, setDraft] = useState<Partial<DesignTweaks> | null>(null);
     const draftRef = useRef<Partial<DesignTweaks> | null>(null);
     const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -648,6 +672,67 @@ const TweaksInspectorDrawer: React.FC<TweaksInspectorDrawerProps> = React.memo(
         </div>
 
         <div className="mt-3.5 space-y-4">
+          {designSystems.length > 0 && onSelectDesignSystem && (
+            <div>
+              <div className="mb-1.5 flex items-center justify-between text-[11px] text-[#666560]">
+                <span className="inline-flex items-center gap-1.5">
+                  {resolvedActiveDs && (
+                    <span
+                      aria-hidden="true"
+                      className="h-2 w-2 shrink-0 rounded-full border border-black/15"
+                      style={{ background: resolvedActiveDs.swatch.accent }}
+                    />
+                  )}
+                  <span>视觉设计规范</span>
+                </span>
+                {prototypeDesignSystemChanged && (
+                  <span className="text-[10px] font-medium text-[#15803d]">
+                    {isEn ? 'Live tokens' : '实时变量'}
+                  </span>
+                )}
+              </div>
+              <StudioSelect
+                size="sm"
+                aria-label="切换项目视觉设计规范"
+                data-hidesign-tweaks-ds-select="true"
+                value={resolvedActiveDs?.slug ?? activeDesignSystemSlug}
+                onChange={(e) => {
+                  const nextSlug = e.target.value;
+                  if (!nextSlug) return;
+                  flushDraft();
+                  const matched = findDesignSystemBySlug(nextSlug, [...designSystems]);
+                  onSelectDesignSystem(matched?.slug ?? nextSlug, matched?.swatch.accent ?? '#141413');
+                }}
+                className="rounded-[6px] border border-black/[0.1] bg-[#fafaf9] px-2.5 py-1.5 text-[11.5px] text-[#141413] transition focus-within:border-[#141413] focus-within:bg-white"
+              >
+                {!resolvedActiveDs && activeDesignSystemSlug && (
+                  <option value={activeDesignSystemSlug}>
+                    <RawText>
+                      {formatDesignSystemCompactLabel(
+                        activeDesignSystemSlug,
+                        [...designSystems],
+                        locale
+                      )}
+                    </RawText>
+                  </option>
+                )}
+                {groupedDsForTweaks.map((group) => (
+                  <optgroup key={group.id} label={group.label}>
+                    {group.items.map((ds) => (
+                      <option key={ds.slug} value={ds.slug}>
+                        <RawText>
+                          {isEn
+                            ? formatDesignSystemSelectOptionLabel(ds, locale)
+                            : formatDesignSystemSelectOptionLabel(ds)}
+                        </RawText>
+                      </option>
+                    ))}
+                  </optgroup>
+                ))}
+              </StudioSelect>
+            </div>
+          )}
+
           <div>
             <div className="mb-1.5 flex items-center gap-1.5 text-[11px] text-[#666560]">
               <span>原型字体</span>
@@ -880,6 +965,21 @@ const TweaksInspectorDrawer: React.FC<TweaksInspectorDrawerProps> = React.memo(
           >
             恢复设计规范默认样式
           </button>
+
+          {prototypeDesignSystemChanged && isLiveModel && onRestylePrototypeWithDesignSystem && (
+            <button
+              type="button"
+              disabled={agentBusy}
+              data-hidesign-tweaks-restyle-ds="true"
+              onClick={() => {
+                flushDraft();
+                onRestylePrototypeWithDesignSystem();
+              }}
+              className="w-full rounded-[6px] bg-[#141413] py-1.5 text-[11px] font-medium text-white transition hover:bg-[#2b2b28] disabled:opacity-40"
+            >
+              {agentBusy ? '重绘中...' : '按新规范重绘原型'}
+            </button>
+          )}
         </div>
       </aside>
     );
@@ -1424,6 +1524,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
   onSyncPrototypeFromSketch,
   onDismissSketchDrift,
   onDismissPrototypeDrift,
+  onDismissPrototypeDesignSystemDrift,
   onReverseSyncFromPrototype,
   onDismissReverseDrift,
   onGenerateWireframeSketch,
@@ -2177,6 +2278,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     viewState,
     themePolarity,
     effectivePolarity: themeInfo.effectivePolarity,
+    designSystemOverride: workflow.prototypeDesignSystemChanged,
     editMode: effectiveIframeInspectMode,
     inspectOnly: isIframeInspectOnly,
     selectedEditTargetId: canWriteProject && editMode ? (selectedEditTarget?.id ?? null) : null,
@@ -2193,6 +2295,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     viewState,
     themePolarity,
     effectivePolarity: themeInfo.effectivePolarity,
+    designSystemOverride: workflow.prototypeDesignSystemChanged,
     editMode: effectiveIframeInspectMode,
     inspectOnly: isIframeInspectOnly,
     selectedEditTargetId: canWriteProject && editMode ? (selectedEditTarget?.id ?? null) : null,
@@ -2576,7 +2679,9 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       themePolarity: initPolarity,
       effectiveTheme: s.effectivePolarity,
       designTokensCss: s.tokensCss,
-      explicitTweaksCss: buildExplicitTweaksCss(s.tweaks, s.tokensCss, initPolarity),
+      explicitTweaksCss: buildExplicitTweaksCss(s.tweaks, s.tokensCss, initPolarity, {
+        designSystemOverride: s.designSystemOverride,
+      }),
       filePath: activeFilePath,
       initialQuery: navParamsRef.current.query,
       initialHash: navParamsRef.current.hash,
@@ -2586,6 +2691,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       collabPointerTracking: s.hasSamePrototypeScreenPeers,
       locale: s.locale,
       allowExternalAssets: allowExternalPrototypeAssets,
+      designSystemOverride: s.designSystemOverride,
     });
   }, [deckMode, stampedHtml, activeFilePath, navEnvRev, allowExternalPrototypeAssets]);
 
@@ -2601,12 +2707,19 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     const s = syncStateRef.current;
     const polarity = getTweaksThemePolarity(s.tweaks);
     const info = resolveEffectiveThemePolarity(s.tweaks, s.tokensCss, polarity);
-    const vars = buildExplicitTweaksVars(s.tweaks, s.tokensCss, polarity);
+    const vars = buildExplicitTweaksVars(s.tweaks, s.tokensCss, polarity, {
+      designSystemOverride: s.designSystemOverride,
+    });
     const targetFp = filePathOverride || s.activeFilePath;
     win.postMessage({ type: 'HIDESIGN_SET_LOCALE', locale: s.locale }, '*');
     win.postMessage({ type: 'HIDESIGN_UPDATE_DESIGN_TOKENS', css: s.tokensCss }, '*');
     win.postMessage(
-      { type: 'HIDESIGN_SET_THEME', polarity, effectivePolarity: info.effectivePolarity },
+      {
+        type: 'HIDESIGN_SET_THEME',
+        polarity,
+        effectivePolarity: info.effectivePolarity,
+        designSystemOverride: s.designSystemOverride,
+      },
       '*'
     );
     win.postMessage({ type: 'HIDESIGN_UPDATE_TOKENS', cssVars: vars }, '*');
@@ -3008,7 +3121,9 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
 
     const s = syncStateRef.current;
     const initPolarity = getTweaksThemePolarity(s.tweaks);
-    const initExplicitTweaksCss = buildExplicitTweaksCss(s.tweaks, s.tokensCss, initPolarity);
+    const initExplicitTweaksCss = buildExplicitTweaksCss(s.tweaks, s.tokensCss, initPolarity, {
+      designSystemOverride: s.designSystemOverride,
+    });
     const curStoreRev = sharedStoreRevRef.current;
     const curQuery = navParamsRef.current.query;
     const curHash = navParamsRef.current.hash;
@@ -3081,6 +3196,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
         collabPointerTracking: s.hasSamePrototypeScreenPeers,
         locale: s.locale,
         allowExternalAssets: allowExternalPrototypeAssets,
+        designSystemOverride: s.designSystemOverride,
       });
       const doc = reloadRev > 0 ? `${baseDoc}\n<!-- od-sync-rev:${reloadRev} -->` : baseDoc;
       const entry = { srcDoc: doc, hash: quickContentHash(doc), reloadRev };
@@ -3112,7 +3228,9 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
 
   const isDarkPreviewSurface =
     themeInfo.effectivePolarity === 'dark' ||
-    (themePolarity !== 'light' && isDarkHtmlSrcDoc(rawHtml));
+    (!workflow.prototypeDesignSystemChanged &&
+      themePolarity !== 'light' &&
+      isDarkHtmlSrcDoc(rawHtml));
   const previewSurfaceBgClass = isDarkPreviewSurface ? 'bg-[#141413]' : 'bg-white';
   const [readyIframeKeys, setReadyIframeKeys] = useState<Record<string, true>>({});
   const lastReadyScreenRef = useRef<{ projectId: string; filePath: string } | null>(null);
@@ -3391,12 +3509,16 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       liveTweaksPreviewRef.current = nextTweaks;
       syncStateRef.current.tweaks = nextTweaks;
       const polarity = getTweaksThemePolarity(nextTweaks);
+      const dsOverride = syncStateRef.current.designSystemOverride;
       const info = resolveEffectiveThemePolarity(nextTweaks, syncStateRef.current.tokensCss, polarity);
-      const vars = buildExplicitTweaksVars(nextTweaks, syncStateRef.current.tokensCss, polarity);
+      const vars = buildExplicitTweaksVars(nextTweaks, syncStateRef.current.tokensCss, polarity, {
+        designSystemOverride: dsOverride,
+      });
       broadcastToPreviewFrames({
         type: 'HIDESIGN_SET_THEME',
         polarity,
         effectivePolarity: info.effectivePolarity,
+        designSystemOverride: dsOverride,
       });
       broadcastToPreviewFrames({ type: 'HIDESIGN_UPDATE_TOKENS', cssVars: vars });
     },
@@ -3459,7 +3581,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
 
   useEffect(() => {
     postTweaksPreviewImmediate(tweaks);
-  }, [tweaks, tokensCss, postTweaksPreviewImmediate]);
+  }, [tweaks, tokensCss, workflow.prototypeDesignSystemChanged, postTweaksPreviewImmediate]);
 
   useEffect(() => {
     broadcastToPreviewFrames({ type: 'HIDESIGN_SET_STATE', mode: viewState });
@@ -6312,23 +6434,60 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                                   <span className="truncate">换方向中...</span>
                                 </span>
                               ) : matchedDsItem ? (
-                                <span
-                                  className="min-w-0 truncate font-mono text-[10.5px] text-[#8a8880]"
-                                  title={
-                                    isEn
-                                      ? `Recommended DS: ${formatDesignSystemCompactLabel(matchedDsItem.slug, designSystems, locale)}`
-                                      : `推荐规范：${formatDesignSystemCompactLabel(matchedDsItem.slug, designSystems)}`
-                                  }
-                                >
-                                  {isEn ? 'Recommended DS: ' : '推荐规范：'}
-                                  <RawText>
-                                    {formatDesignSystemCompactLabel(
-                                      matchedDsItem.slug,
-                                      designSystems,
-                                      locale
-                                    )}
-                                  </RawText>
-                                </span>
+                                canWriteProject &&
+                                matchedDsItem.slug !== project.productGraph.designSystemSlug ? (
+                                  <button
+                                    type="button"
+                                    data-tension-apply-ds={matchedDsItem.slug}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onSelectDesignSystem(
+                                        matchedDsItem.slug,
+                                        matchedDsItem.swatch.accent
+                                      );
+                                    }}
+                                    className="inline-flex min-w-0 items-center gap-1 rounded-[4px] px-1 py-0.5 font-mono text-[10.5px] text-[#68665f] transition hover:bg-black/[0.06] hover:text-[#181715]"
+                                    title={
+                                      isEn
+                                        ? `Apply recommended design system: ${formatDesignSystemCompactLabel(matchedDsItem.slug, designSystems, locale)}`
+                                        : `点击应用此方向推荐规范：${formatDesignSystemCompactLabel(matchedDsItem.slug, designSystems)}`
+                                    }
+                                  >
+                                    <span
+                                      aria-hidden="true"
+                                      className="h-2 w-2 shrink-0 rounded-full border border-black/15"
+                                      style={{ background: matchedDsItem.swatch.accent }}
+                                    />
+                                    <span className="truncate">
+                                      {isEn ? 'Recommended DS: ' : '推荐规范：'}
+                                      <RawText>
+                                        {formatDesignSystemCompactLabel(
+                                          matchedDsItem.slug,
+                                          designSystems,
+                                          locale
+                                        )}
+                                      </RawText>
+                                    </span>
+                                  </button>
+                                ) : (
+                                  <span
+                                    className="min-w-0 truncate font-mono text-[10.5px] text-[#8a8880]"
+                                    title={
+                                      isEn
+                                        ? `Recommended DS: ${formatDesignSystemCompactLabel(matchedDsItem.slug, designSystems, locale)}`
+                                        : `推荐规范：${formatDesignSystemCompactLabel(matchedDsItem.slug, designSystems)}`
+                                    }
+                                  >
+                                    {isEn ? 'Recommended DS: ' : '推荐规范：'}
+                                    <RawText>
+                                      {formatDesignSystemCompactLabel(
+                                        matchedDsItem.slug,
+                                        designSystems,
+                                        locale
+                                      )}
+                                    </RawText>
+                                  </span>
+                                )
                               ) : (
                                 <span />
                               )}
@@ -6824,7 +6983,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                     </span>
                   )}
                   <span
-                    className="inline-flex max-w-[220px] items-center gap-1.5"
+                    className="inline-flex max-w-[300px] items-center gap-1.5"
                     title={
                       isEn
                         ? `Design System: ${formatDesignSystemFullName(project.productGraph.designSystemSlug, designSystems, locale)}`
@@ -6842,6 +7001,14 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                         )}
                       </RawText>
                     </span>
+                    {workflow.prototypeDesignSystemChanged && (
+                      <span
+                        data-hidesign-ds-live-badge="true"
+                        className="shrink-0 rounded-full bg-emerald-100/90 px-2 py-0.5 text-[10.5px] font-medium text-emerald-900"
+                      >
+                        {isEn ? 'Live tokens active' : '实时变量已生效'}
+                      </span>
+                    )}
                   </span>
                 </>
               )}
@@ -7001,7 +7168,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                       type="button"
                       disabled={agentBusy}
                       onClick={() => void onSyncPrototypeFromIdea()}
-                      className="text-[12px] text-[#575652] transition hover:text-[#141413] hover:underline disabled:opacity-40"
+                      className="inline-flex h-8 items-center rounded-[7px] border border-black/[0.14] bg-white px-3 text-[12px] font-medium text-[#141413] transition hover:border-black/[0.28] hover:bg-[#f4f3ef] disabled:opacity-40"
                     >
                       按新规范重绘原型
                     </button>
@@ -7053,7 +7220,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                       type="button"
                       disabled={agentBusy}
                       onClick={() => void onSyncPrototypeFromIdea()}
-                      className="text-[12px] text-[#575652] transition hover:text-[#141413] hover:underline disabled:opacity-40"
+                      className="inline-flex h-8 items-center rounded-[7px] border border-black/[0.14] bg-white px-3 text-[12px] font-medium text-[#141413] transition hover:border-black/[0.28] hover:bg-[#f4f3ef] disabled:opacity-40"
                     >
                       按新规范重绘原型
                     </button>
@@ -7181,6 +7348,9 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
               project.productGraph.wireframeTemplateSlug,
               project.productGraph.wireframeConfig
             );
+            const sketchConfigMismatch = workflow.hasSketch
+              ? detectSketchConfigMismatch(project.sketchSceneJson, wfResolved)
+              : { deviceMismatch: false, layoutMismatch: false, hasMismatch: false };
             return (
           <div
             data-hidesign-top-region="sketch-toolbar"
@@ -7282,6 +7452,9 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                 <button
                   type="button"
                   disabled={agentBusy}
+                  data-hidesign-sketch-config-mismatch={
+                    sketchConfigMismatch.hasMismatch ? 'true' : undefined
+                  }
                   onClick={() => void onGenerateWireframeSketch()}
                   title={
                     workflow.hasSketch
@@ -7290,9 +7463,24 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                         : '按当前样式、设备与布局配置重新生成线框'
                       : undefined
                   }
-                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[5px] border border-black/[0.12] bg-white px-2.5 py-0.5 text-[11.5px] font-medium text-[#141413] transition hover:border-black/[0.28] disabled:opacity-40"
+                  className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[5px] px-2.5 py-0.5 text-[11.5px] font-medium transition disabled:opacity-40 ${
+                    sketchConfigMismatch.hasMismatch
+                      ? 'bg-[#141413] text-white hover:bg-[#2b2b28]'
+                      : 'border border-black/[0.12] bg-white text-[#141413] hover:border-black/[0.28]'
+                  }`}
                 >
-                  <LayoutGrid className="h-3 w-3 shrink-0" />
+                  {sketchConfigMismatch.hasMismatch ? (
+                    <span
+                      className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-400"
+                      title={
+                        isEn
+                          ? 'Canvas device/layout differs from selected toolbar config'
+                          : '当前画布设备或屏数与所选配置不同'
+                      }
+                    />
+                  ) : (
+                    <LayoutGrid className="h-3 w-3 shrink-0" />
+                  )}
                   <span>
                     {agentBusy
                       ? '生成中...'
@@ -8566,6 +8754,78 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                 >
                   暂不更新
                 </button>
+              </div>
+            </div>
+          )}
+
+          {/* Soft Design-System Switched Strip (tokens already hot-swapped live; offers optional full AI component restyle) */}
+          {canWriteProject && workflow.showPrototypeDesignSystemBanner && (
+            <div
+              data-hidesign-top-region="prototype-ds-sync-banner"
+              className="flex flex-wrap items-center justify-between gap-2 border-b border-black/[0.08] bg-[#f7f6f2] px-3.5 py-2 text-[11.5px] text-[#3d3d3a]"
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#15803d]" />
+                <span>
+                  {isEn ? (
+                    <>
+                      Switched to{' '}
+                      <strong className="font-medium text-[#141413]">
+                        <RawText>
+                          {formatDesignSystemFullName(
+                            project.productGraph.designSystemSlug,
+                            designSystems,
+                            locale
+                          )}
+                        </RawText>
+                      </strong>
+                      {' '}— base colors, radius &amp; typography tokens are live; restyle screens to sync component craft &amp; details.
+                    </>
+                  ) : (
+                    <>
+                      已切换为「
+                      <strong className="font-medium text-[#141413]">
+                        <RawText>
+                          {formatDesignSystemFullName(
+                            project.productGraph.designSystemSlug,
+                            designSystems
+                          )}
+                        </RawText>
+                      </strong>
+                      」规范：基础配色、圆角与字体变量已实时生效；如需同步组件质感与细节样式，可按新规范重绘页面。
+                    </>
+                  )}
+                </span>
+              </div>
+              <div className="flex shrink-0 flex-wrap items-center gap-2">
+                {isLiveModel ? (
+                  <button
+                    type="button"
+                    disabled={agentBusy}
+                    onClick={() => void onSyncPrototypeFromIdea()}
+                    className="rounded-[6px] bg-[#141413] px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-[#2b2b28] disabled:opacity-40"
+                    title="重绘前会自动将当前原型存入版本历史，可随时回溯"
+                  >
+                    {agentBusy ? '重绘中...' : '按新规范重绘原型'}
+                  </button>
+                ) : canManageVault && onOpenModelSettings ? (
+                  <button
+                    type="button"
+                    onClick={onOpenModelSettings}
+                    className="rounded-[6px] bg-[#181715] px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-[#2e2c29]"
+                  >
+                    配置模型后重绘
+                  </button>
+                ) : null}
+                {onDismissPrototypeDesignSystemDrift && (
+                  <button
+                    type="button"
+                    onClick={onDismissPrototypeDesignSystemDrift}
+                    className="rounded-[6px] px-2 py-1 text-[11px] text-[#666560] transition hover:bg-black/[0.06] hover:text-[#141413]"
+                  >
+                    仅保留实时变量
+                  </button>
+                )}
               </div>
             </div>
           )}
@@ -10617,6 +10877,13 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                 tweaks={tweaks}
                 themePolarity={themePolarity}
                 dsIsNativeDark={themeInfo.dsIsNativeDark}
+                designSystems={designSystems}
+                activeDesignSystemSlug={project.productGraph.designSystemSlug}
+                onSelectDesignSystem={onSelectDesignSystem}
+                prototypeDesignSystemChanged={workflow.prototypeDesignSystemChanged}
+                isLiveModel={isLiveModel}
+                agentBusy={agentBusy}
+                onRestylePrototypeWithDesignSystem={() => void onSyncPrototypeFromIdea()}
                 onPreviewTweaks={handlePreviewTweaks}
                 onCommitTweaks={onUpdateTweaks}
                 onChangeThemePolarity={handleChangeThemePolarity}
@@ -10990,11 +11257,18 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                   const s = syncStateRef.current;
                   const polarity = getTweaksThemePolarity(s.tweaks);
                   const info = resolveEffectiveThemePolarity(s.tweaks, s.tokensCss, polarity);
-                  const vars = buildExplicitTweaksVars(s.tweaks, s.tokensCss, polarity);
+                  const vars = buildExplicitTweaksVars(s.tweaks, s.tokensCss, polarity, {
+                    designSystemOverride: s.designSystemOverride,
+                  });
                   win.postMessage({ type: 'HIDESIGN_SET_LOCALE', locale: s.locale }, '*');
                   win.postMessage({ type: 'HIDESIGN_UPDATE_DESIGN_TOKENS', css: s.tokensCss }, '*');
                   win.postMessage(
-                    { type: 'HIDESIGN_SET_THEME', polarity, effectivePolarity: info.effectivePolarity },
+                    {
+                      type: 'HIDESIGN_SET_THEME',
+                      polarity,
+                      effectivePolarity: info.effectivePolarity,
+                      designSystemOverride: s.designSystemOverride,
+                    },
                     '*'
                   );
                   win.postMessage({ type: 'HIDESIGN_UPDATE_TOKENS', cssVars: vars }, '*');

@@ -19,6 +19,7 @@ import {
   applySketchElementPatchesCrdt,
   applyScopeOptionUpdate,
   applyTensionCardUpdate,
+  applyWireframePresetToSketchSceneJson,
   areSketchScenesEquivalent,
   buildBrandAssetsFontFaceCss,
   buildCompactSketchKeepaliveDelta,
@@ -32,6 +33,7 @@ import {
   countSemanticSketchElementsFromArray,
   countSketchScreenFrames,
   deleteScreenFromProject,
+  dismissPrototypeDesignSystemDrift,
   dismissPrototypeDrift,
   dismissReversePrototypeDrift,
   dismissSketchDrift,
@@ -64,6 +66,7 @@ import {
   normalizeFreedrawSketchScene,
   normalizeProjectRename,
   parseProjectUpdatedAtMs,
+  prepareStageSyncBeforeActiveDesignSystemEdit,
   prepareStageSyncBeforeDesignSystemMutation,
   prepareStageSyncBeforeIdeaMutation,
   prepareStageSyncBeforePrototypeMutation,
@@ -6954,6 +6957,59 @@ export const OpenDesignApp: React.FC<{
     );
   }, []);
 
+  const applyDesignSystemToActive = useCallback(
+    (slug: string, label?: string) => {
+      if (!activeProjectId) return;
+      if (!canWriteProject) {
+        notify('当前角色为只读权限（查看者），无权更改项目设计规范');
+        return;
+      }
+      const trimmedSlug = slug.trim();
+      if (trimmedSlug) {
+        void fetchDesignSystemBundle(trimmedSlug, { forceActive: true });
+      }
+      const currentProj = activeProjectRef.current;
+      const hasProtoNow = Boolean(
+        currentProj &&
+          (Object.keys(currentProj.files || {}).length > 0 || (currentProj.screenCount ?? 0) > 0)
+      );
+      void mutateAndPersistProject(activeProjectId, (latest) => ({
+        ...latest,
+        stageSync: prepareStageSyncBeforeDesignSystemMutation(latest, trimmedSlug || slug),
+        productGraph: {
+          ...latest.productGraph,
+          designSystemSlug: trimmedSlug || slug,
+          designSystemLocked: true,
+          tweaks: applyDesignTweaksPatch(
+            latest.productGraph.tweaks,
+            {
+              densityScale: latest.productGraph.tweaks.densityScale,
+              fontMood: 'design-system',
+              darkMode: false,
+              themePolarity: 'auto',
+            },
+            { replaceOptionalIfOmitted: true }
+          ),
+        },
+      }));
+      const dsDisplayName =
+        label || formatDesignSystemFullName(trimmedSlug || slug, catalog?.designSystems);
+      notify(
+        hasProtoNow
+          ? `已应用设计规范：${dsDisplayName}（原型配色与字体已实时生效）`
+          : `已应用设计规范：${dsDisplayName}`
+      );
+    },
+    [
+      activeProjectId,
+      canWriteProject,
+      catalog?.designSystems,
+      fetchDesignSystemBundle,
+      mutateAndPersistProject,
+      notify,
+    ]
+  );
+
   const handleDuplicateDesignSystem = useCallback(
     async (source: DesignSystemCatalogItem) => {
       if (!canWriteDesignSystem) {
@@ -6986,6 +7042,13 @@ export const OpenDesignApp: React.FC<{
         } else {
           void refreshCatalog();
         }
+        const activeProj = activeProjectRef.current;
+        if (activeProj && canWriteProject) {
+          applyDesignSystemToActive(json.designSystem.slug, json.designSystem.name);
+        } else if (!activeProj) {
+          setHeroSelectedDs(json.designSystem.slug);
+          setHeroDsLocked(true);
+        }
         setPreviewDsState({ item: json.designSystem, initialTab: 'edit' });
         notify(`已复制为自建规范「${json.designSystem.name}」`);
       } catch (err) {
@@ -6994,40 +7057,14 @@ export const OpenDesignApp: React.FC<{
         duplicatingDsRef.current = false;
       }
     },
-    [canWriteDesignSystem, handleUnauthorized, notify, refreshCatalog]
-  );
-
-  const applyDesignSystemToActive = useCallback(
-    (slug: string, label?: string) => {
-      if (!activeProjectId) return;
-      if (!canWriteProject) {
-        notify('当前角色为只读权限（查看者），无权更改项目设计规范');
-        return;
-      }
-      void mutateAndPersistProject(activeProjectId, (latest) => ({
-        ...latest,
-        stageSync: prepareStageSyncBeforeDesignSystemMutation(latest),
-        productGraph: {
-          ...latest.productGraph,
-          designSystemSlug: slug,
-          designSystemLocked: true,
-          tweaks: applyDesignTweaksPatch(
-            latest.productGraph.tweaks,
-            {
-              densityScale: latest.productGraph.tweaks.densityScale,
-              fontMood: 'design-system',
-              darkMode: false,
-              themePolarity: 'auto',
-            },
-            { replaceOptionalIfOmitted: true }
-          ),
-        },
-      }));
-      notify(
-        `已应用设计规范：${label || formatDesignSystemFullName(slug, catalog?.designSystems)}`
-      );
-    },
-    [activeProjectId, canWriteProject, catalog?.designSystems, mutateAndPersistProject, notify]
+    [
+      applyDesignSystemToActive,
+      canWriteDesignSystem,
+      canWriteProject,
+      handleUnauthorized,
+      notify,
+      refreshCatalog,
+    ]
   );
 
   // Pure, non-destructive view switch across the 3 stages (NEVER auto-runs AI or overwrites artifacts)
@@ -7215,6 +7252,25 @@ export const OpenDesignApp: React.FC<{
     );
 
     if (wf.hasPrototype) {
+      const onlyDesignSystemChanged =
+        wf.prototypeIdeaChanges.length === 0 &&
+        !wf.prototypeStaleFromIdea &&
+        wf.prototypeDesignSystemChanged;
+      if (onlyDesignSystemChanged) {
+        const screenList = Object.keys(latest.files).join(isEnNow ? ', ' : '、');
+        notify('正在按新规范重绘原型...');
+        await runAgentStream(latest, {
+          stageOverride: 'prototype',
+          syncSource: 'idea',
+          displayContent: isEnNow
+            ? `Restyle prototype screens with "${dsDisplayName}"`
+            : `按「${dsDisplayName}」设计规范重绘原型`,
+          prompt: isEnNow
+            ? `I switched the project's visual design system to "${dsDisplayName}". Preserve all existing prototype screens (${screenList}), information architecture, domain copy, sample records, cross-page navigation, and interactive JS handlers 1:1, and thoroughly restyle every screen's CSS tokens (:root), secondary brand colors, hardcoded hexes, card/button borders & elevation shadows, border radii, and typography pairings to faithfully match the "${dsDisplayName}" design system${archDirective}. Inspect sibling screens via read_html before editing so every screen stays cohesive.`
+            : `我已将项目视觉设计规范切换为「${dsDisplayName}」。请在完整保留现有全部原型页面（当前已有：${screenList}）的页面结构、业务文案、数据与全部交互脚本逻辑的前提下，对每一页的 CSS 变量（:root）、衍生强调色与底色、遗留硬编码色值、按钮与卡片边框/阴影质感、圆角层级以及中英文字体栈按「${dsDisplayName}」设计规范进行一致性重绘${archDirective}（多页时请先通过 read_html 读取各兄弟页面再逐页更新，确保全站视觉与交互完全统一）。`,
+        });
+        return;
+      }
       const changeSummary =
         wf.prototypeIdeaChanges.length > 0
           ? isEnNow
@@ -8964,17 +9020,43 @@ export const OpenDesignApp: React.FC<{
       if (!proj) return;
       const card = proj.productGraph.tensionCards.find((t) => t.id === tensionId);
       if (!card) return;
-      void mutateAndPersistProject(proj.id, (latest) => ({
-        ...latest,
-        stageSync: prepareStageSyncBeforeIdeaMutation(latest),
-        productGraph: {
-          ...latest.productGraph,
-          activeTensionId: tensionId,
-        },
-      }));
+      const matchedRecDs =
+        !proj.productGraph.designSystemLocked && card.recommendedDesignSystem
+          ? findDesignSystemBySlug(card.recommendedDesignSystem, catalogRef.current?.designSystems)
+          : undefined;
+      if (matchedRecDs && matchedRecDs.slug !== proj.productGraph.designSystemSlug) {
+        void fetchDesignSystemBundle(matchedRecDs.slug, { forceActive: true });
+      }
+      void mutateAndPersistProject(proj.id, (latest) => {
+        const latestCard = latest.productGraph.tensionCards.find((t) => t.id === tensionId) || card;
+        const autoRecDs =
+          !latest.productGraph.designSystemLocked && latestCard.recommendedDesignSystem
+            ? findDesignSystemBySlug(
+                latestCard.recommendedDesignSystem,
+                catalogRef.current?.designSystems
+              )
+            : undefined;
+        const nextIdeaSync = prepareStageSyncBeforeIdeaMutation(latest);
+        const withIdeaSync = nextIdeaSync !== latest.stageSync ? { ...latest, stageSync: nextIdeaSync } : latest;
+        const shouldAutoAdoptDs = Boolean(
+          autoRecDs && autoRecDs.slug !== latest.productGraph.designSystemSlug
+        );
+        const nextSync = shouldAutoAdoptDs
+          ? prepareStageSyncBeforeDesignSystemMutation(withIdeaSync, autoRecDs!.slug)
+          : nextIdeaSync;
+        return {
+          ...latest,
+          stageSync: nextSync,
+          productGraph: {
+            ...latest.productGraph,
+            activeTensionId: tensionId,
+            ...(shouldAutoAdoptDs ? { designSystemSlug: autoRecDs!.slug } : {}),
+          },
+        };
+      });
       notify(`已选定主方向「${card.title}」`);
     },
-    [canWriteProject, mutateAndPersistProject, notify]
+    [canWriteProject, fetchDesignSystemBundle, mutateAndPersistProject, notify]
   );
 
   const handleUpdateTension = useCallback(
@@ -9121,23 +9203,37 @@ export const OpenDesignApp: React.FC<{
       }
       const targetId = activeProjectIdRef.current;
       if (!targetId) return;
-      void mutateAndPersistProject(targetId, (latest) => {
-        const current = migrateLegacyWireframeSelection(
-          latest.productGraph.wireframeTemplateSlug,
-          latest.productGraph.wireframeConfig
-        );
-        const nextSel = migrateLegacyWireframeSelection(slug, current.config);
-        return {
-          ...latest,
-          productGraph: {
-            ...latest.productGraph,
-            wireframeTemplateSlug: nextSel.styleSlug,
-            ...(current.migratedFromLegacyMobileFlow || nextSel.migratedFromLegacyMobileFlow
-              ? { wireframeConfig: nextSel.config }
-              : {}),
-          },
-        };
-      });
+      flushOffstageSketchOpsRef.current?.(targetId);
+      canvasAuthoredSketchJsonByProjectRef.current.delete(targetId);
+      void mutateAndPersistProject(
+        targetId,
+        (latest) => {
+          const current = migrateLegacyWireframeSelection(
+            latest.productGraph.wireframeTemplateSlug,
+            latest.productGraph.wireframeConfig
+          );
+          const nextSel = migrateLegacyWireframeSelection(slug, current.config);
+          const restyledSketchJson = latest.sketchSceneJson
+            ? applyWireframePresetToSketchSceneJson(
+                latest.sketchSceneJson,
+                nextSel.styleSlug,
+                current.styleSlug
+              )
+            : latest.sketchSceneJson;
+          return {
+            ...latest,
+            sketchSceneJson: restyledSketchJson,
+            productGraph: {
+              ...latest.productGraph,
+              wireframeTemplateSlug: nextSel.styleSlug,
+              ...(current.migratedFromLegacyMobileFlow || nextSel.migratedFromLegacyMobileFlow
+                ? { wireframeConfig: nextSel.config }
+                : {}),
+            },
+          };
+        },
+        { replaceSketchScene: true }
+      );
       const matchedTemplate = catalogRef.current?.templates.find((t) => t.id === slug);
       notify(`线框样式：${getWireframeStyleSpec(slug, matchedTemplate?.name).label}`);
     },
@@ -9336,6 +9432,17 @@ export const OpenDesignApp: React.FC<{
       stageSync: dismissPrototypeDrift(latest),
     }));
     notify('已保留当前原型');
+  }, [canWriteProject, mutateAndPersistProject, notify]);
+
+  const handleDismissPrototypeDesignSystemDrift = useCallback(() => {
+    if (!canWriteProject) return;
+    const targetId = activeProjectIdRef.current;
+    if (!targetId) return;
+    void mutateAndPersistProject(targetId, (latest) => ({
+      ...latest,
+      stageSync: dismissPrototypeDesignSystemDrift(latest),
+    }));
+    notify('已保留当前页面结构与实时规范变量');
   }, [canWriteProject, mutateAndPersistProject, notify]);
 
   const handleDismissReverseDrift = useCallback(() => {
@@ -10053,6 +10160,7 @@ export const OpenDesignApp: React.FC<{
                   onSyncPrototypeFromSketch={handleSyncPrototypeFromSketch}
                   onDismissSketchDrift={handleDismissSketchDrift}
                   onDismissPrototypeDrift={handleDismissPrototypeDrift}
+                  onDismissPrototypeDesignSystemDrift={handleDismissPrototypeDesignSystemDrift}
                   onReverseSyncFromPrototype={handleReverseSyncFromPrototype}
                   onDismissReverseDrift={handleDismissReverseDrift}
                   onUpdateBrief={handleUpdateBrief}
@@ -10367,8 +10475,8 @@ export const OpenDesignApp: React.FC<{
                   void refreshCatalog();
                 }
                 setPreviewDsState((curr) => (curr ? { ...curr, item: updated } : null));
+                const normalizedSlug = updated.slug.trim();
                 if (nextBundle) {
-                  const normalizedSlug = updated.slug.trim();
                   if ((activeDsSlugRef.current || '').trim() === normalizedSlug) {
                     bundleFetchSeqRef.current += 1;
                     setDesignBundle({
@@ -10391,6 +10499,21 @@ export const OpenDesignApp: React.FC<{
                     forceActive: activeDsSlugRef.current === updated.slug,
                   });
                 }
+                const activeProj = activeProjectRef.current;
+                if (
+                  activeProj &&
+                  canWriteProject &&
+                  normalizedSlug &&
+                  activeProj.productGraph.designSystemSlug.trim().toLowerCase() ===
+                    normalizedSlug.toLowerCase()
+                ) {
+                  void mutateAndPersistProject(activeProj.id, (latest) => {
+                    const nextSync = prepareStageSyncBeforeActiveDesignSystemEdit(latest);
+                    return nextSync !== latest.stageSync
+                      ? { ...latest, stageSync: nextSync }
+                      : latest;
+                  });
+                }
                 notify(`已保存自定义规范「${updated.name}」`);
               }}
               onDuplicated={(created, nextCatalog) => {
@@ -10398,6 +10521,11 @@ export const OpenDesignApp: React.FC<{
                   setCatalog(nextCatalog);
                 } else {
                   void refreshCatalog();
+                }
+                if (visibleActiveProject && canWriteProject) {
+                  applyDesignSystemToActive(created.slug, created.name);
+                } else if (!visibleActiveProject) {
+                  handleSelectHeroDs(created.slug);
                 }
                 setPreviewDsState({ item: created, initialTab: 'edit' });
                 notify(`已复制为自建规范「${created.name}」`);

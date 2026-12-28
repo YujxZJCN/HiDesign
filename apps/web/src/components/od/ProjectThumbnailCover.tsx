@@ -37,6 +37,7 @@ interface ProjectThumbnailCoverProps {
   brandAssets?: readonly WorkspaceBrandAssetRecord[];
   tokensPending?: boolean;
   tweaks?: DesignTweaks;
+  designSystemOverride?: boolean;
 }
 
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : () => undefined;
@@ -275,6 +276,7 @@ export const ProjectThumbnailCover: React.FC<ProjectThumbnailCoverProps> = React
   brandAssets,
   tokensPending = false,
   tweaks,
+  designSystemOverride = false,
 }) => {
   const { isEn, t } = useI18n();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -407,6 +409,7 @@ export const ProjectThumbnailCover: React.FC<ProjectThumbnailCoverProps> = React
       brandAssets,
       locale: isEn ? 'en' : 'zh',
       allowExternalAssets,
+      designSystemOverride,
     });
   }, [
     isPrototypeCover,
@@ -419,6 +422,7 @@ export const ProjectThumbnailCover: React.FC<ProjectThumbnailCoverProps> = React
     brandAssets,
     isEn,
     allowExternalAssets,
+    designSystemOverride,
   ]);
 
   // 1. Live Prototype HTML Preview (exact 100% width/height fill, warm-pooled with zero mid-scroll reload)

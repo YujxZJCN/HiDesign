@@ -590,6 +590,7 @@ export interface ProjectListSummary {
   coverHtml: string;
   sketchSceneJson: string;
   productGraph: ProductGraph;
+  stageSync?: StageSyncState;
   shareSlug: string;
   shareEnabled?: boolean;
   lifecycleStatus?: ProjectLifecycleStatus;
@@ -605,7 +606,7 @@ export interface ProjectListSummary {
  */
 export type ProjectSummaryDescriptor = Omit<
   ProjectListSummary,
-  'coverHtml' | 'sketchSceneJson' | 'productGraph'
+  'coverHtml' | 'sketchSceneJson' | 'productGraph' | 'stageSync'
 >;
 
 /** Public share view of a project with internal workspace identifiers stripped. */

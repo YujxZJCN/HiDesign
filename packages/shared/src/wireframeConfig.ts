@@ -350,6 +350,216 @@ export function getWireframeTemplatePreset(templateSlug?: string | null): Wirefr
   return GREYBOX_PRESET;
 }
 
+const KNOWN_WIREFRAME_SHAPE_STROKES = new Set([
+  '#2b2620',
+  '#1c1b1a',
+  '#1e1e1e',
+  '#181715',
+  '#141413',
+]);
+const KNOWN_WIREFRAME_ARROW_STROKES = new Set(['#574f44', '#52525b', '#d8482b', '#737373']);
+const WIREFRAME_CALLOUT_STICKY_FILLS = new Set([
+  '#fff19a',
+  '#ffd9d2',
+  '#fef08a',
+  '#fde68a',
+  '#fff3bf',
+  '#ffec99',
+]);
+
+/**
+ * Restyles an existing Excalidraw scene JSON in 0ms to match the selected `wireframeTemplateSlug`
+ * visual preset (`wireframe-sketch` hand-drawn vs `wireframe-greybox` crisp structural vs
+ * `wireframe-annotated` redline specification) WITHOUT altering any geometry, coordinates, arrows,
+ * or text labels — preserving 100% `computeSketchContentRev` parity so Stage 3 never gets false drift.
+ */
+export function applyWireframePresetToSketchSceneJson(
+  sketchSceneJson: string | null | undefined,
+  targetTemplateSlug: string,
+  prevTemplateSlug?: string | null
+): string {
+  if (!sketchSceneJson || !sketchSceneJson.trim()) return sketchSceneJson || '';
+  let parsed: Record<string, unknown>;
+  try {
+    const raw = JSON.parse(sketchSceneJson);
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return sketchSceneJson;
+    parsed = raw as Record<string, unknown>;
+  } catch {
+    return sketchSceneJson;
+  }
+
+  const targetPreset = getWireframeTemplatePreset(targetTemplateSlug);
+  const prevPreset = prevTemplateSlug ? getWireframeTemplatePreset(prevTemplateSlug) : undefined;
+  const rawAppState =
+    parsed.appState && typeof parsed.appState === 'object' && !Array.isArray(parsed.appState)
+      ? (parsed.appState as Record<string, unknown>)
+      : {};
+  const nextAppState: Record<string, unknown> = {
+    ...rawAppState,
+    ...targetPreset.canvasAppState,
+  };
+
+  if (!Array.isArray(parsed.elements) || parsed.elements.length === 0) {
+    return JSON.stringify({
+      ...parsed,
+      appState: nextAppState,
+    });
+  }
+
+  const arrowIds = new Set<string>();
+  for (const item of parsed.elements) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    if (rec.isDeleted === true) continue;
+    if (String(rec.type || '').toLowerCase() === 'arrow' && typeof rec.id === 'string' && rec.id) {
+      arrowIds.add(rec.id);
+    }
+  }
+
+  let nonceSeed = (Date.now() % 1_000_000_000) + 17;
+  const nextNonce = () => {
+    nonceSeed = (nonceSeed * 1664525 + 1013904223) >>> 0;
+    return (nonceSeed % 2_000_000_000) + 1;
+  };
+
+  const nextElements = parsed.elements.map((item) => {
+    if (!item || typeof item !== 'object') return item;
+    const el = { ...(item as Record<string, unknown>) };
+    if (el.isDeleted === true) return el;
+    const type = String(el.type || '').toLowerCase();
+    if (type === 'freedraw' || type === 'image') return el;
+
+    let mutated = false;
+    const strokeLower =
+      typeof el.strokeColor === 'string' ? el.strokeColor.trim().toLowerCase() : '';
+    const bgLower =
+      typeof el.backgroundColor === 'string' ? el.backgroundColor.trim().toLowerCase() : '';
+    const curStrokeWidth = typeof el.strokeWidth === 'number' ? el.strokeWidth : undefined;
+
+    if (type === 'text') {
+      const curFont = typeof el.fontFamily === 'number' ? el.fontFamily : undefined;
+      if (curFont !== 3 && curFont !== targetPreset.defaultFontFamily) {
+        el.fontFamily = targetPreset.defaultFontFamily;
+        mutated = true;
+      }
+      const isArrowBoundText =
+        typeof el.containerId === 'string' && el.containerId.length > 0 && arrowIds.has(el.containerId);
+      if (isArrowBoundText) {
+        if (
+          (!strokeLower ||
+            KNOWN_WIREFRAME_ARROW_STROKES.has(strokeLower) ||
+            KNOWN_WIREFRAME_SHAPE_STROKES.has(strokeLower)) &&
+          strokeLower !== targetPreset.defaultArrowStrokeColor.toLowerCase()
+        ) {
+          el.strokeColor = targetPreset.defaultArrowStrokeColor;
+          mutated = true;
+        }
+      } else if (
+        (!strokeLower || KNOWN_WIREFRAME_SHAPE_STROKES.has(strokeLower)) &&
+        strokeLower !== targetPreset.defaultStrokeColor.toLowerCase()
+      ) {
+        el.strokeColor = targetPreset.defaultStrokeColor;
+        mutated = true;
+      }
+    } else if (type === 'arrow' || type === 'line') {
+      if (el.roughness !== targetPreset.defaultRoughness) {
+        el.roughness = targetPreset.defaultRoughness;
+        mutated = true;
+      }
+      if (
+        (curStrokeWidth === undefined ||
+          curStrokeWidth === prevPreset?.defaultStrokeWidth ||
+          curStrokeWidth === 1 ||
+          curStrokeWidth === 2) &&
+        curStrokeWidth !== targetPreset.defaultStrokeWidth
+      ) {
+        el.strokeWidth = targetPreset.defaultStrokeWidth;
+        mutated = true;
+      }
+      if (type === 'arrow') {
+        if (
+          (!strokeLower ||
+            KNOWN_WIREFRAME_ARROW_STROKES.has(strokeLower) ||
+            KNOWN_WIREFRAME_SHAPE_STROKES.has(strokeLower)) &&
+          strokeLower !== targetPreset.defaultArrowStrokeColor.toLowerCase()
+        ) {
+          el.strokeColor = targetPreset.defaultArrowStrokeColor;
+          mutated = true;
+        }
+        const curStyle = typeof el.strokeStyle === 'string' ? el.strokeStyle.toLowerCase() : '';
+        if (
+          curStyle !== 'dotted' &&
+          curStyle !== targetPreset.defaultArrowStrokeStyle
+        ) {
+          el.strokeStyle = targetPreset.defaultArrowStrokeStyle;
+          mutated = true;
+        }
+      }
+    } else {
+      // Shapes: rectangle, ellipse, diamond, frame
+      if (el.roughness !== targetPreset.defaultRoughness) {
+        el.roughness = targetPreset.defaultRoughness;
+        mutated = true;
+      }
+      if (
+        (curStrokeWidth === undefined ||
+          curStrokeWidth === prevPreset?.defaultStrokeWidth ||
+          curStrokeWidth === 1 ||
+          curStrokeWidth === 2) &&
+        curStrokeWidth !== targetPreset.defaultStrokeWidth
+      ) {
+        el.strokeWidth = targetPreset.defaultStrokeWidth;
+        mutated = true;
+      }
+      if (
+        (!strokeLower || KNOWN_WIREFRAME_SHAPE_STROKES.has(strokeLower)) &&
+        strokeLower !== targetPreset.defaultStrokeColor.toLowerCase()
+      ) {
+        el.strokeColor = targetPreset.defaultStrokeColor;
+        mutated = true;
+      }
+      const isPlainBg =
+        !bgLower ||
+        bgLower === 'transparent' ||
+        bgLower === 'none' ||
+        bgLower === '#fff' ||
+        bgLower === '#ffffff';
+      const isStickyCallout = WIREFRAME_CALLOUT_STICKY_FILLS.has(bgLower);
+      if (!isStickyCallout) {
+        const desiredFill = !isPlainBg ? targetPreset.accentFillStyle : targetPreset.defaultFillStyle;
+        if (el.fillStyle !== desiredFill) {
+          el.fillStyle = desiredFill;
+          mutated = true;
+        }
+      }
+    }
+
+    // Raw skeleton nested label support (prior to Excalidraw hydration)
+    if (el.label && typeof el.label === 'object' && !Array.isArray(el.label)) {
+      const labelObj = { ...(el.label as Record<string, unknown>) };
+      const lblFont = typeof labelObj.fontFamily === 'number' ? labelObj.fontFamily : undefined;
+      if (lblFont !== 3 && lblFont !== targetPreset.defaultFontFamily) {
+        labelObj.fontFamily = targetPreset.defaultFontFamily;
+        el.label = labelObj;
+        mutated = true;
+      }
+    }
+
+    if (mutated) {
+      el.version = (typeof el.version === 'number' && Number.isFinite(el.version) ? el.version : 1) + 1;
+      el.versionNonce = nextNonce();
+      el.updated = Date.now();
+    }
+    return el;
+  });
+
+  return JSON.stringify({
+    ...parsed,
+    elements: nextElements,
+    appState: nextAppState,
+  });
+}
+
 export function formatWireframeDeviceLabel(device: WireframeDeviceTarget): string {
   if (device === 'desktop') return '桌面端';
   if (device === 'mobile') return '移动端';

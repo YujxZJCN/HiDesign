@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import {
   analyzePrototypeFlowGraph,
+  isPrototypeDesignSystemOverridden,
   type DesignTweaks,
   type ProjectRecord,
   type PrototypeFlowEdge,
@@ -884,6 +885,7 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
 
   const allowExternalAssets = Boolean(project.productGraph.prototypeConfig?.allowExternalAssets);
   const effectiveTweaks = tweaks ?? project.productGraph.tweaks;
+  const designSystemOverride = isPrototypeDesignSystemOverridden(project);
 
   const screenPreviewDocs = useMemo(() => {
     const out: Record<string, string> = {};
@@ -901,6 +903,7 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
         brandAssets,
         locale: isEn ? 'en' : 'zh',
         allowExternalAssets,
+        designSystemOverride,
       });
     }
     return out;
@@ -915,6 +918,7 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
     brandAssets,
     isEn,
     allowExternalAssets,
+    designSystemOverride,
   ]);
 
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {

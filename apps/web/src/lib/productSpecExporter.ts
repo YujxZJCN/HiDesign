@@ -3,6 +3,7 @@ import {
   extractHtmlTitle,
   formatCollaboratorDisplayName,
   getProjectLifecycleStatusLabel,
+  isPrototypeDesignSystemOverridden,
   normalizeProjectFolder,
   normalizeProjectLifecycleStatus,
   normalizeProjectScreens,
@@ -585,7 +586,8 @@ function buildPrintSafePrototypeSrcDoc(
   polarity: 'light' | 'dark',
   filePath: string,
   locale: UiLocale,
-  brandAssets?: readonly WorkspaceBrandAssetRecord[]
+  brandAssets?: readonly WorkspaceBrandAssetRecord[],
+  designSystemOverride?: boolean
 ): string {
   // Render inside an opaque null-origin `sandbox="allow-scripts"` iframe using the unified
   // pre-author <head> runtime parity shim + strict `connect-src 'none'` CSP (further locked down
@@ -604,6 +606,7 @@ function buildPrintSafePrototypeSrcDoc(
     brandAssets,
     locale,
     allowExternalAssets: false,
+    designSystemOverride,
     extraCspOrigins: ['https://hidesign-pdf.invalid'],
     extraCss:
       'html,body{-webkit-print-color-adjust:exact!important;print-color-adjust:exact!important;}',
@@ -778,6 +781,7 @@ export function buildMergedProductSpecDocument(
       ? Math.min(540, Math.round(specVirtualH * specScale))
       : 220;
 
+  const dsOverride = isPrototypeDesignSystemOverridden(project);
   const screenBlocksHtml = project.productGraph.screens
     .map((scr, idx) => {
       const rawHtml = project.files[scr.filePath] || '';
@@ -789,7 +793,8 @@ export function buildMergedProductSpecDocument(
           'light',
           scr.filePath,
           locale,
-          opts.brandAssets
+          opts.brandAssets,
+          dsOverride
         )
       );
       const darkSrcDoc = escapeSrcDocAttr(
@@ -800,7 +805,8 @@ export function buildMergedProductSpecDocument(
           'dark',
           scr.filePath,
           locale,
-          opts.brandAssets
+          opts.brandAssets,
+          dsOverride
         )
       );
       const digest = analyzeScreenHtmlDigest(rawHtml);

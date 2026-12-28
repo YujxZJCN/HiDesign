@@ -73,6 +73,8 @@ export interface InjectPreviewRuntimeOptions {
   locale?: 'zh' | 'en';
   /** Project-level escape hatch relaxing sandbox CSP to allow external HTTPS images, scripts, styles, fonts, and fetch */
   allowExternalAssets?: boolean;
+  /** True when the project's Design System was switched or edited after the prototype HTML was built */
+  designSystemOverride?: boolean;
 }
 
 export const ALLOWED_PROTOTYPE_FONT_STYLE_ORIGINS: readonly string[] = [
@@ -1119,15 +1121,24 @@ function buildHiDesignRuntimeBridgeScript(
     scheduleAnchorSync(true);
   }
 
-  function applyThemePolarityAttrs(polarity, effectivePolarity) {
+  function applyThemePolarityAttrs(polarity, effectivePolarity, designSystemOverride) {
     var docEl = document.documentElement;
     if (!docEl) return;
+    var resolvedEffective = effectivePolarity || (polarity === 'dark' ? 'dark' : 'light');
     if (polarity === 'light' || polarity === 'dark') {
       docEl.setAttribute('data-theme', polarity);
       docEl.setAttribute('data-mode', polarity);
       if (docEl.style) docEl.style.colorScheme = polarity;
       if (docEl.classList) {
         if (polarity === 'dark') docEl.classList.add('dark');
+        else docEl.classList.remove('dark');
+      }
+    } else if (designSystemOverride) {
+      docEl.setAttribute('data-theme', resolvedEffective);
+      docEl.setAttribute('data-mode', resolvedEffective);
+      if (docEl.style) docEl.style.colorScheme = resolvedEffective;
+      if (docEl.classList) {
+        if (resolvedEffective === 'dark') docEl.classList.add('dark');
         else docEl.classList.remove('dark');
       }
     } else {
@@ -1143,7 +1154,7 @@ function buildHiDesignRuntimeBridgeScript(
     }
     dispatchCustom('hidesign:themechange', {
       polarity: polarity || 'auto',
-      effectivePolarity: effectivePolarity || (polarity === 'dark' ? 'dark' : 'light'),
+      effectivePolarity: resolvedEffective,
     });
   }
 
@@ -1902,6 +1913,7 @@ function buildHiDesignRuntimeBridgeScript(
 
   var designTokensUpdateSeq = 0;
   var fontTokenUpdateSeq = 0;
+  var dynamicAppliedTokenKeys = {};
   window.addEventListener('message', function (event) {
     var msg = event.data;
     if (!msg || typeof msg !== 'object') return;
@@ -1938,9 +1950,12 @@ function buildHiDesignRuntimeBridgeScript(
       var fontSamples = [];
       var deferredFontProps = [];
       var curFontSeq = ++fontTokenUpdateSeq;
-      MANAGED_TOKEN_KEYS.forEach(function (k) {
+      var seenKeys = {};
+      var applySingleTokenKey = function (k) {
+        seenKeys[k] = true;
         var isFontKey = k === '--font' || k === '--mono' || k.indexOf('--font-') === 0;
         if (!(k in msg.cssVars) || msg.cssVars[k] === '' || msg.cssVars[k] == null) {
+          delete dynamicAppliedTokenKeys[k];
           if (isFontKey) {
             deferredFontProps.push([k, null]);
           } else {
@@ -1948,12 +1963,22 @@ function buildHiDesignRuntimeBridgeScript(
           }
         } else {
           var strVal = String(msg.cssVars[k]);
+          dynamicAppliedTokenKeys[k] = true;
           if (isFontKey) {
             fontSamples.push(strVal);
             deferredFontProps.push([k, strVal]);
           } else {
             document.documentElement.style.setProperty(k, strVal);
           }
+        }
+      };
+      MANAGED_TOKEN_KEYS.forEach(applySingleTokenKey);
+      Object.keys(dynamicAppliedTokenKeys).forEach(function (k) {
+        if (!seenKeys[k]) applySingleTokenKey(k);
+      });
+      Object.keys(msg.cssVars).forEach(function (k) {
+        if (!seenKeys[k] && typeof k === 'string' && k.indexOf('--') === 0) {
+          applySingleTokenKey(k);
         }
       });
       var commitFontProps = function () {
@@ -1973,7 +1998,11 @@ function buildHiDesignRuntimeBridgeScript(
       scheduleAnchorSync(false);
     }
     if (msg.type === 'HIDESIGN_SET_THEME') {
-      applyThemePolarityAttrs(msg.polarity || 'auto', msg.effectivePolarity || 'light');
+      applyThemePolarityAttrs(
+        msg.polarity || 'auto',
+        msg.effectivePolarity || 'light',
+        Boolean(msg.designSystemOverride)
+      );
       scheduleAnchorSync(false);
     }
     if (msg.type === 'HIDESIGN_SET_STATE' && msg.mode) {
@@ -4370,7 +4399,8 @@ function applyInitialHtmlTagAttributes(
   stateMode: 'populated' | 'empty' | 'loading' | 'error',
   stateIsNative: boolean,
   themePolarity?: 'auto' | 'light' | 'dark',
-  effectiveTheme?: 'light' | 'dark'
+  effectiveTheme?: 'light' | 'dark',
+  designSystemOverride?: boolean
 ): string {
   let attrs = htmlTagAttrs
     .replace(/\sdata-hidesign-state\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
@@ -4392,22 +4422,31 @@ function applyInitialHtmlTagAttributes(
     return `${raw} class="dark"`;
   };
 
-  if (themePolarity === 'dark' || themePolarity === 'light') {
+  const stripDarkClass = (raw: string): string =>
+    raw.replace(/\bclass\s*=\s*(["'])([^"']*)\1/i, (_m, q: string, cls: string) => {
+      const cleaned = cls
+        .split(/\s+/)
+        .filter((c) => c && c !== 'dark')
+        .join(' ');
+      return `class=${q}${cleaned}${q}`;
+    });
+
+  const forcedPolarity =
+    themePolarity === 'dark' || themePolarity === 'light'
+      ? themePolarity
+      : designSystemOverride && (effectiveTheme === 'dark' || effectiveTheme === 'light')
+        ? effectiveTheme
+        : undefined;
+
+  if (forcedPolarity === 'dark' || forcedPolarity === 'light') {
     attrs = attrs
       .replace(/\sdata-theme\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
       .replace(/\sdata-mode\s*=\s*(?:"[^"]*"|'[^']*')/gi, '');
-    attrs += ` data-theme="${themePolarity}" data-mode="${themePolarity}"`;
-    if (themePolarity === 'dark') {
+    attrs += ` data-theme="${forcedPolarity}" data-mode="${forcedPolarity}"`;
+    if (forcedPolarity === 'dark') {
       attrs = ensureDarkClass(attrs);
     } else {
-      // Remove dark class if present when forcing light polarity
-      attrs = attrs.replace(/\bclass\s*=\s*(["'])([^"']*)\1/i, (_m, q: string, cls: string) => {
-        const cleaned = cls
-          .split(/\s+/)
-          .filter((c) => c && c !== 'dark')
-          .join(' ');
-        return `class=${q}${cleaned}${q}`;
-      });
+      attrs = stripDarkClass(attrs);
     }
   } else if (effectiveTheme === 'dark') {
     // Native-dark design system in 'auto' polarity: keep Tailwind .dark class synced on first paint
@@ -4442,6 +4481,7 @@ export function injectPreviewBridgesWithHooks(
     collabPointerTracking = true,
     locale = 'zh',
     allowExternalAssets = false,
+    designSystemOverride = false,
   } = options;
 
   // Backward compatibility: legacy `stateMode: 'dark'` maps to view state 'populated' + themePolarity 'dark'
@@ -4531,7 +4571,7 @@ export function injectPreviewBridgesWithHooks(
     : runtimeBridgeScript;
 
   if (htmlOpenMatch) {
-    const updatedTag = `<html${applyInitialHtmlTagAttributes(rawHtmlAttrs, normalizedState, initialStateIsNative, resolvedThemePolarity, effectiveTheme)}>`;
+    const updatedTag = `<html${applyInitialHtmlTagAttributes(rawHtmlAttrs, normalizedState, initialStateIsNative, resolvedThemePolarity, effectiveTheme, designSystemOverride)}>`;
     html = `${html.slice(0, htmlOpenMatch.start)}${updatedTag}${html.slice(htmlOpenMatch.end)}`;
   }
 

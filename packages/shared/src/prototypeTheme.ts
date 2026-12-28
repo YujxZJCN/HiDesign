@@ -560,14 +560,38 @@ function buildLightPolarityTokens(
   };
 }
 
+export interface BuildExplicitTweaksOptions {
+  /**
+   * Set `true` when the project's active Design System was switched (or the active Custom Design
+   * System was edited) AFTER the existing Stage 3 prototype HTML screens were generated.
+   * Emits the active Design System's resolved `:root` tokens + cross-prototype semantic aliases
+   * into the post-author override layer so switching Design Systems immediately updates colors,
+   * surfaces, borders, radii, typography, and `color-scheme` without clobbering un-switched screens.
+   */
+  designSystemOverride?: boolean;
+}
+
+const STANDARD_SPACE_SCALE_BASE_PX: ReadonlyArray<readonly [string, number]> = [
+  ['--space-1', 4],
+  ['--space-2', 8],
+  ['--space-3', 12],
+  ['--space-4', 16],
+  ['--space-5', 20],
+  ['--space-6', 24],
+  ['--space-8', 32],
+  ['--space-12', 48],
+];
+
 /**
- * Single source of truth computing explicit CSS custom property overrides for Tweaks + Theme Polarity.
- * Returns `{}` when tweaks are untouched defaults and polarity is `auto`.
+ * Single source of truth computing explicit CSS custom property overrides for Tweaks + Theme Polarity
+ * (plus post-generation Design System hot-swap overrides when `options.designSystemOverride` is true).
+ * Returns `{}` when tweaks are untouched defaults, polarity is `auto`, and `designSystemOverride` is falsy.
  */
 export function buildExplicitTweaksVars(
   tweaks: DesignTweaks | undefined | null,
   tokensCss?: string | null,
-  overridePolarity?: ThemePolarity
+  overridePolarity?: ThemePolarity,
+  options?: BuildExplicitTweaksOptions
 ): Record<string, string> {
   const safeTweaks: DesignTweaks = tweaks || {
     densityScale: 1,
@@ -577,7 +601,141 @@ export function buildExplicitTweaksVars(
   const info = resolveEffectiveThemePolarity(safeTweaks, tokensCss, overridePolarity);
   const dsVars = tokensCss ? parseTokensCssVars(tokensCss) : {};
   const nativeDarkVars = tokensCss ? parseNativeDarkRuleVars(tokensCss) : {};
+  const dsOverride = Boolean(options?.designSystemOverride && Object.keys(dsVars).length > 0);
+  const activeDsMap: Record<string, string> =
+    info.effectivePolarity === 'dark' && !info.dsIsNativeDark && Object.keys(nativeDarkVars).length > 0
+      ? { ...dsVars, ...nativeDarkVars }
+      : dsVars;
   const vars: Record<string, string> = {};
+
+  if (dsOverride) {
+    for (const [k, rawVal] of Object.entries(activeDsMap)) {
+      if (!k.startsWith('--')) continue;
+      const resolved = resolveCssVarFromMap(rawVal, activeDsMap);
+      vars[k] = resolved || rawVal;
+    }
+
+    const bg =
+      resolveCssVarFromMap(activeDsMap['--bg'], activeDsMap) ||
+      (info.effectivePolarity === 'dark' ? '#121316' : '#ffffff');
+    const surface = resolveCssVarFromMap(activeDsMap['--surface'], activeDsMap) || bg;
+    const fg =
+      resolveCssVarFromMap(activeDsMap['--fg'] || activeDsMap['--ink'], activeDsMap) ||
+      (info.effectivePolarity === 'dark' ? '#f4f4f6' : '#141518');
+    const muted =
+      resolveCssVarFromMap(activeDsMap['--muted'], activeDsMap) ||
+      (info.effectivePolarity === 'dark' ? '#a1a3ab' : '#5f626d');
+    const border =
+      resolveCssVarFromMap(activeDsMap['--border'], activeDsMap) ||
+      (info.effectivePolarity === 'dark' ? 'rgba(255, 255, 255, 0.12)' : 'rgba(20, 21, 24, 0.11)');
+
+    vars['--bg'] = bg;
+    vars['--surface'] = surface;
+    vars['--surface-warm'] =
+      resolveCssVarFromMap(activeDsMap['--surface-warm'], activeDsMap) || surface;
+    vars['--surface-subtle'] =
+      resolveCssVarFromMap(activeDsMap['--surface-subtle'], activeDsMap) ||
+      `color-mix(in srgb, ${surface}, ${fg} 4%)`;
+    vars['--surface-2'] =
+      resolveCssVarFromMap(activeDsMap['--surface-2'], activeDsMap) || vars['--surface-warm'];
+    vars['--surface-3'] =
+      resolveCssVarFromMap(activeDsMap['--surface-3'], activeDsMap) || vars['--surface-subtle'];
+    vars['--fg'] = fg;
+    vars['--fg-2'] =
+      resolveCssVarFromMap(activeDsMap['--fg-2'], activeDsMap) ||
+      `color-mix(in srgb, ${fg} 84%, ${bg})`;
+    vars['--ink'] = resolveCssVarFromMap(activeDsMap['--ink'], activeDsMap) || fg;
+    vars['--muted'] = muted;
+    vars['--meta'] =
+      resolveCssVarFromMap(activeDsMap['--meta'], activeDsMap) ||
+      `color-mix(in srgb, ${muted} 82%, ${bg})`;
+    vars['--border'] = border;
+    vars['--border-soft'] =
+      resolveCssVarFromMap(activeDsMap['--border-soft'], activeDsMap) ||
+      `color-mix(in srgb, ${border} 65%, transparent)`;
+    vars['--border-strong'] =
+      resolveCssVarFromMap(activeDsMap['--border-strong'], activeDsMap) ||
+      `color-mix(in srgb, ${fg} 20%, ${border})`;
+    vars['--elev-ring'] =
+      resolveCssVarFromMap(activeDsMap['--elev-ring'], activeDsMap) || `0 0 0 1px ${border}`;
+
+    const accent = resolveCssVarFromMap(activeDsMap['--accent'], activeDsMap);
+    if (accent) {
+      vars['--accent'] = accent;
+      vars['--accent-on'] =
+        resolveCssVarFromMap(activeDsMap['--accent-on'], activeDsMap) ||
+        (isValidCssColorInput(accent)
+          ? computeContrastOnColor(accent)
+          : info.effectivePolarity === 'dark'
+            ? '#141518'
+            : '#ffffff');
+      vars['--accent-hover'] =
+        resolveCssVarFromMap(activeDsMap['--accent-hover'], activeDsMap) ||
+        `color-mix(in srgb, ${accent}, ${info.effectivePolarity === 'dark' ? 'white 12%' : 'black 10%'})`;
+      vars['--accent-active'] =
+        resolveCssVarFromMap(activeDsMap['--accent-active'], activeDsMap) ||
+        `color-mix(in srgb, ${accent}, ${info.effectivePolarity === 'dark' ? 'white 20%' : 'black 16%'})`;
+      vars['--focus-ring'] =
+        resolveCssVarFromMap(activeDsMap['--focus-ring'], activeDsMap) ||
+        `0 0 0 2px color-mix(in srgb, ${accent}, transparent 55%)`;
+      vars['--tint'] =
+        resolveCssVarFromMap(activeDsMap['--tint'], activeDsMap) ||
+        `color-mix(in srgb, ${accent} 11%, ${bg})`;
+      vars['--selected'] =
+        resolveCssVarFromMap(activeDsMap['--selected'], activeDsMap) ||
+        `color-mix(in srgb, ${accent} 12%, ${bg})`;
+      vars['--accent-soft'] =
+        resolveCssVarFromMap(activeDsMap['--accent-soft'], activeDsMap) ||
+        `color-mix(in srgb, ${accent} 12%, ${bg})`;
+      vars['--accent-subtle'] =
+        resolveCssVarFromMap(activeDsMap['--accent-subtle'], activeDsMap) ||
+        `color-mix(in srgb, ${accent} 10%, ${bg})`;
+      vars['--accent-bg'] =
+        resolveCssVarFromMap(activeDsMap['--accent-bg'], activeDsMap) ||
+        `color-mix(in srgb, ${accent} 12%, ${bg})`;
+      vars['--deep'] =
+        resolveCssVarFromMap(activeDsMap['--deep'], activeDsMap) || vars['--accent-active'];
+      vars['--press'] =
+        resolveCssVarFromMap(activeDsMap['--press'], activeDsMap) || vars['--accent-active'];
+    }
+
+    const radiusMd = resolveCssVarFromMap(
+      activeDsMap['--radius-md'] || activeDsMap['--radius'],
+      activeDsMap
+    );
+    if (radiusMd) {
+      vars['--radius-md'] = radiusMd;
+      vars['--radius'] = resolveCssVarFromMap(activeDsMap['--radius'], activeDsMap) || radiusMd;
+    }
+    const fontBody = resolveCssVarFromMap(
+      activeDsMap['--font-body'] || activeDsMap['--font-sans'] || activeDsMap['--font'],
+      activeDsMap
+    );
+    if (fontBody) {
+      vars['--font-body'] = fontBody;
+      vars['--font'] = resolveCssVarFromMap(activeDsMap['--font'], activeDsMap) || fontBody;
+      vars['--font-sans'] =
+        resolveCssVarFromMap(activeDsMap['--font-sans'], activeDsMap) || fontBody;
+    }
+    const fontDisplay =
+      resolveCssVarFromMap(
+        activeDsMap['--font-display'] || activeDsMap['--font-heading'],
+        activeDsMap
+      ) || fontBody;
+    if (fontDisplay) {
+      vars['--font-display'] = fontDisplay;
+      vars['--font-heading'] =
+        resolveCssVarFromMap(activeDsMap['--font-heading'], activeDsMap) || fontDisplay;
+    }
+    const fontMono = resolveCssVarFromMap(
+      activeDsMap['--font-mono'] || activeDsMap['--mono'],
+      activeDsMap
+    );
+    if (fontMono) {
+      vars['--font-mono'] = fontMono;
+      vars['--mono'] = resolveCssVarFromMap(activeDsMap['--mono'], activeDsMap) || fontMono;
+    }
+  }
 
   if (info.isOverridingPolarity) {
     const palette =
@@ -585,6 +743,11 @@ export function buildExplicitTweaksVars(
         ? buildDarkPolarityTokens(dsVars, nativeDarkVars, info.dsIsNativeDark)
         : buildLightPolarityTokens(dsVars, info.dsIsNativeDark);
     Object.assign(vars, palette);
+    if (dsOverride) {
+      vars['--surface-2'] = vars['--surface-warm'];
+      vars['--surface-3'] = vars['--surface-subtle'];
+      vars['--border-strong'] = `color-mix(in srgb, ${vars['--fg']} 20%, ${vars['--border']})`;
+    }
   }
 
   // Accent: explicit user accentColor OR polarity contrast adaptation of DS accent
@@ -612,6 +775,15 @@ export function buildExplicitTweaksVars(
       info.effectivePolarity === 'dark' ? 'white 20%' : 'black 16%'
     })`;
     vars['--focus-ring'] = `0 0 0 2px color-mix(in srgb, ${adapted.accent}, transparent 55%)`;
+    if (dsOverride) {
+      vars['--tint'] = `color-mix(in srgb, ${adapted.accent} 11%, ${canvasBg})`;
+      vars['--selected'] = `color-mix(in srgb, ${adapted.accent} 12%, ${canvasBg})`;
+      vars['--accent-soft'] = `color-mix(in srgb, ${adapted.accent} 12%, ${canvasBg})`;
+      vars['--accent-subtle'] = `color-mix(in srgb, ${adapted.accent} 10%, ${canvasBg})`;
+      vars['--accent-bg'] = `color-mix(in srgb, ${adapted.accent} 12%, ${canvasBg})`;
+      vars['--deep'] = vars['--accent-active'];
+      vars['--press'] = vars['--accent-active'];
+    }
   } else if (info.isOverridingPolarity) {
     const canvasBg = vars['--bg'] || (info.effectivePolarity === 'dark' ? '#121316' : '#ffffff');
     const hasNativeDarkBlock = Object.keys(nativeDarkVars).length >= 3;
@@ -621,7 +793,7 @@ export function buildExplicitTweaksVars(
         : null;
     if (dsAccentRaw && isValidCssColorInput(dsAccentRaw)) {
       const adapted = adaptAccentForPolarity(dsAccentRaw, info.effectivePolarity, canvasBg);
-      if (adapted.adjusted || info.effectivePolarity === 'dark' || info.dsIsNativeDark) {
+      if (adapted.adjusted || info.effectivePolarity === 'dark' || info.dsIsNativeDark || dsOverride) {
         vars['--accent'] = adapted.accent;
         vars['--accent-on'] = adapted.accentOn;
         vars['--accent-hover'] = `color-mix(in srgb, ${adapted.accent}, ${
@@ -630,6 +802,15 @@ export function buildExplicitTweaksVars(
         vars['--accent-active'] = `color-mix(in srgb, ${adapted.accent}, ${
           info.effectivePolarity === 'dark' ? 'white 20%' : 'black 16%'
         })`;
+        if (dsOverride) {
+          vars['--tint'] = `color-mix(in srgb, ${adapted.accent} 11%, ${canvasBg})`;
+          vars['--selected'] = `color-mix(in srgb, ${adapted.accent} 12%, ${canvasBg})`;
+          vars['--accent-soft'] = `color-mix(in srgb, ${adapted.accent} 12%, ${canvasBg})`;
+          vars['--accent-subtle'] = `color-mix(in srgb, ${adapted.accent} 10%, ${canvasBg})`;
+          vars['--accent-bg'] = `color-mix(in srgb, ${adapted.accent} 12%, ${canvasBg})`;
+          vars['--deep'] = vars['--accent-active'];
+          vars['--press'] = vars['--accent-active'];
+        }
       }
       vars['--focus-ring'] =
         nativeDarkFocusRing || `0 0 0 2px color-mix(in srgb, ${adapted.accent}, transparent 55%)`;
@@ -652,7 +833,14 @@ export function buildExplicitTweaksVars(
   }
 
   if (typeof safeTweaks.densityScale === 'number' && safeTweaks.densityScale !== 1) {
+    const scale = Math.max(0.7, Math.min(1.5, safeTweaks.densityScale));
     vars['--pad-scale'] = String(safeTweaks.densityScale);
+    for (const [spaceKey, basePx] of STANDARD_SPACE_SCALE_BASE_PX) {
+      const dsRaw = activeDsMap[spaceKey];
+      const parsedBase = dsRaw ? Number.parseFloat(dsRaw) : Number.NaN;
+      const effectiveBase = Number.isFinite(parsedBase) && parsedBase > 0 ? parsedBase : basePx;
+      vars[spaceKey] = `${Math.max(1, Math.round(effectiveBase * scale))}px`;
+    }
   }
 
   if (safeTweaks.fontMood && safeTweaks.fontMood !== 'design-system') {
@@ -725,22 +913,23 @@ export function buildExplicitTweaksVars(
 export function buildExplicitTweaksCss(
   tweaks: DesignTweaks | undefined | null,
   tokensCss?: string | null,
-  overridePolarity?: ThemePolarity
+  overridePolarity?: ThemePolarity,
+  options?: BuildExplicitTweaksOptions
 ): string {
-  const vars = buildExplicitTweaksVars(tweaks, tokensCss, overridePolarity);
+  const vars = buildExplicitTweaksVars(tweaks, tokensCss, overridePolarity, options);
   const info = resolveEffectiveThemePolarity(tweaks, tokensCss, overridePolarity);
   const entries = Object.entries(vars);
-  if (entries.length === 0 && !info.isOverridingPolarity) {
+  const emitColorScheme =
+    info.isOverridingPolarity || Boolean(options?.designSystemOverride && entries.length > 0);
+  if (entries.length === 0 && !emitColorScheme) {
     return '';
   }
 
   const decls = entries.map(([k, v]) => `${k}:${v}`).join(';');
-  const colorScheme = info.isOverridingPolarity
-    ? `;color-scheme:${info.effectivePolarity}`
-    : '';
+  const colorScheme = emitColorScheme ? `;color-scheme:${info.effectivePolarity}` : '';
   const rootRule = `:root{${decls}${colorScheme};}`;
 
-  if (!info.isOverridingPolarity) {
+  if (!emitColorScheme) {
     return rootRule;
   }
 
@@ -760,10 +949,11 @@ export interface HtmlThemeAttributeSync {
 export function getHtmlThemeAttributes(
   tweaks?: Partial<DesignTweaks> | null,
   tokensCss?: string | null,
-  overridePolarity?: ThemePolarity
+  overridePolarity?: ThemePolarity,
+  options?: BuildExplicitTweaksOptions
 ): HtmlThemeAttributeSync {
   const info = resolveEffectiveThemePolarity(tweaks, tokensCss, overridePolarity);
-  if (!info.isOverridingPolarity) {
+  if (!info.isOverridingPolarity && !options?.designSystemOverride) {
     return {
       dataTheme: null,
       dataMode: null,
@@ -779,6 +969,6 @@ export function getHtmlThemeAttributes(
     hasDarkClass: info.effectivePolarity === 'dark',
     colorScheme: info.effectivePolarity,
     effectivePolarity: info.effectivePolarity,
-    isOverridingPolarity: true,
+    isOverridingPolarity: info.isOverridingPolarity || Boolean(options?.designSystemOverride),
   };
 }
