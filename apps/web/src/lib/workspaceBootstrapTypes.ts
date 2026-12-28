@@ -4,6 +4,7 @@ import type {
   AuthMode,
   AuthUser,
   ByokVaultStatus,
+  DesignSystemSubscriptionRecord,
   ProjectRecord,
   UsageSummaryRecord,
   WorkspaceSummary,
@@ -19,6 +20,7 @@ export interface ProjectWorkspaceBootstrap {
   vaultStatus: ByokVaultStatus;
   usage: UsageSummaryRecord | null;
   catalog: AssetCatalog | null;
+  initialSubscriptions?: DesignSystemSubscriptionRecord[];
   activeProject: ProjectRecord | null;
   initialProjects?: ProjectRecord[];
   initialTrashedProjects?: ProjectRecord[];

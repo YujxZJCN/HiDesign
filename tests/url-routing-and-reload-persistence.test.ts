@@ -14,6 +14,8 @@ import {
   ensureEnglishExactCatalogLoaded,
   evaluateStageWorkflow,
   type AssetCatalog,
+  type DesignSystemCatalogItem,
+  type DesignSystemSubscriptionRecord,
   type ProjectRecord,
 } from '@hidesign/shared';
 import { EntryHomeView } from '../apps/web/src/components/od/EntryHomeView';
@@ -648,6 +650,229 @@ test('Next.js App Router pages, WorkspaceChrome, EntryHomeView, and ProjectRight
     wsCodeSsr.includes('&lt;!doctype html&gt;') || wsCodeSsr.includes('退出源码'),
     'ProjectRightWorkspace must render Code Editor on SSR when initialWorkspaceQuery.view === "code"'
   );
+});
+
+test('Design Systems Library (/design-systems) hydrates subscription count badge & summary banner on frame 0 without requiring user click (ZH & EN, Owner & Viewer, hydrated & unhydrated fallback)', async () => {
+  await ensureEnglishExactCatalogLoaded();
+  const root = process.cwd();
+  const [bootstrapSrc, bootstrapTypesSrc, appSrc] = await Promise.all([
+    fs.readFile(path.join(root, 'apps/web/src/lib/workspaceBootstrap.ts'), 'utf8'),
+    fs.readFile(path.join(root, 'apps/web/src/lib/workspaceBootstrapTypes.ts'), 'utf8'),
+    fs.readFile(path.join(root, 'apps/web/src/components/od/OpenDesignApp.tsx'), 'utf8'),
+  ]);
+
+  assert.match(bootstrapTypesSrc, /initialSubscriptions\?:\s*DesignSystemSubscriptionRecord\[\]/);
+  const subBootstrapMatches = bootstrapSrc.match(/listWorkspaceSubscriptions\(/g) || [];
+  assert.ok(
+    subBootstrapMatches.length >= 3,
+    'workspaceBootstrap.ts must hydrate initialSubscriptions in loadHomePageBootstrap, loadProjectPageBootstrap, and post-switchedWorkspace project deep-link reload'
+  );
+  assert.match(appSrc, /initialBootstrap\?\.initialSubscriptions/);
+  assert.match(appSrc, /subscriptionsHydrated=\{dsSubscriptionsHydrated\}/);
+
+  const baseCatalog: AssetCatalog = await loadAssetCatalog('default');
+  const nowIso = '2026-12-28T12:00:00.000Z';
+  const subItemsFeedA: DesignSystemCatalogItem[] = [
+    {
+      slug: 'custom-sub-linear',
+      name: 'Linear Subscribed',
+      category: 'AI 与开发',
+      description: 'Subscribed dark engineering workspace',
+      isCustom: true,
+      tags: ['深色界面'],
+      source: {
+        type: 'subscription',
+        subscriptionId: 'sub-feed-a',
+        subscriptionName: 'VoltAgent Feed',
+        url: 'https://raw.githubusercontent.com/VoltAgent/awesome-design-md/main/design-md/linear/DESIGN.md',
+        syncedAt: nowIso,
+      },
+      swatch: { accent: '#5e6ad2', bg: '#08090a', ink: '#f7f8f8' },
+    },
+    {
+      slug: 'custom-sub-stripe',
+      name: 'Stripe Subscribed',
+      category: '金融与商业',
+      description: 'Subscribed fintech system',
+      isCustom: true,
+      tags: ['高对比'],
+      source: {
+        type: 'subscription',
+        subscriptionId: 'sub-feed-a',
+        subscriptionName: 'VoltAgent Feed',
+        url: 'https://raw.githubusercontent.com/VoltAgent/awesome-design-md/main/design-md/stripe/DESIGN.md',
+        syncedAt: nowIso,
+      },
+      swatch: { accent: '#635bff', bg: '#ffffff', ink: '#0a2540' },
+    },
+  ];
+  const subItemFeedB: DesignSystemCatalogItem = {
+    slug: 'custom-sub-google',
+    name: 'Google Labs Subscribed',
+    category: 'AI 与开发',
+    description: 'Second subscribed feed system',
+    isCustom: true,
+    tags: ['浅色'],
+    source: {
+      type: 'subscription',
+      subscriptionId: 'sub-feed-b',
+      subscriptionName: 'Google Labs Feed',
+      url: 'https://raw.githubusercontent.com/google-labs-code/design.md/main/examples/clean/DESIGN.md',
+      syncedAt: nowIso,
+    },
+    swatch: { accent: '#1a73e8', bg: '#ffffff', ink: '#202124' },
+  };
+
+  const singleFeedCatalog: AssetCatalog = {
+    ...baseCatalog,
+    designSystems: [...subItemsFeedA, ...baseCatalog.designSystems],
+  };
+  const twoFeedsCatalog: AssetCatalog = {
+    ...baseCatalog,
+    designSystems: [...subItemsFeedA, subItemFeedB, ...baseCatalog.designSystems],
+  };
+  const subRecordA: DesignSystemSubscriptionRecord = {
+    id: 'sub-feed-a',
+    workspaceId: 'ws-demo',
+    name: 'VoltAgent Feed',
+    url: 'github:VoltAgent/awesome-design-md/design-md',
+    autoSync: true,
+    status: 'synced',
+    lastSyncedAt: nowIso,
+    itemCount: 2,
+    syncedSlugs: ['custom-sub-linear', 'custom-sub-stripe'],
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+
+  const baseDsViewProps = {
+    railOpen: true,
+    section: 'design-systems' as const,
+    projects: [],
+    tokensBySlug: {},
+    isLiveModel: false,
+    modelLabel: '未配置',
+    creating: false,
+    onChangeSection: noop,
+    onOpenProject: noop,
+    onRenameProject: asyncNoop,
+    onDuplicateProject: asyncNoop,
+    onDeleteProject: asyncNoop,
+    onCreateFromHero: asyncNoop,
+    onPreviewDesignSystem: noop,
+    onOpenCreateDesignSystem: noop,
+    onOpenSubscriptionsModal: noop,
+    onSyncAllSubscriptions: asyncNoop,
+    onOpenModelSettings: noop,
+  };
+
+  // 1. Hydrated SSR subscriptions (ZH & EN, Owner & Read-Only Viewer) render badge count + banner immediately
+  const hydratedOwnerZh = renderToStaticMarkup(
+    React.createElement(
+      I18nProvider,
+      { initialLocale: 'zh' },
+      React.createElement(EntryHomeView, {
+        ...baseDsViewProps,
+        catalog: singleFeedCatalog,
+        subscriptions: [subRecordA],
+        subscriptionsHydrated: true,
+        canWriteDesignSystem: true,
+      })
+    )
+  );
+  assert.match(hydratedOwnerZh, /<span>订阅<\/span><span[^>]*>1<\/span>/);
+  assert.match(hydratedOwnerZh, /已订阅[\s\S]*?>1<\/strong>[\s\S]*?个外部规范源（共同步[\s\S]*?>2<\/strong>[\s\S]*?套规范）/);
+
+  const hydratedViewerEn = renderToStaticMarkup(
+    React.createElement(
+      I18nProvider,
+      { initialLocale: 'en' },
+      React.createElement(EntryHomeView, {
+        ...baseDsViewProps,
+        catalog: singleFeedCatalog,
+        modelLabel: 'Not configured',
+        subscriptions: [subRecordA],
+        subscriptionsHydrated: true,
+        canWriteDesignSystem: false,
+      })
+    )
+  );
+  assertZeroLeakedCjk('EntryHomeView EN (hydrated viewer subscriptions)', hydratedViewerEn);
+  assert.match(hydratedViewerEn, /<span>Subscriptions<\/span><span[^>]*>1<\/span>/);
+  assert.match(
+    hydratedViewerEn,
+    /Subscribed to[\s\S]*?>1<\/strong>[\s\S]*?external feed \([\s\S]*?>2<\/strong>[\s\S]*?systems synced\)/
+  );
+
+  // 2. Unhydrated client-transition fallback (`subscriptions: []`, `subscriptionsHydrated: false`) infers distinct feed count from catalog so count is never blank while subscribed cards render below
+  const unhydratedOwnerZh = renderToStaticMarkup(
+    React.createElement(
+      I18nProvider,
+      { initialLocale: 'zh' },
+      React.createElement(EntryHomeView, {
+        ...baseDsViewProps,
+        catalog: twoFeedsCatalog,
+        subscriptions: [],
+        subscriptionsHydrated: false,
+        canWriteDesignSystem: true,
+      })
+    )
+  );
+  assert.match(unhydratedOwnerZh, /<span>订阅<\/span><span[^>]*>2<\/span>/);
+  assert.match(unhydratedOwnerZh, /已订阅[\s\S]*?>2<\/strong>[\s\S]*?个外部规范源（共同步[\s\S]*?>3<\/strong>[\s\S]*?套规范）/);
+
+  const unhydratedViewerEn = renderToStaticMarkup(
+    React.createElement(
+      I18nProvider,
+      { initialLocale: 'en' },
+      React.createElement(EntryHomeView, {
+        ...baseDsViewProps,
+        catalog: twoFeedsCatalog,
+        modelLabel: 'Not configured',
+        subscriptions: [],
+        subscriptionsHydrated: false,
+        canWriteDesignSystem: false,
+      })
+    )
+  );
+  assertZeroLeakedCjk('EntryHomeView EN (unhydrated viewer fallback)', unhydratedViewerEn);
+  assert.match(unhydratedViewerEn, /<span>Subscriptions<\/span><span[^>]*>2<\/span>/);
+  assert.match(
+    unhydratedViewerEn,
+    /Subscribed to[\s\S]*?>2<\/strong>[\s\S]*?external feeds \([\s\S]*?>3<\/strong>[\s\S]*?systems synced\)/
+  );
+
+  // 3. Authoritative empty subscriptions (`subscriptions: []`, `subscriptionsHydrated: true`) shows no count badge or banner
+  const emptyHydratedOwnerZh = renderToStaticMarkup(
+    React.createElement(
+      I18nProvider,
+      { initialLocale: 'zh' },
+      React.createElement(EntryHomeView, {
+        ...baseDsViewProps,
+        catalog: baseCatalog,
+        subscriptions: [],
+        subscriptionsHydrated: true,
+        canWriteDesignSystem: true,
+      })
+    )
+  );
+  assert.match(emptyHydratedOwnerZh, /<span>订阅<\/span><\/button>/);
+  assert.doesNotMatch(emptyHydratedOwnerZh, /已订阅[\s\S]*?个外部规范源/);
+
+  const emptyHydratedViewerZh = renderToStaticMarkup(
+    React.createElement(
+      I18nProvider,
+      { initialLocale: 'zh' },
+      React.createElement(EntryHomeView, {
+        ...baseDsViewProps,
+        catalog: baseCatalog,
+        subscriptions: [],
+        subscriptionsHydrated: true,
+        canWriteDesignSystem: false,
+      })
+    )
+  );
+  assert.doesNotMatch(emptyHydratedViewerZh, /<span>订阅<\/span>/);
 });
 
 function findChromeBinary(): string | null {
@@ -1474,6 +1699,102 @@ test(
         `location.pathname === '/design-systems' && document.querySelector('h1')?.textContent?.includes('设计规范库')`
       );
 
+      // 8g. Seeded workspace subscription displays its count badge & summary banner immediately on SSR byte 0, when entering from Home `/`, and across `/design-systems` Hard Reload WITHOUT clicking `[订阅]`!
+      const subSeedIso = new Date().toISOString();
+      const subDsRes = await fetch(`${baseUrl}/api/assets`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Subscribed Feed Brand',
+          category: 'AI 与开发',
+          description: 'Synced from external design system subscription',
+          accentColor: '#0ea5e9',
+          bgColor: '#0f172a',
+          inkColor: '#f8fafc',
+          source: {
+            type: 'subscription',
+            subscriptionId: 'sub-e2e-none-1',
+            subscriptionName: 'VoltAgent Design Feed',
+            url: 'https://example.com/design-feed.json',
+            upstreamSlug: 'subscribed-feed-brand',
+            syncedAt: subSeedIso,
+          },
+        }),
+      });
+      assert.equal(subDsRes.ok, true);
+      const subDsSlug = (
+        (await subDsRes.json()) as { designSystem: { slug: string } }
+      ).designSystem.slug;
+      await fs.writeFile(
+        path.join(tmpDataDir, 'design-system-subscriptions.json'),
+        JSON.stringify(
+          {
+            subscriptions: [
+              {
+                id: 'sub-e2e-none-1',
+                workspaceId: 'ws-demo',
+                name: 'VoltAgent Design Feed',
+                url: 'https://example.com/design-feed.json',
+                autoSync: false,
+                status: 'synced',
+                lastSyncedAt: subSeedIso,
+                itemCount: 1,
+                syncedSlugs: [subDsSlug],
+                createdAt: subSeedIso,
+                updatedAt: subSeedIso,
+              },
+            ],
+          },
+          null,
+          2
+        ),
+        'utf8'
+      );
+
+      const dsWithSubSsrHtml = await fetch(`${baseUrl}/design-systems`).then((r) => {
+        assert.equal(r.status, 200);
+        return r.text();
+      });
+      assert.match(
+        dsWithSubSsrHtml,
+        /<span>订阅<\/span><span[^>]*>1<\/span>/,
+        'Direct SSR HTML of /design-systems must include the [订阅 1] badge on byte 0'
+      );
+      assert.ok(
+        dsWithSubSsrHtml.includes('个外部规范源'),
+        'Direct SSR HTML of /design-systems must include the subscription summary banner on byte 0'
+      );
+
+      // Navigate to Home `/` first, then click left-rail `设计规范` WITHOUT clicking `[订阅]`
+      await send('Page.navigate', { url: `${baseUrl}/` });
+      await waitFor(
+        'Fresh load on Home / with subscription seeded',
+        `Boolean(window.__odEarlyHydrated) && location.pathname === '/' && document.querySelector('h1')?.textContent?.includes('新建项目')`
+      );
+      await evalJs(`document.querySelector('aside [data-home-nav-section="design-systems"]').click()`);
+      await waitFor(
+        'Entering /design-systems from Home immediately displayed [订阅 1] badge & summary banner without clicking [订阅]',
+        `location.pathname === '/design-systems' &&
+          !document.querySelector('[role="dialog"]') &&
+          [...document.querySelectorAll('main button')].some((b) => {
+            const spans = b.querySelectorAll('span');
+            return spans.length >= 2 && spans[0].textContent?.trim() === '订阅' && spans[1].textContent?.trim() === '1';
+          }) &&
+          (document.querySelector('main')?.innerText || '').includes('已订阅 1 个外部规范源')`
+      );
+
+      await hardReload(
+        'Hard reload on /design-systems kept [订阅 1] badge & summary banner without clicking [订阅]',
+        `Boolean(window.__odEarlyHydrated) &&
+          location.pathname === '/design-systems' &&
+          !document.querySelector('[role="dialog"]') &&
+          [...document.querySelectorAll('main button')].some((b) => {
+            const spans = b.querySelectorAll('span');
+            return spans.length >= 2 && spans[0].textContent?.trim() === '订阅' && spans[1].textContent?.trim() === '1';
+          }) &&
+          (document.querySelector('main')?.innerText || '').includes('已订阅 1 个外部规范源')`
+      );
+
       // Assert zero React hydration mismatches or uncaught exceptions across the entire E2E session!
       assert.deepEqual(
         hydrationOrPageErrors,
@@ -1916,6 +2237,71 @@ test(
           location.search.includes('ds=${customDsSlug}') &&
           !location.search.includes('tab=edit') &&
           Boolean(document.querySelector('[role="dialog"]'))`
+      );
+
+      // 6. Read-Only Viewer entering `/design-systems` immediately sees workspace `[订阅 1]` badge & summary banner without clicking `[订阅]`
+      const authSubIso = new Date().toISOString();
+      const authSubDsRes = await fetch(`${baseUrl}/api/assets`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({
+          name: 'Team Subscribed System',
+          category: 'AI 与开发',
+          description: 'Team workspace subscribed design system',
+          accentColor: '#7c3aed',
+          bgColor: '#ffffff',
+          inkColor: '#111827',
+          source: {
+            type: 'subscription',
+            subscriptionId: 'sub-e2e-acct-1',
+            subscriptionName: 'Team Design Feed',
+            url: 'https://example.com/team-feed.json',
+            upstreamSlug: 'team-subscribed-system',
+            syncedAt: authSubIso,
+          },
+        }),
+      });
+      assert.equal(authSubDsRes.ok, true);
+      const authSubDsSlug = (
+        (await authSubDsRes.json()) as { designSystem: { slug: string } }
+      ).designSystem.slug;
+      await fs.writeFile(
+        path.join(tmpDataDir, 'design-system-subscriptions.json'),
+        JSON.stringify(
+          {
+            subscriptions: [
+              {
+                id: 'sub-e2e-acct-1',
+                workspaceId: ownerUser.workspaceId,
+                name: 'Team Design Feed',
+                url: 'https://example.com/team-feed.json',
+                autoSync: false,
+                status: 'synced',
+                lastSyncedAt: authSubIso,
+                itemCount: 1,
+                syncedSlugs: [authSubDsSlug],
+                createdAt: authSubIso,
+                updatedAt: authSubIso,
+              },
+            ],
+          },
+          null,
+          2
+        ),
+        'utf8'
+      );
+
+      await send('Page.navigate', { url: `${baseUrl}/design-systems` });
+      await waitFor(
+        'Read-Only Viewer on /design-systems immediately saw [订阅 1] badge & summary banner without clicking [订阅]',
+        `Boolean(window.__odEarlyHydrated) &&
+          location.pathname === '/design-systems' &&
+          !document.querySelector('[role="dialog"]') &&
+          [...document.querySelectorAll('main button')].some((b) => {
+            const spans = b.querySelectorAll('span');
+            return spans.length >= 2 && spans[0].textContent?.trim() === '订阅' && spans[1].textContent?.trim() === '1';
+          }) &&
+          (document.querySelector('main')?.innerText || '').includes('已订阅 1 个外部规范源')`
       );
 
       assert.deepEqual(

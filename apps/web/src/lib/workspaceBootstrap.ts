@@ -1,6 +1,7 @@
 import { cookies, headers } from 'next/headers';
 import {
   isVisionCapableModel,
+  listWorkspaceSubscriptions,
   loadAssetCatalog,
   loadDesignSystemBundle,
 } from '@hidesign/agent-core';
@@ -163,6 +164,7 @@ export async function loadHomePageBootstrap(opts?: {
       vaultStatus: { configured: false },
       usage: null,
       catalog: null,
+      initialSubscriptions: [],
       activeProject: null,
       initialProjects: [],
       initialTrashedProjects: [],
@@ -173,23 +175,25 @@ export async function loadHomePageBootstrap(opts?: {
   }
 
   const includeTrashed = Boolean(opts?.includeTrashedProjects);
-  const [initialProjects, rawVault, usage, catalog, workspaces, trashSnapshot] = await Promise.all([
-    listProjectsForCards(user.workspaceId).catch(() => []),
-    getWorkspaceByokStatus(user.workspaceId),
-    getPersistentWorkspaceUsage(user.workspaceId),
-    loadAssetCatalog(user.workspaceId).catch(() => null),
-    listUserWorkspaces(user).catch(() => []),
-    includeTrashed
-      ? listProjectSummariesPage(user.workspaceId, { trashedOnly: true })
-          .then((page) => ({
-            projects: page.items.map(stripProjectForListSummary),
-            count: page.items.length,
-          }))
-          .catch(() => ({ projects: [] as ProjectRecord[], count: 0 }))
-      : countTrashedProjects(user.workspaceId)
-          .then((count) => ({ projects: undefined, count }))
-          .catch(() => ({ projects: undefined, count: 0 })),
-  ]);
+  const [initialProjects, rawVault, usage, catalog, initialSubscriptions, workspaces, trashSnapshot] =
+    await Promise.all([
+      listProjectsForCards(user.workspaceId).catch(() => []),
+      getWorkspaceByokStatus(user.workspaceId),
+      getPersistentWorkspaceUsage(user.workspaceId),
+      loadAssetCatalog(user.workspaceId).catch(() => null),
+      listWorkspaceSubscriptions(user.workspaceId).catch(() => []),
+      listUserWorkspaces(user).catch(() => []),
+      includeTrashed
+        ? listProjectSummariesPage(user.workspaceId, { trashedOnly: true })
+            .then((page) => ({
+              projects: page.items.map(stripProjectForListSummary),
+              count: page.items.length,
+            }))
+            .catch(() => ({ projects: [] as ProjectRecord[], count: 0 }))
+        : countTrashedProjects(user.workspaceId)
+            .then((count) => ({ projects: undefined, count }))
+            .catch(() => ({ projects: undefined, count: 0 })),
+    ]);
 
   return {
     hydrated: true,
@@ -201,6 +205,7 @@ export async function loadHomePageBootstrap(opts?: {
     vaultStatus: enrichVaultStatus(rawVault),
     usage,
     catalog,
+    initialSubscriptions,
     activeProject: null,
     initialProjects,
     ...(trashSnapshot.projects ? { initialTrashedProjects: trashSnapshot.projects } : {}),
@@ -232,26 +237,35 @@ export async function loadProjectPageBootstrap(
       vaultStatus: { configured: false },
       usage: null,
       catalog: null,
+      initialSubscriptions: [],
       activeProject: null,
       designBundle: null,
       projectNotFound: false,
     };
   }
 
-  const [initialProject, initialVault, initialUsage, initialCatalog, initialWorkspaces] =
-    await Promise.all([
-      getProjectById(projectId, user.workspaceId),
-      getWorkspaceByokStatus(user.workspaceId),
-      getPersistentWorkspaceUsage(user.workspaceId),
-      loadAssetCatalog(user.workspaceId).catch(() => null),
-      listUserWorkspaces(user).catch(() => []),
-    ]);
+  const [
+    initialProject,
+    initialVault,
+    initialUsage,
+    initialCatalog,
+    initialWorkspaceSubs,
+    initialWorkspaces,
+  ] = await Promise.all([
+    getProjectById(projectId, user.workspaceId),
+    getWorkspaceByokStatus(user.workspaceId),
+    getPersistentWorkspaceUsage(user.workspaceId),
+    loadAssetCatalog(user.workspaceId).catch(() => null),
+    listWorkspaceSubscriptions(user.workspaceId).catch(() => []),
+    listUserWorkspaces(user).catch(() => []),
+  ]);
 
   let effectiveUser = user;
   let rawProject = initialProject;
   let rawVault = initialVault;
   let usage = initialUsage;
   let catalog = initialCatalog;
+  let initialSubscriptions = initialWorkspaceSubs;
   let workspaces = initialWorkspaces;
 
   if (
@@ -273,14 +287,16 @@ export async function loadProjectPageBootstrap(
       effectiveUser = resolved.user;
       rawProject = resolved.project;
       workspaces = resolved.workspaces;
-      const [nextVault, nextUsage, nextCatalog] = await Promise.all([
+      const [nextVault, nextUsage, nextCatalog, nextSubscriptions] = await Promise.all([
         getWorkspaceByokStatus(effectiveUser.workspaceId),
         getPersistentWorkspaceUsage(effectiveUser.workspaceId),
         loadAssetCatalog(effectiveUser.workspaceId).catch(() => null),
+        listWorkspaceSubscriptions(effectiveUser.workspaceId).catch(() => []),
       ]);
       rawVault = nextVault;
       usage = nextUsage;
       catalog = nextCatalog;
+      initialSubscriptions = nextSubscriptions;
     }
   }
 
@@ -309,6 +325,7 @@ export async function loadProjectPageBootstrap(
     vaultStatus: enrichVaultStatus(rawVault),
     usage,
     catalog,
+    initialSubscriptions,
     activeProject,
     designBundle,
     projectNotFound: !activeProject,
