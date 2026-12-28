@@ -2,7 +2,9 @@
 
 import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
+  getTweaksThemePolarity,
   pluralEn,
+  resolveEffectiveThemePolarity,
   type DesignTweaks,
   type ProductGraph,
   type StageMode,
@@ -426,7 +428,13 @@ export const ProjectThumbnailCover: React.FC<ProjectThumbnailCoverProps> = React
       boxSize?.height ?? 225,
       THUMBNAIL_VIRTUAL_WIDTH
     );
-    const thumbDark = isDarkHtmlSrcDoc(safeHtml);
+    const effectiveTweaks = tweaks ?? productGraph?.tweaks;
+    const explicitPol = effectiveTweaks ? getTweaksThemePolarity(effectiveTweaks) : 'auto';
+    const thumbDark =
+      (effectiveTweaks &&
+        resolveEffectiveThemePolarity(effectiveTweaks, combinedTokensCss, explicitPol)
+          .effectivePolarity === 'dark') ||
+      (explicitPol !== 'light' && (isDarkHtmlSrcDoc(safeHtml) || isDarkHtmlSrcDoc(html)));
     const thumbSurfaceBg = thumbDark ? 'bg-[#141413]' : 'bg-white';
     return (
       <div

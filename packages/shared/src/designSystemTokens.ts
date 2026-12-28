@@ -1440,6 +1440,7 @@ ${safeCss}
           radEl.textContent = (en ? 'Radius ' : '圆角 ') + rv;
         }
       };
+      var specimenTokenUpdateSeq = 0;
       window.addEventListener('message', function (ev) {
         var d = ev && ev.data;
         if (!d) return;
@@ -1452,8 +1453,21 @@ ${safeCss}
           applyLocale(d.locale);
         }
         if (typeof d.tokensCss === 'string') {
-          var styleEl = document.getElementById('hidesign-specimen-tokens');
-          if (styleEl) styleEl.textContent = d.tokensCss;
+          var nextTokensCss = d.tokensCss;
+          var curSeq = ++specimenTokenUpdateSeq;
+          var rt = typeof window !== 'undefined' ? window.__HD_WEBFONT_RUNTIME__ : null;
+          if (rt && typeof rt.ensureDynamicGoogleFonts === 'function') {
+            rt.ensureDynamicGoogleFonts(nextTokensCss, function () {
+              if (curSeq !== specimenTokenUpdateSeq) return;
+              var styleEl = document.getElementById('hidesign-specimen-tokens');
+              if (styleEl && styleEl.textContent !== nextTokensCss) {
+                styleEl.textContent = nextTokensCss;
+              }
+            });
+          } else {
+            var styleEl = document.getElementById('hidesign-specimen-tokens');
+            if (styleEl) styleEl.textContent = nextTokensCss;
+          }
         }
         var setField = function (field, val) {
           if (typeof val !== 'string') return;

@@ -19,6 +19,7 @@ import {
   hoistCssImportsInStyleText,
   injectReadOnlyPreviewBridges as injectHiDesignPreviewBridges,
   resolveAutoGoogleFontLinkTag,
+  resolveAutoGoogleFontResolution,
   resolveAutoGoogleFontsHref,
 } from '@hidesign/open-design-kit/preview-runtime';
 
@@ -418,7 +419,24 @@ export function buildStandaloneInlinedHtml(
     : '';
   const themeAttrs = getHtmlThemeAttributes(tweaks, tokensCss);
 
-  let out = hoistCssImportsInHtmlStyles(syncExportedHtmlTagTheme(html, themeAttrs));
+  let out = hoistCssImportsInHtmlStyles(syncExportedHtmlTagTheme(html, themeAttrs)).replace(
+    /<link\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/gi,
+    (full, attrs: string) => {
+      if (!/\brel\s*=\s*(?:"stylesheet"|'stylesheet'|stylesheet\b)/i.test(attrs)) return full;
+      if (
+        !/\bhref\s*=\s*["']?https?:\/\/(?:fonts\.googleapis\.com|fonts\.bunny\.net|use\.typekit\.net|fonts\.font\.im)\b/i.test(
+          attrs
+        )
+      ) {
+        return full;
+      }
+      if (/\bcrossorigin\b/i.test(attrs)) return full;
+      const trimmed = attrs.replace(/\s*\/\s*$/, '');
+      const selfClosing = /\/\s*$/.test(attrs) ? ' /' : '';
+      return `<link${trimmed} crossorigin="anonymous"${selfClosing}>`;
+    }
+  );
+  const autoFontResolution = resolveAutoGoogleFontResolution(out, [explicitTweaks, tokensCss]);
   const autoFontLink = resolveAutoGoogleFontLinkTag(out, [explicitTweaks, tokensCss], {
     includeSandboxShimAttr: false,
   });
@@ -433,6 +451,7 @@ export function buildStandaloneInlinedHtml(
       buildRuntimeDynamicWebFontLoaderJs({
         includeSandboxShimAttr: false,
         awaitInitialFonts,
+        initialAliases: autoFontResolution.aliases,
       })
   );
   const baseBlock = [

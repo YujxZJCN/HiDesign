@@ -30,6 +30,7 @@ import {
   hoistCssImportsInHtmlStyles,
   hoistCssImportsInStyleText,
   resolveAutoGoogleFontLinkTag,
+  resolveAutoGoogleFontResolution,
   rewriteHtmlScriptsForSandboxLocation,
 } from '@hidesign/open-design-kit/preview-runtime';
 
@@ -39,15 +40,55 @@ export const MAX_THUMBNAIL_TOKEN_BATCH = 20;
 
 const DARK_HTML_TAG_RE =
   /<html\b[^>]*(?:\bdata-(?:theme|mode)\s*=\s*(?:"dark"|'dark')|\bclass\s*=\s*(?:"[^"]*\bdark\b[^"]*"|'[^']*\bdark\b[^']*'))/i;
+const LIGHT_HTML_TAG_RE =
+  /<html\b[^>]*(?:\bdata-(?:theme|mode)\s*=\s*(?:"light"|'light'))/i;
+const ROOT_BG_VAR_HEX_RE =
+  /:root\s*\{[^}]*?(?:^|[;{\s])--(?:bg|background)\s*:\s*(#[0-9a-fA-F]{3,8})\b/i;
+const BODY_BG_HEX_RE =
+  /\bbody\s*\{[^}]*?\bbackground(?:-color)?\s*:\s*(#[0-9a-fA-F]{3,8})\b/i;
+
+function parseHexBrightness(rawHex: string): number | null {
+  const hex = rawHex.replace(/^#/, '').trim();
+  let r = 255;
+  let g = 255;
+  let b = 255;
+  if (hex.length === 3 || hex.length === 4) {
+    r = parseInt(hex[0] + hex[0], 16);
+    g = parseInt(hex[1] + hex[1], 16);
+    b = parseInt(hex[2] + hex[2], 16);
+  } else if (hex.length === 6 || hex.length === 8) {
+    r = parseInt(hex.slice(0, 2), 16);
+    g = parseInt(hex.slice(2, 4), 16);
+    b = parseInt(hex.slice(4, 6), 16);
+  } else {
+    return null;
+  }
+  if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) return null;
+  return (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+}
 
 /**
- * Fast O(1) check on the leading `<html ...>` opening tag of a prepared preview `srcDoc`
- * so host `<iframe>` surfaces can match dark vs. light background from Frame 0 (preventing
- * any white OOPIF flash when mounting dark-polarity prototypes).
+ * Fast O(1) check on the leading `<html ...>` opening tag and top-level `:root` / `body` canvas
+ * background of a prototype `srcDoc` or raw HTML string so host `<iframe>` surfaces can match
+ * dark vs. light background from Frame 0 (preventing any white OOPIF flash on dark prototypes).
  */
 export function isDarkHtmlSrcDoc(srcDoc: string): boolean {
   if (!srcDoc) return false;
-  return DARK_HTML_TAG_RE.test(srcDoc.slice(0, 900));
+  const headSlice = srcDoc.slice(0, 900);
+  if (DARK_HTML_TAG_RE.test(headSlice)) return true;
+  if (LIGHT_HTML_TAG_RE.test(headSlice)) return false;
+  const styleSlice = srcDoc.slice(0, 4800);
+  const rootMatch = ROOT_BG_VAR_HEX_RE.exec(styleSlice);
+  if (rootMatch?.[1]) {
+    const luma = parseHexBrightness(rootMatch[1]);
+    if (luma !== null) return luma < 0.25;
+  }
+  const bodyMatch = BODY_BG_HEX_RE.exec(styleSlice);
+  if (bodyMatch?.[1]) {
+    const luma = parseHexBrightness(bodyMatch[1]);
+    if (luma !== null) return luma < 0.25;
+  }
+  return false;
 }
 
 export interface ThumbnailScaleMetrics {
@@ -339,6 +380,7 @@ function buildThumbnailReadonlyShimScript(opts: {
   stateIsNative: boolean;
   locale: UiLocale;
   awaitInitialFonts?: boolean;
+  initialAliases?: ReadonlyArray<readonly [string, string]>;
 }): string {
   const cleanScreen = (opts.filePath || 'index.html').trim().replace(/^\/+/, '') || 'index.html';
   const hasSeedStore =
@@ -784,6 +826,7 @@ function buildThumbnailReadonlyShimScript(opts: {
 
     ${buildRuntimeDynamicWebFontLoaderJs({
       awaitInitialFonts: Boolean(opts.awaitInitialFonts),
+      initialAliases: opts.initialAliases,
       notifyParentFilePathExpr: 'SCREEN',
       extraReadyMessageType: 'HIDESIGN_THUMB_FONTS_READY',
     })}
@@ -1048,6 +1091,7 @@ export function buildPrototypeThumbnailSrcDoc(opts: BuildPrototypeThumbnailSrcDo
           )
         )
       : '';
+  const autoFontResolution = resolveAutoGoogleFontResolution(doc, [explicitTweaks, normTokens]);
   const autoWebFontLink = resolveAutoGoogleFontLinkTag(doc, [explicitTweaks, normTokens]);
   const awaitInitialFonts = hasInitialWebFontsToAwait(
     doc,
@@ -1061,6 +1105,7 @@ export function buildPrototypeThumbnailSrcDoc(opts: BuildPrototypeThumbnailSrcDo
     stateIsNative,
     locale,
     awaitInitialFonts,
+    initialAliases: autoFontResolution.aliases,
   });
   const baseTokenBlock = [
     cspMetaTag,

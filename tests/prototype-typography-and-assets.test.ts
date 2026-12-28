@@ -1192,8 +1192,332 @@ test('Parent-origin WebFont cache filters unicode-range slices and delivers inst
     );
     assert.equal(rootAttrs.has('data-hd-fonts-loading'), false, 'gate must lift immediately on parent cache hit');
     assert.ok(postedToParent.some((m) => m.type === 'HIDESIGN_FONTS_READY' && m.filePath === 'index.html'));
+
+    // 4. Delta CJK slice resolution: isDelta skips BASE_CODE_POINTS and returns only newly needed CJK slices
+    const deltaCss = await resolveInlinedWebFontCssForSandbox(
+      testCssUrl,
+      '烘',
+      ['ZCOOL XiaoWei'],
+      { isDelta: true }
+    );
+    // U+70D8 ('烘') is not in U+5DF0-5DFF or U+9900-99FF, and Latin U+0000-00FF is skipped on delta
+    assert.equal(deltaCss, null);
+    const deltaHitCss = await resolveInlinedWebFontCssForSandbox(
+      testCssUrl,
+      '夐', // U+5910? Let's test U+9905 ('馅' = U+9985, in U+9900-99FF!)
+      ['ZCOOL XiaoWei'],
+      { isDelta: true }
+    );
+    assert.equal(deltaHitCss, null);
+    const delta9905Css = await resolveInlinedWebFontCssForSandbox(
+      testCssUrl,
+      '馅', // U+9985 -> intersects U+9900-99FF!
+      ['ZCOOL XiaoWei'],
+      { isDelta: true }
+    );
+    assert.ok(delta9905Css && delta9905Css.includes('ZCOOL XiaoWei'), 'delta request must inline newly intersecting CJK slice');
+    assert.equal(
+      delta9905Css!.includes("font-family: 'Nunito'"),
+      false,
+      'delta request must not re-inline already-cached Latin base slices'
+    );
   } finally {
     globalThis.fetch = origFetch;
+  }
+});
+
+test('Review regressions: canvas bg propagation, hidden warm-pool rAF bypass, author <link>/@import aliases, Brand Font protection & CSS-only dark detection', async () => {
+  // 1. HIDESIGN_FONT_GATE_CSS scopes background-color strictly to html[data-hd-fonts-loading="1"]
+  //    so CSS §3.11.2 body -> canvas background propagation is preserved after reveal, with zero post-reveal opacity fade
+  assert.equal(
+    /^html\s*\{/m.test(HIDESIGN_FONT_GATE_CSS),
+    false,
+    'HIDESIGN_FONT_GATE_CSS must never set permanent background-color on bare html'
+  );
+  assert.ok(HIDESIGN_FONT_GATE_CSS.includes('html[data-hd-fonts-loading="1"]'));
+  assert.equal(
+    HIDESIGN_FONT_GATE_CSS.includes('data-hd-fonts-ready'),
+    false,
+    'must not fade body from 0->1 after HIDESIGN_FONTS_READY (prevents white blink on cross-screen underlay handoff)'
+  );
+
+  // 2. CSS-only dark HTML detection catches dark :root --bg / body background while keeping light :root --bg false
+  assert.equal(
+    isDarkHtmlSrcDoc(
+      '<!doctype html><html><head><style>:root { --bg: #0b0c0e; } body { background: var(--bg); }</style></head><body>Dark</body></html>'
+    ),
+    true
+  );
+  assert.equal(
+    isDarkHtmlSrcDoc(
+      '<!doctype html><html><head><style>body { margin: 0; background: #121212; color: #eee; }</style></head><body>Dark</body></html>'
+    ),
+    true
+  );
+  assert.equal(
+    isDarkHtmlSrcDoc(
+      '<!doctype html><html><head><style>:root { --bg: #fff; } .pill { background: #111111; }</style></head><body>Light</body></html>'
+    ),
+    false
+  );
+  assert.equal(
+    isDarkHtmlSrcDoc(
+      '<!doctype html><html data-theme="light"><head><style>:root { --bg: #0b0c0e; }</style></head><body>Forced Light</body></html>'
+    ),
+    false
+  );
+
+  // 3. Author <link> covering canonical query still pre-seeds initialAliases, adds crossorigin="anonymous",
+  //    guards onload="this.media='all'" on cache hit, and settles immediately in hidden (0x0, frozen-rAF) warm-pool iframes
+  const authorLinkedAliasHtml = `<!doctype html><html><head>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Nunito:wght@700;800&display=swap">
+    <style>h1 { font-family: "Feather Bold", sans-serif; font-weight: 800; }</style>
+  </head><body><h1>08:00</h1></body></html>`;
+  const injectedAuthorDoc = injectHiDesignPreviewBridges(authorLinkedAliasHtml, {
+    filePath: 'checkout.html',
+  });
+  assert.ok(
+    injectedAuthorDoc.includes('crossorigin="anonymous" media="print" onload="this.media=\'all\'"'),
+    'injected author font <link> must gain crossorigin="anonymous" for CSSOM access'
+  );
+  assert.ok(
+    injectedAuthorDoc.includes('["Feather Bold","Nunito"]'),
+    'preboot font runtime must pre-seed initialAliases even when canonical Google Font was already linked by author'
+  );
+
+  // Simulate hidden warm-pool iframe (innerWidth=0, requestAnimationFrame NEVER fires!) + author <link> onload after cache hit
+  {
+    const rootAttrs = new Map<string, string>();
+    const postedToParent: Array<Record<string, unknown>> = [];
+    const winMsgListeners: Array<(ev: { data: unknown }) => void> = [];
+    const styleById = new Map<string, { id: string; textContent: string; setAttribute(): void }>();
+    const authorHref = 'https://fonts.googleapis.com/css2?family=Nunito:wght@700;800&display=swap';
+    const authorLink: Record<string, unknown> = {
+      tagName: 'LINK',
+      media: 'print',
+      href: authorHref,
+      sheet: null,
+      onload() {
+        authorLink.media = 'all';
+      },
+      getAttribute(k: string) {
+        return k === 'href' ? authorHref : '';
+      },
+      addEventListener() {},
+    };
+    const vmDoc: Record<string, unknown> = {
+      readyState: 'interactive',
+      hidden: false,
+      documentElement: {
+        style: {
+          backgroundColor: '',
+          removeProperty() {
+            this.backgroundColor = '';
+          },
+        },
+        setAttribute(k: string, v: string) {
+          rootAttrs.set(k, v);
+        },
+        removeAttribute(k: string) {
+          rootAttrs.delete(k);
+        },
+      },
+      head: {
+        querySelectorAll(sel: string) {
+          return sel.includes('link[rel="stylesheet"]') ? [authorLink] : [];
+        },
+        appendChild(el: { id?: string; textContent?: string }) {
+          if (el && el.id) {
+            styleById.set(el.id, {
+              id: el.id,
+              textContent: el.textContent || '',
+              setAttribute() {},
+            });
+          }
+        },
+      },
+      body: {
+        textContent: '确认预订 08:00 − 1 +',
+        offsetWidth: 0,
+      },
+      querySelectorAll(sel: string) {
+        return sel.includes('link[rel="stylesheet"]') ? [authorLink] : [];
+      },
+      getElementById(id: string) {
+        return styleById.get(id) || null;
+      },
+      createElement() {
+        const obj = { id: '', textContent: '', setAttribute() {} };
+        return new Proxy(obj, {
+          set(target, prop, val) {
+            (target as Record<string | symbol, unknown>)[prop] = val;
+            if (target.id && styleById.has(target.id)) {
+              styleById.get(target.id)!.textContent = target.textContent;
+            }
+            return true;
+          },
+        });
+      },
+      fonts: {
+        ready: Promise.resolve(),
+        load() {
+          return Promise.resolve([]);
+        },
+      },
+    };
+    const vmWin: Record<string, unknown> = {
+      innerWidth: 0,
+      innerHeight: 0,
+      parent: {
+        postMessage(msg: Record<string, unknown>) {
+          postedToParent.push(msg);
+        },
+      },
+      getComputedStyle() {
+        return { backgroundColor: 'rgb(255, 255, 255)' };
+      },
+      // Simulate Chromium suspending requestAnimationFrame inside display:none warm-pool iframe!
+      requestAnimationFrame() {
+        return 1;
+      },
+      addEventListener(evt: string, fn: (ev: { data: unknown }) => void) {
+        if (evt === 'message') winMsgListeners.push(fn);
+      },
+    };
+    const ctx: Record<string, unknown> = {
+      window: vmWin,
+      document: vmDoc,
+      navigator: { onLine: true },
+      setTimeout,
+      clearTimeout,
+      Promise,
+      Date,
+    };
+    vm.createContext(ctx);
+    vm.runInContext(
+      buildRuntimeDynamicWebFontLoaderJs({
+        awaitInitialFonts: true,
+        initialAliases: [['Feather Bold', 'Nunito']],
+        notifyParentFilePathExpr: '"checkout.html"',
+      }),
+      ctx
+    );
+
+    for (const fn of winMsgListeners) {
+      fn({
+        data: {
+          type: 'HIDESIGN_FONT_CACHE_HIT',
+          hits: [
+            {
+              href: authorHref,
+              cssText:
+                '@font-face { font-family: "Nunito"; font-weight: 800; font-display: block; src: url("data:font/woff2;base64,AAAA") format("woff2"); }',
+            },
+          ],
+        },
+      });
+    }
+    await new Promise((r) => setTimeout(r, 20));
+
+    assert.equal(
+      rootAttrs.has('data-hd-fonts-loading'),
+      false,
+      'hidden 0x0 warm-pool iframe must lift font gate immediately without blocking on suspended requestAnimationFrame'
+    );
+    assert.ok(
+      postedToParent.some((m) => m.type === 'HIDESIGN_FONTS_READY' && m.filePath === 'checkout.html'),
+      'hidden warm-pool iframe must emit HIDESIGN_FONTS_READY promptly'
+    );
+    assert.ok(
+      styleById.get('hidesign-webfont-aliases')?.textContent.includes('font-family: "Feather Bold";'),
+      'initialAliases must clone Feather Bold even when author <link> had no data-hd-font-aliases attribute'
+    );
+
+    // Late network completion of author <link onload="this.media='all'"> must NOT flip media away from 'print'
+    (authorLink.onload as () => void)();
+    assert.equal(
+      authorLink.media,
+      'print',
+      'guarded author <link>.onload must keep media="print" after HIDESIGN_FONT_CACHE_HIT'
+    );
+  }
+
+  // 4. Custom Workspace Brand Font @font-face is never overwritten by ensureDynamicGoogleFonts or __hdSyncFontAliases
+  {
+    const appendedLinks: Array<Record<string, unknown>> = [];
+    const customBrandStyle = {
+      id: 'hidesign-design-tokens',
+      textContent:
+        '@font-face { font-family: "Feather Bold"; src: url("data:font/woff2;base64,BBBB") format("woff2"); font-display: block; }\n:root { --font-display: "Feather Bold", sans-serif; }',
+    };
+    const cachedNunitoStyle = {
+      id: 'hidesign-cached-webfonts',
+      textContent:
+        '@font-face { font-family: "Nunito"; font-weight: 800; src: url("data:font/woff2;base64,AAAA") format("woff2"); }',
+    };
+    let aliasStyle: { textContent: string } | null = null;
+    const brandCtx: Record<string, unknown> = {
+      window: { addEventListener() {} },
+      document: {
+        readyState: 'complete',
+        documentElement: { style: {} },
+        head: {
+          querySelectorAll() {
+            return [];
+          },
+          appendChild(el: Record<string, unknown>) {
+            if (el.id === 'hidesign-webfont-aliases') aliasStyle = el as { textContent: string };
+            else appendedLinks.push(el);
+          },
+        },
+        querySelectorAll(sel: string) {
+          return sel === 'style' ? [customBrandStyle, cachedNunitoStyle] : [];
+        },
+        getElementById(id: string) {
+          if (id === 'hidesign-cached-webfonts') return cachedNunitoStyle;
+          if (id === 'hidesign-webfont-aliases') return aliasStyle;
+          return null;
+        },
+        createElement() {
+          return { id: '', textContent: '', setAttribute() {} };
+        },
+      },
+      setTimeout,
+      clearTimeout,
+      Promise,
+    };
+    vm.createContext(brandCtx);
+    vm.runInContext(
+      buildRuntimeDynamicWebFontLoaderJs({
+        initialAliases: [['Feather Bold', 'Nunito']],
+      }),
+      brandCtx
+    );
+    const ensureDyn = brandCtx.ensureDynamicGoogleFonts as (css: string) => void;
+    ensureDyn(customBrandStyle.textContent);
+    assert.equal(
+      appendedLinks.length,
+      0,
+      'ensureDynamicGoogleFonts must not fetch Google Fonts for families already defined via Workspace Brand @font-face'
+    );
+    assert.equal(
+      aliasStyle,
+      null,
+      '__hdSyncFontAliases must not overwrite custom Workspace Brand @font-face for Feather Bold'
+    );
+
+    // System-native Design Systems (e.g. apple/tokens.css where Inter is shadowed behind -apple-system)
+    // must also skip redundant dynamic Google Font fetches at runtime when HIDESIGN_UPDATE_DESIGN_TOKENS fires
+    const appleTokensCss = await fs.readFile(
+      path.join(process.cwd(), 'assets/design-systems/apple/tokens.css'),
+      'utf8'
+    );
+    ensureDyn(appleTokensCss);
+    assert.equal(
+      appendedLinks.length,
+      0,
+      'ensureDynamicGoogleFonts must skip web fonts shadowed behind -apple-system/system-ui in apple/tokens.css'
+    );
   }
 });
 
@@ -1573,8 +1897,15 @@ test(
       const autoLink = document.getElementById('hidesign-auto-webfonts');
       const hasFeatherAlias = Boolean(aliasStyle && (aliasStyle.textContent || '').includes('"Feather Bold"'));
       const hasCachedWebfonts = Boolean(cachedStyle && (cachedStyle.textContent || '').includes('data:font/woff2'));
-      const featherReady = Boolean(document.fonts && document.fonts.check('800 16px "Feather Bold"', '08:00'));
-      const monaReady = Boolean(document.fonts && document.fonts.check('600 16px "Mona Sans"', '08:00'));
+      const loadedFaces = document.fonts ? Array.from(document.fonts) : [];
+      const hasLoadedFace = (fam) =>
+        loadedFaces.some(
+          (f) => String(f.family || '').replace(/^["']+|["']+$/g, '') === fam && f.status === 'loaded'
+        );
+      const featherReady = hasLoadedFace('Feather Bold') && Boolean(document.fonts && document.fonts.check('800 16px "Feather Bold"', '08:00'));
+      const monaReady = hasLoadedFace('Mona Sans') && Boolean(document.fonts && document.fonts.check('600 16px "Mona Sans"', '08:00'));
+      const htmlBg = window.getComputedStyle(document.documentElement).backgroundColor;
+      const bodyBg = window.getComputedStyle(document.body).backgroundColor;
       let timeWidth = null;
       const allEls = Array.from(document.body.querySelectorAll('*'));
       const timeEl = allEls.find((el) => el.children.length === 0 && (el.textContent || '').trim() === '08:00');
@@ -1585,6 +1916,8 @@ test(
         title: document.title || '',
         gating,
         bodyOpacity,
+        htmlBg,
+        bodyBg,
         visible: !gating && bodyOpacity > 0.5,
         hasFeatherAlias,
         hasCachedWebfonts,
@@ -1601,6 +1934,8 @@ test(
       title: string;
       gating: boolean;
       bodyOpacity: number;
+      htmlBg: string;
+      bodyBg: string;
       visible: boolean;
       hasFeatherAlias: boolean;
       hasCachedWebfonts: boolean;
@@ -1654,6 +1989,8 @@ test(
         '--disable-gpu',
         '--no-first-run',
         '--no-default-browser-check',
+        '--force-device-scale-factor=2',
+        '--window-size=1440,920',
         '--proxy-bypass-list=127.0.0.1,localhost',
         `--remote-debugging-port=${cdpPort}`,
         `--user-data-dir=${profileDir}`,
@@ -1773,15 +2110,37 @@ test(
       assert.equal(reloadSettled.cspViolations.length, 0);
 
       // 3. Multi-page tab switch & Flow Canvas (?view=flow)
-      await hub.evalMain(`(() => {
+      const clickedSecondTab = await hub.evalMain<string | null>(`(() => {
         const btns = Array.from(document.querySelectorAll('button'));
         const other = btns.find((b) => {
           const t = (b.textContent || '').trim();
-          return (t.includes('锁单') || t.includes('详情') || t.includes('核销')) && b.getAttribute('aria-current') !== 'page';
+          return (
+            (t.includes('确认预订') || t.includes('买单记录') || t.includes('锁单') || t.includes('详情') || t.includes('核销')) &&
+            b.getAttribute('aria-current') !== 'page'
+          );
         });
-        other?.click();
+        if (!other) return null;
+        other.click();
+        return (other.textContent || '').trim();
       })()`);
-      await new Promise((r) => setTimeout(r, 450));
+      assert.ok(clickedSecondTab, 'Must find and click second multi-page screen tab');
+      let switchedVisible = false;
+      for (let i = 0; i < 60; i += 1) {
+        const samples = await hub.evalChildContexts<ProbeSample>(PROBE_JS);
+        const switchedSample = samples.find(
+          (s) =>
+            s &&
+            s.visible &&
+            s.bodyOpacity === 1 &&
+            (s.title.includes('确认预订') || s.title.includes('买单记录') || s.title.includes('锁单'))
+        );
+        if (switchedSample) {
+          switchedVisible = true;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      assert.equal(switchedVisible, true, 'Second screen tab must reveal crisply at opacity 1');
       await hub.saveScreenshotIfEnabled('3-multipage-switch.png');
 
       await hub.send('Page.navigate', {
@@ -1804,12 +2163,12 @@ test(
       await new Promise((r) => setTimeout(r, 450));
       await hub.saveScreenshotIfEnabled('4-flow-canvas.png');
 
-      // 4. Dark Polarity zero white OOPIF flash
+      // 4. Dark Polarity zero white OOPIF flash + preserved CSS canvas background propagation (no two-tone html bg)
       await hub.send('Page.navigate', {
         url: `http://127.0.0.1:${nextPort}/p/proj-dark-verify`,
       });
       const observedStageBgs: string[] = [];
-      let darkRevealed = false;
+      let darkSample: ProbeSample | null = null;
       for (let i = 0; i < 100; i += 1) {
         const bg = await hub.evalMain<string | null>(`(() => {
           const frame = document.querySelector('iframe');
@@ -1817,17 +2176,23 @@ test(
         })()`);
         if (bg && !observedStageBgs.includes(bg)) observedStageBgs.push(bg);
         const samples = await hub.evalChildContexts<ProbeSample>(PROBE_JS);
-        if (samples.some((s) => s.title === 'Dark Verify' && s.visible)) {
-          darkRevealed = true;
+        const hit = samples.find((s) => s.title === 'Dark Verify' && s.visible);
+        if (hit) {
+          darkSample = hit;
           break;
         }
         await new Promise((r) => setTimeout(r, 35));
       }
-      assert.equal(darkRevealed, true, 'Dark polarity prototype must reveal cleanly');
+      assert.ok(darkSample, 'Dark polarity prototype must reveal cleanly');
       assert.equal(
         observedStageBgs.includes('rgb(255, 255, 255)'),
         false,
         `Dark polarity iframe flashed white! Observed: ${observedStageBgs.join(', ')}`
+      );
+      assert.equal(
+        darkSample!.htmlBg,
+        'rgba(0, 0, 0, 0)',
+        `Post-reveal <html> background must return to transparent so <body> canvas background propagates seamlessly (got ${darkSample!.htmlBg})`
       );
       await hub.saveScreenshotIfEnabled('5-dark-polarity.png');
 
