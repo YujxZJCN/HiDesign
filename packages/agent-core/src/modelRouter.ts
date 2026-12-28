@@ -543,7 +543,7 @@ export function formatModelErrorForUser(
     }
     return {
       error: (bestMessage || raw || `${cliName} 调用失败`).slice(0, 220),
-      hint: `请打开右上角「模型配置」检查 ${cliName} 登录状态并运行连通性测试。`,
+      hint: `请打开右上角「模型配置」检查 ${cliName} 登录状态并点击「测试连接」排查。`,
     };
   }
 
@@ -701,7 +701,7 @@ export function formatModelErrorForUser(
   }
   return {
     error: (bestMessage || (statusCode ? `模型接口请求失败 (HTTP ${statusCode})` : '模型接口调用失败')).slice(0, 220),
-    hint: '可点击下方「重试」或打开「模型配置」运行连通性测试排查。',
+    hint: '可点击下方「重试」，或打开「模型配置」点击「测试连接」排查。',
   };
 }
 
@@ -1854,7 +1854,7 @@ export async function testModelConnectivity(
       visionSupported: isVisionCapableModel(provider, byok?.model || '', byok?.visionSupported),
       visionSource: typeof byok?.visionSupported === 'boolean' ? 'manual' : 'heuristic',
       error: '未检测到可用的 API Key',
-      hint: '请先填入 API Key 或保存至服务端密钥保险箱后再测试。',
+      hint: '请先填写 API Key 后再测试连接。',
     };
   }
 

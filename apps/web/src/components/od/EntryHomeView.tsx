@@ -104,6 +104,7 @@ interface EntryHomeViewProps {
   tokensBySlug: Record<string, string>;
   isLiveModel: boolean;
   modelLabel: string;
+  modelTooltip?: string;
   creating: boolean;
   selectedDesignSystemSlug?: string;
   selectedDesignSystemLocked?: boolean;
@@ -867,6 +868,7 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
   tokensBySlug,
   isLiveModel,
   modelLabel,
+  modelTooltip,
   creating,
   selectedDesignSystemSlug,
   selectedDesignSystemLocked,
@@ -1471,6 +1473,11 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
         <div className="min-w-[202px] shrink-0 border-t border-black/[0.07] pt-2.5">
           <button
             onClick={onOpenModelSettings}
+            title={
+              isLiveModel
+                ? `当前模型：${t(modelTooltip || modelLabel)}`
+                : '尚未配置模型或本地 CLI，点击配置'
+            }
             className="flex w-full items-center justify-between rounded-[6px] px-2 py-1.5 text-left text-[12px] text-[#68665f] transition hover:bg-black/[0.04] hover:text-[#181715]"
           >
             <span className="flex min-w-0 items-center gap-2">

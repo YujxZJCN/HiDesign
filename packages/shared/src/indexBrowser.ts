@@ -132,6 +132,124 @@ export function formatModelDisplayLabel(
   return trimmed.split('/').pop() || trimmed || provider;
 }
 
+export function formatProviderBadgeLabel(
+  provider: AiProviderId,
+  locale: UiLocale = 'zh'
+): string {
+  switch (provider) {
+    case 'local-codex':
+      return locale === 'en' ? 'Codex Local' : 'Codex 本地';
+    case 'local-claude':
+      return locale === 'en' ? 'Claude Local' : 'Claude 本地';
+    case 'openrouter':
+      return 'OpenRouter';
+    case 'anthropic':
+      return 'Anthropic';
+    case 'google':
+      return 'Google';
+    case 'openai':
+      return 'OpenAI';
+    case 'deepseek':
+      return 'DeepSeek';
+  }
+}
+
+export interface SavedModelIdentityLike {
+  id: string;
+  provider: AiProviderId;
+  model: string;
+  baseUrl?: string;
+}
+
+function isDefaultLocalCliModel(m: Pick<SavedModelIdentityLike, 'provider' | 'model'>): boolean {
+  const trimmed = (m.model || '').trim().toLowerCase();
+  return isLocalCliProvider(m.provider) && (!trimmed || trimmed === LOCAL_CLI_DEFAULT_MODEL);
+}
+
+export function formatSavedModelGatewaySuffix(
+  m: SavedModelIdentityLike,
+  list: ReadonlyArray<Pick<SavedModelIdentityLike, 'id' | 'provider' | 'model'>>,
+  locale: UiLocale = 'zh'
+): string {
+  if (isLocalCliProvider(m.provider)) return '';
+  const trimmed = (m.model || '').trim();
+  const hasCollision = list.some(
+    (other) =>
+      other.id !== m.id && other.provider === m.provider && (other.model || '').trim() === trimmed
+  );
+  if (!hasCollision) return '';
+  if (m.baseUrl) {
+    try {
+      return ` (${new URL(m.baseUrl).host})`;
+    } catch {
+      return ` (${m.baseUrl})`;
+    }
+  }
+  return locale === 'en' ? ' (Official)' : ' (官方直连)';
+}
+
+export function formatSavedModelOptionLabel(
+  m: SavedModelIdentityLike,
+  list: ReadonlyArray<Pick<SavedModelIdentityLike, 'id' | 'provider' | 'model'>>,
+  locale: UiLocale = 'zh'
+): string {
+  const modelLabel = isDefaultLocalCliModel(m)
+    ? locale === 'en'
+      ? 'CLI Default'
+      : 'CLI 默认'
+    : formatModelDisplayLabel(m.provider, m.model, locale);
+  const gatewaySuffix = formatSavedModelGatewaySuffix(m, list, locale);
+  const providerLabel = formatProviderBadgeLabel(m.provider, locale);
+  return `${modelLabel}${gatewaySuffix} · ${providerLabel}`;
+}
+
+export function formatSavedModelSummaryLabel(
+  m: SavedModelIdentityLike,
+  list: ReadonlyArray<Pick<SavedModelIdentityLike, 'id' | 'provider' | 'model'>>,
+  locale: UiLocale = 'zh'
+): string {
+  const modelLabel = isDefaultLocalCliModel(m)
+    ? locale === 'en'
+      ? 'CLI Default'
+      : 'CLI 默认'
+    : formatModelDisplayLabel(m.provider, m.model, locale);
+  const gatewaySuffix = formatSavedModelGatewaySuffix(m, list, locale);
+  const hasCrossProviderSameModel = list.some(
+    (other) =>
+      other.id !== m.id &&
+      other.provider !== m.provider &&
+      ((isDefaultLocalCliModel(m) && isDefaultLocalCliModel(other)) ||
+        (other.model || '').trim() === (m.model || '').trim())
+  );
+  if (hasCrossProviderSameModel) {
+    return `${modelLabel}${gatewaySuffix} · ${formatProviderBadgeLabel(m.provider, locale)}`;
+  }
+  return `${modelLabel}${gatewaySuffix}`;
+}
+
+export function formatActiveModelTriggerLabel(
+  m: SavedModelIdentityLike,
+  list: ReadonlyArray<Pick<SavedModelIdentityLike, 'id' | 'provider' | 'model'>>,
+  locale: UiLocale = 'zh'
+): string {
+  if (isDefaultLocalCliModel(m)) {
+    return getAiProviderShortTag(m.provider, locale);
+  }
+  const baseLabel = `${formatModelDisplayLabel(m.provider, m.model, locale)}${formatSavedModelGatewaySuffix(m, list, locale)}`;
+  const trimmed = (m.model || '').trim();
+  const hasCrossProviderSameModel = list.some(
+    (other) =>
+      other.id !== m.id &&
+      other.provider !== m.provider &&
+      !isDefaultLocalCliModel(other) &&
+      (other.model || '').trim() === trimmed
+  );
+  if (hasCrossProviderSameModel) {
+    return `${baseLabel} · ${formatProviderBadgeLabel(m.provider, locale)}`;
+  }
+  return baseLabel;
+}
+
 export interface LocalCliRuntimeStatus {
   provider: LocalCliProviderId;
   label: string;
