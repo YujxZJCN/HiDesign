@@ -11,11 +11,15 @@ import test from 'node:test';
 import { formatModelErrorForUser } from '@hidesign/agent-core';
 import { computeNextVaultEntryOnUpdateRouting } from '@hidesign/db';
 import {
+  evaluateStageWorkflow,
   formatActiveModelTriggerLabel,
+  formatModelRoutingTooltipSummary,
   formatSavedModelOptionLabel,
   LOCAL_CLI_DEFAULT_MODEL,
+  type AuthUser,
   type ByokProviderConfig,
   type ByokVaultStatus,
+  type ProjectRecord,
 } from '@hidesign/shared';
 import {
   ensureEnglishExactCatalogLoaded,
@@ -23,7 +27,9 @@ import {
   UI_LOCALE_COOKIE_NAME,
 } from '@hidesign/shared/i18n';
 import { ModelSettingsModal } from '../apps/web/src/components/StudioModals';
+import { ProjectChatPane } from '../apps/web/src/components/od/ProjectChatPane';
 import { WorkspaceChrome } from '../apps/web/src/components/od/WorkspaceChrome';
+import { checkRequestByokPermission, checkWorkspacePermission } from '../apps/web/src/lib/authz';
 import { resolveEffectiveByokForTest } from '../apps/web/src/lib/byokTestUtils';
 import { I18nProvider } from '../apps/web/src/lib/i18n';
 
@@ -844,6 +850,289 @@ test('Entry-point model triggers, non-default saved draft states, and routing/te
   assert.equal(CJK_RE.test(translateUiText(genericCloudDiag.hint || '', 'en')), false);
 });
 
+test('Per-task routing visibility across pills, tooltips & ProjectChatPane, exclusive Default dark pill, live header vision badge, and RBAC plain-language errors', async () => {
+  await ensureEnglishExactCatalogLoaded();
+
+  const savedModels = [
+    {
+      id: 'openai::gpt-5.4',
+      provider: 'openai' as const,
+      model: 'gpt-5.4',
+      baseUrl: 'https://relay.example.com/v1',
+      keyPreview: 'sk-demo•••0001',
+      visionOverride: true,
+      visionSupported: true,
+      updatedAt: '2026-12-28T10:00:00.000Z',
+    },
+    {
+      id: 'openai::gpt-5.2-pro',
+      provider: 'openai' as const,
+      model: 'gpt-5.2-pro',
+      baseUrl: 'https://relay.example.com/v1',
+      keyPreview: 'sk-demo•••0001',
+      visionSupported: true,
+      updatedAt: '2026-12-28T09:59:00.000Z',
+    },
+    {
+      id: 'openai::deepseek-flash',
+      provider: 'openai' as const,
+      model: 'deepseek-flash',
+      baseUrl: 'https://relay.example.com/v1',
+      keyPreview: 'sk-demo•••0001',
+      visionSupported: false,
+      updatedAt: '2026-12-28T09:58:00.000Z',
+    },
+    {
+      id: 'local-codex::gpt-5.2-pro',
+      provider: 'local-codex' as const,
+      model: 'gpt-5.2-pro',
+      keyPreview: '本地 CLI 授权',
+      visionSupported: true,
+      updatedAt: '2026-12-28T09:57:00.000Z',
+    },
+  ];
+
+  // 1. formatModelRoutingTooltipSummary stays unchanged without overrides and surfaces Q&A / Build overrides cleanly
+  assert.equal(
+    formatModelRoutingTooltipSummary(savedModels[0], savedModels, {}, 'zh'),
+    'gpt-5.4 · OpenAI'
+  );
+  assert.equal(
+    formatModelRoutingTooltipSummary(
+      savedModels[0],
+      savedModels,
+      {
+        fastModelId: 'openai::deepseek-flash',
+        flagshipModelId: 'local-codex::gpt-5.2-pro',
+      },
+      'zh'
+    ),
+    'gpt-5.4 · OpenAI（问答：deepseek-flash；生成：gpt-5.2-pro · Codex 本地）'
+  );
+  assert.equal(
+    formatModelRoutingTooltipSummary(
+      savedModels[0],
+      savedModels,
+      {
+        fastModelId: 'openai::deepseek-flash',
+        flagshipModelId: 'local-codex::gpt-5.2-pro',
+      },
+      'en'
+    ),
+    'gpt-5.4 · OpenAI (Q&A: deepseek-flash; Build: gpt-5.2-pro · Codex Local)'
+  );
+  assert.equal(
+    translateUiText(
+      '当前模型：gpt-5.4 · OpenAI（问答：deepseek-flash；生成：gpt-5.2-pro · Codex 本地）',
+      'en'
+    ),
+    'Active model: gpt-5.4 · OpenAI (Q&A: deepseek-flash; Build: gpt-5.2-pro · Codex Local)'
+  );
+  assert.equal(
+    translateUiText('已保存模型配置：gpt-4o (官方直连) · OpenAI', 'en'),
+    'Saved model settings: gpt-4o (Official) · OpenAI'
+  );
+  assert.equal(
+    translateUiText('已启用本地 CLI：gpt-5.2-pro · Codex 本地', 'en'),
+    'Enabled Local CLI: gpt-5.2-pro · Codex Local'
+  );
+
+  // 2. Viewing a non-default saved model (`local-codex::gpt-5.2-pro`) keeps solid-black fill ONLY on Default pill,
+  //    marks non-default pill with `data-saved-model-editing="true"`, shows `问答` / `生成` pill tags & `恢复默认` button,
+  //    and live-reflects `draft.visionSupported === false` (`仅文本` / `Text Only`) in Section 3 header!
+  const routedVault: ByokVaultStatus = {
+    configured: true,
+    provider: 'openai',
+    model: 'gpt-5.4',
+    baseUrl: 'https://relay.example.com/v1',
+    keyPreview: 'sk-demo•••0001',
+    visionOverride: true,
+    visionSupported: true,
+    activeModelId: 'openai::gpt-5.4',
+    fastModelId: 'openai::deepseek-flash',
+    flagshipModelId: 'local-codex::gpt-5.2-pro',
+    autoFailoverEnabled: true,
+    savedModels,
+  };
+
+  const editingNonDefaultZh = renderModal('zh', {
+    open: true,
+    config: {
+      provider: 'local-codex',
+      model: 'gpt-5.2-pro',
+      baseUrl: '',
+      apiKey: '',
+      visionSupported: false,
+    },
+    vaultStatus: routedVault,
+    usage: null,
+    canManageVault: true,
+    onSaveVault: asyncNoop,
+    onSelectSavedModel: asyncNoop,
+    onDeleteSavedModel: asyncNoop,
+    onUpdateModelRouting: asyncNoop,
+    onClearVault: asyncNoop,
+    onClose: noop,
+  });
+  assert.ok(editingNonDefaultZh.includes('data-saved-model-editing="true"'));
+  assert.ok(editingNonDefaultZh.includes('>问答<'));
+  assert.ok(editingNonDefaultZh.includes('>生成<'));
+  assert.ok(editingNonDefaultZh.includes('data-reset-task-routing="true"'));
+  assert.ok(editingNonDefaultZh.includes('>恢复默认<'));
+  assert.ok(editingNonDefaultZh.includes('已存模型参数'));
+  // Header badge reflects draft.visionSupported === false ("仅文本") instead of stale saved visionSupported === true
+  assert.match(editingNonDefaultZh, /本机授权<\/span><\/span><span[^>]*>仅文本<\/span>/);
+
+  const editingNonDefaultEn = renderModal('en', {
+    open: true,
+    config: {
+      provider: 'local-codex',
+      model: 'gpt-5.2-pro',
+      baseUrl: '',
+      apiKey: '',
+      visionSupported: false,
+    },
+    vaultStatus: routedVault,
+    usage: null,
+    canManageVault: true,
+    onSaveVault: asyncNoop,
+    onSelectSavedModel: asyncNoop,
+    onDeleteSavedModel: asyncNoop,
+    onUpdateModelRouting: asyncNoop,
+    onClearVault: asyncNoop,
+    onClose: noop,
+  });
+  assertZeroLeakedCjk('non-default routed & live vision header EN', editingNonDefaultEn);
+  assert.ok(editingNonDefaultEn.includes('>Q&amp;A<'));
+  assert.ok(editingNonDefaultEn.includes('>Build<'));
+  assert.ok(editingNonDefaultEn.includes('>Reset to Default<'));
+  assert.match(editingNonDefaultEn, /Local CLI<\/span><\/span><span[^>]*>Text Only<\/span>/);
+
+  // 3. ProjectChatPane surfaces `按任务` / `By task` badge and full routing tooltip when task overrides differ from Default
+  const blankProj: ProjectRecord = {
+    id: 'proj-routing-1',
+    workspaceId: 'ws-1',
+    name: 'Routing Clarity Test',
+    slug: 'routing-clarity-test',
+    activeStage: 'prototype',
+    activeScreenFilePath: 'index.html',
+    files: {},
+    messages: [],
+    versions: [],
+    critiqueItems: [],
+    comments: [],
+    productGraph: {
+      brief: '',
+      designSystemSlug: 'vercel',
+      tensionCards: [],
+      genuiSurfaces: [],
+      screens: [],
+      decisions: [],
+      wireframeStyleSlug: 'wireframe-greybox',
+      wireframeDevice: 'desktop',
+      wireframeLayout: 'auto',
+    },
+    createdAt: '2026-12-28T10:00:00.000Z',
+    updatedAt: '2026-12-28T10:00:00.000Z',
+  };
+  const workflow = evaluateStageWorkflow(blankProj);
+  const chatPropsBase = {
+    project: blankProj,
+    stage: 'prototype' as const,
+    workflow,
+    activeFilePath: 'index.html',
+    catalog: null,
+    byok: {
+      provider: 'openai' as const,
+      model: 'gpt-5.4',
+      baseUrl: 'https://relay.example.com/v1',
+      apiKey: 'sk-demo',
+    },
+    vaultProvider: 'openai' as const,
+    savedModels,
+    activeModelId: 'openai::gpt-5.4',
+    fastModelId: 'openai::deepseek-flash',
+    flagshipModelId: 'local-codex::gpt-5.2-pro',
+    streaming: { active: false, thinking: '', text: '', toolSteps: [] },
+    queuedItems: [],
+    quotedContext: null,
+    onClearQuote: noop,
+    onSetQuote: noop,
+    onCollapse: noop,
+    onSwitchStage: noop,
+    onExecuteStageProposal: noop,
+    onSelectDesignSystem: noop,
+    onOpenDesignSystemPreview: noop,
+    onOpenCreateDesignSystem: noop,
+    onRespondGenUI: noop,
+    onSendMessage: asyncNoop,
+    onEnqueueMessage: noop,
+    onRemoveQueuedItem: noop,
+    onStopStreaming: noop,
+    onSelectSavedModel: noop,
+    onOpenModelSettings: noop,
+  };
+
+  const chatZh = renderToStaticMarkup(
+    React.createElement(
+      I18nProvider,
+      { initialLocale: 'zh' },
+      React.createElement(ProjectChatPane, chatPropsBase)
+    )
+  );
+  assert.ok(chatZh.includes('>按任务<'));
+  assert.ok(
+    chatZh.includes(
+      'title="当前模型：gpt-5.4 · OpenAI（问答：deepseek-flash；生成：gpt-5.2-pro · Codex 本地）"'
+    )
+  );
+
+  const chatEn = renderToStaticMarkup(
+    React.createElement(
+      I18nProvider,
+      { initialLocale: 'en' },
+      React.createElement(ProjectChatPane, chatPropsBase)
+    )
+  );
+  assertZeroLeakedCjk('ProjectChatPane task routing EN', chatEn);
+  assert.ok(chatEn.includes('>By task<'));
+  assert.ok(
+    chatEn.includes(
+      'title="Active model: gpt-5.4 · OpenAI (Q&amp;A: deepseek-flash; Build: gpt-5.2-pro · Codex Local)"'
+    )
+  );
+
+  // 4. RBAC authz errors contain zero legacy "密钥保险箱" jargon and translate cleanly to EN
+  const editorUser: AuthUser = {
+    id: 'u-editor',
+    email: 'editor@example.com',
+    name: 'Editor',
+    role: 'editor',
+    workspaceId: 'ws-1',
+    workspaceName: 'Studio',
+    isWorkspaceOwner: false,
+  };
+  const deniedZhResp = checkWorkspacePermission(
+    editorUser,
+    'vault:manage',
+    new Request('http://127.0.0.1:3000/api/settings/byok')
+  );
+  assert.ok(deniedZhResp);
+  const deniedZhJson = (await deniedZhResp!.json()) as { error: string };
+  assert.equal(deniedZhJson.error.includes('密钥保险箱'), false);
+
+  const deniedOverrideEnResp = checkRequestByokPermission(
+    editorUser,
+    { provider: 'openai', model: 'gpt-4o', apiKey: 'sk-override' },
+    new Request('http://127.0.0.1:3000/api/agent/stream', {
+      headers: { 'x-hidesign-locale': 'en' },
+    })
+  );
+  assert.ok(deniedOverrideEnResp);
+  const deniedOverrideEnJson = (await deniedOverrideEnResp!.json()) as { error: string };
+  assert.equal(CJK_RE.test(deniedOverrideEnJson.error), false);
+});
+
 function findChromeBinary(): string | null {
   const candidates = [
     process.env.CHROME_BIN,
@@ -1192,6 +1481,10 @@ test(
         await new Promise((r) => setTimeout(r, 200));
 
         const localText = dlg.textContent || "";
+        const localDarkPillCount = [...dlg.querySelectorAll("div.inline-flex")].filter((el) =>
+          el.className.includes("bg-[#181715]")
+        ).length;
+        const localEditingOutlineCount = dlg.querySelectorAll("[data-saved-model-editing=true]").length;
         const dr = dlg.getBoundingClientRect();
         let localOverflowCount = 0;
         for (const el of dlg.querySelectorAll("*")) {
@@ -1230,6 +1523,8 @@ test(
           localHeaderHasSavedModel: localText.includes("Saved Model"),
           localHasSaveAndSetDefault: localText.includes("Save & Set Default"),
           localHasBackToDefault: localText.includes("Back to default"),
+          localDarkPillCount,
+          localEditingOutlineCount,
           localOverflowCount,
           localHasCjk: /[\\u4e00-\\u9fff\\u3000-\\u303f\\uff00-\\uffef]/.test(localText),
           roundtripCloudBaseUrl,
@@ -1248,6 +1543,8 @@ test(
       assert.equal(tabAndEntryCheck.localHeaderHasSavedModel, true);
       assert.equal(tabAndEntryCheck.localHasSaveAndSetDefault, true);
       assert.equal(tabAndEntryCheck.localHasBackToDefault, true);
+      assert.equal(tabAndEntryCheck.localDarkPillCount, 1);
+      assert.equal(tabAndEntryCheck.localEditingOutlineCount, 1);
       assert.equal(tabAndEntryCheck.localOverflowCount, 0);
       assert.equal(tabAndEntryCheck.localHasCjk, false);
       assert.equal(
@@ -1255,6 +1552,206 @@ test(
         'https://very-long-enterprise-llm-gateway-primary.example.com/v1'
       );
       assert.equal(tabAndEntryCheck.anthropicAddNewBaseUrl, '');
+
+      // 4. Live header vision badge sync, non-clobbering pill delete while on Local CLI & while typing unsaved key,
+      //    task routing Auto-assign + Reset, and 260px ProjectChatPane inline model popover torture check
+      const liveSyncAndChatCheck = await evalJs<{
+        visionHeaderAfterTextOnly: boolean;
+        stayedOnLocalAfterUnrelatedDelete: boolean;
+        preservedTypedApiKeyAfterDelete: string;
+        hasResetAfterAutoAssign: boolean;
+        hasQaPillBadge: boolean;
+        hasResetAfterClickReset: boolean;
+        chatTriggerHasByTask: boolean;
+        chatPopoverOverflowCount: number;
+        chatPopoverHasRoutingBanner: boolean;
+        chatPopoverHasCjk: boolean;
+      }>(`(async () => {
+        const dlg = document.querySelector("[role=dialog]");
+        // Return to default model first
+        const backBtn = [...dlg.querySelectorAll("button")].find((b) =>
+          (b.textContent || "").includes("Back to default") || (b.textContent || "").includes("Cancel Add")
+        );
+        backBtn?.click();
+        await new Promise((r) => setTimeout(r, 150));
+
+        // Toggle Image Input -> Text Only and confirm Section 3 header badge updates live from "Supports Images" to "Text Only"
+        const textOnlyBtn = [...dlg.querySelectorAll("button")].find(
+          (b) => (b.textContent || "").trim() === "Text Only"
+        );
+        textOnlyBtn?.click();
+        await new Promise((r) => setTimeout(r, 100));
+        const headerBadges = [...dlg.querySelectorAll("span")].map((s) => (s.textContent || "").trim());
+        const keySavedIdx = headerBadges.indexOf("Key saved");
+        const visionHeaderAfterTextOnly =
+          keySavedIdx >= 0 && headerBadges.slice(keySavedIdx, keySavedIdx + 3).includes("Text Only");
+
+        // Revert toggle back to Supports Images so draft is clean, switch to Local CLI tab, and delete an unrelated Cloud pill
+        const supportsImgBtn = [...dlg.querySelectorAll("button")].find(
+          (b) => (b.textContent || "").trim() === "Supports Images"
+        );
+        supportsImgBtn?.click();
+        await new Promise((r) => setTimeout(r, 80));
+        document.querySelector("[data-model-mode-tab=local]")?.click();
+        await new Promise((r) => setTimeout(r, 150));
+        const removeOfficialBtn = dlg.querySelector('button[title="Remove gpt-4o (Official) · OpenAI"]');
+        removeOfficialBtn?.click();
+        await new Promise((r) => setTimeout(r, 300));
+        const stayedOnLocalAfterUnrelatedDelete = Boolean(
+          dlg.querySelector("[data-local-cli-option=local-codex]")
+        );
+
+        // Switch back to Cloud API, type an unsaved API key, then delete an unrelated Local CLI pill -> typed key must survive!
+        document.querySelector("[data-model-mode-tab=cloud]")?.click();
+        await new Promise((r) => setTimeout(r, 120));
+        const apiKeyInput = dlg.querySelector("#hidesign-byok-apikey");
+        const inputValSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+        inputValSetter.call(apiKeyInput, "sk-unsaved-typing-in-progress");
+        apiKeyInput.dispatchEvent(new Event("input", { bubbles: true }));
+        await new Promise((r) => setTimeout(r, 80));
+        const removeClaudeCliBtn = dlg.querySelector('button[title="Remove CLI Default · Claude Local"]');
+        removeClaudeCliBtn?.click();
+        await new Promise((r) => setTimeout(r, 300));
+        const preservedTypedApiKeyAfterDelete =
+          dlg.querySelector("#hidesign-byok-apikey")?.value || "";
+
+        // Clear typed key, click Auto-assign -> verify Q&A badge & Reset button appear, click Reset -> disappears, then Auto-assign again for chat check
+        inputValSetter.call(apiKeyInput, "");
+        apiKeyInput.dispatchEvent(new Event("input", { bubbles: true }));
+        const autoAssignBtn = [...dlg.querySelectorAll("button")].find(
+          (b) => (b.textContent || "").trim() === "Auto-assign"
+        );
+        autoAssignBtn?.click();
+        await new Promise((r) => setTimeout(r, 300));
+        const hasResetAfterAutoAssign = Boolean(dlg.querySelector("[data-reset-task-routing=true]"));
+        const hasQaPillBadge = [...dlg.querySelectorAll("div.inline-flex span")].some(
+          (s) => (s.textContent || "").trim() === "Q&A"
+        );
+        dlg.querySelector("[data-reset-task-routing=true]")?.click();
+        await new Promise((r) => setTimeout(r, 300));
+        const hasResetAfterClickReset = Boolean(dlg.querySelector("[data-reset-task-routing=true]"));
+
+        // Re-enable Auto-assign and close modal
+        autoAssignBtn?.click();
+        await new Promise((r) => setTimeout(r, 300));
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        await new Promise((r) => setTimeout(r, 250));
+
+        // Create a blank project via API and navigate/open it to test ProjectChatPane at 260px desktop split-pane width
+        const createRes = await fetch("/api/projects", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: "Model Popover 260px Audit" }),
+        });
+        const created = await createRes.json();
+        const projId = created.project?.id;
+
+        return {
+          projId,
+          visionHeaderAfterTextOnly,
+          stayedOnLocalAfterUnrelatedDelete,
+          preservedTypedApiKeyAfterDelete,
+          hasResetAfterAutoAssign,
+          hasQaPillBadge,
+          hasResetAfterClickReset,
+          chatTriggerHasByTask: false,
+          chatPopoverOverflowCount: -1,
+          chatPopoverHasRoutingBanner: false,
+          chatPopoverHasCjk: true,
+        };
+      })()`);
+
+      assert.equal(liveSyncAndChatCheck.visionHeaderAfterTextOnly, true);
+      assert.equal(liveSyncAndChatCheck.stayedOnLocalAfterUnrelatedDelete, true);
+      assert.equal(
+        liveSyncAndChatCheck.preservedTypedApiKeyAfterDelete,
+        'sk-unsaved-typing-in-progress'
+      );
+      assert.equal(liveSyncAndChatCheck.hasResetAfterAutoAssign, true);
+      assert.equal(liveSyncAndChatCheck.hasQaPillBadge, true);
+      assert.equal(liveSyncAndChatCheck.hasResetAfterClickReset, false);
+
+      // Switch to 1024px desktop viewport, reload & open the created project, shrink chat split-pane container to 260px minimum, and inspect inline model popover
+      await send('Emulation.setDeviceMetricsOverride', {
+        width: 1024,
+        height: 820,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
+      await send('Page.navigate', { url: `http://127.0.0.1:${nextPort}/` });
+      for (let i = 0; i < 60; i += 1) {
+        const hasProjectCard = await evalJs<boolean>(
+          `[...document.querySelectorAll("button, article, div")].some((el) => (el.textContent || "").includes("Model Popover 260px Audit"))`
+        );
+        if (hasProjectCard) break;
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      await evalJs(`(() => {
+        const target = [...document.querySelectorAll("aside button, main article, main button")].find((el) =>
+          (el.textContent || "").includes("Model Popover 260px Audit")
+        );
+        target?.click();
+      })()`);
+      for (let i = 0; i < 40; i += 1) {
+        const hasChatTrigger = await evalJs<boolean>(
+          `Boolean(document.querySelector("[data-hidesign-chat-model-trigger=true]"))`
+        );
+        if (hasChatTrigger) break;
+        await new Promise((r) => setTimeout(r, 150));
+      }
+
+      const chat260Check = await evalJs<{
+        chatTriggerText: string;
+        chatTriggerTitle: string;
+        popoverOverflowCount: number;
+        composerOverflow: boolean;
+        popoverHasRoutingBanner: boolean;
+        popoverHasQaRole: boolean;
+        popoverHasCjk: boolean;
+      }>(`(async () => {
+        const chatSection = document.querySelector("[data-hidesign-chat-model-trigger=true]")?.closest("section");
+        if (!chatSection || !chatSection.parentElement) throw new Error("Missing chat section");
+        chatSection.parentElement.style.width = "260px";
+        await new Promise((r) => setTimeout(r, 120));
+
+        const trigger = document.querySelector("[data-hidesign-chat-model-trigger=true]");
+        const chatTriggerText = (trigger?.textContent || "").trim();
+        const chatTriggerTitle = trigger?.getAttribute("title") || "";
+        trigger?.click();
+        await new Promise((r) => setTimeout(r, 150));
+
+        const pop = document.querySelector("[data-hidesign-model-popover=true]");
+        if (!pop) throw new Error("Model popover did not open");
+        const sr = chatSection.getBoundingClientRect();
+        const pr = pop.getBoundingClientRect();
+        let popoverOverflowCount = 0;
+        if (pr.left < sr.left - 1.5 || pr.right > sr.right + 1.5) popoverOverflowCount++;
+        for (const el of pop.querySelectorAll("*")) {
+          const r = el.getBoundingClientRect();
+          if (r.width === 0 && r.height === 0) continue;
+          if (r.right > pr.right + 1.5 || r.left < pr.left - 1.5) popoverOverflowCount++;
+        }
+        const form = chatSection.querySelector("form");
+        const composerOverflow = form ? form.scrollWidth > form.clientWidth + 1 : true;
+        const popText = pop.textContent || "";
+        return {
+          chatTriggerText,
+          chatTriggerTitle,
+          popoverOverflowCount,
+          composerOverflow,
+          popoverHasRoutingBanner: popText.includes("Per-task routing active"),
+          popoverHasQaRole: popText.includes("Q&A"),
+          popoverHasCjk: /[\\u4e00-\\u9fff\\u3000-\\u303f\\uff00-\\uffef]/.test(popText),
+        };
+      })()`);
+
+      assert.ok(chat260Check.chatTriggerText.includes('By task'));
+      assert.ok(chat260Check.chatTriggerTitle.includes('Q&A: deepseek-flash'));
+      assert.equal(chat260Check.popoverOverflowCount, 0);
+      assert.equal(chat260Check.composerOverflow, false);
+      assert.equal(chat260Check.popoverHasRoutingBanner, true);
+      assert.equal(chat260Check.popoverHasQaRole, true);
+      assert.equal(chat260Check.popoverHasCjk, false);
     } finally {
       try {
         ws?.close();

@@ -23,7 +23,7 @@ const PERMISSION_DENIED_MESSAGES: Partial<Record<WorkspacePermission, string>> =
   'project:share': '当前角色无权修改公开分享设置',
   'comment:manage': '当前角色仅可发表或删除本人批注，无权管理他人批注',
   'design_system:write': '当前角色无权创建、修改或删除自定义设计规范',
-  'vault:manage': '仅空间所有者或管理员可修改模型配置与密钥保险箱',
+  'vault:manage': '仅空间所有者或管理员可修改工作区模型与密钥配置',
   'workspace:update': '仅空间所有者或管理员可修改空间信息',
   'workspace:manage_members': '仅空间所有者或管理员可管理空间成员与邀请',
   'workspace:delete': '仅空间所有者可删除工作空间',
@@ -94,7 +94,7 @@ export function checkRequestByokPermission(
   return checkWorkspacePermission(
     user,
     'vault:manage',
-    '当前角色无权通过请求体覆盖工作空间模型配置与网关策略，请联系空间所有者或管理员在密钥保险箱中统一配置',
+    '当前角色无权通过请求体覆盖工作空间模型配置，请联系空间所有者或管理员在「模型配置」中统一设置',
     request
   );
 }

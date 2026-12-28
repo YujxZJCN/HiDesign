@@ -297,12 +297,28 @@ const ZH_TO_EN_PATTERNS: readonly PatternRule[] = [
   [/^·\s*(.+?)\s*分支$/, (_m, b) => `· ${trBranchName(b)} branch`],
 
   // --- Chrome, Workspace & Role Labels ---
+  [
+    /^(.+?)（((?:问答|生成)：.+)）$/,
+    (_m, base, detail) => {
+      const trSegments = detail.split('；').map((seg) => {
+        const trimmedSeg = seg.trim();
+        if (trimmedSeg.startsWith('问答：')) {
+          return `Q&A: ${trSub(trimmedSeg.slice(3).trim())}`;
+        }
+        if (trimmedSeg.startsWith('生成：')) {
+          return `Build: ${trSub(trimmedSeg.slice(3).trim())}`;
+        }
+        return trSub(trimmedSeg);
+      });
+      return `${trSub(base.trim())} (${trSegments.join('; ')})`;
+    },
+  ],
   [/^(.+?)\s*\(官方直连\)$/, (_m, m) => `${trSub(m)} (Official)`],
   [/^当前模型：(.+)$/, (_m, m) => `Active model: ${trSub(m)}`],
   [/^本地接入：(.+)$/, (_m, p) => `Local CLI: ${trSub(p)}`],
   [/^已加密托管：(.+)$/, (_m, p) => `Encrypted Vault: ${trSub(p)}`],
   [/^已启用本地 CLI：(.+)$/, (_m, p) => `Enabled Local CLI: ${trSub(p)}`],
-  [/^已保存模型配置：(.+)$/, (_m, p) => `Saved model settings: ${p}`],
+  [/^已保存模型配置：(.+)$/, (_m, p) => `Saved model settings: ${trSub(p)}`],
   [/^已切换模型：(.+)$/, (_m, m) => `Switched model: ${trSub(m)}`],
   [/^空间：(.+)$/, (_m, w) => `Workspace: ${formatSystemWorkspaceDisplayName(w, 'en')}`],
   [/^当前空间：(.+)$/, (_m, w) => `Current workspace: ${formatSystemWorkspaceDisplayName(w, 'en')}`],

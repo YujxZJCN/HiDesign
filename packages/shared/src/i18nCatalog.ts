@@ -1578,6 +1578,16 @@ export const ZH_TO_EN_EXACT: Readonly<Record<string, string>> = {
   '仅支持文本（传图自动转为文字上下文）': 'Text-only (images degrade gracefully)',
   '请先填写模型名称后再测试连接': 'Enter a model ID first to test the connection',
   '仅空间所有者或管理员可测试模型连接': 'Only workspace Owners or Admins can test model connections',
+  '问答': 'Q&A',
+  '生成': 'Build',
+  '问答·生成': 'Q&A · Build',
+  '按任务': 'By task',
+  '已开启按任务分配，问答 / 生成按角色调用': 'Per-task routing active — Q&A and Build use assigned models',
+  '管理模型与任务分配...': 'Manage models & task routing...',
+  '仅空间所有者或管理员可修改工作区模型与密钥配置':
+    'Only workspace owners or admins can manage workspace models and API keys',
+  '当前角色无权通过请求体覆盖工作空间模型配置，请联系空间所有者或管理员在「模型配置」中统一设置':
+    'Your role cannot override the workspace Model Settings / Vault per request. Ask a workspace Owner or Admin to configure it in Model Settings.',
 
   // --- Auth, Account, Workspaces, RBAC & Reset Password ---
   '登录': 'Sign In',

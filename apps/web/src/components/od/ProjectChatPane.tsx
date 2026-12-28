@@ -50,6 +50,7 @@ import {
   countSanitizedSemanticSketchElements,
   formatActiveModelTriggerLabel,
   formatModelDisplayLabel,
+  formatModelRoutingTooltipSummary,
   formatProviderBadgeLabel,
   formatSavedModelGatewaySuffix,
   formatSavedModelOptionLabel,
@@ -367,6 +368,8 @@ interface ProjectChatPaneProps {
   vaultProvider?: AiProviderId;
   savedModels?: SavedModelProfile[];
   activeModelId?: string;
+  fastModelId?: string;
+  flagshipModelId?: string;
   streaming: StreamingChatState;
   streamingTextStore?: StreamingTextStore;
   globalStreamingActive?: boolean;
@@ -1109,6 +1112,8 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
   vaultProvider,
   savedModels,
   activeModelId,
+  fastModelId,
+  flagshipModelId,
   streaming,
   streamingTextStore,
   globalStreamingActive = false,
@@ -1664,17 +1669,45 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
       (byok.model.trim() ? `${byok.provider}::${byok.model.trim()}` : ''),
     [activeModelId, byok.provider, byok.model]
   );
-  const activeComposerModelLabel = useMemo(() => {
-    if (!isLiveModel) return '';
-    const matched =
+  const activeMatchedProfile = useMemo(() => {
+    if (!isLiveModel) return null;
+    return (
       configuredModels.find((m) => m.id === resolvedActiveId) || {
         id: resolvedActiveId || `${byok.provider}::${byok.model.trim()}`,
         provider: byok.provider,
         model: byok.model,
         baseUrl: byok.baseUrl,
-      };
-    return formatActiveModelTriggerLabel(matched, configuredModels, locale);
-  }, [isLiveModel, configuredModels, resolvedActiveId, byok.provider, byok.model, byok.baseUrl, locale]);
+      }
+    );
+  }, [isLiveModel, configuredModels, resolvedActiveId, byok.provider, byok.model, byok.baseUrl]);
+  const activeComposerModelLabel = useMemo(() => {
+    if (!activeMatchedProfile) return '';
+    return formatActiveModelTriggerLabel(activeMatchedProfile, configuredModels, locale);
+  }, [activeMatchedProfile, configuredModels, locale]);
+  const hasDistinctTaskRouting = useMemo(
+    () =>
+      Boolean(
+        isLiveModel &&
+          ((fastModelId &&
+            fastModelId !== resolvedActiveId &&
+            configuredModels.some((m) => m.id === fastModelId)) ||
+            (flagshipModelId &&
+              flagshipModelId !== resolvedActiveId &&
+              configuredModels.some((m) => m.id === flagshipModelId)))
+      ),
+    [isLiveModel, fastModelId, flagshipModelId, resolvedActiveId, configuredModels]
+  );
+  const activeComposerModelTooltip = useMemo(() => {
+    if (!activeMatchedProfile) return '';
+    const identityList =
+      configuredModels.length > 0 ? configuredModels : [activeMatchedProfile];
+    return formatModelRoutingTooltipSummary(
+      activeMatchedProfile,
+      identityList,
+      { fastModelId, flagshipModelId },
+      locale
+    );
+  }, [activeMatchedProfile, configuredModels, fastModelId, flagshipModelId, locale]);
   const stageMeta = STAGE_META[stage];
   const sketchElementCount = useMemo(() => {
     if (!atOpen) return 0;
@@ -2645,11 +2678,16 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
         {modelOpen && (
             <div
               data-hidesign-model-popover="true"
-              className="thin-scroll absolute right-3 bottom-full mb-2 z-40 max-h-[min(280px,calc(100dvh-205px-var(--od-safe-top,0px)-var(--od-safe-bottom,0px)))] w-68 max-w-[calc(100%-24px)] overflow-y-auto rounded-[10px] border border-black/[0.1] bg-white p-1.5 text-[12px] shadow-[0_14px_36px_rgba(24,23,21,0.14)]"
+              className="thin-scroll absolute bottom-full left-3 mb-2 z-40 max-h-[min(280px,calc(100dvh-205px-var(--od-safe-top,0px)-var(--od-safe-bottom,0px)))] w-68 max-w-[calc(100%-24px)] overflow-y-auto rounded-[10px] border border-black/[0.1] bg-white p-1.5 text-[12px] shadow-[0_14px_36px_rgba(24,23,21,0.14)]"
             >
               <div className="px-2 py-1 text-[10.5px] font-medium text-[#8a8880]">
                 {isEn ? 'Configured Models' : '已配置模型'}
               </div>
+              {hasDistinctTaskRouting && (
+                <div className="mx-1 mb-1 rounded-[6px] bg-[#faf9f6] px-2 py-1 text-[10.5px] leading-snug text-[#68665f]">
+                  已开启按任务分配，问答 / 生成按角色调用
+                </div>
+              )}
               {configuredModels.length === 0 ? (
                 <div className="px-2 py-2 text-[11.5px] text-[#8a8880]">
                   暂未添加模型
@@ -2658,6 +2696,17 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
                 <div className="space-y-0.5">
                   {configuredModels.map((m) => {
                     const active = m.id === resolvedActiveId;
+                    const isFast = !active && fastModelId === m.id;
+                    const isFlagship = !active && flagshipModelId === m.id;
+                    const roleSuffix = active
+                      ? ` · ${tx('默认', 'Default')}`
+                      : isFast && isFlagship
+                        ? ` · ${tx('问答·生成', 'Q&A · Build')}`
+                        : isFast
+                          ? ` · ${tx('问答', 'Q&A')}`
+                          : isFlagship
+                            ? ` · ${tx('生成', 'Build')}`
+                            : '';
                     const baseLabel =
                       isLocalCliProvider(m.provider) && m.model === LOCAL_CLI_DEFAULT_MODEL
                         ? tx('CLI 默认', 'CLI Default')
@@ -2691,13 +2740,11 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
                             : 'text-[#181715] hover:bg-[#f4f3ef]'
                         }`}
                       >
-                        <span className="truncate">
+                        <span className="min-w-0 flex-1 truncate">
                           <RawText>{itemLabel}</RawText>
                         </span>
                         <span className="shrink-0 font-mono text-[10px] opacity-70">
-                          {`${formatProviderBadgeLabel(m.provider, locale)}${
-                            active ? ` · ${tx('默认', 'Default')}` : ''
-                          }`}
+                          {`${formatProviderBadgeLabel(m.provider, locale)}${roleSuffix}`}
                         </span>
                       </button>
                     );
@@ -2718,7 +2765,11 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
                   }}
                   className="w-full rounded-[6px] px-2 py-1.5 text-left text-[11.5px] text-[#57554e] hover:bg-[#f4f3ef] hover:text-[#181715]"
                 >
-                  {canManageVault ? '管理或添加模型...' : '查看模型配置...'}
+                  {canManageVault
+                    ? hasDistinctTaskRouting
+                      ? '管理模型与任务分配...'
+                      : '管理或添加模型...'
+                    : '查看模型配置...'}
                 </button>
               </div>
             </div>
@@ -2940,6 +2991,7 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
               </button>
               <button
                 type="button"
+                data-hidesign-chat-model-trigger="true"
                 onClick={() => {
                   if (!isLiveModel) {
                     onOpenModelSettings();
@@ -2948,25 +3000,32 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
                   setAtOpen(false);
                   setModelOpen((v) => !v);
                 }}
-                className="inline-flex h-6 items-center gap-1 rounded-[5px] px-1.5 text-[11px] text-[#666560] hover:bg-black/[0.05] hover:text-[#141413]"
+                className="inline-flex h-6 min-w-0 items-center gap-1 rounded-[5px] px-1.5 text-[11px] text-[#666560] hover:bg-black/[0.05] hover:text-[#141413]"
                 title={
                   isLiveModel
-                    ? canManageVault
-                      ? '切换模型'
-                      : '查看当前工作区模型'
+                    ? `当前模型：${activeComposerModelTooltip}`
                     : '尚未配置模型或本地 CLI，点击查看'
                 }
               >
                 <span
-                  className={`h-1.5 w-1.5 rounded-full ${isLiveModel ? 'bg-[#15803d]' : 'bg-amber-500'}`}
+                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${isLiveModel ? 'bg-[#15803d]' : 'bg-amber-500'}`}
                 />
-                <span className="max-w-[140px] truncate">
+                <span
+                  className={`truncate ${
+                    hasDistinctTaskRouting ? 'max-w-[96px] sm:max-w-[132px]' : 'max-w-[140px]'
+                  }`}
+                >
                   {isLiveModel ? (
                     <RawText>{activeComposerModelLabel}</RawText>
                   ) : (
                     tx('未配置模型', 'No Model Configured')
                   )}
                 </span>
+                {hasDistinctTaskRouting && (
+                  <span className="shrink-0 rounded bg-black/[0.06] px-1 py-0.2 text-[9.5px] font-medium text-[#57554e]">
+                    按任务
+                  </span>
+                )}
               </button>
             </div>
 
