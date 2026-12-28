@@ -1170,7 +1170,15 @@ export const OpenDesignApp: React.FC<{
   );
   const subscriptionsModalOpenRef = useRef(subscriptionsModalOpen);
   subscriptionsModalOpenRef.current = subscriptionsModalOpen;
-  const [dsSubscriptions, setDsSubscriptions] = useState<DesignSystemSubscriptionRecord[]>([]);
+  const [dsSubscriptions, setDsSubscriptions] = useState<DesignSystemSubscriptionRecord[]>(() =>
+    !bootstrappedNeedsAuth && Array.isArray(initialBootstrap?.initialSubscriptions)
+      ? initialBootstrap.initialSubscriptions
+      : []
+  );
+  const [dsSubscriptionsHydrated, setDsSubscriptionsHydrated] = useState<boolean>(() =>
+    Boolean(!bootstrappedNeedsAuth && Array.isArray(initialBootstrap?.initialSubscriptions))
+  );
+  const subscriptionsFetchSeqRef = useRef(0);
   const [syncingSubscriptions, setSyncingSubscriptions] = useState(false);
   const [brandAssets, setBrandAssets] = useState<WorkspaceBrandAssetRecord[]>([]);
   const brandFontCss = useMemo(() => buildBrandAssetsFontFaceCss(brandAssets), [brandAssets]);
@@ -1776,7 +1784,9 @@ export const OpenDesignApp: React.FC<{
       setExtractUrlDsOpen(false);
       setImportDsOpen(false);
       setSubscriptionsModalOpen(false);
+      subscriptionsFetchSeqRef.current += 1;
       setDsSubscriptions([]);
+      setDsSubscriptionsHydrated(false);
       setSyncingSubscriptions(false);
       setBrandAssets([]);
       setBrandAssetsModalState({ open: false });
@@ -1828,12 +1838,27 @@ export const OpenDesignApp: React.FC<{
   }, []);
 
   const refreshDesignSystemSubscriptions = useCallback(async () => {
+    const loadEpoch = workspaceLoadEpochRef.current;
+    const fetchSeq = ++subscriptionsFetchSeqRef.current;
     try {
       const res = await fetch('/api/assets/subscriptions', { cache: 'no-store' });
+      if (
+        loadEpoch !== workspaceLoadEpochRef.current ||
+        fetchSeq !== subscriptionsFetchSeqRef.current
+      ) {
+        return;
+      }
       if (!res.ok) return;
       const json = (await res.json()) as { subscriptions?: DesignSystemSubscriptionRecord[] };
+      if (
+        loadEpoch !== workspaceLoadEpochRef.current ||
+        fetchSeq !== subscriptionsFetchSeqRef.current
+      ) {
+        return;
+      }
       if (Array.isArray(json.subscriptions)) {
         setDsSubscriptions(json.subscriptions);
+        setDsSubscriptionsHydrated(true);
       }
     } catch {
       // non-fatal
@@ -1941,72 +1966,85 @@ export const OpenDesignApp: React.FC<{
             setByok(DEFAULT_BYOK);
           }
           setUsage(meJson.usage ?? null);
-          const resolvedCanWriteDs =
-            resolvedAuthMode === 'none' ||
-            (meJson.user
-              ? hasWorkspacePermission(meJson.user.role, 'design_system:write', {
-                  isWorkspaceOwner: meJson.user.isWorkspaceOwner,
-                })
-              : false);
-          const resolvedWsKey = meJson.user?.workspaceId || 'default';
-          void fetch('/api/assets/subscriptions', { cache: 'no-store' })
-            .then((r) => (r.ok ? r.json() : null))
-            .then((subJson: { subscriptions?: DesignSystemSubscriptionRecord[] } | null) => {
-              if (loadEpoch !== workspaceLoadEpochRef.current) return;
-              if (Array.isArray(subJson?.subscriptions)) {
-                setDsSubscriptions(subJson.subscriptions);
-                const AUTO_SYNC_STALE_MS = 6 * 60 * 60 * 1000;
-                const hasDueAutoSync =
-                  resolvedCanWriteDs &&
-                  !autoSyncedWorkspacesRef.current.has(resolvedWsKey) &&
-                  subJson.subscriptions.some((sub) => {
-                    if (!sub.autoSync) return false;
-                    if (!sub.lastSyncedAt) return true;
-                    const ts = Date.parse(sub.lastSyncedAt);
-                    return Number.isNaN(ts) || Date.now() - ts >= AUTO_SYNC_STALE_MS;
-                  });
-                if (hasDueAutoSync) {
-                  autoSyncedWorkspacesRef.current.add(resolvedWsKey);
-                  void fetch('/api/assets/subscriptions', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ action: 'sync-due' }),
-                  })
-                    .then((r) => (r.ok ? r.json() : null))
-                    .then(
-                      (
-                        syncJson: {
-                          subscriptions?: DesignSystemSubscriptionRecord[];
-                          catalog?: AssetCatalog;
-                          syncedCount?: number;
-                        } | null
-                      ) => {
-                        if (loadEpoch !== workspaceLoadEpochRef.current || !syncJson) return;
-                        if (Array.isArray(syncJson.subscriptions)) {
-                          setDsSubscriptions(syncJson.subscriptions);
-                        }
-                        if (syncJson.syncedCount && syncJson.syncedCount > 0 && syncJson.catalog) {
-                          setCatalog(syncJson.catalog);
-                          setTokensBySlug((prev) => {
-                            let changed = false;
-                            const next = { ...prev };
-                            for (const key of Object.keys(next)) {
-                              if (key.startsWith('custom-')) {
-                                delete next[key];
-                                changed = true;
-                              }
-                            }
-                            return changed ? next : prev;
-                          });
-                        }
-                      }
-                    )
-                    .catch(() => undefined);
-                }
-              }
-            })
-            .catch(() => undefined);
         }
+
+        const effectiveAuthModeForSubs: AuthMode = backgroundOnly
+          ? authModeRef.current
+          : resolvedAuthMode;
+        const effectiveUserForSubs: AuthUser | null = backgroundOnly
+          ? userRef.current
+          : resolvedUser;
+        const resolvedCanWriteDs =
+          effectiveAuthModeForSubs === 'none' ||
+          (effectiveUserForSubs
+            ? hasWorkspacePermission(effectiveUserForSubs.role, 'design_system:write', {
+                isWorkspaceOwner: effectiveUserForSubs.isWorkspaceOwner,
+              })
+            : false);
+        const resolvedWsKey = effectiveUserForSubs?.workspaceId || 'default';
+        const subFetchSeq = ++subscriptionsFetchSeqRef.current;
+        void fetch('/api/assets/subscriptions', { cache: 'no-store' })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((subJson: { subscriptions?: DesignSystemSubscriptionRecord[] } | null) => {
+            if (loadEpoch !== workspaceLoadEpochRef.current) return;
+            if (Array.isArray(subJson?.subscriptions)) {
+              if (subFetchSeq === subscriptionsFetchSeqRef.current) {
+                setDsSubscriptions(subJson.subscriptions);
+                setDsSubscriptionsHydrated(true);
+              }
+              const AUTO_SYNC_STALE_MS = 6 * 60 * 60 * 1000;
+              const hasDueAutoSync =
+                resolvedCanWriteDs &&
+                !autoSyncedWorkspacesRef.current.has(resolvedWsKey) &&
+                subJson.subscriptions.some((sub) => {
+                  if (!sub.autoSync) return false;
+                  if (!sub.lastSyncedAt) return true;
+                  const ts = Date.parse(sub.lastSyncedAt);
+                  return Number.isNaN(ts) || Date.now() - ts >= AUTO_SYNC_STALE_MS;
+                });
+              if (hasDueAutoSync) {
+                autoSyncedWorkspacesRef.current.add(resolvedWsKey);
+                void fetch('/api/assets/subscriptions', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ action: 'sync-due' }),
+                })
+                  .then((r) => (r.ok ? r.json() : null))
+                  .then(
+                    (
+                      syncJson: {
+                        subscriptions?: DesignSystemSubscriptionRecord[];
+                        catalog?: AssetCatalog;
+                        syncedCount?: number;
+                      } | null
+                    ) => {
+                      if (loadEpoch !== workspaceLoadEpochRef.current || !syncJson) return;
+                      if (Array.isArray(syncJson.subscriptions)) {
+                        subscriptionsFetchSeqRef.current += 1;
+                        setDsSubscriptions(syncJson.subscriptions);
+                        setDsSubscriptionsHydrated(true);
+                      }
+                      if (syncJson.syncedCount && syncJson.syncedCount > 0 && syncJson.catalog) {
+                        setCatalog(syncJson.catalog);
+                        setTokensBySlug((prev) => {
+                          let changed = false;
+                          const next = { ...prev };
+                          for (const key of Object.keys(next)) {
+                            if (key.startsWith('custom-')) {
+                              delete next[key];
+                              changed = true;
+                            }
+                          }
+                          return changed ? next : prev;
+                        });
+                      }
+                    }
+                  )
+                  .catch(() => undefined);
+              }
+            }
+          })
+          .catch(() => undefined);
 
         // Fetch active server-side runs BEFORE /api/projects so there is zero race window:
         // - If a run finished before /api/agent/runs, /api/projects is guaranteed to read its saved result.
@@ -2601,9 +2639,14 @@ export const OpenDesignApp: React.FC<{
     versionsOpen,
   ]);
 
+  const skipInitialMountSubRefreshRef = useRef(true);
   // Keep Design System subscriptions fresh when landing on /design-systems or ?modal=subscriptions via SSR bootstrap
   useEffect(() => {
     if (authRequired && !user) return;
+    if (skipInitialMountSubRefreshRef.current) {
+      skipInitialMountSubRefreshRef.current = false;
+      return;
+    }
     if (
       (activeView === 'home' && homeSection === 'design-systems') ||
       subscriptionsModalOpen
@@ -3673,7 +3716,9 @@ export const OpenDesignApp: React.FC<{
         setExtractUrlDsOpen(false);
         setImportDsOpen(false);
         setSubscriptionsModalOpen(false);
+        subscriptionsFetchSeqRef.current += 1;
         setDsSubscriptions([]);
+        setDsSubscriptionsHydrated(false);
         setSyncingSubscriptions(false);
         syncUrlPath(getHomeSectionPath(homeSectionRef.current), true);
       }
@@ -8625,7 +8670,9 @@ export const OpenDesignApp: React.FC<{
   );
   const handleSubscriptionsChanged = useCallback(
     (nextSubs: DesignSystemSubscriptionRecord[], nextCatalog?: AssetCatalog) => {
+      subscriptionsFetchSeqRef.current += 1;
       setDsSubscriptions(nextSubs);
+      setDsSubscriptionsHydrated(true);
       if (nextCatalog) {
         setCatalog(nextCatalog);
         setTokensBySlug((prev) => {
@@ -10005,6 +10052,7 @@ export const OpenDesignApp: React.FC<{
               brandFontCss={brandFontCss}
               onSyncAllSubscriptions={handleSyncAllSubscriptions}
               subscriptions={dsSubscriptions}
+              subscriptionsHydrated={dsSubscriptionsHydrated}
               syncingSubscriptions={syncingSubscriptions}
               onOpenModelSettings={handleOpenModelSettings}
               onCreateShowcase={handleCreateShowcase}
