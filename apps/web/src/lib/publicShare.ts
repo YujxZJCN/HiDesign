@@ -3,6 +3,7 @@ import { loadDesignSystemBundle } from '@hidesign/agent-core';
 import { listWorkspaceBrandAssets } from '@hidesign/db';
 import {
   buildBrandAssetsFontFaceCss,
+  isPrototypeDesignSystemOverridden,
   normalizeProjectScreens,
   type ProjectRecord,
   type PublicProjectRecord,
@@ -124,11 +125,12 @@ function resolvePublicShareFiles(project: ProjectRecord): {
  * over a public share link.
  */
 export function sanitizePublicProject(project: ProjectRecord): PublicProjectRecord {
-  const { files: effectiveFiles } = resolvePublicShareFiles(project);
+  const { files: effectiveFiles, isPinnedSnapshot } = resolvePublicShareFiles(project);
   const normalized = normalizeProjectScreens({
     ...project,
     files: effectiveFiles,
   });
+  const dsOverride = !isPinnedSnapshot && isPrototypeDesignSystemOverridden(normalized);
   const exposeInternalComments = project.shareConfig?.exposeInternalComments === true;
   const visibleComments = exposeInternalComments
     ? normalized.comments
@@ -146,6 +148,7 @@ export function sanitizePublicProject(project: ProjectRecord): PublicProjectReco
 
   return {
     ...publicBase,
+    ...(dsOverride ? { designSystemOverride: true } : {}),
     ...(safeShareCfg ? { shareConfig: safeShareCfg } : {}),
     sketchSceneJson: '{}',
     messages: [],

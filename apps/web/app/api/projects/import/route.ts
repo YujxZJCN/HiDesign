@@ -54,6 +54,7 @@ export async function POST(request: Request) {
     }
 
     let designSystemSlugOverride: string | undefined = undefined;
+    let designSystemOverrideIsFallback = false;
     let importedCustomDesignSystem: string | undefined = undefined;
 
     if (parsedArchive.customDesignSystem) {
@@ -138,9 +139,21 @@ export async function POST(request: Request) {
             }
           } else if (projectUsesEmbeddedDs) {
             designSystemSlugOverride = 'claude';
+            designSystemOverrideIsFallback = true;
           }
         } else if (projectUsesEmbeddedDs) {
           designSystemSlugOverride = 'claude';
+          designSystemOverrideIsFallback = true;
+        }
+      }
+    } else {
+      const archivedDsSlug = (parsedArchive.project.productGraph?.designSystemSlug || '').trim();
+      if (archivedDsSlug) {
+        const catalog = await loadAssetCatalog(user.workspaceId);
+        const knownSlugs = new Set(catalog.designSystems.map((d) => d.slug.toLowerCase()));
+        if (!knownSlugs.has(archivedDsSlug.toLowerCase())) {
+          designSystemSlugOverride = 'claude';
+          designSystemOverrideIsFallback = true;
         }
       }
     }
@@ -149,6 +162,7 @@ export async function POST(request: Request) {
       workspaceId: user.workspaceId,
       nameOverride,
       designSystemSlugOverride,
+      designSystemOverrideIsFallback,
     });
     const cleanProject = sanitizeWorkspaceProjectShareSecrets(imported);
     publishCollabProjectUpdate({

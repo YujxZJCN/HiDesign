@@ -67,6 +67,7 @@ import {
   normalizeProjectRename,
   parseProjectUpdatedAtMs,
   prepareStageSyncBeforeActiveDesignSystemEdit,
+  prepareStageSyncBeforeCustomDesignSystemEdit,
   prepareStageSyncBeforeDesignSystemMutation,
   prepareStageSyncBeforeIdeaMutation,
   prepareStageSyncBeforePrototypeMutation,
@@ -3013,6 +3014,7 @@ export const OpenDesignApp: React.FC<{
   const activeDsSlugRef = useRef<string | undefined>(activeDsSlug);
   activeDsSlugRef.current = activeDsSlug;
   const bundleFetchSeqRef = useRef(0);
+  const inFlightActiveBundleSlugRef = useRef<string>('');
 
   const normalizedActiveDsSlug = (activeDsSlug || '').trim();
   const bundleMatchesActiveSlug = Boolean(
@@ -3022,11 +3024,16 @@ export const OpenDesignApp: React.FC<{
     normalizedActiveDsSlug &&
       Object.prototype.hasOwnProperty.call(tokensBySlug, normalizedActiveDsSlug)
   );
+  const legacyProjectBundleMatches = Boolean(
+    activeProject &&
+      designBundle.projectId === activeProject.id &&
+      (!designBundle.slug || designBundle.slug === normalizedActiveDsSlug)
+  );
   const activeProjectTokensCss = bundleMatchesActiveSlug
     ? designBundle.tokensCss
     : hasCachedSlugTokens
       ? tokensBySlug[normalizedActiveDsSlug] || ''
-      : activeProject && designBundle.projectId === activeProject.id
+      : legacyProjectBundleMatches
         ? designBundle.tokensCss
         : '';
   const activeProjectDesignMd = bundleMatchesActiveSlug ? designBundle.designMd : '';
@@ -3035,7 +3042,7 @@ export const OpenDesignApp: React.FC<{
       !bundleMatchesActiveSlug &&
       !hasCachedSlugTokens &&
       !failedDesignBundleSlugs[normalizedActiveDsSlug] &&
-      !(activeProject && designBundle.projectId === activeProject.id && designBundle.tokensCss)
+      !(legacyProjectBundleMatches && designBundle.tokensCss)
   );
   const versionPreviewTokensCss = useMemo(
     () => [activeProjectTokensCss, brandFontCss].filter(Boolean).join('\n'),
@@ -3049,6 +3056,9 @@ export const OpenDesignApp: React.FC<{
       const isTargetedActive = Boolean(
         opts?.forceActive || (activeDsSlugRef.current || '').trim() === slug
       );
+      if (isTargetedActive) {
+        inFlightActiveBundleSlugRef.current = slug;
+      }
       const seq = isTargetedActive ? ++bundleFetchSeqRef.current : 0;
       try {
         const res = await fetch(`/api/assets?designSystem=${encodeURIComponent(slug)}&lite=1`, {
@@ -3090,6 +3100,10 @@ export const OpenDesignApp: React.FC<{
         setFailedDesignBundleSlugs((prev) =>
           prev[slug] ? prev : { ...prev, [slug]: true }
         );
+      } finally {
+        if (isTargetedActive && inFlightActiveBundleSlugRef.current === slug) {
+          inFlightActiveBundleSlugRef.current = '';
+        }
       }
     },
     []
@@ -3103,6 +3117,9 @@ export const OpenDesignApp: React.FC<{
     if (!activeDsSlug) return;
     if (preloadedDesignBundleSlugRef.current === activeDsSlug) {
       preloadedDesignBundleSlugRef.current = undefined;
+      return;
+    }
+    if (inFlightActiveBundleSlugRef.current === activeDsSlug.trim()) {
       return;
     }
     void fetchDesignSystemBundle(activeDsSlug);
@@ -8635,6 +8652,14 @@ export const OpenDesignApp: React.FC<{
             applyDesignSystemToActive('vercel', 'Vercel');
           } else {
             void fetchDesignSystemBundle(curSlug, { forceActive: true });
+            if (canWriteProject && curSlug.trim().toLowerCase().startsWith('custom-')) {
+              void mutateAndPersistProject(activeProj.id, (latest) => {
+                const nextSync = prepareStageSyncBeforeCustomDesignSystemEdit(latest, curSlug);
+                return nextSync !== latest.stageSync
+                  ? { ...latest, stageSync: nextSync }
+                  : latest;
+              });
+            }
           }
         }
         if (heroSelectedDs && !validSlugs.has(heroSelectedDs)) {
@@ -8645,7 +8670,14 @@ export const OpenDesignApp: React.FC<{
         void refreshCatalog();
       }
     },
-    [applyDesignSystemToActive, fetchDesignSystemBundle, heroSelectedDs, refreshCatalog]
+    [
+      applyDesignSystemToActive,
+      canWriteProject,
+      fetchDesignSystemBundle,
+      heroSelectedDs,
+      mutateAndPersistProject,
+      refreshCatalog,
+    ]
   );
   const handleSyncAllSubscriptions = useCallback(async () => {
     if (!canWriteDesignSystem) {
@@ -9050,7 +9082,21 @@ export const OpenDesignApp: React.FC<{
           productGraph: {
             ...latest.productGraph,
             activeTensionId: tensionId,
-            ...(shouldAutoAdoptDs ? { designSystemSlug: autoRecDs!.slug } : {}),
+            ...(shouldAutoAdoptDs
+              ? {
+                  designSystemSlug: autoRecDs!.slug,
+                  tweaks: applyDesignTweaksPatch(
+                    latest.productGraph.tweaks,
+                    {
+                      densityScale: latest.productGraph.tweaks.densityScale,
+                      fontMood: 'design-system',
+                      darkMode: false,
+                      themePolarity: 'auto',
+                    },
+                    { replaceOptionalIfOmitted: true }
+                  ),
+                }
+              : {}),
           },
         };
       });
@@ -10499,20 +10545,60 @@ export const OpenDesignApp: React.FC<{
                     forceActive: activeDsSlugRef.current === updated.slug,
                   });
                 }
-                const activeProj = activeProjectRef.current;
-                if (
-                  activeProj &&
-                  canWriteProject &&
-                  normalizedSlug &&
-                  activeProj.productGraph.designSystemSlug.trim().toLowerCase() ===
-                    normalizedSlug.toLowerCase()
-                ) {
-                  void mutateAndPersistProject(activeProj.id, (latest) => {
-                    const nextSync = prepareStageSyncBeforeActiveDesignSystemEdit(latest);
-                    return nextSync !== latest.stageSync
-                      ? { ...latest, stageSync: nextSync }
-                      : latest;
-                  });
+                if (canWriteProject && normalizedSlug) {
+                  const normalizedLower = normalizedSlug.toLowerCase();
+                  const editStamp = new Date().toISOString();
+                  const affectedIds = projectsRef.current
+                    .filter((p) => {
+                      const cur = (p.productGraph.designSystemSlug || '').trim().toLowerCase();
+                      const base = (p.stageSync?.prototypeBaseline?.designSystemSlug || '')
+                        .trim()
+                        .toLowerCase();
+                      return cur === normalizedLower || base === normalizedLower;
+                    })
+                    .map((p) => p.id);
+                  for (const projId of affectedIds) {
+                    void mutateAndPersistProject(projId, (latest) => {
+                      const nextSync = prepareStageSyncBeforeCustomDesignSystemEdit(
+                        latest,
+                        normalizedSlug,
+                        editStamp
+                      );
+                      const isActiveOnLatest =
+                        (latest.productGraph.designSystemSlug || '').trim().toLowerCase() ===
+                        normalizedLower;
+                      const nextTweaks = isActiveOnLatest
+                        ? applyDesignTweaksPatch(
+                            latest.productGraph.tweaks,
+                            {
+                              densityScale: latest.productGraph.tweaks.densityScale,
+                              fontMood: 'design-system',
+                              darkMode: false,
+                              themePolarity: 'auto',
+                            },
+                            { replaceOptionalIfOmitted: true }
+                          )
+                        : latest.productGraph.tweaks;
+                      if (
+                        nextSync === latest.stageSync &&
+                        nextTweaks === latest.productGraph.tweaks
+                      ) {
+                        return latest;
+                      }
+                      return {
+                        ...latest,
+                        stageSync: nextSync,
+                        ...(nextTweaks !== latest.productGraph.tweaks
+                          ? {
+                              productGraph: {
+                                ...latest.productGraph,
+                                tweaks: nextTweaks,
+                              },
+                            }
+                          : {}),
+                      };
+                    });
+                  }
                 }
                 notify(`已保存自定义规范「${updated.name}」`);
               }}

@@ -33,6 +33,7 @@ import {
   type UiLocale,
   parseNavTarget,
   prepareStageSyncBeforeActiveDesignSystemEdit,
+  prepareStageSyncBeforeCustomDesignSystemEdit,
   prepareStageSyncBeforeDesignSystemMutation,
   prepareStageSyncBeforeIdeaMutation,
   prepareStageSyncBeforePrototypeMutation,
@@ -4110,7 +4111,7 @@ export async function executeCreateDesignSystemTool(
   const shouldApply = input.applyToProject !== false;
   if (shouldApply) {
     if (project.productGraph.designSystemSlug !== created.slug) {
-      project.stageSync = prepareStageSyncBeforeDesignSystemMutation(project);
+      project.stageSync = prepareStageSyncBeforeDesignSystemMutation(project, created.slug);
     }
     project.productGraph.designSystemSlug = created.slug;
     project.productGraph.designSystemLocked = true;
@@ -4252,28 +4253,32 @@ export async function executeUpdateDesignSystemTool(
     };
     appliedNow = true;
     projectMutated = true;
-  } else if (project.productGraph.designSystemSlug === updated.slug && hasTokenPatch) {
-    const nextSync = prepareStageSyncBeforeActiveDesignSystemEdit(project);
+  } else if (hasTokenPatch) {
+    const nextSync = prepareStageSyncBeforeCustomDesignSystemEdit(project, updated.slug);
     if (nextSync !== project.stageSync) {
       project.stageSync = nextSync;
       projectMutated = true;
     }
-    // Clear conflicting manual tweaks overrides when updating the active custom design system's tokens
-    const t = project.productGraph.tweaks;
     if (
-      t.accentColor !== undefined ||
-      t.radiusPx !== undefined ||
-      t.fontMood !== 'design-system' ||
-      t.darkMode !== false ||
-      (t.themePolarity !== undefined && t.themePolarity !== 'auto')
+      project.productGraph.designSystemSlug.trim().toLowerCase() === updated.slug.toLowerCase()
     ) {
-      project.productGraph.tweaks = {
-        densityScale: t.densityScale,
-        fontMood: 'design-system',
-        darkMode: false,
-        themePolarity: 'auto',
-      };
-      projectMutated = true;
+      // Clear conflicting manual tweaks overrides when updating the active custom design system's tokens
+      const t = project.productGraph.tweaks;
+      if (
+        t.accentColor !== undefined ||
+        t.radiusPx !== undefined ||
+        t.fontMood !== 'design-system' ||
+        t.darkMode !== false ||
+        (t.themePolarity !== undefined && t.themePolarity !== 'auto')
+      ) {
+        project.productGraph.tweaks = {
+          densityScale: t.densityScale,
+          fontMood: 'design-system',
+          darkMode: false,
+          themePolarity: 'auto',
+        };
+        projectMutated = true;
+      }
     }
   }
 
@@ -4369,7 +4374,7 @@ export async function executeExtractDesignSystemFromUrlTool(
   const shouldApply = input.applyToProject !== false;
   if (shouldApply) {
     if (project.productGraph.designSystemSlug !== created.slug) {
-      project.stageSync = prepareStageSyncBeforeDesignSystemMutation(project);
+      project.stageSync = prepareStageSyncBeforeDesignSystemMutation(project, created.slug);
     }
     project.productGraph.designSystemSlug = created.slug;
     project.productGraph.designSystemLocked = true;
@@ -4547,13 +4552,20 @@ export async function streamCloudDesignAgent(
     next.activeScreenFilePath ||
     resolveEntryScreenFilePath(next);
   const currentHtml = next.files[activeFilePath] || '';
-  const initialFileCount = Object.keys(next.files).length;
+  const initialPrototypeFilePaths = Object.keys(next.files);
+  const initialFileCount = initialPrototypeFilePaths.length;
   const isBlankProject = initialFileCount === 0;
   const hadSketchBefore = extractLiveSketchElements(next.sketchSceneJson).length > 0;
   const workflowAtStart = evaluateStageWorkflow(next);
   const toolSteps: AgentToolStepRecord[] = [];
   const actionsTaken: string[] = [];
   const writtenScreensThisRun = new Set<string>();
+  const shouldPreserveDsOverrideOnPartialSync = (): boolean => {
+    if (isBlankProject || !workflowAtStart.prototypeDesignSystemChanged) return false;
+    return !initialPrototypeFilePaths.every(
+      (fp) => !(fp in next.files) || writtenScreensThisRun.has(fp)
+    );
+  };
   const finalVersionIdByScreen = new Map<string, string>();
   const primaryIntentLabelByScreen = new Map<string, string>();
   const versionActorFields = actor
@@ -5252,8 +5264,12 @@ export async function streamCloudDesignAgent(
 
                   if (hasIdeaCoreMutation) {
                     next.stageSync = prepareStageSyncBeforeIdeaMutation(next);
-                  } else if (matchedDs && matchedDs.slug !== next.productGraph.designSystemSlug) {
-                    next.stageSync = prepareStageSyncBeforeDesignSystemMutation(next);
+                  }
+                  if (matchedDs && matchedDs.slug !== next.productGraph.designSystemSlug) {
+                    next.stageSync = prepareStageSyncBeforeDesignSystemMutation(
+                      next,
+                      matchedDs.slug
+                    );
                   }
 
                   const changedParts: string[] = [];
@@ -5316,12 +5332,38 @@ export async function streamCloudDesignAgent(
                           : normalizedCards[0].id;
                     changedParts.push('产品方向');
                   } else if (activeTensionId) {
-                    const exists = next.productGraph.tensionCards.some(
+                    const selectedCard = next.productGraph.tensionCards.find(
                       (t) => t.id === activeTensionId
                     );
-                    if (exists) {
+                    if (selectedCard) {
+                      const prevTensionId = next.productGraph.activeTensionId;
                       next.productGraph.activeTensionId = activeTensionId;
                       changedParts.push('主方向选择');
+                      if (
+                        !matchedDs &&
+                        !next.productGraph.designSystemLocked &&
+                        prevTensionId !== activeTensionId &&
+                        selectedCard.recommendedDesignSystem
+                      ) {
+                        const autoRec = await resolveValidDesignSystemSlug(
+                          selectedCard.recommendedDesignSystem,
+                          next.workspaceId
+                        );
+                        if (autoRec && autoRec.slug !== next.productGraph.designSystemSlug) {
+                          next.stageSync = prepareStageSyncBeforeDesignSystemMutation(
+                            next,
+                            autoRec.slug
+                          );
+                          next.productGraph.designSystemSlug = autoRec.slug;
+                          next.productGraph.tweaks = {
+                            densityScale: next.productGraph.tweaks.densityScale,
+                            fontMood: 'design-system',
+                            darkMode: false,
+                            themePolarity: 'auto',
+                          };
+                          changedParts.push(`推荐规范「${autoRec.name}」`);
+                        }
+                      }
                     }
                   }
                   if (selectedScopeIds && selectedScopeIds.length > 0) {
@@ -5955,7 +5997,9 @@ export async function streamCloudDesignAgent(
                   writtenScreensThisRun.add(filePath);
                   registerOrUpdateScreen(next, filePath, title, purpose);
                   if (isBlankProject || Boolean(request.syncSource) || Boolean(syncedWithUpstream)) {
-                    next.stageSync = markPrototypeSynced(next);
+                    next.stageSync = markPrototypeSynced(next, undefined, {
+                      preserveDesignSystemOverride: shouldPreserveDsOverrideOnPartialSync(),
+                    });
                   }
                   const cleanWriteLabel =
                     (label || '').trim() ||
@@ -6177,8 +6221,11 @@ export async function streamCloudDesignAgent(
                     next.stageSync = prepareStageSyncBeforePrototypeMutation(next);
                   }
                   next.files[filePath] = audit.sanitizedHtml;
+                  writtenScreensThisRun.add(filePath);
                   if (isBlankProject || Boolean(request.syncSource) || Boolean(syncedWithUpstream)) {
-                    next.stageSync = markPrototypeSynced(next);
+                    next.stageSync = markPrototypeSynced(next, undefined, {
+                      preserveDesignSystemOverride: shouldPreserveDsOverrideOnPartialSync(),
+                    });
                   }
                   const cleanPatchLabel =
                     (label || '').trim() ||
@@ -7348,7 +7395,9 @@ export async function streamCloudDesignAgent(
             writtenScreensThisRun.add(activeFilePath);
             registerOrUpdateScreen(next, activeFilePath, next.name);
             if (isBlankProject || Boolean(request.syncSource)) {
-              next.stageSync = markPrototypeSynced(next);
+              next.stageSync = markPrototypeSynced(next, undefined, {
+                preserveDesignSystemOverride: shouldPreserveDsOverrideOnPartialSync(),
+              });
             }
             const newFallbackVerId = `ver-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
             next.versions.push({

@@ -296,6 +296,8 @@ export interface StageSyncState {
 
   /** Stamped when the currently active custom Design System is edited after Prototype was built */
   prototypeDesignSystemEditedAt?: string;
+  /** Per-slug edit timestamps for custom Design Systems edited since Prototype was last generated/synced */
+  prototypeEditedDesignSystemSlugs?: Record<string, string>;
 
   /** Explicit user dismissal keys so "保持当前 / 暂不更新" sticks until the next real upstream edit */
   dismissedSketchIdeaRev?: string;
@@ -846,12 +848,15 @@ export function evaluateStageWorkflow(project: ProjectRecord): StageWorkflowSumm
 
   const baselineDsSlug = (sync?.prototypeBaseline?.designSystemSlug || '').trim().toLowerCase();
   const currentDsSlug = (currentIdeaSnapshot.designSystemSlug || '').trim().toLowerCase();
+  const activeEditedAt =
+    (currentDsSlug ? sync?.prototypeEditedDesignSystemSlugs?.[currentDsSlug] : undefined) ||
+    sync?.prototypeDesignSystemEditedAt;
   const prototypeDesignSystemChanged =
     hasPrototype &&
     ((Boolean(baselineDsSlug) && Boolean(currentDsSlug) && baselineDsSlug !== currentDsSlug) ||
-      Boolean(sync?.prototypeDesignSystemEditedAt));
+      Boolean(activeEditedAt));
   const prototypeDesignSystemKey = prototypeDesignSystemChanged
-    ? `${currentDsSlug}::${sync?.prototypeDesignSystemEditedAt || '-'}`
+    ? `${currentDsSlug}::${activeEditedAt || '-'}`
     : '';
   const prototypeDesignSystemDismissed =
     prototypeDesignSystemChanged &&
@@ -989,11 +994,19 @@ export function prepareStageSyncBeforeIdeaMutation(
  */
 export function isPrototypeDesignSystemOverridden(
   project:
-    | Pick<ProjectRecord, 'files' | 'screenCount' | 'listSummaryOnly' | 'productGraph' | 'stageSync'>
+    | (Pick<
+        ProjectRecord,
+        'files' | 'screenCount' | 'listSummaryOnly' | 'productGraph' | 'stageSync'
+      > & {
+        designSystemOverride?: boolean;
+      })
     | null
     | undefined
 ): boolean {
   if (!project) return false;
+  if (typeof project.designSystemOverride === 'boolean') {
+    return project.designSystemOverride;
+  }
   const loadedFileCount = Object.keys(project.files || {}).length;
   const screenCount =
     project.listSummaryOnly && typeof project.screenCount === 'number'
@@ -1002,9 +1015,10 @@ export function isPrototypeDesignSystemOverridden(
   if (screenCount <= 0) return false;
   const sync = project.stageSync;
   if (!sync) return false;
-  if (sync.prototypeDesignSystemEditedAt) return true;
-  const baselineSlug = (sync.prototypeBaseline?.designSystemSlug || '').trim().toLowerCase();
   const currentSlug = (project.productGraph?.designSystemSlug || '').trim().toLowerCase();
+  if (sync.prototypeDesignSystemEditedAt) return true;
+  if (currentSlug && sync.prototypeEditedDesignSystemSlugs?.[currentSlug]) return true;
+  const baselineSlug = (sync.prototypeBaseline?.designSystemSlug || '').trim().toLowerCase();
   return Boolean(baselineSlug && currentSlug && baselineSlug !== currentSlug);
 }
 
@@ -1039,24 +1053,62 @@ export function prepareStageSyncBeforeDesignSystemMutation(
     touched = true;
   }
   const normalizedTarget = (targetDesignSystemSlug || '').trim().toLowerCase();
-  const baselineSlug = (next.prototypeBaseline?.designSystemSlug || '').trim().toLowerCase();
+  const currentSlug = (project.productGraph.designSystemSlug || '').trim().toLowerCase();
   if (next.dismissedPrototypeDesignSystemKey !== undefined) {
     delete next.dismissedPrototypeDesignSystemKey;
     touched = true;
   }
-  if (
-    next.prototypeDesignSystemEditedAt &&
-    normalizedTarget &&
-    normalizedTarget !== (project.productGraph.designSystemSlug || '').trim().toLowerCase()
-  ) {
-    delete next.prototypeDesignSystemEditedAt;
-    touched = true;
-  }
-  if (normalizedTarget && normalizedTarget === baselineSlug && next.prototypeDesignSystemEditedAt) {
-    // Keep prototypeDesignSystemEditedAt if switching back to an edited custom baseline?
-    // If we cleared it above on slug change, returning to baseline matches baseline unless edited again.
+  if (normalizedTarget) {
+    const rememberedEditAt = next.prototypeEditedDesignSystemSlugs?.[normalizedTarget];
+    if (rememberedEditAt) {
+      if (next.prototypeDesignSystemEditedAt !== rememberedEditAt) {
+        next.prototypeDesignSystemEditedAt = rememberedEditAt;
+        touched = true;
+      }
+    } else if (next.prototypeDesignSystemEditedAt && normalizedTarget !== currentSlug) {
+      delete next.prototypeDesignSystemEditedAt;
+      touched = true;
+    }
   }
   return touched ? next : project.stageSync;
+}
+
+/**
+ * Call when ANY Custom Design System's tokens/palette/typography are edited after Stage 3 screens exist.
+ * Records the edit if the edited slug matches either the project's active `designSystemSlug` OR its
+ * `prototypeBaseline.designSystemSlug`, so both immediate live overrides and switching away & back stay accurate.
+ */
+export function prepareStageSyncBeforeCustomDesignSystemEdit(
+  project: ProjectRecord,
+  editedDesignSystemSlug: string,
+  editedAt = new Date().toISOString()
+): StageSyncState | undefined {
+  const hasPrototype =
+    Object.keys(project.files || {}).length > 0 ||
+    Boolean(project.listSummaryOnly && (project.screenCount || 0) > 0);
+  if (!hasPrototype) return project.stageSync;
+  const slugKey = (editedDesignSystemSlug || '').trim().toLowerCase();
+  if (!slugKey) return project.stageSync;
+  const currentSlug = (project.productGraph.designSystemSlug || '').trim().toLowerCase();
+  const baselineSlug = (project.stageSync?.prototypeBaseline?.designSystemSlug || '')
+    .trim()
+    .toLowerCase();
+  if (slugKey !== currentSlug && slugKey !== baselineSlug) {
+    return project.stageSync;
+  }
+  const seeded = prepareStageSyncBeforeDesignSystemMutation(project) || {};
+  const next: StageSyncState = {
+    ...seeded,
+    prototypeEditedDesignSystemSlugs: {
+      ...(seeded.prototypeEditedDesignSystemSlugs || {}),
+      [slugKey]: editedAt,
+    },
+    ...(slugKey === currentSlug ? { prototypeDesignSystemEditedAt: editedAt } : {}),
+  };
+  if (slugKey === currentSlug) {
+    delete next.dismissedPrototypeDesignSystemKey;
+  }
+  return next;
 }
 
 /**
@@ -1068,17 +1120,11 @@ export function prepareStageSyncBeforeActiveDesignSystemEdit(
   project: ProjectRecord,
   editedAt = new Date().toISOString()
 ): StageSyncState | undefined {
-  const hasPrototype =
-    Object.keys(project.files || {}).length > 0 ||
-    Boolean(project.listSummaryOnly && (project.screenCount || 0) > 0);
-  if (!hasPrototype) return project.stageSync;
-  const seeded = prepareStageSyncBeforeDesignSystemMutation(project) || {};
-  const next: StageSyncState = {
-    ...seeded,
-    prototypeDesignSystemEditedAt: editedAt,
-  };
-  delete next.dismissedPrototypeDesignSystemKey;
-  return next;
+  return prepareStageSyncBeforeCustomDesignSystemEdit(
+    project,
+    project.productGraph.designSystemSlug,
+    editedAt
+  );
 }
 
 /**
@@ -1214,17 +1260,24 @@ export function prepareStageSyncBeforePrototypeMutation(
 
 export function markPrototypeSynced(
   project: ProjectRecord,
-  nowIso = new Date().toISOString()
+  nowIso = new Date().toISOString(),
+  options?: { preserveDesignSystemOverride?: boolean }
 ): StageSyncState {
   const currentIdeaRev = computeIdeaContentRev(project.productGraph);
   const currentSnapshot = captureIdeaSnapshot(project.productGraph);
   const currentSketchRev = computeSketchContentRev(project.sketchSceneJson);
   const currentProtoRev = computePrototypeContentRev(project.files, project.productGraph.screens);
+  const prev = project.stageSync || {};
+  const preserveDs = Boolean(options?.preserveDesignSystemOverride);
+  const preservedBaselineSlug = prev.prototypeBaseline?.designSystemSlug;
   return {
-    ...(project.stageSync || {}),
+    ...prev,
     prototypeSyncedIdeaRev: currentIdeaRev,
     prototypeSyncedSketchRev: currentSketchRev,
-    prototypeBaseline: currentSnapshot,
+    prototypeBaseline:
+      preserveDs && preservedBaselineSlug
+        ? { ...currentSnapshot, designSystemSlug: preservedBaselineSlug }
+        : currentSnapshot,
     prototypeSyncedAt: nowIso,
     ...(currentProtoRev
       ? {
@@ -1233,9 +1286,14 @@ export function markPrototypeSynced(
           sketchReverseSyncedProtoRev: currentProtoRev,
         }
       : {}),
-    prototypeDesignSystemEditedAt: undefined,
+    prototypeDesignSystemEditedAt: preserveDs ? prev.prototypeDesignSystemEditedAt : undefined,
+    prototypeEditedDesignSystemSlugs: preserveDs
+      ? prev.prototypeEditedDesignSystemSlugs
+      : undefined,
     dismissedPrototypeDriftKey: undefined,
-    dismissedPrototypeDesignSystemKey: undefined,
+    dismissedPrototypeDesignSystemKey: preserveDs
+      ? prev.dismissedPrototypeDesignSystemKey
+      : undefined,
     dismissedReverseProtoRev: undefined,
   };
 }
@@ -1255,6 +1313,8 @@ export function markReverseSyncedFromPrototype(
   const currentSketchRev = computeSketchContentRev(project.sketchSceneJson);
   const currentProtoRev = computePrototypeContentRev(project.files, project.productGraph.screens);
   const prev = project.stageSync || {};
+  const preserveOverriddenProtoDs =
+    isPrototypeDesignSystemOverridden(project) && Boolean(prev.prototypeBaseline?.designSystemSlug);
   const next: StageSyncState = {
     ...prev,
     reverseSyncedAt: nowIso,
@@ -1269,7 +1329,9 @@ export function markReverseSyncedFromPrototype(
       next.ideaReverseSyncedProtoRev = currentProtoRev;
     }
     next.prototypeSyncedIdeaRev = currentIdeaRev;
-    next.prototypeBaseline = currentSnapshot;
+    next.prototypeBaseline = preserveOverriddenProtoDs
+      ? { ...currentSnapshot, designSystemSlug: prev.prototypeBaseline!.designSystemSlug }
+      : currentSnapshot;
     const sketchAlignedWithPrototype =
       (!next.prototypeSyncedSketchRev || next.prototypeSyncedSketchRev === currentSketchRev) &&
       (!currentProtoRev ||
@@ -3317,6 +3379,17 @@ function mergeStageSyncStates(
     if (fromRun.prototypeDesignSystemEditedAt !== baseFromRun?.prototypeDesignSystemEditedAt) {
       base.prototypeDesignSystemEditedAt = fromRun.prototypeDesignSystemEditedAt;
     }
+    if (
+      JSON.stringify(fromRun.prototypeEditedDesignSystemSlugs || null) !==
+      JSON.stringify(baseFromRun?.prototypeEditedDesignSystemSlugs || null)
+    ) {
+      base.prototypeEditedDesignSystemSlugs = fromRun.prototypeEditedDesignSystemSlugs
+        ? {
+            ...(base.prototypeEditedDesignSystemSlugs || {}),
+            ...fromRun.prototypeEditedDesignSystemSlugs,
+          }
+        : undefined;
+    }
     if (fromRun.dismissedPrototypeDesignSystemKey !== baseFromRun?.dismissedPrototypeDesignSystemKey) {
       base.dismissedPrototypeDesignSystemKey = fromRun.dismissedPrototypeDesignSystemKey;
     }
@@ -3376,6 +3449,8 @@ function mergeStageSyncStates(
     fromRun.sketchReverseSyncedProtoRev !== baseFromRun.sketchReverseSyncedProtoRev ||
     fromRun.dismissedReverseProtoRev !== baseFromRun.dismissedReverseProtoRev ||
     fromRun.prototypeDesignSystemEditedAt !== baseFromRun.prototypeDesignSystemEditedAt ||
+    JSON.stringify(fromRun.prototypeEditedDesignSystemSlugs || null) !==
+      JSON.stringify(baseFromRun.prototypeEditedDesignSystemSlugs || null) ||
     fromRun.dismissedPrototypeDesignSystemKey !== baseFromRun.dismissedPrototypeDesignSystemKey;
   if (protoSyncChanged) {
     if (fromRun.prototypeSyncedIdeaRev) {
@@ -3385,6 +3460,7 @@ function mergeStageSyncStates(
       base.prototypeSyncedAt = fromRun.prototypeSyncedAt;
       base.dismissedPrototypeDriftKey = fromRun.dismissedPrototypeDriftKey;
       base.prototypeDesignSystemEditedAt = fromRun.prototypeDesignSystemEditedAt;
+      base.prototypeEditedDesignSystemSlugs = fromRun.prototypeEditedDesignSystemSlugs;
       base.dismissedPrototypeDesignSystemKey = fromRun.dismissedPrototypeDesignSystemKey;
     }
     if (fromRun.prototypeSyncedProtoRev && !base.prototypeSyncedProtoRev) {

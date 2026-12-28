@@ -11,6 +11,7 @@ import {
   normalizeProjectTags,
   normalizeProjectWireframeCompat,
   parseProjectUpdatedAtMs,
+  prepareStageSyncBeforeDesignSystemMutation,
   sanitizeProjectSketchMetadata,
   sortProjects,
   stripProjectForListSummary,
@@ -2002,6 +2003,8 @@ export async function importProjectFromArchive(
     workspaceId?: string;
     nameOverride?: string;
     designSystemSlugOverride?: string;
+    /** True when `designSystemSlugOverride` fell back to a different Design System (e.g. `'claude'`) rather than disambiguating an embedded custom DS slug */
+    designSystemOverrideIsFallback?: boolean;
   }
 ): Promise<ProjectRecord> {
   const ws = options?.workspaceId || DEFAULT_WORKSPACE_ID;
@@ -2032,7 +2035,43 @@ export async function importProjectFromArchive(
   delete cloned.deletedAt;
   delete cloned.listSummaryOnly;
   cloned.updatedAt = now;
+  cloned.files = cloned.files && typeof cloned.files === 'object' ? cloned.files : {};
   if (options?.designSystemSlugOverride && cloned.productGraph) {
+    const prevDsSlug = (cloned.productGraph.designSystemSlug || '').trim();
+    if (options.designSystemOverrideIsFallback) {
+      cloned.stageSync = prepareStageSyncBeforeDesignSystemMutation(
+        cloned,
+        options.designSystemSlugOverride
+      );
+    } else if (prevDsSlug && cloned.stageSync) {
+      const prevLower = prevDsSlug.toLowerCase();
+      if (
+        cloned.stageSync.prototypeBaseline &&
+        (cloned.stageSync.prototypeBaseline.designSystemSlug || '').trim().toLowerCase() ===
+          prevLower
+      ) {
+        cloned.stageSync = {
+          ...cloned.stageSync,
+          prototypeBaseline: {
+            ...cloned.stageSync.prototypeBaseline,
+            designSystemSlug: options.designSystemSlugOverride,
+          },
+        };
+      }
+      if (
+        cloned.stageSync.sketchBaseline &&
+        (cloned.stageSync.sketchBaseline.designSystemSlug || '').trim().toLowerCase() ===
+          prevLower
+      ) {
+        cloned.stageSync = {
+          ...cloned.stageSync,
+          sketchBaseline: {
+            ...cloned.stageSync.sketchBaseline,
+            designSystemSlug: options.designSystemSlugOverride,
+          },
+        };
+      }
+    }
     cloned.productGraph = {
       ...cloned.productGraph,
       designSystemSlug: options.designSystemSlugOverride,
@@ -2046,7 +2085,6 @@ export async function importProjectFromArchive(
     : [];
   cloned.critiques = Array.isArray(cloned.critiques) ? cloned.critiques : [];
   cloned.messages = Array.isArray(cloned.messages) ? cloned.messages : [];
-  cloned.files = cloned.files && typeof cloned.files === 'object' ? cloned.files : {};
 
   return saveProject(cloned);
 }
