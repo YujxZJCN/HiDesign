@@ -1044,6 +1044,65 @@ export function resolveAutoGoogleFontResolution(
   return { href, aliases: activeAliases };
 }
 
+export const HIDESIGN_FONT_GATE_CSS = [
+  'html { background-color: var(--bg, var(--surface, #ffffff)); }',
+  'html[data-theme="dark"], html.dark { background-color: var(--bg, var(--surface, #141413)); color-scheme: dark; }',
+  '@keyframes hidesign-font-gate-fallback { to { opacity: 1; } }',
+  'html[data-hd-fonts-loading="1"] body { opacity: 0 !important; animation: hidesign-font-gate-fallback 0s 3.6s forwards; }',
+  'html[data-hd-fonts-ready="1"] body { transition: opacity 65ms ease-out; }',
+  '@media (prefers-reduced-motion: reduce), print { html[data-hd-fonts-ready="1"] body { transition: none !important; } }',
+  '@media print { html[data-hd-fonts-loading="1"] body { opacity: 1 !important; animation: none !important; } }',
+].join('\n');
+
+const EXTERNAL_FONT_HOST_RE =
+  /fonts\.(?:googleapis\.com|bunny\.net|font\.im)|use\.typekit\.net/i;
+
+/**
+ * Determines at compile/injection time whether a prototype HTML document + Design System / Tweaks CSS
+ * references any external webfont stylesheets, `@import` font rules, or embedded `@font-face` rules
+ * that should be synchronized before first body reveal. Pure system-font documents return `false`
+ * so they incur zero gating overhead.
+ */
+export function hasInitialWebFontsToAwait(
+  html: string,
+  extraCssList: readonly string[] = [],
+  autoFontTag = ''
+): boolean {
+  if (autoFontTag && autoFontTag.trim().length > 0) return true;
+
+  for (const css of extraCssList) {
+    if (!css) continue;
+    const cleaned = stripCssCommentsFast(css);
+    if (/@font-face\b/i.test(cleaned)) return true;
+    if (/@import\b/i.test(cleaned) && EXTERNAL_FONT_HOST_RE.test(cleaned)) return true;
+  }
+
+  if (!html) return false;
+  RAW_HTML_BLOCK_RE.lastIndex = 0;
+  let lastIdx = 0;
+  let m: RegExpExecArray | null;
+  const checkMarkupChunk = (seg: string): boolean =>
+    /<link\b[^>]*>/i.test(seg) && EXTERNAL_FONT_HOST_RE.test(seg);
+
+  while ((m = RAW_HTML_BLOCK_RE.exec(html)) !== null) {
+    if (m.index > lastIdx && checkMarkupChunk(html.slice(lastIdx, m.index))) {
+      return true;
+    }
+    const block = m[0];
+    if (/^<style\b/i.test(block)) {
+      const cleaned = stripCssCommentsFast(block);
+      if (/@font-face\b/i.test(cleaned)) return true;
+      if (/@import\b/i.test(cleaned) && EXTERNAL_FONT_HOST_RE.test(cleaned)) return true;
+    }
+    lastIdx = m.index + block.length;
+    if (block.length === 0) RAW_HTML_BLOCK_RE.lastIndex += 1;
+  }
+  if (lastIdx < html.length && checkMarkupChunk(html.slice(lastIdx))) {
+    return true;
+  }
+  return false;
+}
+
 /**
  * Resolves the consolidated `https://fonts.googleapis.com/css2?...&display=swap` URL
  * for all curated Google Fonts referenced in `html` and `extraCssList` that are not already
@@ -1065,8 +1124,8 @@ function escapeHtmlAttr(raw: string): string {
 }
 
 /**
- * Builds a non-blocking `<link data-od-sandbox-shim ...>` tag for auto-resolved Google Fonts,
- * or `''` when no unloaded curated Google Fonts are referenced.
+ * Builds a high-priority preloaded, non-blocking `<link data-od-sandbox-shim ...>` tag pair for
+ * auto-resolved Google Fonts, or `''` when no unloaded curated Google Fonts are referenced.
  */
 export function resolveAutoGoogleFontLinkTag(
   html: string,
@@ -1084,30 +1143,59 @@ export function resolveAutoGoogleFontLinkTag(
           aliases.map(([alias, canonical]) => `${alias}=${canonical}`).join('|')
         )}"`
       : '';
+  const preloadTag = `<link${shimAttr} id="hidesign-auto-webfonts-preload" rel="preload" as="style" crossorigin="anonymous" href="${escHref}">`;
   const onloadJs =
     aliases.length > 0
-      ? "this.media='all';window.__hdSyncFontAliases&&window.__hdSyncFontAliases(this)"
-      : "this.media='all'";
-  const linkTag = `<link${shimAttr} id="hidesign-auto-webfonts" rel="stylesheet" crossorigin="anonymous" href="${escHref}"${aliasSpec} media="print" onload="${onloadJs}">`;
+      ? "if(!this.__hdFontCachedHit)this.media='all';window.__hdSyncFontAliases&&window.__hdSyncFontAliases(this);window.__hdNotifyFontLinkSettled&&window.__hdNotifyFontLinkSettled(this,false)"
+      : "if(!this.__hdFontCachedHit)this.media='all';window.__hdNotifyFontLinkSettled&&window.__hdNotifyFontLinkSettled(this,false)";
+  const onerrorJs =
+    'window.__hdNotifyFontLinkSettled&&window.__hdNotifyFontLinkSettled(this,true)';
+  const linkTag = `${preloadTag}\n<link${shimAttr} id="hidesign-auto-webfonts" rel="stylesheet" crossorigin="anonymous" href="${escHref}"${aliasSpec} media="print" onload="${onloadJs}" onerror="${onerrorJs}">`;
   if (isStandalone) {
     return `${linkTag}\n<noscript><link rel="stylesheet" crossorigin="anonymous" href="${escHref}"></noscript>`;
   }
   return linkTag;
 }
 
+export interface RuntimeDynamicWebFontLoaderOptions {
+  includeSandboxShimAttr?: boolean;
+  /**
+   * When true, activates the fail-safe `<head>` First-Paint Font Gate (`data-hd-fonts-loading="1"`)
+   * so `<body>` reveals only once active webfont stylesheets, CSSOM `@font-face` aliases, and
+   * visible glyph binaries have decoded (eliminating FOUT / glyph-swap jumps).
+   */
+  awaitInitialFonts?: boolean;
+  /**
+   * Optional JS expression evaluating to the active screen filePath (e.g. `ACTIVE_FILE` or `"index.html"`).
+   * When provided, posts `{ type: 'HIDESIGN_FONTS_READY', filePath }` to `window.parent` on font settlement.
+   */
+  notifyParentFilePathExpr?: string;
+  /**
+   * Optional extra `postMessage` event type (e.g. `'HIDESIGN_THUMB_FONTS_READY'`) posted alongside
+   * `'HIDESIGN_FONTS_READY'` on initial font settlement.
+   */
+  extraReadyMessageType?: string;
+}
+
 /**
- * Emits a compact browser-side JS snippet defining:
+ * Emits a compact, idempotent browser-side JS snippet defining:
+ * - Zero-FOUT `<head>` First-Paint Font Gate (`data-hd-fonts-loading="1"`) awaiting external font
+ *   stylesheets, zero-byte CSSOM `@font-face` alias rules, and active `document.fonts.load(...)`
+ *   subset binaries before revealing `<body>` (with instant 0ms offline `onerror` & 1150ms fail-safe).
  * - `window.__hdSyncFontAliases(linkEl)`: zero-byte CSSOM `@font-face` bridge for spelling aliases
  *   (`GeistMono`, `SourceCodePro`, `LXGW WenKai`) and unbundled proprietary Design-System faces
  *   (`Feather Bold` -> `Nunito`, `Anthropic Serif` -> `Newsreader`, `Circular` -> `Plus Jakarta Sans`).
- * - `ensureDynamicGoogleFonts(rawText)`: 0ms dynamic Google Fonts loader for `postMessage` Tweaks,
- *   Design System token switches, Specimen live edits, Direct Edit `fontFamily`, and runtime JS mutations.
+ * - `ensureDynamicGoogleFonts(rawText, optOnReady)`: atomic dynamic Google Fonts loader for `postMessage`
+ *   Tweaks, Design System token switches, Specimen live edits, Direct Edit `fontFamily`, and runtime JS mutations.
  * - Coalesced `MutationObserver` watching author `<script>` runtime `style` attribute & `<style>` updates.
  */
-export function buildRuntimeDynamicWebFontLoaderJs(opts?: {
-  includeSandboxShimAttr?: boolean;
-}): string {
+export function buildRuntimeDynamicWebFontLoaderJs(
+  opts?: RuntimeDynamicWebFontLoaderOptions
+): string {
   const useShimAttr = opts?.includeSandboxShimAttr !== false;
+  const shouldAwaitInitial = Boolean(opts?.awaitInitialFonts);
+  const filePathExpr = opts?.notifyParentFilePathExpr || '';
+  const extraMsgType = opts?.extraReadyMessageType || '';
   const compactMap: Record<string, string | [string, string, string]> = {};
   for (const [k, v] of Object.entries(CURATED_GOOGLE_FONT_MAP)) {
     if (v.canonicalFamily) {
@@ -1119,8 +1207,14 @@ export function buildRuntimeDynamicWebFontLoaderJs(opts?: {
   const shimSetStyleJs = useShimAttr
     ? "styleEl.setAttribute('data-od-sandbox-shim', 'true');"
     : '';
+  const shimSetCacheStyleJs = useShimAttr
+    ? "cacheStyle.setAttribute('data-od-sandbox-shim', 'true');"
+    : '';
   const shimSetLinkJs = useShimAttr
     ? "link.setAttribute('data-od-sandbox-shim', 'true');"
+    : '';
+  const shimSetPreloadJs = useShimAttr
+    ? "pl.setAttribute('data-od-sandbox-shim', 'true');"
     : '';
   const shimCheckTargetJs = useShimAttr
     ? "if (rec.target.hasAttribute && rec.target.hasAttribute('data-od-sandbox-shim')) continue;"
@@ -1137,56 +1231,100 @@ export function buildRuntimeDynamicWebFontLoaderJs(opts?: {
   const shimSkipBootElJs = useShimAttr
     ? "if (el.hasAttribute && el.hasAttribute('data-od-sandbox-shim')) continue;"
     : '';
+  const postReadyJs = filePathExpr
+    ? `
+      try {
+        if (typeof window !== 'undefined' && window.parent && window.parent !== window && typeof window.parent.postMessage === 'function') {
+          var __hdFp = ${filePathExpr};
+          window.parent.postMessage({ type: 'HIDESIGN_FONTS_READY', filePath: __hdFp }, '*');
+          ${extraMsgType ? `window.parent.postMessage({ type: ${JSON.stringify(extraMsgType)}, filePath: __hdFp }, '*');` : ''}
+        }
+      } catch (_) {}`
+    : extraMsgType
+      ? `
+      try {
+        if (typeof window !== 'undefined' && window.parent && window.parent !== window && typeof window.parent.postMessage === 'function') {
+          window.parent.postMessage({ type: ${JSON.stringify(extraMsgType)} }, '*');
+        }
+      } catch (_) {}`
+      : '';
+
   return `
-  var __HD_GFONT_MAP__ = ${JSON.stringify(compactMap)};
-  var __HD_GFONT_LOADED__ = Object.create(null);
-  var __HD_GFONT_ALIASES__ = Object.create(null);
-  var __HD_GFONT_APPLIED_ALIASES__ = Object.create(null);
-  function __hdHasGoogleFontInDom(query) {
-    if (!document || !document.head) return false;
-    var base = String(query || '').split(':')[0];
-    if (!base) return false;
-    var links = document.head.querySelectorAll('link[rel="stylesheet"][href*="fonts.googleapis.com"]');
-    var escBase = base.replace(/[.*+?^$()|[\\]\\\\]/g, '\\\\$&');
-    var exactRe = new RegExp('[?&]family=' + escBase + '(?:[:&]|$)', 'i');
-    for (var i = 0; i < links.length; i++) {
-      var h = links[i].getAttribute('href') || '';
-      if (exactRe.test(h)) return true;
+  var __hdExistingFontRt = (typeof window !== 'undefined' && window.__HD_WEBFONT_RUNTIME__) ? window.__HD_WEBFONT_RUNTIME__ : null;
+  var __hdSyncFontAliases;
+  var ensureDynamicGoogleFonts;
+  var __hdRevealFontsNow;
+  if (__hdExistingFontRt) {
+    __hdSyncFontAliases = __hdExistingFontRt.syncAliases;
+    ensureDynamicGoogleFonts = __hdExistingFontRt.ensureDynamicGoogleFonts;
+    __hdRevealFontsNow = __hdExistingFontRt.revealNow;
+  } else {
+    var __HD_GFONT_MAP__ = ${JSON.stringify(compactMap)};
+    var __HD_GFONT_LOADED__ = Object.create(null);
+    var __HD_GFONT_ALIASES__ = Object.create(null);
+    var __HD_GFONT_APPLIED_ALIASES__ = Object.create(null);
+    var __hdNativeSetTimeout = typeof setTimeout === 'function' ? setTimeout : null;
+    var __hdNativeClearTimeout = typeof clearTimeout === 'function' ? clearTimeout : null;
+    var __hdNativeRAF = (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function')
+      ? function (cb) { return window.requestAnimationFrame(cb); }
+      : null;
+    var __hdFontLinkListeners = [];
+    function __hdNotifyFontLinkSettled(lnk, isErr) {
+      if (lnk) {
+        if (isErr) lnk.__hdFontLinkErrored = true;
+        else lnk.__hdFontLinkLoaded = true;
+      }
+      var copy = __hdFontLinkListeners.slice();
+      for (var i = 0; i < copy.length; i++) {
+        try { copy[i](lnk, !!isErr); } catch (_) {}
+      }
     }
-    return false;
-  }
-  function __hdSyncFontAliases(optLink) {
-    try {
-      if (!document || !document.head) return;
-      var links = optLink && optLink.tagName
-        ? [optLink]
-        : Array.prototype.slice.call(document.head.querySelectorAll('link[rel="stylesheet"][href*="fonts.googleapis.com"]'));
-      for (var li = 0; li < links.length; li++) {
-        var lnk = links[li];
-        var attrSpec = lnk.getAttribute && lnk.getAttribute('data-hd-font-aliases');
-        if (attrSpec) {
-          var pairs = attrSpec.split('|');
-          for (var pi = 0; pi < pairs.length; pi++) {
-            var eq = pairs[pi].indexOf('=');
-            if (eq > 0) {
-              var aName = pairs[pi].slice(0, eq).trim();
-              var cName = pairs[pi].slice(eq + 1).trim();
-              if (aName && cName) __HD_GFONT_ALIASES__[aName.toLowerCase()] = [aName, cName];
+    try { if (typeof window !== 'undefined') window.__hdNotifyFontLinkSettled = __hdNotifyFontLinkSettled; } catch (_) {}
+    function __hdSafeDecodeFamily(raw) {
+      var s = String(raw || '').replace(/\\+/g, ' ');
+      if (s.indexOf('%') !== -1) {
+        try { s = decodeURIComponent(s); } catch (_) {}
+      }
+      return s.replace(/\\s+/g, ' ').trim();
+    }
+    function __hdHasGoogleFontInDom(query) {
+      if (!document || !document.head) return false;
+      var base = String(query || '').split(':')[0];
+      if (!base) return false;
+      var links = document.head.querySelectorAll('link[rel="stylesheet"][href*="fonts.googleapis.com"]');
+      var escBase = base.replace(/[.*+?^$()|[\\]\\\\]/g, '\\\\$&');
+      var exactRe = new RegExp('[?&]family=' + escBase + '(?:[:&]|$)', 'i');
+      for (var i = 0; i < links.length; i++) {
+        var h = links[i].getAttribute('href') || '';
+        if (exactRe.test(h)) return true;
+      }
+      return false;
+    }
+    __hdSyncFontAliases = function (optLink) {
+      try {
+        if (!document || !document.head) return;
+        var links = optLink && optLink.tagName
+          ? [optLink]
+          : Array.prototype.slice.call(document.head.querySelectorAll('link[rel="stylesheet"][href*="fonts.googleapis.com"]'));
+        for (var li = 0; li < links.length; li++) {
+          var lnk = links[li];
+          var attrSpec = lnk.getAttribute && lnk.getAttribute('data-hd-font-aliases');
+          if (attrSpec) {
+            var pairs = attrSpec.split('|');
+            for (var pi = 0; pi < pairs.length; pi++) {
+              var eq = pairs[pi].indexOf('=');
+              if (eq > 0) {
+                var aName = pairs[pi].slice(0, eq).trim();
+                var cName = pairs[pi].slice(eq + 1).trim();
+                if (aName && cName) __HD_GFONT_ALIASES__[aName.toLowerCase()] = [aName, cName];
+              }
             }
           }
         }
-      }
-      var aliasKeys = Object.keys(__HD_GFONT_ALIASES__);
-      if (aliasKeys.length === 0) return;
-      var allLinks = document.head.querySelectorAll('link[rel="stylesheet"][href*="fonts.googleapis.com"]');
-      var newRules = [];
-      for (var ai = 0; ai < aliasKeys.length; ai++) {
-        var ak = aliasKeys[ai];
-        if (__HD_GFONT_APPLIED_ALIASES__[ak]) continue;
-        var pair = __HD_GFONT_ALIASES__[ak];
-        var aliasFam = pair[0];
-        var canonLower = pair[1].toLowerCase();
-        var matchedForAlias = false;
+        var aliasKeys = Object.keys(__HD_GFONT_ALIASES__);
+        if (aliasKeys.length === 0) return;
+        var ruleTexts = [];
+        var allLinks = document.head.querySelectorAll('link[rel="stylesheet"][href*="fonts.googleapis.com"]');
         for (var si = 0; si < allLinks.length; si++) {
           var sheet = null;
           try { sheet = allLinks[si].sheet; } catch (_) { sheet = null; }
@@ -1196,174 +1334,751 @@ export function buildRuntimeDynamicWebFontLoaderJs(opts?: {
           if (!cssRules) continue;
           for (var ri = 0; ri < cssRules.length; ri++) {
             var rt = cssRules[ri] && cssRules[ri].cssText ? String(cssRules[ri].cssText) : '';
-            if (!rt || rt.indexOf('@font-face') === -1) continue;
-            var fm = rt.match(/font-family\\s*:\\s*["']?([^;"']+)["']?\\s*;/i);
+            if (rt && rt.indexOf('@font-face') !== -1) ruleTexts.push(rt);
+          }
+        }
+        var cachedStyleEl = document.getElementById ? document.getElementById('hidesign-cached-webfonts') : null;
+        if (cachedStyleEl && cachedStyleEl.textContent) {
+          var cFaceRe = /@font-face\\s*\\{[^}]*\\}/gi;
+          var cfm;
+          while ((cfm = cFaceRe.exec(cachedStyleEl.textContent)) !== null) {
+            ruleTexts.push(cfm[0]);
+          }
+        }
+        if (ruleTexts.length === 0) return;
+        var newRules = [];
+        for (var ai = 0; ai < aliasKeys.length; ai++) {
+          var ak = aliasKeys[ai];
+          if (__HD_GFONT_APPLIED_ALIASES__[ak]) continue;
+          var pair = __HD_GFONT_ALIASES__[ak];
+          var aliasFam = pair[0];
+          var canonLower = pair[1].toLowerCase();
+          var matchedForAlias = false;
+          for (var rti = 0; rti < ruleTexts.length; rti++) {
+            var ruleStr = ruleTexts[rti];
+            var fm = ruleStr.match(/font-family\\s*:\\s*["']?([^;"']+)["']?\\s*;/i);
             if (fm && fm[1] && fm[1].trim().toLowerCase() === canonLower) {
               var safeAlias = aliasFam.replace(/["\\\\]/g, '');
-              newRules.push(rt.replace(/font-family\\s*:\\s*[^;]+;/i, 'font-family: "' + safeAlias + '";'));
+              newRules.push(ruleStr.replace(/font-family\\s*:\\s*[^;]+;/i, 'font-family: "' + safeAlias + '";'));
               matchedForAlias = true;
             }
           }
+          if (matchedForAlias) __HD_GFONT_APPLIED_ALIASES__[ak] = true;
         }
-        if (matchedForAlias) __HD_GFONT_APPLIED_ALIASES__[ak] = true;
+        if (newRules.length > 0) {
+          var styleEl = document.getElementById('hidesign-webfont-aliases');
+          if (!styleEl) {
+            styleEl = document.createElement('style');
+            styleEl.id = 'hidesign-webfont-aliases';
+            ${shimSetStyleJs}
+            document.head.appendChild(styleEl);
+          }
+          styleEl.textContent = (styleEl.textContent ? styleEl.textContent + '\\n' : '') + newRules.join('\\n');
+        }
+      } catch (_) {}
+    };
+    try { if (typeof window !== 'undefined') window.__hdSyncFontAliases = __hdSyncFontAliases; } catch (_) {}
+    function __hdBuildUniqueSampleText(maxChars) {
+      var cap = maxChars || 512;
+      var raw = (document && document.body && typeof document.body.textContent === 'string')
+        ? document.body.textContent
+        : '';
+      var out = '';
+      var seen = Object.create(null);
+      for (var i = 0; i < raw.length && out.length < cap; i++) {
+        var ch = raw.charAt(i);
+        if (ch <= ' ') continue;
+        if (!seen[ch]) {
+          seen[ch] = true;
+          out += ch;
+        }
       }
-      if (newRules.length > 0) {
-        var styleEl = document.getElementById('hidesign-webfont-aliases');
-        if (!styleEl) {
-          styleEl = document.createElement('style');
-          styleEl.id = 'hidesign-webfont-aliases';
-          ${shimSetStyleJs}
-          document.head.appendChild(styleEl);
+      return out;
+    }
+    var __HD_CACHED_HREFS__ = Object.create(null);
+    var __hdPendingCacheReq = null;
+    function __hdRequestParentFontCache(hrefs, optUsedFamilies) {
+      try {
+        if (!hrefs || !hrefs.length) return;
+        var pendingHrefs = [];
+        for (var hi = 0; hi < hrefs.length; hi++) {
+          if (hrefs[hi] && !__HD_CACHED_HREFS__[hrefs[hi]]) pendingHrefs.push(hrefs[hi]);
         }
-        styleEl.textContent = (styleEl.textContent ? styleEl.textContent + '\\n' : '') + newRules.join('\\n');
-      }
-    } catch (_) {}
-  }
-  try { window.__hdSyncFontAliases = __hdSyncFontAliases; } catch (_) {}
-  function __hdExtractShorthandFamilies(val) {
-    var m = /(?:^|\\s)(?:\\d+(?:\\.\\d+)?|\\.\\d+)(?:px|rem|em|pt|%|vw|vh|vmin|vmax|ch|ex)(?:\\s*\\/\\s*(?:normal|[\\d.]+(?:px|rem|em|%)?))?\\s+([\\s\\S]+)$/i.exec(val);
-    return m ? m[1] : val;
-  }
-  function ensureDynamicGoogleFonts(rawCssOrFont) {
-    try {
-      if (!rawCssOrFont || typeof rawCssOrFont !== 'string' || !document || !document.head) return;
-      var queries = [];
-      var hasNewAlias = false;
-      var cleaned = rawCssOrFont.replace(/\\/\\*[\\s\\S]*?\\*\\//g, ' ');
-      var statements = cleaned.split(/[;{}]/);
-      for (var s = 0; s < statements.length && queries.length < 8; s++) {
-        var stmt = statements[s];
-        if (!stmt) continue;
-        var colonIdx = stmt.indexOf(':');
-        if (colonIdx >= 0) {
-          var prop = stmt.slice(0, colonIdx).trim().toLowerCase();
-          if (prop.indexOf('--font-size') === 0 || prop.indexOf('--font-weight') === 0) continue;
-          stmt = stmt.slice(colonIdx + 1);
+        if (!pendingHrefs.length) return;
+        var usedList = Array.isArray(optUsedFamilies) ? optUsedFamilies : [];
+        __hdPendingCacheReq = { hrefs: pendingHrefs, usedFamilies: usedList };
+        if (typeof window === 'undefined' || !window.parent || window.parent === window || typeof window.parent.postMessage !== 'function') {
+          return;
         }
-        stmt = __hdExtractShorthandFamilies(stmt.replace(/!important/gi, '').trim());
-        var parts = stmt.split(/[(),]/);
-        for (var i = 0; i < parts.length && queries.length < 8; i++) {
-          var fam = parts[i].trim().replace(/^["']+|["']+$/g, '').replace(/\\s+/g, ' ').toLowerCase();
-          if (!fam || fam.indexOf('--') === 0) continue;
-          var entry = __HD_GFONT_MAP__[fam];
-          if (!entry) continue;
-          var q = typeof entry === 'string' ? entry : entry[0];
-          if (typeof entry !== 'string' && entry[1] && entry[2]) {
-            var ak = entry[2].toLowerCase();
-            if (!__HD_GFONT_ALIASES__[ak]) {
-              __HD_GFONT_ALIASES__[ak] = [entry[2], entry[1]];
-              hasNewAlias = true;
+        window.parent.postMessage({
+          type: 'HIDESIGN_REQUEST_FONT_CACHE',
+          hrefs: pendingHrefs,
+          sampleText: __hdBuildUniqueSampleText(600),
+          usedFamilies: usedList,
+        }, '*');
+      } catch (_) {}
+    }
+    function __hdApplyParentFontCacheHits(hits) {
+      try {
+        if (!Array.isArray(hits) || !hits.length || !document || !document.head) return;
+        var chunks = [];
+        var hitHrefs = [];
+        for (var i = 0; i < hits.length; i++) {
+          var item = hits[i];
+          if (!item || typeof item.href !== 'string' || typeof item.cssText !== 'string' || !item.cssText) continue;
+          if (__HD_CACHED_HREFS__[item.href]) continue;
+          __HD_CACHED_HREFS__[item.href] = true;
+          chunks.push(item.cssText);
+          hitHrefs.push(item.href);
+        }
+        if (chunks.length > 0) {
+          var cacheStyle = document.getElementById ? document.getElementById('hidesign-cached-webfonts') : null;
+          if (!cacheStyle) {
+            cacheStyle = document.createElement('style');
+            cacheStyle.id = 'hidesign-cached-webfonts';
+            ${shimSetCacheStyleJs}
+            document.head.appendChild(cacheStyle);
+          }
+          cacheStyle.textContent = (cacheStyle.textContent ? cacheStyle.textContent + '\\n' : '') + chunks.join('\\n');
+        }
+        if (hitHrefs.length > 0 && document.querySelectorAll) {
+          var links = document.querySelectorAll('link[rel="stylesheet"][href]');
+          for (var li = 0; li < links.length; li++) {
+            var lnk = links[li];
+            var lh = lnk.getAttribute('href') || '';
+            if (hitHrefs.indexOf(lh) !== -1) {
+              lnk.__hdFontCachedHit = true;
+              __hdSyncFontAliases(lnk);
+              __hdNotifyFontLinkSettled(lnk, false);
             }
           }
-          if (__HD_GFONT_LOADED__[q]) continue;
-          var alreadyInDom = __hdHasGoogleFontInDom(q);
-          __HD_GFONT_LOADED__[q] = true;
-          if (!alreadyInDom) queries.push(q);
+          __hdSyncFontAliases();
         }
-      }
-      if (queries.length > 0) {
-        var link = document.createElement('link');
-        ${shimSetLinkJs}
-        link.rel = 'stylesheet';
-        link.crossOrigin = 'anonymous';
-        link.onload = function () { __hdSyncFontAliases(link); };
-        link.href = 'https://fonts.googleapis.com/css2?' + queries.map(function (q) { return 'family=' + q; }).join('&') + '&display=swap';
-        document.head.appendChild(link);
-      } else if (hasNewAlias) {
-        __hdSyncFontAliases();
-      }
-    } catch (_) {}
-  }
-  function __hdScanExistingRuntimeFontStyles() {
-    try {
-      if (!document || !document.querySelectorAll) return;
-      var samples = [];
-      var styled = document.querySelectorAll('[style]');
-      for (var i = 0; i < styled.length && i < 250 && samples.length < 24; i++) {
-        var el = styled[i];
-        ${shimSkipBootElJs}
-        var sv = el.getAttribute && el.getAttribute('style');
-        if (sv && (/font/i.test(sv) || sv.indexOf('--') !== -1)) samples.push(sv);
-      }
-      var dynStyles = document.querySelectorAll('style');
-      for (var j = 0; j < dynStyles.length && j < 24 && samples.length < 32; j++) {
-        var el = dynStyles[j];
-        ${shimSkipBootElJs}
-        if (el.id && el.id.indexOf('hidesign-') === 0) continue;
-        var st = el.textContent || '';
-        if (st && (/font/i.test(st) || st.indexOf('--') !== -1)) samples.push(st);
-      }
-      if (samples.length > 0) ensureDynamicGoogleFonts(samples.join('; '));
-    } catch (_) {}
-  }
-  __hdSyncFontAliases();
-  __hdScanExistingRuntimeFontStyles();
-  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-    window.addEventListener('load', function () {
-      __hdSyncFontAliases();
-      __hdScanExistingRuntimeFontStyles();
-    }, { once: true });
-  }
-  if (typeof MutationObserver === 'function' && typeof document !== 'undefined' && document.documentElement) {
-    try {
-      var __hdMutBuf = [];
-      var __hdMutScheduled = false;
-      var __hdFlushFontMut = function () {
-        __hdMutScheduled = false;
-        if (__hdMutBuf.length === 0) return;
-        var batch = __hdMutBuf.join('; ');
-        __hdMutBuf.length = 0;
-        ensureDynamicGoogleFonts(batch);
-      };
-      var __hdQueueFontSample = function (txt) {
-        if (!txt || (!/font/i.test(txt) && txt.indexOf('--') === -1 && !/["']/.test(txt))) return;
-        if (__hdMutBuf.length < 24) __hdMutBuf.push(txt);
-        if (!__hdMutScheduled) {
-          __hdMutScheduled = true;
-          if (typeof queueMicrotask === 'function') queueMicrotask(__hdFlushFontMut);
-          else setTimeout(__hdFlushFontMut, 0);
+      } catch (_) {}
+    }
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('message', function (ev) {
+        var d = ev && ev.data;
+        if (!d || typeof d !== 'object') return;
+        if (d.type === 'HIDESIGN_FONT_CACHE_HIT' && Array.isArray(d.hits)) {
+          __hdApplyParentFontCacheHits(d.hits);
+        } else if (d.type === 'HIDESIGN_FONT_CACHE_HOST_READY' && __hdPendingCacheReq) {
+          __hdRequestParentFontCache(__hdPendingCacheReq.hrefs, __hdPendingCacheReq.usedFamilies);
         }
+      });
+    }
+    function __hdLoadFontFacesForFamilies(families, onDone, timeoutMs) {
+      var finished = false;
+      var timerId = 0;
+      var finish = function () {
+        if (finished) return;
+        finished = true;
+        if (timerId && __hdNativeClearTimeout) {
+          try { __hdNativeClearTimeout(timerId); } catch (_) {}
+        }
+        if (typeof onDone === 'function') onDone();
       };
-      var __hdFontObs = new MutationObserver(function (records) {
-        for (var r = 0; r < records.length; r++) {
-          var rec = records[r];
-          if (rec.type === 'attributes' && rec.target && rec.target.getAttribute) {
-            ${shimCheckTargetJs}
-            var sv = rec.target.getAttribute('style') || '';
-            if (sv && (/font/i.test(sv) || sv.indexOf('--') !== -1)) __hdQueueFontSample(sv);
-          } else if (rec.type === 'childList' && rec.addedNodes) {
-            for (var n = 0; n < rec.addedNodes.length; n++) {
-              var nd = rec.addedNodes[n];
-              if (!nd) continue;
-              if (nd.nodeType === 1) {
-                ${shimCheckNodeJs}
-                if (nd.tagName === 'STYLE' && nd.textContent) __hdQueueFontSample(nd.textContent);
-                else if (nd.getAttribute) {
-                  var isv = nd.getAttribute('style');
-                  if (isv && (/font/i.test(isv) || isv.indexOf('--') !== -1)) __hdQueueFontSample(isv);
+      try {
+        if (!document || !document.fonts || typeof document.fonts.load !== 'function') {
+          finish();
+          return;
+        }
+        if (document.body) {
+          try { void document.body.offsetWidth; } catch (_) {}
+        }
+        var sample = __hdBuildUniqueSampleText(160) + 'BESbswy0189' + String.fromCharCode(165, 8250);
+        var promises = [];
+        var seenFam = Object.create(null);
+        var weights = ['400', '500', '600', '700', '800', '900'];
+        if (Array.isArray(families)) {
+          for (var fi = 0; fi < families.length && promises.length < 64; fi++) {
+            var rawFam = String(families[fi] || '').replace(/["\\\\]/g, '').trim();
+            if (!rawFam) continue;
+            var low = rawFam.toLowerCase();
+            if (seenFam[low]) continue;
+            seenFam[low] = true;
+            for (var wi = 0; wi < weights.length; wi++) {
+              try {
+                var p = document.fonts.load(weights[wi] + ' 16px "' + rawFam + '"', sample);
+                if (p && typeof p.then === 'function') {
+                  promises.push(p.then(function () {}, function () {}));
                 }
-              } else if (nd.nodeType === 3 && nd.parentNode && nd.parentNode.tagName === 'STYLE') {
-                var pStyle = nd.parentNode;
-                if (${shimCheckParentJs}) {
-                  __hdQueueFontSample(nd.nodeValue || '');
-                }
+              } catch (_) {}
+            }
+          }
+        }
+        if (document.fonts.ready && typeof document.fonts.ready.then === 'function') {
+          promises.push(document.fonts.ready.then(function () {}, function () {}));
+        }
+        if (promises.length === 0) {
+          finish();
+          return;
+        }
+        if (__hdNativeSetTimeout) {
+          timerId = __hdNativeSetTimeout(finish, timeoutMs || 900);
+        }
+        Promise.all(promises).then(finish, finish);
+      } catch (_) {
+        finish();
+      }
+    }
+    function __hdExtractShorthandFamilies(val) {
+      var m = /(?:^|\\s)(?:\\d+(?:\\.\\d+)?|\\.\\d+)(?:px|rem|em|pt|%|vw|vh|vmin|vmax|ch|ex)(?:\\s*\\/\\s*(?:normal|[\\d.]+(?:px|rem|em|%)?))?\\s+([\\s\\S]+)$/i.exec(val);
+      return m ? m[1] : val;
+    }
+    ensureDynamicGoogleFonts = function (rawCssOrFont, optOnReady) {
+      var callReadySync = function () {
+        if (typeof optOnReady === 'function') optOnReady();
+      };
+      try {
+        if (!rawCssOrFont || typeof rawCssOrFont !== 'string' || !document || !document.head) {
+          callReadySync();
+          return false;
+        }
+        var queries = [];
+        var targetFamilies = [];
+        var hasNewAlias = false;
+        var cleaned = rawCssOrFont.replace(/\\/\\*[\\s\\S]*?\\*\\//g, ' ');
+        var statements = cleaned.split(/[;{}]/);
+        for (var s = 0; s < statements.length && queries.length < 8; s++) {
+          var stmt = statements[s];
+          if (!stmt) continue;
+          var colonIdx = stmt.indexOf(':');
+          if (colonIdx >= 0) {
+            var prop = stmt.slice(0, colonIdx).trim().toLowerCase();
+            if (prop.indexOf('--font-size') === 0 || prop.indexOf('--font-weight') === 0) continue;
+            stmt = stmt.slice(colonIdx + 1);
+          }
+          stmt = __hdExtractShorthandFamilies(stmt.replace(/!important/gi, '').trim());
+          var parts = stmt.split(/[(),]/);
+          for (var i = 0; i < parts.length && queries.length < 8; i++) {
+            var fam = parts[i].trim().replace(/^["']+|["']+$/g, '').replace(/\\s+/g, ' ').toLowerCase();
+            if (!fam || fam.indexOf('--') === 0) continue;
+            var entry = __HD_GFONT_MAP__[fam];
+            if (!entry) continue;
+            var q = typeof entry === 'string' ? entry : entry[0];
+            var canonFam = typeof entry === 'string' ? __hdSafeDecodeFamily(q.split(':')[0]) : entry[1];
+            if (canonFam) targetFamilies.push(canonFam);
+            if (typeof entry !== 'string' && entry[1] && entry[2]) {
+              targetFamilies.push(entry[2]);
+              var ak = entry[2].toLowerCase();
+              if (!__HD_GFONT_ALIASES__[ak]) {
+                __HD_GFONT_ALIASES__[ak] = [entry[2], entry[1]];
+                hasNewAlias = true;
               }
             }
-          } else if (rec.type === 'characterData' && rec.target && rec.target.parentNode && rec.target.parentNode.tagName === 'STYLE') {
-            var ps = rec.target.parentNode;
-            if (${shimCheckCharParentJs}) {
-              __hdQueueFontSample(rec.target.nodeValue || '');
+            if (__HD_GFONT_LOADED__[q]) continue;
+            var alreadyInDom = __hdHasGoogleFontInDom(q);
+            __HD_GFONT_LOADED__[q] = true;
+            if (!alreadyInDom) queries.push(q);
+          }
+        }
+        if (queries.length > 0) {
+          var link = document.createElement('link');
+          ${shimSetLinkJs}
+          link.rel = 'stylesheet';
+          link.crossOrigin = 'anonymous';
+          var dynHref = 'https://fonts.googleapis.com/css2?' + queries.map(function (q) { return 'family=' + q; }).join('&') + '&display=swap';
+          var hasRealFontApi = !!(document.fonts && typeof document.fonts.load === 'function');
+          if (typeof optOnReady === 'function' && hasRealFontApi) {
+            var dynDone = false;
+            var dynTimer = 0;
+            var finishDyn = function () {
+              if (dynDone) return;
+              dynDone = true;
+              if (dynTimer && __hdNativeClearTimeout) {
+                try { __hdNativeClearTimeout(dynTimer); } catch (_) {}
+              }
+              optOnReady();
+            };
+            if (__hdNativeSetTimeout) {
+              dynTimer = __hdNativeSetTimeout(finishDyn, 1600);
+            }
+            var onDynLinkReady = function () {
+              __hdSyncFontAliases(link);
+              __hdLoadFontFacesForFamilies(targetFamilies, finishDyn, 1400);
+            };
+            link.onload = onDynLinkReady;
+            link.onerror = finishDyn;
+            __hdFontLinkListeners.push(function (target, isErr) {
+              if (target === link) {
+                if (isErr) finishDyn();
+                else onDynLinkReady();
+              }
+            });
+          } else {
+            link.onload = function () { __hdSyncFontAliases(link); };
+          }
+          link.href = dynHref;
+          link.setAttribute('href', dynHref);
+          document.head.appendChild(link);
+          __hdRequestParentFontCache([dynHref]);
+          if (typeof optOnReady === 'function' && !hasRealFontApi) {
+            optOnReady();
+          }
+          return hasRealFontApi;
+        }
+        if (hasNewAlias) {
+          __hdSyncFontAliases();
+        }
+        callReadySync();
+        return false;
+      } catch (_) {
+        callReadySync();
+        return false;
+      }
+    };
+    function __hdScanExistingRuntimeFontStyles() {
+      try {
+        if (!document || !document.querySelectorAll) return;
+        var samples = [];
+        var styled = document.querySelectorAll('[style]');
+        for (var i = 0; i < styled.length && i < 250 && samples.length < 24; i++) {
+          var el = styled[i];
+          ${shimSkipBootElJs}
+          var sv = el.getAttribute && el.getAttribute('style');
+          if (sv && (/font/i.test(sv) || sv.indexOf('--') !== -1)) samples.push(sv);
+        }
+        var dynStyles = document.querySelectorAll('style');
+        for (var j = 0; j < dynStyles.length && j < 24 && samples.length < 32; j++) {
+          var el = dynStyles[j];
+          ${shimSkipBootElJs}
+          if (el.id && el.id.indexOf('hidesign-') === 0) continue;
+          var st = el.textContent || '';
+          if (st && (/font/i.test(st) || st.indexOf('--') !== -1)) samples.push(st);
+        }
+        if (samples.length > 0) ensureDynamicGoogleFonts(samples.join('; '));
+      } catch (_) {}
+    }
+
+    var __hdGateRevealed = false;
+    var __hdGateActive = false;
+    var __hdGateTimer = 0;
+    var __hdGateStartMs = Date.now ? Date.now() : 0;
+    var __hdTempRootBg = false;
+    var __hdReadyCallbacks = [];
+    var __hdNotifiedParent = false;
+
+    function __hdEmitInitialReady() {
+      if (__hdNotifiedParent) return;
+      __hdNotifiedParent = true;
+      ${postReadyJs}
+      var cbs = __hdReadyCallbacks.slice();
+      __hdReadyCallbacks.length = 0;
+      for (var ci = 0; ci < cbs.length; ci++) {
+        try { cbs[ci](); } catch (_) {}
+      }
+    }
+
+    __hdRevealFontsNow = function () {
+      if (__hdGateRevealed) return;
+      __hdGateRevealed = true;
+      if (__hdGateTimer && __hdNativeClearTimeout) {
+        try { __hdNativeClearTimeout(__hdGateTimer); } catch (_) {}
+        __hdGateTimer = 0;
+      }
+      try {
+        var root = document && document.documentElement;
+        if (root && __hdGateActive) {
+          if (__hdTempRootBg && root.style && typeof root.style.removeProperty === 'function') {
+            root.style.removeProperty('background-color');
+          }
+          var elapsed = (Date.now ? Date.now() : 0) - __hdGateStartMs;
+          if (elapsed > 48 && typeof root.setAttribute === 'function') {
+            root.setAttribute('data-hd-fonts-ready', '1');
+            if (__hdNativeSetTimeout) {
+              __hdNativeSetTimeout(function () {
+                try { if (root.removeAttribute) root.removeAttribute('data-hd-fonts-ready'); } catch (_) {}
+              }, 100);
+            }
+          }
+          if (typeof root.removeAttribute === 'function') {
+            root.removeAttribute('data-hd-fonts-loading');
+          }
+        }
+      } catch (_) {}
+      __hdEmitInitialReady();
+    };
+    try { if (typeof window !== 'undefined') window.__hdRevealFontsNow = __hdRevealFontsNow; } catch (_) {}
+
+    function __hdWhenInitialFontsReady(cb) {
+      if (typeof cb !== 'function') return;
+      if (__hdGateRevealed) cb();
+      else __hdReadyCallbacks.push(cb);
+    }
+
+    function __hdCollectActiveWebFontFamilies() {
+      var out = [];
+      var addFam = function (f) {
+        var clean = String(f || '').replace(/^["']+|["']+$/g, '').trim();
+        if (clean && out.indexOf(clean) === -1) out.push(clean);
+      };
+      var aliasKeys = Object.keys(__HD_GFONT_ALIASES__);
+      for (var ai = 0; ai < aliasKeys.length; ai++) {
+        var pair = __HD_GFONT_ALIASES__[aliasKeys[ai]];
+        if (pair) { addFam(pair[0]); addFam(pair[1]); }
+      }
+      if (document && document.querySelectorAll) {
+        var links = document.querySelectorAll('link[rel="stylesheet"][href]');
+        for (var li = 0; li < links.length; li++) {
+          var href = links[li].getAttribute('href') || '';
+          if (!/fonts\\.(?:googleapis\\.com|bunny\\.net|font\\.im)/i.test(href)) continue;
+          var re = /[?&]family=([^&#"'\\s)]+)/gi;
+          var m;
+          while ((m = re.exec(href)) !== null) {
+            var segs = String(m[1]).split('|');
+            for (var si = 0; si < segs.length; si++) {
+              addFam(__hdSafeDecodeFamily(segs[si].split(':')[0]));
             }
           }
         }
-      });
-      __hdFontObs.observe(document.documentElement, {
-        subtree: true,
-        childList: true,
-        characterData: true,
-        attributes: true,
-        attributeFilter: ['style'],
-      });
+        var styles = document.querySelectorAll('style');
+        for (var sti = 0; sti < styles.length; sti++) {
+          var css = styles[sti].textContent || '';
+          if (css.indexOf('@font-face') !== -1) {
+            var fRe = /@font-face\\s*\\{([^}]*)\\}/gi;
+            var fm;
+            while ((fm = fRe.exec(css)) !== null) {
+              var nm = fm[1].match(/\\bfont-family\\s*:\\s*([^;]+)/i);
+              if (nm && nm[1]) addFam(nm[1]);
+            }
+          }
+          if (css.indexOf('@import') !== -1 && /fonts\\.(?:googleapis\\.com|bunny\\.net|font\\.im)/i.test(css)) {
+            var impRe = /[?&]family=([^&#"'\\s)]+)/gi;
+            var im;
+            while ((im = impRe.exec(css)) !== null) {
+              var isegs = String(im[1]).split('|');
+              for (var isi = 0; isi < isegs.length; isi++) {
+                addFam(__hdSafeDecodeFamily(isegs[isi].split(':')[0]));
+              }
+            }
+          }
+        }
+      }
+      return out;
+    }
+
+    function __hdFilterDomUsedWebFontFamilies(declared) {
+      try {
+        if (
+          !Array.isArray(declared) ||
+          declared.length === 0 ||
+          !document ||
+          !document.body ||
+          typeof document.body.querySelectorAll !== 'function' ||
+          typeof window === 'undefined' ||
+          typeof window.getComputedStyle !== 'function'
+        ) {
+          return declared;
+        }
+        var declMap = Object.create(null);
+        for (var di = 0; di < declared.length; di++) {
+          var df = String(declared[di] || '').trim();
+          if (df) declMap[df.toLowerCase()] = df;
+        }
+        var nodes = [document.body].concat(
+          Array.prototype.slice.call(document.body.querySelectorAll('*'), 0, 220)
+        );
+        var used = [];
+        var addUsed = function (name) {
+          if (name && used.indexOf(name) === -1) used.push(name);
+        };
+        for (var ni = 0; ni < nodes.length; ni++) {
+          var el = nodes[ni];
+          if (!el) continue;
+          var cs = window.getComputedStyle(el);
+          var ff = cs && cs.fontFamily ? String(cs.fontFamily) : '';
+          if (!ff) continue;
+          var stack = ff.split(',');
+          for (var si = 0; si < stack.length; si++) {
+            var candidate = stack[si].replace(/^[\\s"']+|[\\s"']+$/g, '').replace(/\\s+/g, ' ').toLowerCase();
+            if (!candidate) continue;
+            if (declMap[candidate]) {
+              addUsed(declMap[candidate]);
+              var aliasPair = __HD_GFONT_ALIASES__[candidate];
+              if (aliasPair && aliasPair[1]) addUsed(aliasPair[1]);
+              break;
+            }
+          }
+        }
+        return used.length > 0 ? used : declared;
+      } catch (_) {
+        return declared;
+      }
+    }
+
+    function __hdHasDeclaredFontFaceInStyles() {
+      if (!document || !document.querySelectorAll) return false;
+      var styles = document.querySelectorAll('style');
+      for (var i = 0; i < styles.length; i++) {
+        if (styles[i].id === 'hidesign-webfont-aliases') continue;
+        var txt = styles[i].textContent || '';
+        if (txt.indexOf('@font-face') !== -1) return true;
+      }
+      return false;
+    }
+
+    var __hdShouldGateInitial = ${shouldAwaitInitial ? 'true' : 'false'};
+    var __hdIsOffline = false;
+    try {
+      __hdIsOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+    } catch (_) {}
+
+    function __hdResetGateTimer(ms) {
+      if (__hdGateRevealed || !__hdNativeSetTimeout) return;
+      if (__hdGateTimer && __hdNativeClearTimeout) {
+        try { __hdNativeClearTimeout(__hdGateTimer); } catch (_) {}
+      }
+      __hdGateTimer = __hdNativeSetTimeout(__hdRevealFontsNow, ms);
+    }
+
+    if (
+      __hdShouldGateInitial &&
+      !__hdIsOffline &&
+      typeof document !== 'undefined' &&
+      document &&
+      document.documentElement &&
+      typeof document.documentElement.setAttribute === 'function'
+    ) {
+      __hdGateActive = true;
+      document.documentElement.setAttribute('data-hd-fonts-loading', '1');
+      __hdResetGateTimer(2200);
+    }
+
+    var __hdDomFontSettledStarted = false;
+    function __hdRunDomFontSettlement() {
+      if (__hdDomFontSettledStarted) return;
+      __hdDomFontSettledStarted = true;
+      __hdSyncFontAliases();
+      __hdScanExistingRuntimeFontStyles();
+      if (!__hdGateActive) {
+        __hdRevealFontsNow();
+        return;
+      }
+      try {
+        if (!__hdGateRevealed && document.body && typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+          var rootCs = window.getComputedStyle(document.documentElement);
+          var rootBg = rootCs ? rootCs.backgroundColor : '';
+          if (!rootBg || rootBg === 'transparent' || rootBg === 'rgba(0, 0, 0, 0)') {
+            var bCs = window.getComputedStyle(document.body);
+            var bBg = bCs ? bCs.backgroundColor : '';
+            if (bBg && bBg !== 'transparent' && bBg !== 'rgba(0, 0, 0, 0)') {
+              __hdTempRootBg = true;
+              document.documentElement.style.backgroundColor = bBg;
+            }
+          }
+        }
+      } catch (_) {}
+
+      var fontHostRe = /fonts\\.(?:googleapis\\.com|bunny\\.net|font\\.im)|use\\.typekit\\.net/i;
+      var allLinks = (document && document.querySelectorAll)
+        ? Array.prototype.slice.call(document.querySelectorAll('link[rel="stylesheet"][href]'))
+        : [];
+      var fontLinks = [];
+      var cacheableHrefs = [];
+      for (var i = 0; i < allLinks.length; i++) {
+        var h = allLinks[i].getAttribute('href') || '';
+        if (fontHostRe.test(h)) {
+          fontLinks.push(allLinks[i]);
+          if (/^https:\\/\\/(?:fonts\\.googleapis\\.com|fonts\\.bunny\\.net)\\/css2?\\?/i.test(h) && cacheableHrefs.indexOf(h) === -1) {
+            cacheableHrefs.push(h);
+          }
+        }
+      }
+
+      var pending = 0;
+      var loadedCount = 0;
+      var erroredCount = 0;
+      var finishedSheets = false;
+
+      var afterSheets = function () {
+        if (finishedSheets || __hdGateRevealed) return;
+        finishedSheets = true;
+        if (fontLinks.length > 0 && loadedCount === 0 && erroredCount === fontLinks.length && !__hdHasDeclaredFontFaceInStyles()) {
+          __hdRevealFontsNow();
+          return;
+        }
+        for (var k = 0; k < fontLinks.length; k++) {
+          if (
+            !fontLinks[k].__hdFontCachedHit &&
+            fontLinks[k].media === 'print' &&
+            (fontLinks[k].sheet || fontLinks[k].__hdFontLinkLoaded)
+          ) {
+            fontLinks[k].media = 'all';
+          }
+        }
+        __hdSyncFontAliases();
+        // Stage 2: stylesheet / parent cache has arrived -> extend binary decode budget cleanly
+        __hdResetGateTimer(2800);
+        var activeFams = __hdFilterDomUsedWebFontFamilies(__hdCollectActiveWebFontFamilies());
+        __hdLoadFontFacesForFamilies(activeFams, function () {
+          if (__hdNativeRAF) __hdNativeRAF(__hdRevealFontsNow);
+          else __hdRevealFontsNow();
+        }, 2600);
+      };
+
+      for (var j = 0; j < fontLinks.length; j++) {
+        (function (lnk) {
+          var sheetReady = false;
+          try { sheetReady = !!lnk.sheet; } catch (_) { sheetReady = !!lnk.__hdFontLinkLoaded; }
+          if (sheetReady || lnk.__hdFontLinkLoaded || lnk.__hdFontCachedHit) {
+            if (!lnk.__hdFontCachedHit && lnk.media === 'print') lnk.media = 'all';
+            __hdSyncFontAliases(lnk);
+            loadedCount++;
+            return;
+          }
+          if (lnk.__hdFontLinkErrored) {
+            erroredCount++;
+            return;
+          }
+          // Elevate non-blocking media="print" author stylesheet fetch priority via <link rel="preload" as="style">
+          try {
+            var hrefVal = lnk.getAttribute('href') || '';
+            if (hrefVal && document.head && document.head.querySelectorAll) {
+              var existingPreloads = document.head.querySelectorAll('link[rel="preload"][as="style"]');
+              var hasPreload = false;
+              for (var pi = 0; pi < existingPreloads.length; pi++) {
+                if ((existingPreloads[pi].getAttribute('href') || '') === hrefVal) {
+                  hasPreload = true;
+                  break;
+                }
+              }
+              if (!hasPreload) {
+                var pl = document.createElement('link');
+                ${shimSetPreloadJs}
+                pl.rel = 'preload';
+                pl.as = 'style';
+                if (lnk.crossOrigin) pl.crossOrigin = lnk.crossOrigin;
+                pl.href = hrefVal;
+                document.head.appendChild(pl);
+              }
+            }
+          } catch (_) {}
+          pending++;
+          var linkDone = false;
+          var settleLink = function (isErr) {
+            if (linkDone) return;
+            linkDone = true;
+            if (isErr) {
+              erroredCount++;
+            } else {
+              loadedCount++;
+              if (!lnk.__hdFontCachedHit && lnk.media === 'print') lnk.media = 'all';
+              __hdSyncFontAliases(lnk);
+            }
+            pending--;
+            if (pending <= 0) afterSheets();
+          };
+          if (typeof lnk.addEventListener === 'function') {
+            lnk.addEventListener('load', function () { settleLink(false); }, { once: true });
+            lnk.addEventListener('error', function () { settleLink(true); }, { once: true });
+          }
+          __hdFontLinkListeners.push(function (target, isErr) {
+            if (target === lnk) settleLink(isErr);
+          });
+        })(fontLinks[j]);
+      }
+
+      if (cacheableHrefs.length > 0) {
+        __hdRequestParentFontCache(
+          cacheableHrefs,
+          __hdFilterDomUsedWebFontFamilies(__hdCollectActiveWebFontFamilies())
+        );
+      }
+
+      if (pending === 0) {
+        afterSheets();
+      }
+    }
+
+    __hdSyncFontAliases();
+    if (typeof document !== 'undefined' && document) {
+      if (document.readyState === 'loading' && typeof document.addEventListener === 'function') {
+        document.addEventListener('DOMContentLoaded', __hdRunDomFontSettlement, { once: true });
+        if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+          window.addEventListener('load', __hdRunDomFontSettlement, { once: true });
+        }
+      } else {
+        __hdRunDomFontSettlement();
+      }
+    }
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('load', function () {
+        __hdSyncFontAliases();
+        __hdScanExistingRuntimeFontStyles();
+      }, { once: true });
+    }
+    if (typeof MutationObserver === 'function' && typeof document !== 'undefined' && document.documentElement) {
+      try {
+        var __hdMutBuf = [];
+        var __hdMutScheduled = false;
+        var __hdFlushFontMut = function () {
+          __hdMutScheduled = false;
+          if (__hdMutBuf.length === 0) return;
+          var batch = __hdMutBuf.join('; ');
+          __hdMutBuf.length = 0;
+          ensureDynamicGoogleFonts(batch);
+        };
+        var __hdQueueFontSample = function (txt) {
+          if (!txt || (!/font/i.test(txt) && txt.indexOf('--') === -1 && !/["']/.test(txt))) return;
+          if (__hdMutBuf.length < 24) __hdMutBuf.push(txt);
+          if (!__hdMutScheduled) {
+            __hdMutScheduled = true;
+            if (typeof queueMicrotask === 'function') queueMicrotask(__hdFlushFontMut);
+            else if (__hdNativeSetTimeout) __hdNativeSetTimeout(__hdFlushFontMut, 0);
+          }
+        };
+        var __hdFontObs = new MutationObserver(function (records) {
+          for (var r = 0; r < records.length; r++) {
+            var rec = records[r];
+            if (rec.type === 'attributes' && rec.target && rec.target.getAttribute) {
+              ${shimCheckTargetJs}
+              var sv = rec.target.getAttribute('style') || '';
+              if (sv && (/font/i.test(sv) || sv.indexOf('--') !== -1)) __hdQueueFontSample(sv);
+            } else if (rec.type === 'childList' && rec.addedNodes) {
+              for (var n = 0; n < rec.addedNodes.length; n++) {
+                var nd = rec.addedNodes[n];
+                if (!nd) continue;
+                if (nd.nodeType === 1) {
+                  ${shimCheckNodeJs}
+                  if (nd.tagName === 'STYLE' && nd.textContent) __hdQueueFontSample(nd.textContent);
+                  else if (nd.getAttribute) {
+                    var isv = nd.getAttribute('style');
+                    if (isv && (/font/i.test(isv) || isv.indexOf('--') !== -1)) __hdQueueFontSample(isv);
+                  }
+                } else if (nd.nodeType === 3 && nd.parentNode && nd.parentNode.tagName === 'STYLE') {
+                  var pStyle = nd.parentNode;
+                  if (${shimCheckParentJs}) {
+                    __hdQueueFontSample(nd.nodeValue || '');
+                  }
+                }
+              }
+            } else if (rec.type === 'characterData' && rec.target && rec.target.parentNode && rec.target.parentNode.tagName === 'STYLE') {
+              var ps = rec.target.parentNode;
+              if (${shimCheckCharParentJs}) {
+                __hdQueueFontSample(rec.target.nodeValue || '');
+              }
+            }
+          }
+        });
+        __hdFontObs.observe(document.documentElement, {
+          subtree: true,
+          childList: true,
+          characterData: true,
+          attributes: true,
+          attributeFilter: ['style'],
+        });
+      } catch (_) {}
+    }
+    try {
+      if (typeof window !== 'undefined') {
+        window.__HD_WEBFONT_RUNTIME__ = {
+          syncAliases: __hdSyncFontAliases,
+          ensureDynamicGoogleFonts: ensureDynamicGoogleFonts,
+          revealNow: __hdRevealFontsNow,
+          whenInitialFontsReady: __hdWhenInitialFontsReady,
+        };
+      }
     } catch (_) {}
   }`;
 }

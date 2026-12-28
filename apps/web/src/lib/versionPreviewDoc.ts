@@ -13,6 +13,8 @@ import {
   buildOpaqueOriginBrowserApiShimsJs,
   buildPrototypeSandboxCspMetaTag,
   buildRuntimeDynamicWebFontLoaderJs,
+  hasInitialWebFontsToAwait,
+  HIDESIGN_FONT_GATE_CSS,
   hoistCssImportsInHtmlStyles,
   hoistCssImportsInStyleText,
   resolveAutoGoogleFontLinkTag,
@@ -332,10 +334,15 @@ html[data-hidesign-state="error"][data-hidesign-state-native="false"] #hidesign-
     explicitTweaksCss,
     tokensCss || '',
   ]);
+  const shouldAwaitInitialFonts = hasInitialWebFontsToAwait(
+    doc,
+    [explicitTweaksCss, tokensCss || ''],
+    autoWebFontLink
+  );
   const baseTokensBlock = [
     cspMetaTag,
     autoWebFontLink,
-    `<style id="hidesign-version-tokens">\n${hoistCssImportsInStyleText(escapeVersionCssStyleClose(tokensCss || ''))}\n:root { --ink: var(--fg, #141413); --radius: var(--radius-md, 6px); --font: var(--font-body); --font-sans: var(--font-body); --font-heading: var(--font-display); --mono: var(--font-mono); }\n</style>`,
+    `<style id="hidesign-version-tokens">\n${hoistCssImportsInStyleText(escapeVersionCssStyleClose(tokensCss || ''))}\n:root { --ink: var(--fg, #141413); --radius: var(--radius-md, 6px); --font: var(--font-body); --font-sans: var(--font-body); --font-heading: var(--font-display); --mono: var(--font-mono); }\n${HIDESIGN_FONT_GATE_CSS}\n</style>`,
   ]
     .filter(Boolean)
     .join('\n');
@@ -684,6 +691,10 @@ html[data-hidesign-state="error"][data-hidesign-state-native="false"] #hidesign-
       });
     }
   } catch(e){}
+  ${buildRuntimeDynamicWebFontLoaderJs({
+    awaitInitialFonts: shouldAwaitInitialFonts,
+    notifyParentFilePathExpr: safeFilePath,
+  })}
 })();
 </script>`;
 
@@ -909,22 +920,49 @@ html[data-hidesign-state="error"][data-hidesign-state-native="false"] #hidesign-
     }
   }
 
+  var vdiffFontTokenSeq = 0;
   function syncManagedCssVars(cssVars){
     var docEl = document.documentElement;
     if (!docEl || !docEl.style || typeof docEl.style.setProperty !== 'function') return false;
     var map = cssVars && typeof cssVars === 'object' ? cssVars : null;
     var fontSamples = [];
+    var deferredFontProps = [];
+    var curSeq = ++vdiffFontTokenSeq;
     for (var i = 0; i < MANAGED_TOKEN_KEYS.length; i++) {
       var k = MANAGED_TOKEN_KEYS[i];
+      var isFontKey = k === '--font' || k === '--mono' || k.indexOf('--font-') === 0;
       if (!map || !Object.prototype.hasOwnProperty.call(map, k) || map[k] === '' || map[k] == null) {
-        if (typeof docEl.style.removeProperty === 'function') docEl.style.removeProperty(k);
+        if (isFontKey) {
+          deferredFontProps.push([k, null]);
+        } else if (typeof docEl.style.removeProperty === 'function') {
+          docEl.style.removeProperty(k);
+        }
       } else {
         var strVal = String(map[k]);
-        docEl.style.setProperty(k, strVal);
-        if (k === '--font' || k === '--mono' || k.indexOf('--font-') === 0) fontSamples.push(strVal);
+        if (isFontKey) {
+          fontSamples.push(strVal);
+          deferredFontProps.push([k, strVal]);
+        } else {
+          docEl.style.setProperty(k, strVal);
+        }
       }
     }
-    if (fontSamples.length > 0) ensureDynamicGoogleFonts(fontSamples.join('; '));
+    var commitFonts = function () {
+      if (curSeq !== vdiffFontTokenSeq) return;
+      for (var fi = 0; fi < deferredFontProps.length; fi++) {
+        var fp = deferredFontProps[fi];
+        if (fp[1] === null) {
+          if (typeof docEl.style.removeProperty === 'function') docEl.style.removeProperty(fp[0]);
+        } else {
+          docEl.style.setProperty(fp[0], fp[1]);
+        }
+      }
+    };
+    if (fontSamples.length > 0) {
+      ensureDynamicGoogleFonts(fontSamples.join('; '), commitFonts);
+    } else {
+      commitFonts();
+    }
     return true;
   }
 
@@ -1948,7 +1986,7 @@ const SPECIMEN_SANDBOX_SHIM_SCRIPT = `<script data-hidesign-specimen-shim="true"
     if (m === 'dialog') return;
     if (!ev.defaultPrevented) ev.preventDefault();
   });
-  ${buildRuntimeDynamicWebFontLoaderJs()}
+  __HD_SPECIMEN_FONT_LOADER_PLACEHOLDER__
   window.addEventListener('message', function(ev){
     var d = ev && ev.data;
     if (d && d.type === 'HIDESIGN_SPECIMEN_LIVE_UPDATE' && typeof d.tokensCss === 'string') {
@@ -1956,6 +1994,8 @@ const SPECIMEN_SANDBOX_SHIM_SCRIPT = `<script data-hidesign-specimen-shim="true"
     }
   });
 })();</script>`;
+
+const SPECIMEN_FONT_GATE_STYLE = `<style data-od-sandbox-shim id="hidesign-specimen-font-gate">\n${HIDESIGN_FONT_GATE_CSS}\n</style>`;
 
 /**
  * Wraps any built-in or custom Design System `components.html` specimen in a null-origin-safe
@@ -1967,9 +2007,14 @@ export function wrapDesignSystemSpecimenSrcDoc(rawHtml: string): string {
   if (!source.trim()) return '';
   const doc = hoistCssImportsInHtmlStyles(sanitizeVersionMarkupOutsideRaw(source));
   const autoFontLink = resolveAutoGoogleFontLinkTag(doc);
-  const specimenInject = autoFontLink
-    ? `${autoFontLink}\n${SPECIMEN_SANDBOX_SHIM_SCRIPT}`
-    : SPECIMEN_SANDBOX_SHIM_SCRIPT;
+  const awaitInitialFonts = hasInitialWebFontsToAwait(doc, [], autoFontLink);
+  const specimenShim = SPECIMEN_SANDBOX_SHIM_SCRIPT.replace(
+    '__HD_SPECIMEN_FONT_LOADER_PLACEHOLDER__',
+    () => buildRuntimeDynamicWebFontLoaderJs({ awaitInitialFonts })
+  );
+  const specimenInject = [autoFontLink, SPECIMEN_FONT_GATE_STYLE, specimenShim]
+    .filter(Boolean)
+    .join('\n');
   const headOpen = findFirstVdiffTagOutsideRaw(doc, /<head\b(?:"[^"]*"|'[^']*'|[^>"'])*>/i);
   if (headOpen) {
     return `${doc.slice(0, headOpen.end)}\n${specimenInject}${doc.slice(headOpen.end)}`;

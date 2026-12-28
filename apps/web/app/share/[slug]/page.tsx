@@ -62,6 +62,8 @@ import {
   normalizePrototypeDeviceViewport,
   type PrototypeDeviceViewport,
 } from '../../../src/lib/studioRouting';
+import { installParentWebFontCacheResponder } from '../../../src/lib/parentFontCache';
+import { isDarkHtmlSrcDoc } from '../../../src/lib/thumbnailScale';
 
 interface GuestPendingPin {
   elementId: string;
@@ -206,6 +208,8 @@ export default function PublicSharePage() {
   const projectDefaultThemeRef = useRef<ThemePolarity>('auto');
   const projectDefaultViewportRef = useRef<PrototypeDeviceViewport>('desktop');
   const projectDefaultEntryRef = useRef<string>('index.html');
+
+  useEffect(() => installParentWebFontCacheResponder(), []);
 
   // Keep unedited default guest author name aligned with active UI language
   useEffect(() => {
@@ -940,6 +944,11 @@ export default function PublicSharePage() {
     (c) => c.filePath !== activeFile && !(!c.filePath && activeFile === 'index.html')
   );
   const titleByPath = new Map(project.productGraph.screens.map((s) => [s.filePath, s.title]));
+  const shareEffectiveDark =
+    resolveEffectiveThemePolarity(project.productGraph.tweaks, tokensCss, themePolarity)
+      .effectivePolarity === 'dark' ||
+    (themePolarity !== 'light' && isDarkHtmlSrcDoc(rawHtml));
+  const shareSurfaceBgClass = shareEffectiveDark ? 'bg-[#141413]' : 'bg-white';
   const currentStateObj =
     SHARE_VIEW_STATES.find((s) => s.id === viewState) || SHARE_VIEW_STATES[0];
 
@@ -1261,13 +1270,13 @@ export default function PublicSharePage() {
             ref={shareStageRef}
             data-share-stage="true"
             className={`relative flex h-[62vh] items-center justify-center overflow-hidden rounded-[10px] border border-black/[0.08] transition-colors duration-200 sm:h-[78vh] lg:col-span-9 ${
-              viewport === 'desktop' ? 'bg-white p-0' : 'bg-[#ebe9e3]/60 p-3 sm:p-4'
+              viewport === 'desktop' ? `${shareSurfaceBgClass} p-0` : 'bg-[#ebe9e3]/60 p-3 sm:p-4'
             }`}
           >
             <div
               ref={shareFrameRef}
               data-share-viewport={viewport}
-              className={`relative mx-auto h-full w-full overflow-hidden bg-white transition-[max-width,border-radius,box-shadow] duration-200 ${
+              className={`relative mx-auto h-full w-full overflow-hidden ${shareSurfaceBgClass} transition-[max-width,border-radius,box-shadow] duration-200 ${
                 viewport === 'mobile'
                   ? 'max-w-[390px] rounded-[16px] border border-black/[0.14] shadow-[0_10px_28px_rgba(24,23,21,0.1)]'
                   : viewport === 'tablet'
@@ -1289,7 +1298,7 @@ export default function PublicSharePage() {
                 title="Public Shared Prototype"
                 srcDoc={sharedSrcDoc}
                 sandbox="allow-scripts allow-forms"
-                className="block h-full w-full border-0"
+                className={`block h-full w-full border-0 ${shareSurfaceBgClass}`}
                 onLoad={(e) => {
                   const win = e.currentTarget.contentWindow || iframeRef.current?.contentWindow;
                   if (!win) return;

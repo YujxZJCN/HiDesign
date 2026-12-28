@@ -1049,7 +1049,9 @@ export const ExtractUrlDesignSystemModal: React.FC<{
                   title="extracted-website-specimen"
                   srcDoc={previewHtml}
                   sandbox="allow-scripts"
-                  className="h-full w-full rounded-[8px] border border-black/[0.08] bg-white"
+                  className={`h-full w-full rounded-[8px] border border-black/[0.08] ${
+                    isDarkHexColor(draft.bgColor) ? 'bg-[#141413]' : 'bg-white'
+                  }`}
                 />
               </div>
             </div>

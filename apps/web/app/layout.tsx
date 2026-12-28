@@ -53,6 +53,8 @@ export function renderRootLayoutDocument(
               "window.EXCALIDRAW_ASSET_PATH='/excalidraw-assets/';try{var l=null;try{l=localStorage.getItem('hidesign_locale');}catch(_){}if(l!=='en'&&l!=='zh'){var m=document.cookie.match(/(?:^|;\\s*)hidesign_locale=([^;]+)/);if(m){var c=decodeURIComponent(m[1]).trim().toLowerCase();if(c==='en'||c.indexOf('en-')===0||c.indexOf('en_')===0)l='en';else if(c==='zh'||c.indexOf('zh-')===0||c.indexOf('zh_')===0)l='zh';}}if(l==='en'||l==='zh'){document.documentElement.lang=l==='en'?'en':'zh-CN';document.documentElement.setAttribute('data-locale',l);}}catch(_){}",
           }}
         />
+        <link rel="preconnect" href="https://fonts.googleapis.com" />
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
         <link
           rel="preload"
           href="/fonts/misans/MiSansVF.3ee7f36171786397.50.woff2"

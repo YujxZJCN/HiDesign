@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Eye,
@@ -27,8 +27,11 @@ import {
   type ThemePolarity,
   type WorkspaceBrandAssetRecord,
 } from '@hidesign/shared';
-import { buildPrototypeThumbnailSrcDoc } from '../../lib/thumbnailScale';
+import { buildPrototypeThumbnailSrcDoc, isDarkHtmlSrcDoc } from '../../lib/thumbnailScale';
 import { RawText, useI18n } from '../../lib/i18n';
+
+const useIsomorphicLayoutEffect =
+  typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
 export interface PrototypeFlowCanvasProps {
   project: ProjectRecord;
@@ -701,10 +704,10 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
     return true;
   }, [resolvedNodes, routedEdges]);
 
-  // Reset node overrides & camera fit state whenever project or effective viewport geometry changes
+  // Reset node overrides & camera fit state synchronously before paint whenever project or effective viewport geometry changes
   const prevScopeKeyRef = useRef(currentScopeKey);
   const didInitialFitRef = useRef(false);
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (prevScopeKeyRef.current === currentScopeKey) return;
     prevScopeKeyRef.current = currentScopeKey;
     dragStateRef.current = null;
@@ -715,8 +718,8 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
     didInitialFitRef.current = false;
   }, [currentScopeKey]);
 
-  // Fit on initial mount (and retry via ResizeObserver if container starts at 0x0)
-  useEffect(() => {
+  // Fit synchronously before first browser paint (and retry via ResizeObserver if container starts at 0x0)
+  useIsomorphicLayoutEffect(() => {
     if (didInitialFitRef.current || resolvedNodes.length === 0) return;
     if (fitAllToViewport()) {
       didInitialFitRef.current = true;
@@ -1349,27 +1352,33 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
               </div>
 
               {/* Single-Transform Live Sandboxed Screen Viewport (zero nested CSS scale on OOPIF) */}
-              <div
-                onClick={() => onSelectScreen(node.filePath, false)}
-                className="relative flex-1 cursor-pointer overflow-hidden bg-white"
-              >
-                <div
-                  className="pointer-events-none absolute top-0 left-0 origin-top-left"
-                  style={{
-                    width: node.virtualWidth,
-                    height: node.virtualHeight,
-                    transform: `scale(${singleIframeScale})`,
-                  }}
-                >
-                  <iframe
-                    title={`flow-${node.filePath}`}
-                    sandbox="allow-scripts"
-                    srcDoc={screenPreviewDocs[node.filePath] || ''}
-                    tabIndex={-1}
-                    className="block h-full w-full border-0 bg-white"
-                  />
-                </div>
-              </div>
+              {(() => {
+                const nodeDoc = screenPreviewDocs[node.filePath] || '';
+                const nodeSurfaceBg = isDarkHtmlSrcDoc(nodeDoc) ? 'bg-[#141413]' : 'bg-white';
+                return (
+                  <div
+                    onClick={() => onSelectScreen(node.filePath, false)}
+                    className={`relative flex-1 cursor-pointer overflow-hidden ${nodeSurfaceBg}`}
+                  >
+                    <div
+                      className="pointer-events-none absolute top-0 left-0 origin-top-left"
+                      style={{
+                        width: node.virtualWidth,
+                        height: node.virtualHeight,
+                        transform: `scale(${singleIframeScale})`,
+                      }}
+                    >
+                      <iframe
+                        title={`flow-${node.filePath}`}
+                        sandbox="allow-scripts"
+                        srcDoc={nodeDoc}
+                        tabIndex={-1}
+                        className={`block h-full w-full border-0 ${nodeSurfaceBg}`}
+                      />
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           );
         })}

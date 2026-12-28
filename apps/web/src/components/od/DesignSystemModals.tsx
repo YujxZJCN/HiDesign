@@ -1395,7 +1395,7 @@ export const DesignSystemPreviewModal: React.FC<{
               title={`${item.name}-specimen`}
               srcDoc={specimenSrcDoc}
               sandbox="allow-scripts"
-              className="h-full w-full border-0 bg-white"
+              className={`h-full w-full border-0 ${isDarkHexColor(item.swatch.bg) ? 'bg-[#141413]' : 'bg-white'}`}
             />
           ) : tab === 'edit' && isCustom && draftForm ? (
             <div className="flex h-full min-h-0 flex-col overflow-y-auto lg:grid lg:grid-cols-[minmax(350px,430px)_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)] lg:overflow-hidden">
@@ -1726,7 +1726,9 @@ export const DesignSystemPreviewModal: React.FC<{
                 </div>
                 <div className="flex flex-1 min-h-0 justify-center overflow-hidden p-3">
                   <div
-                    className={`h-full overflow-hidden rounded-[8px] border border-black/[0.08] bg-white shadow-[0_1px_3px_rgba(24,23,21,0.05)] transition-[width] duration-150 ${
+                    className={`h-full overflow-hidden rounded-[8px] border border-black/[0.08] ${
+                      isDarkHexColor(draftForm.bgColor || item.swatch.bg) ? 'bg-[#141413]' : 'bg-white'
+                    } shadow-[0_1px_3px_rgba(24,23,21,0.05)] transition-[width] duration-150 ${
                       previewNarrow ? 'w-[390px] max-w-full' : 'w-full'
                     }`}
                   >
@@ -1737,7 +1739,9 @@ export const DesignSystemPreviewModal: React.FC<{
                       srcDoc={editIframeSeedDoc || specimenSrcDoc}
                       sandbox="allow-scripts"
                       onLoad={postLiveSpecimenUpdate}
-                      className="h-full w-full border-0 bg-white"
+                      className={`h-full w-full border-0 ${
+                        isDarkHexColor(draftForm.bgColor || item.swatch.bg) ? 'bg-[#141413]' : 'bg-white'
+                      }`}
                     />
                   </div>
                 </div>
