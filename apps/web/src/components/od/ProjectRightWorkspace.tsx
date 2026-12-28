@@ -10245,7 +10245,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                     className={
                       showCode
                         ? codeSplitMode
-                          ? 'relative min-h-0 min-w-0 flex-1 bg-white lg:h-full'
+                          ? `relative min-h-0 min-w-0 flex-1 ${previewSurfaceBgClass} lg:h-full`
                           : 'hidden'
                         : 'relative h-full w-full min-h-0 min-w-0 flex-1'
                     }

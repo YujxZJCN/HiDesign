@@ -830,7 +830,8 @@ function buildHiDesignPreAuthorBootstrapScript(
   initialQuery: string,
   initialHash: string,
   initialStore: Record<string, unknown>,
-  awaitInitialFonts = false
+  awaitInitialFonts = false,
+  initialAliases: ReadonlyArray<readonly [string, string]> = []
 ): string {
   const safeFile = JSON.stringify(initialFilePath || 'index.html');
   const safeOrigin = JSON.stringify(parentOrigin || '*');
@@ -839,6 +840,7 @@ function buildHiDesignPreAuthorBootstrapScript(
   const safeStore = JSON.stringify(initialStore || {}).replace(/</g, '\\u003c');
   const headFontRuntime = buildRuntimeDynamicWebFontLoaderJs({
     awaitInitialFonts,
+    initialAliases,
     notifyParentFilePathExpr: safeFile,
   });
   return `<script data-od-sandbox-shim data-hidesign-preboot="true">\n(function () {${buildHiDesignCoreBootstrapBody(safeFile, safeOrigin, safeQuery, safeHash, safeStore)}\n${headFontRuntime}})();\n</script>`;
@@ -1908,6 +1910,10 @@ function buildHiDesignRuntimeBridgeScript(
     }
     if (msg.type === 'HIDESIGN_UPDATE_DESIGN_TOKENS' && typeof msg.css === 'string') {
       var nextDesignCss = msg.css;
+      var existingTokensEl = document.getElementById('hidesign-design-tokens');
+      if (existingTokensEl && (existingTokensEl.textContent || '').trim() === nextDesignCss.trim()) {
+        return;
+      }
       var curDsSeq = ++designTokensUpdateSeq;
       ensureDynamicGoogleFonts(nextDesignCss, function () {
         if (curDsSeq !== designTokensUpdateSeq) return;
@@ -4331,8 +4337,9 @@ function sanitizePrototypeMarkupOutsideRaw(html: string): string {
           }
           if (/\b(?:media|onload)\s*=/i.test(attrs)) return full;
           const trimmed = attrs.replace(/\s*\/\s*$/, '');
+          const corsAttr = /\bcrossorigin\b/i.test(trimmed) ? '' : ' crossorigin="anonymous"';
           const selfClosing = /\/\s*$/.test(attrs) ? ' /' : '';
-          return `<link${trimmed} media="print" onload="this.media='all'"${selfClosing}>`;
+          return `<link${trimmed}${corsAttr} media="print" onload="this.media='all'"${selfClosing}>`;
         });
     })
     .join('');
@@ -4463,6 +4470,10 @@ export function injectPreviewBridgesWithHooks(
 
   // Prepend strict sandbox CSP + auto-resolved Google Fonts + base Design System tokens + semantic aliases + pre-author runtime bootstrap BEFORE any prototype <style> or <script>
   const cspMetaTag = buildPrototypeSandboxCspMetaTag({ allowExternalAssets });
+  const autoFontResolution = resolveAutoGoogleFontResolution(html, [
+    explicitTweaksCss,
+    designTokensCss,
+  ]);
   const autoWebFontLink = resolveAutoGoogleFontLinkTag(html, [
     explicitTweaksCss,
     designTokensCss,
@@ -4480,7 +4491,8 @@ export function injectPreviewBridgesWithHooks(
     initialQuery,
     initialHash,
     initialStore,
-    shouldAwaitInitialFonts
+    shouldAwaitInitialFonts,
+    autoFontResolution.aliases
   );
   const preAuthorScripts = manualEditHooks
     ? `${preAuthorBootstrap}\n${manualEditHooks.buildManualEditKeyboardGuard()}`
@@ -4861,6 +4873,10 @@ export function buildStreamingPreviewShellHtml(
   const safeTokensCss = hoistCssImportsInStyleText(escapeInjectCssStyleClose(designTokensCss));
   const safeTweaksCss = escapeInjectCssStyleClose(explicitTweaksCss);
   const sanitizedInitial = prepareStreamingPreviewHtml(initialPartialHtml);
+  const streamFontResolution = resolveAutoGoogleFontResolution(sanitizedInitial, [
+    explicitTweaksCss,
+    designTokensCss,
+  ]);
   const autoStreamFontLink = resolveAutoGoogleFontLinkTag(sanitizedInitial, [
     explicitTweaksCss,
     designTokensCss,
@@ -4941,7 +4957,7 @@ export function buildStreamingPreviewShellHtml(
   const receiverScript = `<script data-od-sandbox-shim id="hidesign-stream-receiver">
 (function () {
   var EXPECTED_ORIGIN = ${safeOriginJson};
-  ${buildRuntimeDynamicWebFontLoaderJs()}
+  ${buildRuntimeDynamicWebFontLoaderJs({ initialAliases: streamFontResolution.aliases })}
   function hoistStreamImports(css) {
     if (!css || css.indexOf('@import') === -1) return css;
     var imports = [];

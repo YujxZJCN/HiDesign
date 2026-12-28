@@ -18,6 +18,7 @@ import {
   hoistCssImportsInHtmlStyles,
   hoistCssImportsInStyleText,
   resolveAutoGoogleFontLinkTag,
+  resolveAutoGoogleFontResolution,
   rewriteHtmlScriptsForSandboxLocation,
 } from '@hidesign/open-design-kit/preview-runtime';
 
@@ -330,6 +331,10 @@ html[data-hidesign-state="error"][data-hidesign-state-native="false"] #hidesign-
   const tweaksBlock = explicitTweaksCss
     ? `<style id="hidesign-version-tweaks">\n${explicitTweaksCss}\n</style>`
     : '';
+  const autoFontResolution = resolveAutoGoogleFontResolution(doc, [
+    explicitTweaksCss,
+    tokensCss || '',
+  ]);
   const autoWebFontLink = resolveAutoGoogleFontLinkTag(doc, [
     explicitTweaksCss,
     tokensCss || '',
@@ -693,6 +698,7 @@ html[data-hidesign-state="error"][data-hidesign-state-native="false"] #hidesign-
   } catch(e){}
   ${buildRuntimeDynamicWebFontLoaderJs({
     awaitInitialFonts: shouldAwaitInitialFonts,
+    initialAliases: autoFontResolution.aliases,
     notifyParentFilePathExpr: safeFilePath,
   })}
 })();
@@ -1990,7 +1996,9 @@ const SPECIMEN_SANDBOX_SHIM_SCRIPT = `<script data-hidesign-specimen-shim="true"
   window.addEventListener('message', function(ev){
     var d = ev && ev.data;
     if (d && d.type === 'HIDESIGN_SPECIMEN_LIVE_UPDATE' && typeof d.tokensCss === 'string') {
-      ensureDynamicGoogleFonts(d.tokensCss);
+      if (!document.getElementById('hidesign-specimen-tokens')) {
+        ensureDynamicGoogleFonts(d.tokensCss);
+      }
     }
   });
 })();</script>`;
@@ -2006,11 +2014,16 @@ export function wrapDesignSystemSpecimenSrcDoc(rawHtml: string): string {
   const source = rawHtml || '';
   if (!source.trim()) return '';
   const doc = hoistCssImportsInHtmlStyles(sanitizeVersionMarkupOutsideRaw(source));
+  const specimenFontResolution = resolveAutoGoogleFontResolution(doc);
   const autoFontLink = resolveAutoGoogleFontLinkTag(doc);
   const awaitInitialFonts = hasInitialWebFontsToAwait(doc, [], autoFontLink);
   const specimenShim = SPECIMEN_SANDBOX_SHIM_SCRIPT.replace(
     '__HD_SPECIMEN_FONT_LOADER_PLACEHOLDER__',
-    () => buildRuntimeDynamicWebFontLoaderJs({ awaitInitialFonts })
+    () =>
+      buildRuntimeDynamicWebFontLoaderJs({
+        awaitInitialFonts,
+        initialAliases: specimenFontResolution.aliases,
+      })
   );
   const specimenInject = [autoFontLink, SPECIMEN_FONT_GATE_STYLE, specimenShim]
     .filter(Boolean)

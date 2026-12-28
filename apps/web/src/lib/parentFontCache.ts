@@ -19,9 +19,9 @@ const ALLOWED_CSS_URL_RE = /^https:\/\/(?:fonts\.googleapis\.com|fonts\.bunny\.n
 const ALLOWED_BINARY_URL_RE =
   /^https:\/\/(?:fonts\.gstatic\.com|fonts\.bunny\.net|fonts\.googleapis\.com)\//i;
 
-const MAX_SLICES_PER_REQUEST = 96;
-const MAX_IN_MEMORY_BINARIES = 160;
-const MAX_SAMPLE_CHARS = 640;
+const MAX_SLICES_PER_REQUEST = 240;
+const MAX_IN_MEMORY_BINARIES = 240;
+const MAX_SAMPLE_CHARS = 1600;
 
 const cssTextPromiseByHref = new Map<string, Promise<string | null>>();
 const dataUriPromiseByBinaryUrl = new Map<string, Promise<string | null>>();
@@ -29,15 +29,15 @@ const dataUriPromiseByBinaryUrl = new Map<string, Promise<string | null>>();
 const BASE_CODE_POINTS: readonly number[] = (() => {
   const pts: number[] = [];
   for (let cp = 0x20; cp <= 0x7e; cp += 1) pts.push(cp);
-  for (const ch of '¥€£¢·•—–…‘’“”‹›«»°±×÷→←↑↓✓✕éĀ') {
+  for (const ch of '−¥€£¢·•—–…‘’“”‹›«»°±×÷→←↑↓↗↘↙↖↔↕✓✔✕✖✗✘★☆♥♦⚡⚠⌘⌥⇧⏎↵⇥␣№℗™®©§¶†‡‰‱éĀ') {
     const cp = ch.codePointAt(0);
     if (cp !== undefined) pts.push(cp);
   }
   return pts;
 })();
 
-function buildSampleCodePointSet(sampleText: string): Set<number> {
-  const set = new Set<number>(BASE_CODE_POINTS);
+function buildSampleCodePointSet(sampleText: string, includeBase = true): Set<number> {
+  const set = includeBase ? new Set<number>(BASE_CODE_POINTS) : new Set<number>();
   if (!sampleText) return set;
   let count = 0;
   for (const ch of sampleText) {
@@ -239,12 +239,16 @@ async function fetchFontBinaryDataUriCached(binaryUrl: string): Promise<string |
 export async function resolveInlinedWebFontCssForSandbox(
   href: string,
   sampleText: string,
-  usedFamilies?: readonly string[]
+  usedFamilies?: readonly string[],
+  opts?: { isDelta?: boolean }
 ): Promise<string | null> {
+  const isDelta = Boolean(opts?.isDelta);
+  if (isDelta && !sampleText.trim()) return null;
   const rawCss = await fetchFontStylesheetCached(href);
   if (!rawCss) return null;
 
-  const codePoints = buildSampleCodePointSet(sampleText);
+  const codePoints = buildSampleCodePointSet(sampleText, !isDelta);
+  if (codePoints.size === 0) return null;
   const allowedFamilySet =
     Array.isArray(usedFamilies) && usedFamilies.length > 0
       ? new Set(
@@ -273,6 +277,9 @@ export async function resolveInlinedWebFontCssForSandbox(
         }
       }
       const rangeMatch = /\bunicode-range\s*:\s*([^;]+)/i.exec(body);
+      if (isDelta && !rangeMatch) {
+        continue;
+      }
       if (rangeMatch && !doesUnicodeRangeIntersectCodePoints(rangeMatch[1], codePoints)) {
         continue;
       }
@@ -348,6 +355,7 @@ export function installParentWebFontCacheResponder(): () => void {
         hrefs?: unknown;
         sampleText?: unknown;
         usedFamilies?: unknown;
+        isDelta?: unknown;
       } | null;
       if (!data || data.type !== 'HIDESIGN_REQUEST_FONT_CACHE') return;
       const sourceWin = event.source as WindowProxy | null;
@@ -359,7 +367,8 @@ export function installParentWebFontCacheResponder(): () => void {
         .filter((h): h is string => typeof h === 'string' && ALLOWED_CSS_URL_RE.test(h))
         .slice(0, 6);
       if (hrefs.length === 0) return;
-      const sampleText = typeof data.sampleText === 'string' ? data.sampleText.slice(0, 1200) : '';
+      const isDelta = Boolean(data.isDelta);
+      const sampleText = typeof data.sampleText === 'string' ? data.sampleText.slice(0, 2000) : '';
       const usedFamilies = Array.isArray(data.usedFamilies)
         ? data.usedFamilies
             .filter((f): f is string => typeof f === 'string' && f.length > 0 && f.length <= 80)
@@ -368,7 +377,9 @@ export function installParentWebFontCacheResponder(): () => void {
 
       void Promise.all(
         hrefs.map(async (href) => {
-          const cssText = await resolveInlinedWebFontCssForSandbox(href, sampleText, usedFamilies);
+          const cssText = await resolveInlinedWebFontCssForSandbox(href, sampleText, usedFamilies, {
+            isDelta,
+          });
           return cssText ? { href, cssText } : null;
         })
       ).then((entries) => {
@@ -381,6 +392,7 @@ export function installParentWebFontCacheResponder(): () => void {
             {
               type: 'HIDESIGN_FONT_CACHE_HIT',
               hits,
+              isDelta,
             },
             '*'
           );

@@ -2371,12 +2371,41 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
     }
     var keys = Object.keys(styles || {});
     try {
+      var deferredFontFamily = null;
       for (var i = 0; i < keys.length; i++) {
         var key = keys[i];
         var value = styles[key];
         var cssName = camelToKebab(key);
+        if (
+          cssName === 'font-family' &&
+          typeof value === 'string' &&
+          value.trim() !== '' &&
+          typeof window !== 'undefined' &&
+          window.__HD_WEBFONT_RUNTIME__ &&
+          typeof window.__HD_WEBFONT_RUNTIME__.ensureDynamicGoogleFonts === 'function'
+        ) {
+          deferredFontFamily = value.trim();
+          continue;
+        }
+        if (cssName === 'font-family') {
+          el.__odFontStyleSeq = (el.__odFontStyleSeq || 0) + 1;
+        }
         if (typeof value !== 'string' || value.trim() === '') el.style.removeProperty(cssName);
         else el.style.setProperty(cssName, value.trim());
+      }
+      if (deferredFontFamily !== null) {
+        var fontSeq = (el.__odFontStyleSeq = (el.__odFontStyleSeq || 0) + 1);
+        window.__HD_WEBFONT_RUNTIME__.ensureDynamicGoogleFonts(deferredFontFamily, function () {
+          if (el.__odFontStyleSeq !== fontSeq) return;
+          try {
+            el.style.setProperty('font-family', deferredFontFamily);
+            if (selectedTargetId === id) renderSelectedChromeForCurrent();
+            postToParent({ type: 'od-edit-preview-style-applied', id: id, version: Number(version) || 0, ok: true });
+          } catch (err) {
+            postToParent({ type: 'od-edit-preview-style-applied', id: id, version: Number(version) || 0, ok: false, error: err && err.message ? String(err.message) : 'Could not apply preview styles' });
+          }
+        });
+        return;
       }
       if (selectedTargetId === id) renderSelectedChromeForCurrent();
       postToParent({ type: 'od-edit-preview-style-applied', id: id, version: Number(version) || 0, ok: true });
