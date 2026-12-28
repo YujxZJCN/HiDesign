@@ -1,7 +1,13 @@
 'use client';
 
 import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { pluralEn, type DesignTweaks, type ProductGraph, type StageMode } from '@hidesign/shared';
+import {
+  pluralEn,
+  type DesignTweaks,
+  type ProductGraph,
+  type StageMode,
+  type WorkspaceBrandAssetRecord,
+} from '@hidesign/shared';
 import {
   buildPrototypeThumbnailSrcDoc,
   buildSketchThumbnailPreview,
@@ -19,10 +25,13 @@ import { renderSketchShapeSvg, SketchSvgPatternDefs } from './SketchShapeSvg';
 interface ProjectThumbnailCoverProps {
   activeStage?: StageMode;
   html: string;
+  filePath?: string;
   title: string;
   sketchSceneJson?: string;
   productGraph?: ProductGraph;
   tokensCss?: string;
+  brandFontCss?: string;
+  brandAssets?: readonly WorkspaceBrandAssetRecord[];
   tokensPending?: boolean;
   tweaks?: DesignTweaks;
 }
@@ -254,10 +263,13 @@ function observeThumbnailViewportBand(
 export const ProjectThumbnailCover: React.FC<ProjectThumbnailCoverProps> = React.memo(({
   activeStage,
   html,
+  filePath,
   title,
   sketchSceneJson,
   productGraph,
   tokensCss,
+  brandFontCss,
+  brandAssets,
   tokensPending = false,
   tweaks,
 }) => {
@@ -373,17 +385,24 @@ export const ProjectThumbnailCover: React.FC<ProjectThumbnailCoverProps> = React
   }, [isPrototypeCover, isNearViewport]);
 
   const allowExternalAssets = Boolean(productGraph?.prototypeConfig?.allowExternalAssets);
-  const entryScreenFilePath =
+  const resolvedScreenFilePath =
+    (filePath && filePath.trim()) ||
     productGraph?.prototypeConfig?.entryFilePath ||
     productGraph?.screens?.[0]?.filePath ||
     'index.html';
+  const combinedTokensCss = useMemo(
+    () => [tokensCss, brandFontCss].filter(Boolean).join('\n'),
+    [tokensCss, brandFontCss]
+  );
   const safeHtml = useMemo(() => {
     if (!isPrototypeCover || !isNearViewport || tokensPending) return '';
     return buildPrototypeThumbnailSrcDoc({
       html,
-      tokensCss,
+      tokensCss: combinedTokensCss,
       tweaks,
-      filePath: entryScreenFilePath,
+      filePath: resolvedScreenFilePath,
+      brandAssets,
+      locale: isEn ? 'en' : 'zh',
       allowExternalAssets,
     });
   }, [
@@ -391,9 +410,11 @@ export const ProjectThumbnailCover: React.FC<ProjectThumbnailCoverProps> = React
     isNearViewport,
     tokensPending,
     html,
-    tokensCss,
+    combinedTokensCss,
     tweaks,
-    entryScreenFilePath,
+    resolvedScreenFilePath,
+    brandAssets,
+    isEn,
     allowExternalAssets,
   ]);
 

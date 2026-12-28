@@ -944,17 +944,41 @@ export interface PrototypeFlowGraph {
   virtualHeight: number;
 }
 
-function inspectFirstBodyRootElement(html: string): {
+interface BodyElementSignature {
   tag: string;
   id: string;
   classes: Set<string>;
-} | null {
+}
+
+function inspectBodyRootCandidates(html: string): {
+  candidates: BodyElementSignature[];
+  hasResponsiveTailwindExpansion: boolean;
+} {
   const withoutRaw = html
     .replace(/<!--[\s\S]*?-->/g, '')
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
     .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '');
-  const bodyMatch = /<body\b[^>]*>([\s\S]*)/i.exec(withoutRaw);
-  const scan = bodyMatch ? bodyMatch[1] : withoutRaw;
+
+  const hasResponsiveTailwindExpansion =
+    /\b(?:sm|md|lg|xl|2xl):(?:max-w-(?:2xl|3xl|4xl|5xl|6xl|7xl|full|screen|none)|grid-cols-(?:[2-9]|1[0-2])|w-(?:64|72|80|96))\b/.test(
+      withoutRaw
+    );
+
+  const candidates: BodyElementSignature[] = [];
+  const parseAttrs = (tag: string, attrs: string): BodyElementSignature => {
+    const idMatch = /\bid\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i.exec(attrs);
+    const classMatch = /\bclass\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i.exec(attrs);
+    const id = (idMatch?.[1] ?? idMatch?.[2] ?? idMatch?.[3] ?? '').trim();
+    const rawCls = (classMatch?.[1] ?? classMatch?.[2] ?? classMatch?.[3] ?? '').trim();
+    const classes = new Set(rawCls ? rawCls.split(/\s+/).filter(Boolean) : []);
+    return { tag, id, classes };
+  };
+
+  const bodyOpenMatch = /<body\b((?:"[^"]*"|'[^']*'|[^>"'])*)>([\s\S]*)/i.exec(withoutRaw);
+  if (bodyOpenMatch) {
+    candidates.push(parseAttrs('body', bodyOpenMatch[1] || ''));
+  }
+  const scan = bodyOpenMatch ? bodyOpenMatch[2] : withoutRaw;
   const tagRe = /<([a-zA-Z][a-zA-Z0-9-]*)\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/g;
   const skipTags = new Set([
     'script',
@@ -965,28 +989,71 @@ function inspectFirstBodyRootElement(html: string): {
     'template',
     'dialog',
     'svg',
+    'path',
+    'circle',
+    'rect',
+    'line',
+    'polyline',
+    'polygon',
+    'g',
+    'defs',
     'audio',
     'video',
+    'a',
+    'button',
+    'span',
+    'strong',
+    'small',
+    'img',
   ]);
   let m: RegExpExecArray | null;
-  while ((m = tagRe.exec(scan)) !== null) {
+  let collectedLayoutRoots = 0;
+  while ((m = tagRe.exec(scan)) !== null && collectedLayoutRoots < 4) {
     const tag = (m[1] || '').toLowerCase();
     const attrs = m[2] || '';
     if (skipTags.has(tag)) continue;
-    if (/\bhidden\b/i.test(attrs)) continue;
-    const idMatch = /\bid\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i.exec(attrs);
-    const classMatch = /\bclass\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i.exec(attrs);
-    const id = (idMatch?.[1] ?? idMatch?.[2] ?? idMatch?.[3] ?? '').trim();
-    const rawCls = (classMatch?.[1] ?? classMatch?.[2] ?? classMatch?.[3] ?? '').trim();
-    const classes = new Set(rawCls ? rawCls.split(/\s+/).filter(Boolean) : []);
-    return { tag, id, classes };
+    if (/\bhidden\b/i.test(attrs) || /\baria-hidden\s*=\s*(?:"true"|'true')/i.test(attrs)) {
+      continue;
+    }
+    const parsed = parseAttrs(tag, attrs);
+    candidates.push(parsed);
+    if (tag === 'div' || tag === 'main' || tag === 'section' || tag === 'article' || tag === 'form') {
+      collectedLayoutRoots += 1;
+    }
   }
-  return null;
+  return { candidates, hasResponsiveTailwindExpansion };
 }
 
-function selectorMatchesBodyOrFirstRoot(
+function selectorMatchesSingleElement(
+  clean: string,
+  el: BodyElementSignature
+): boolean {
+  if (clean === 'body' || clean === 'html') return true;
+  if (clean.startsWith('#')) {
+    return Boolean(el.id && clean.slice(1) === el.id);
+  }
+  if (clean.startsWith('.')) {
+    const clsNames = clean.split('.').filter(Boolean);
+    return clsNames.length > 0 && clsNames.every((c) => el.classes.has(c));
+  }
+  const tagAndRest = /^([a-zA-Z][a-zA-Z0-9-]*)([.#].+)?$/.exec(clean);
+  if (tagAndRest && tagAndRest[1].toLowerCase() === el.tag) {
+    const rest = tagAndRest[2] || '';
+    if (!rest) {
+      return el.tag === 'main' || el.tag === 'body';
+    }
+    if (rest.startsWith('#') && el.id === rest.slice(1)) return true;
+    if (rest.startsWith('.')) {
+      const clsNames = rest.split('.').filter(Boolean);
+      return clsNames.length > 0 && clsNames.every((c) => el.classes.has(c));
+    }
+  }
+  return false;
+}
+
+function selectorMatchesBodyOrRootCandidates(
   rawSelectorGroup: string,
-  firstRoot: { tag: string; id: string; classes: Set<string> } | null
+  candidates: readonly BodyElementSignature[]
 ): boolean {
   const selectors = rawSelectorGroup
     .split(',')
@@ -994,46 +1061,102 @@ function selectorMatchesBodyOrFirstRoot(
     .filter(Boolean);
   for (const sel of selectors) {
     const clean = sel.replace(/:+[a-zA-Z0-9_-]+(?:\([^)]*\))?/g, '').trim();
-    if (!clean || /[\s>+~]/.test(clean)) {
-      // Allow direct `body > .shell` or `html body` forms
+    if (!clean) continue;
+    if (/[\s>+~]/.test(clean)) {
       const parts = clean.split(/\s*>\s*|\s+/).filter(Boolean);
       if (parts.length === 2 && (parts[0] === 'html' || parts[0] === 'body')) {
-        if (selectorMatchesBodyOrFirstRoot(parts[1], firstRoot)) return true;
+        if (selectorMatchesBodyOrRootCandidates(parts[1], candidates)) return true;
       }
       continue;
     }
     if (clean === 'body' || clean === 'html') return true;
-    if (!firstRoot) continue;
-    if (clean.startsWith('#')) {
-      if (firstRoot.id && clean.slice(1) === firstRoot.id) return true;
-      continue;
-    }
-    if (clean.startsWith('.')) {
-      const clsNames = clean.split('.').filter(Boolean);
-      if (clsNames.length > 0 && clsNames.every((c) => firstRoot.classes.has(c))) return true;
-      continue;
-    }
-    const tagAndRest = /^([a-zA-Z][a-zA-Z0-9-]*)([.#].+)?$/.exec(clean);
-    if (tagAndRest && tagAndRest[1].toLowerCase() === firstRoot.tag) {
-      const rest = tagAndRest[2] || '';
-      if (!rest) {
-        if (firstRoot.tag === 'main') return true;
-        continue;
-      }
-      if (rest.startsWith('#') && firstRoot.id === rest.slice(1)) return true;
-      if (rest.startsWith('.')) {
-        const clsNames = rest.split('.').filter(Boolean);
-        if (clsNames.length > 0 && clsNames.every((c) => firstRoot.classes.has(c))) return true;
-      }
+    for (const el of candidates) {
+      if (selectorMatchesSingleElement(clean, el)) return true;
     }
   }
   return false;
 }
 
+function parseCssLengthToPx(
+  rawExpr: string,
+  rootVars: ReadonlyMap<string, number>
+): number | undefined {
+  let expr = rawExpr.replace(/!important\b/gi, '').trim();
+  if (!expr) return undefined;
+
+  const varMatch = /^var\(\s*(--[a-zA-Z0-9_-]+)\s*(?:,\s*([^)]+))?\)$/.exec(expr);
+  if (varMatch) {
+    const fromRoot = rootVars.get(varMatch[1]);
+    if (fromRoot !== undefined) return fromRoot;
+    if (varMatch[2]) return parseCssLengthToPx(varMatch[2], rootVars);
+    return undefined;
+  }
+
+  const fnMatch = /^(?:min|clamp)\((.+)\)$/i.exec(expr);
+  if (fnMatch) {
+    const parts = fnMatch[1].split(',').map((p) => p.trim());
+    let finiteMin: number | undefined;
+    for (const part of parts) {
+      if (/%|vw|dvw|svw/i.test(part)) continue;
+      const val = parseCssLengthToPx(part, rootVars);
+      if (val !== undefined && val > 0) {
+        finiteMin = finiteMin === undefined ? val : Math.min(finiteMin, val);
+      }
+    }
+    return finiteMin;
+  }
+
+  const direct = /^(\d+(?:\.\d+)?)\s*(px|rem|em)$/i.exec(expr);
+  if (!direct) return undefined;
+  const num = Number(direct[1]);
+  if (!Number.isFinite(num) || num <= 0) return undefined;
+  const unit = direct[2].toLowerCase();
+  return unit === 'px' ? num : num * 16;
+}
+
+function detectTailwindMobileShellWidthPx(
+  candidates: readonly BodyElementSignature[]
+): number | undefined {
+  const twScale: Record<string, number> = {
+    'max-w-xs': 320,
+    'max-w-sm': 384,
+    'max-w-md': 448,
+    'max-w-lg': 512,
+  };
+  let best: number | undefined;
+  for (const el of candidates) {
+    for (const cls of el.classes) {
+      if (cls in twScale) {
+        const px = twScale[cls];
+        best = best === undefined ? px : Math.max(best, px);
+        continue;
+      }
+      const arbMax = /^max-w-\[(\d+(?:\.\d+)?)(px|rem)\]$/i.exec(cls);
+      if (arbMax) {
+        const px = arbMax[2].toLowerCase() === 'rem' ? Number(arbMax[1]) * 16 : Number(arbMax[1]);
+        if (px >= 280 && px <= 600) {
+          best = best === undefined ? px : Math.max(best, px);
+        }
+        continue;
+      }
+      const arbFixed = /^w-\[(\d+(?:\.\d+)?)(px|rem)\]$/i.exec(cls);
+      if (arbFixed && (el.classes.has('mx-auto') || el.tag === 'body')) {
+        const px =
+          arbFixed[2].toLowerCase() === 'rem' ? Number(arbFixed[1]) * 16 : Number(arbFixed[1]);
+        if (px >= 300 && px <= 560) {
+          best = best === undefined ? px : Math.max(best, px);
+        }
+      }
+    }
+  }
+  return best;
+}
+
 /**
  * Detects whether a prototype project naturally targets a narrow mobile portrait shell
- * (via explicit template/wireframe device settings or mobile-only root container CSS such as
- * `body { max-width: 480px }` / `.shell { max-width: 520px; margin: auto }`) vs a wide desktop viewport.
+ * (via explicit template/wireframe device settings, inline CSS such as `body { max-width: 480px }`,
+ * `.shell { max-width: min(100%, 30rem) }`, CSS variables, or mobile-only Tailwind shell utilities
+ * `<div class="max-w-md mx-auto">`) vs a wide desktop viewport.
  */
 export function detectPrototypeNaturalViewport(
   rawProject: ProjectRecord
@@ -1056,6 +1179,19 @@ export function detectPrototypeNaturalViewport(
     Object.values(files).find((v) => typeof v === 'string' && v.trim().length > 0) ||
     '';
 
+  const makeMobileResult = (rawPx: number): PrototypeNaturalViewportInfo => {
+    const virtualWidth = Math.round(Math.max(390, Math.min(560, rawPx)));
+    const cardW = virtualWidth <= 420 ? 296 : 312;
+    const cardH = virtualWidth <= 420 ? 576 : 524;
+    const virtualHeight = Math.ceil(((cardH - 38) * virtualWidth) / cardW);
+    return {
+      device: 'mobile',
+      shellMaxWidthPx: virtualWidth,
+      virtualWidth,
+      virtualHeight,
+    };
+  };
+
   if (sampleHtml) {
     const styleBlocks: string[] = [];
     const styleRe = /<style\b[^>]*>([\s\S]*?)<\/style>/gi;
@@ -1064,21 +1200,38 @@ export function detectPrototypeNaturalViewport(
       styleBlocks.push(sm[1] || '');
     }
     const css = stripCssComments(styleBlocks.join('\n'));
-    // Responsive desktop expansion breakpoints indicate a wide-capable web layout
-    const hasDesktopMinWidthMedia = /@media[^{]*\(\s*min-width\s*:\s*(\d+(?:\.\d+)?)px\s*\)/gi;
+    // Responsive desktop expansion breakpoints (px or rem/em) indicate a wide-capable web layout
+    const hasDesktopMinWidthMedia =
+      /@media[^{]*\(\s*min-width\s*:\s*(\d+(?:\.\d+)?)\s*(px|rem|em)\s*\)/gi;
     let hasWideMedia = false;
     let mm: RegExpExecArray | null;
     while ((mm = hasDesktopMinWidthMedia.exec(css)) !== null) {
-      if (Number(mm[1]) >= 700) {
+      const unit = (mm[2] || 'px').toLowerCase();
+      const px = unit === 'px' ? Number(mm[1]) : Number(mm[1]) * 16;
+      if (px >= 700) {
         hasWideMedia = true;
         break;
       }
     }
 
-    if (!hasWideMedia) {
+    const { candidates, hasResponsiveTailwindExpansion } = inspectBodyRootCandidates(sampleHtml);
+
+    if (!hasWideMedia && !hasResponsiveTailwindExpansion) {
       // Strip @media / @keyframes nested blocks so we inspect base root layout rules cleanly
-      const topLevelCss = css.replace(/@(?:media|keyframes|supports)\b[^{]*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/gi, '');
-      const firstRoot = inspectFirstBodyRootElement(sampleHtml);
+      const topLevelCss = css.replace(
+        /@(?:media|keyframes|supports)\b[^{]*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/gi,
+        ''
+      );
+      const rootVars = new Map<string, number>();
+      const varRe = /(--[a-zA-Z0-9_-]+)\s*:\s*([^;{}]+)/g;
+      let vmMatch: RegExpExecArray | null;
+      while ((vmMatch = varRe.exec(topLevelCss)) !== null) {
+        const pxVal = parseCssLengthToPx(vmMatch[2] || '', rootVars);
+        if (pxVal !== undefined) {
+          rootVars.set(vmMatch[1], pxVal);
+        }
+      }
+
       let hasWideContainerRule = false;
       let detectedNarrowShellPx: number | undefined;
 
@@ -1087,10 +1240,10 @@ export function detectPrototypeNaturalViewport(
       while ((rm = ruleRe.exec(topLevelCss)) !== null) {
         const selector = (rm[1] || '').trim();
         const decls = rm[2] || '';
-        const mwMatch = /(?:^|;|\s)max-width\s*:\s*(\d+(?:\.\d+)?)px\b/i.exec(decls);
+        const mwMatch = /(?:^|;|\s)max-width\s*:\s*([^;{}]+)/i.exec(decls);
         if (!mwMatch) continue;
-        const px = Number(mwMatch[1]);
-        if (!Number.isFinite(px) || px <= 0) continue;
+        const px = parseCssLengthToPx(mwMatch[1] || '', rootVars);
+        if (px === undefined || !Number.isFinite(px) || px <= 0) continue;
         const isOverlayPos = /\bposition\s*:\s*(?:fixed|absolute)\b/i.test(decls);
         if (px >= 680 && !isOverlayPos) {
           hasWideContainerRule = true;
@@ -1100,7 +1253,7 @@ export function detectPrototypeNaturalViewport(
           px >= 280 &&
           px <= 600 &&
           !isOverlayPos &&
-          selectorMatchesBodyOrFirstRoot(selector, firstRoot)
+          selectorMatchesBodyOrRootCandidates(selector, candidates)
         ) {
           detectedNarrowShellPx =
             detectedNarrowShellPx === undefined ? px : Math.max(detectedNarrowShellPx, px);
@@ -1108,16 +1261,14 @@ export function detectPrototypeNaturalViewport(
       }
 
       if (!hasWideContainerRule && detectedNarrowShellPx !== undefined) {
-        const virtualWidth = Math.round(Math.max(390, Math.min(560, detectedNarrowShellPx)));
-        const cardW = virtualWidth <= 420 ? 296 : 312;
-        const cardH = virtualWidth <= 420 ? 576 : 524;
-        const virtualHeight = Math.ceil(((cardH - 38) * virtualWidth) / cardW);
-        return {
-          device: 'mobile',
-          shellMaxWidthPx: virtualWidth,
-          virtualWidth,
-          virtualHeight,
-        };
+        return makeMobileResult(detectedNarrowShellPx);
+      }
+
+      if (!hasWideContainerRule) {
+        const twShellPx = detectTailwindMobileShellWidthPx(candidates);
+        if (twShellPx !== undefined) {
+          return makeMobileResult(twShellPx);
+        }
       }
     }
   }
@@ -1133,7 +1284,373 @@ export function detectPrototypeNaturalViewport(
   return { device: 'desktop', virtualWidth: 1280, virtualHeight: 830 };
 }
 
-function extractNavTriggerLabels(html: string, targetFilePath: string): string[] {
+function findBalancedBraceEnd(code: string, openBraceIdx: number): number {
+  let depth = 0;
+  let quote: string | null = null;
+  for (let i = openBraceIdx; i < code.length; i += 1) {
+    const ch = code[i];
+    const next = code[i + 1];
+    if (quote) {
+      if (ch === '\\') {
+        i += 1;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      const nl = code.indexOf('\n', i + 2);
+      if (nl < 0) return -1;
+      i = nl;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      const endComment = code.indexOf('*/', i + 2);
+      if (endComment < 0) return -1;
+      i = endComment + 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      quote = ch;
+      continue;
+    }
+    if (ch === '{') depth += 1;
+    else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+interface ScopedTemplateAnalysis {
+  isSharedDispatchTemplate: boolean;
+  scopedHtml: string;
+  scopedScript: string;
+  activeBranchCode: string;
+  markupWithoutScripts: string;
+}
+
+/**
+ * Isolates the active page's JS render branch when a multi-page prototype shares a unified
+ * `<script>` across screens via `const page = "home" | "checkout" | ...` + a page dispatch table
+ * (e.g. `{ home: renderHome, checkout: renderCheckout }[page]` or `const views = { home: () => ... }`).
+ * Leaves normal single-page scripts completely untouched (`isSharedDispatchTemplate: false`).
+ */
+function isolateActivePageSharedTemplate(html: string): ScopedTemplateAnalysis {
+  const markupWithoutScripts = html
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '');
+
+  const scriptBlocks: Array<{ full: string; open: string; body: string; close: string }> = [];
+  const scriptRe = /(<script\b[^>]*>)([\s\S]*?)(<\/script>)/gi;
+  let sm: RegExpExecArray | null;
+  while ((sm = scriptRe.exec(html)) !== null) {
+    scriptBlocks.push({
+      full: sm[0],
+      open: sm[1] || '<script>',
+      body: sm[2] || '',
+      close: sm[3] || '</script>',
+    });
+  }
+  if (scriptBlocks.length === 0) {
+    return {
+      isSharedDispatchTemplate: false,
+      scopedHtml: html,
+      scopedScript: '',
+      activeBranchCode: '',
+      markupWithoutScripts,
+    };
+  }
+
+  let isSharedDispatchTemplate = false;
+  let activeBranchCode = '';
+  const nextScripts: string[] = [];
+  let scopedHtml = html;
+
+  for (const sb of scriptBlocks) {
+    let body = sb.body;
+    const pageVarMatch =
+      /(?:^|[;\n\r{])\s*(?:const|let|var)\s+(page|currentPage|pageKey|screenKey|activePage)\s*=\s*(?:"([a-zA-Z0-9_-]+)"|'([a-zA-Z0-9_-]+)')/.exec(
+        body
+      );
+    if (!pageVarMatch) {
+      nextScripts.push(body);
+      continue;
+    }
+    const pageKey = pageVarMatch[2] ?? pageVarMatch[3] ?? '';
+    if (!pageKey) {
+      nextScripts.push(body);
+      continue;
+    }
+
+    // 1. Named function dispatch table: `{ home: renderHome, checkout: renderCheckout, ... }[page]`
+    const fnMapRe = /\{([^{}]{12,600})\}\s*\[\s*[a-zA-Z0-9_$]+\s*\]/g;
+    let fm: RegExpExecArray | null;
+    const inactiveFnNames = new Set<string>();
+    let activeFnName = '';
+    while ((fm = fnMapRe.exec(body)) !== null) {
+      const entries = Array.from(
+        (fm[1] || '').matchAll(
+          /(?:["']?([a-zA-Z0-9_-]+)["']?)\s*:\s*([a-zA-Z_$][a-zA-Z0-9_$]*)/g
+        )
+      );
+      if (entries.length >= 2 && entries.some((e) => e[1] === pageKey)) {
+        isSharedDispatchTemplate = true;
+        for (const e of entries) {
+          if (e[1] === pageKey) activeFnName = e[2];
+        }
+        for (const e of entries) {
+          if (e[1] !== pageKey && e[2] !== activeFnName) {
+            inactiveFnNames.add(e[2]);
+          }
+        }
+      }
+    }
+
+    if (activeFnName) {
+      const activeDeclRe = new RegExp(`\\bfunction\\s+${activeFnName}\\s*\\([^)]*\\)\\s*\\{`);
+      const adm = activeDeclRe.exec(body);
+      if (adm) {
+        const braceStart = body.indexOf('{', adm.index);
+        const braceEnd = braceStart >= 0 ? findBalancedBraceEnd(body, braceStart) : -1;
+        if (braceEnd > braceStart) {
+          activeBranchCode += `\n${body.slice(adm.index, braceEnd + 1)}`;
+        }
+      }
+    }
+
+    for (const fnName of inactiveFnNames) {
+      const declRe = new RegExp(`\\bfunction\\s+${fnName}\\s*\\([^)]*\\)\\s*\\{`);
+      const dm = declRe.exec(body);
+      if (!dm) continue;
+      const braceStart = body.indexOf('{', dm.index);
+      const braceEnd = braceStart >= 0 ? findBalancedBraceEnd(body, braceStart) : -1;
+      if (braceEnd > braceStart) {
+        body = `${body.slice(0, dm.index)}${body.slice(braceEnd + 1)}`;
+      }
+    }
+
+    // 2. Object literal inline render map: `const views = { home: () => ..., checkout: () => ... }`
+    const objStartRe =
+      /\b(?:const|let|var)\s+[a-zA-Z_$][a-zA-Z0-9_$]*\s*=\s*\{/g;
+    let om: RegExpExecArray | null;
+    while ((om = objStartRe.exec(body)) !== null) {
+      const braceStart = body.indexOf('{', om.index);
+      const braceEnd = braceStart >= 0 ? findBalancedBraceEnd(body, braceStart) : -1;
+      if (braceEnd <= braceStart) continue;
+      const inner = body.slice(braceStart + 1, braceEnd);
+      // Split top-level object properties by comma at depth 0
+      const props: Array<{ key: string; start: number; end: number; text: string }> = [];
+      let dBrace = 0;
+      let dParen = 0;
+      let dBracket = 0;
+      let quote: string | null = null;
+      let segStart = 0;
+      const pushProp = (endIdx: number) => {
+        const rawProp = inner.slice(segStart, endIdx);
+        const km = /^\s*(?:["']?([a-zA-Z0-9_-]+)["']?)\s*:\s*(?:\(|function\b|[a-zA-Z_$]+\s*=>)/.exec(
+          rawProp
+        );
+        if (km) {
+          props.push({ key: km[1], start: segStart, end: endIdx, text: rawProp });
+        }
+      };
+      for (let i = 0; i < inner.length; i += 1) {
+        const ch = inner[i];
+        if (quote) {
+          if (ch === '\\') {
+            i += 1;
+            continue;
+          }
+          if (ch === quote) quote = null;
+          continue;
+        }
+        if (ch === '"' || ch === "'" || ch === '`') {
+          quote = ch;
+          continue;
+        }
+        if (ch === '{') dBrace += 1;
+        else if (ch === '}') dBrace -= 1;
+        else if (ch === '(') dParen += 1;
+        else if (ch === ')') dParen -= 1;
+        else if (ch === '[') dBracket += 1;
+        else if (ch === ']') dBracket -= 1;
+        else if (ch === ',' && dBrace === 0 && dParen === 0 && dBracket === 0) {
+          pushProp(i);
+          segStart = i + 1;
+        }
+      }
+      pushProp(inner.length);
+
+      if (props.length >= 2 && props.some((p) => p.key === pageKey)) {
+        isSharedDispatchTemplate = true;
+        const activeProp = props.find((p) => p.key === pageKey);
+        if (activeProp) {
+          activeBranchCode += `\n${activeProp.text}`;
+          const nextInner = activeProp.text;
+          body = `${body.slice(0, braceStart + 1)}${nextInner}${body.slice(braceEnd)}`;
+          objStartRe.lastIndex = braceStart + 2 + nextInner.length;
+        }
+      }
+    }
+
+    nextScripts.push(body);
+    if (body !== sb.body) {
+      scopedHtml = scopedHtml.replace(sb.full, `${sb.open}${body}${sb.close}`);
+    }
+  }
+
+  return {
+    isSharedDispatchTemplate,
+    scopedHtml,
+    scopedScript: nextScripts.join('\n'),
+    activeBranchCode,
+    markupWithoutScripts,
+  };
+}
+
+function isTargetReachableOnScreen(
+  fromHtml: string,
+  targetFilePath: string,
+  scoped: ScopedTemplateAnalysis
+): boolean {
+  if (!scoped.isSharedDispatchTemplate) return true;
+
+  const baseNoExt = targetFilePath.replace(/\.html$/i, '');
+  const matchesTarget = (raw: string): boolean => {
+    const clean = raw.trim().split('#')[0].split('?')[0].replace(/^\.?\/+/, '');
+    return clean === targetFilePath || clean === baseNoExt || `${clean}.html` === targetFilePath;
+  };
+
+  // 1. Check non-hidden static tags in markup
+  const staticTagRe =
+    /<([a-z0-9-]+)\b([^>]*?(?:\bdata-nav-target|\bhref|\baction|\bformaction)\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*)>/gi;
+  const hiddenBridgeIds: string[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = staticTagRe.exec(scoped.markupWithoutScripts)) !== null) {
+    const targetVal = m[3] ?? m[4] ?? '';
+    if (!matchesTarget(targetVal)) continue;
+    const attrs = m[2] || '';
+    const isHidden = /(?:^|\s)hidden(?:\s|=|$)/i.test(attrs);
+    if (!isHidden) return true;
+    const idMatch = /\bid\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s"'=<>`]+))/i.exec(attrs);
+    const id = (idMatch?.[1] ?? idMatch?.[2] ?? idMatch?.[3] ?? '').trim();
+    if (id) hiddenBridgeIds.push(id);
+  }
+
+  // 2. Check active-page JS string references to targetFilePath (e.g. nav('checkout.html', ...) or HiDesignNav.go('...'))
+  const escapedFp = targetFilePath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const activeJsTargetRe = new RegExp(`["'\`](?:\\.?\\/+)?${escapedFp}(?:[?#][^"'\`]*)?["'\`]`, 'i');
+  const branchOrScript = scoped.activeBranchCode || scoped.scopedScript;
+  if (activeJsTargetRe.test(branchOrScript)) {
+    return true;
+  }
+
+  // 3. If target ONLY exists on a static `hidden` bridge element (e.g. <button id="paid-route" hidden>),
+  //    verify whether the bridge ID is reachable from an attribute/action emitted by this page's active branch!
+  if (hiddenBridgeIds.length === 0) {
+    return activeJsTargetRe.test(scoped.scopedScript);
+  }
+
+  const activeSurface = `${scoped.markupWithoutScripts}\n${scoped.activeBranchCode}`;
+  for (const bridgeId of hiddenBridgeIds) {
+    const escId = bridgeId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const idRefRe = new RegExp(`(?:\\$|getElementById|querySelector)\\s*\\(\\s*["'\`]#?${escId}["'\`]\\s*\\)`);
+    const refMatch = idRefRe.exec(scoped.scopedScript);
+    if (!refMatch) continue;
+
+    // Collect ONLY true enclosing open-brace block headers containing refMatch.index
+    // so closed sibling `if (...) { ... }` blocks above never pollute gate detection.
+    const openBlockStarts: number[] = [];
+    let quote: string | null = null;
+    for (let i = 0; i < refMatch.index; i += 1) {
+      const ch = scoped.scopedScript[i];
+      const next = scoped.scopedScript[i + 1];
+      if (quote) {
+        if (ch === '\\') i += 1;
+        else if (ch === quote) quote = null;
+        continue;
+      }
+      if (ch === '/' && next === '/') {
+        const nl = scoped.scopedScript.indexOf('\n', i + 2);
+        if (nl < 0) break;
+        i = nl;
+        continue;
+      }
+      if (ch === '/' && next === '*') {
+        const endC = scoped.scopedScript.indexOf('*/', i + 2);
+        if (endC < 0) break;
+        i = endC + 1;
+        continue;
+      }
+      if (ch === '"' || ch === "'" || ch === '`') {
+        quote = ch;
+        continue;
+      }
+      if (ch === '{') openBlockStarts.push(i);
+      else if (ch === '}' && openBlockStarts.length > 0) openBlockStarts.pop();
+    }
+    const enclosingHeaders = openBlockStarts
+      .map((braceIdx) => scoped.scopedScript.slice(Math.max(0, braceIdx - 140), braceIdx))
+      .join('\n');
+
+    const attrGates = Array.from(
+      enclosingHeaders.matchAll(/hasAttribute\(\s*["']([a-zA-Z0-9_-]+)["']\s*\)/g)
+    );
+    if (attrGates.length > 0) {
+      const nearestAttr = attrGates[attrGates.length - 1][1];
+      if (activeSurface.includes(nearestAttr)) return true;
+      continue;
+    }
+    const actionGates = Array.from(
+      enclosingHeaders.matchAll(/\bname\s*===\s*["']([a-zA-Z0-9_-]+)["']/g)
+    );
+    if (actionGates.length > 0) {
+      const actionName = actionGates[actionGates.length - 1][1];
+      // Direct action in active branch, or dialog action where openPayment/showModal is triggered by active branch
+      const actionInActive = new RegExp(`["'\`]${actionName}["'\`]`).test(scoped.activeBranchCode);
+      if (actionInActive) return true;
+      // Check if action lives in a shared <dialog> whose opener function is called from an action emitted by activeBranchCode
+      if (scoped.markupWithoutScripts.includes(`data-action="${actionName}"`)) {
+        let openerName = '';
+        const fnDeclRe = /\bfunction\s+([a-zA-Z_$][a-zA-Z0-9_$]*)\s*\([^)]*\)\s*\{/g;
+        let fdm: RegExpExecArray | null;
+        while ((fdm = fnDeclRe.exec(scoped.scopedScript)) !== null) {
+          const bStart = scoped.scopedScript.indexOf('{', fdm.index);
+          const bEnd = bStart >= 0 ? findBalancedBraceEnd(scoped.scopedScript, bStart) : -1;
+          if (bEnd > bStart && /\.showModal\s*\(/.test(scoped.scopedScript.slice(bStart, bEnd + 1))) {
+            openerName = fdm[1];
+            break;
+          }
+        }
+        if (openerName) {
+          const openerCallRe = new RegExp(
+            `name\\s*===\\s*["']([a-zA-Z0-9_-]+)["'][\\s\\S]{0,180}\\b${openerName}\\s*\\(`,
+            'g'
+          );
+          let ocm: RegExpExecArray | null;
+          let openerReachable = false;
+          while ((ocm = openerCallRe.exec(scoped.scopedScript)) !== null) {
+            const triggerAction = ocm[1];
+            if (new RegExp(`["'\`]${triggerAction}["'\`]`).test(scoped.activeBranchCode)) {
+              openerReachable = true;
+              break;
+            }
+          }
+          if (openerReachable) return true;
+          continue;
+        }
+      }
+    }
+    return true;
+  }
+
+  return false;
+}
+
+function extractNavTriggerLabelsFromSource(html: string, targetFilePath: string): string[] {
   if (!html) return [];
   const baseNoExt = targetFilePath.replace(/\.html$/i, '');
   const matchesTarget = (raw: string): boolean => {
@@ -1144,7 +1661,7 @@ function extractNavTriggerLabels(html: string, targetFilePath: string): string[]
   const hiddenLabels: string[] = [];
   const seenVisible = new Set<string>();
   const seenHidden = new Set<string>();
-  const pushLabel = (innerHtml: string, isHiddenTag: boolean) => {
+  const pushLabel = (innerHtml: string, isHiddenTag: boolean, preferFront = false) => {
     const text = (innerHtml || '')
       .replace(/<[^>]+>/g, ' ')
       .replace(/\s+/g, ' ')
@@ -1159,23 +1676,24 @@ function extractNavTriggerLabels(html: string, targetFilePath: string): string[]
       }
     } else if (!seenVisible.has(key)) {
       seenVisible.add(key);
-      visibleLabels.push(text);
+      if (preferFront) visibleLabels.unshift(text);
+      else visibleLabels.push(text);
     }
   };
   const tagRe =
     /<(a|button|[a-z0-9-]+)\b([^>]*?(?:\bdata-nav-target|\bhref)\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*)>([\s\S]*?)<\/\1>/gi;
   let m: RegExpExecArray | null;
-  while ((m = tagRe.exec(html)) !== null && visibleLabels.length < 2) {
+  while ((m = tagRe.exec(html)) !== null && visibleLabels.length < 4) {
     if (matchesTarget(m[3] ?? m[4] ?? '')) {
       const attrs = m[2] || '';
       const isHidden = /(?:^|\s)hidden(?:\s|=|$)/i.test(attrs);
       pushLabel(m[5] || '', isHidden);
     }
   }
-  if (visibleLabels.length < 2) {
+  if (visibleLabels.length < 3) {
     const navGoTagRe =
       /<(a|button|[a-z0-9-]+)\b([^>]*?\bonclick\s*=\s*(?:"[^"]*?HiDesignNav(?:\?\.|\.)go\(\s*'([^']*)'[^"]*"|'[^']*?HiDesignNav(?:\?\.|\.)go\(\s*"([^"]*)"[^']*')[^>]*)>([\s\S]*?)<\/\1>/gi;
-    while ((m = navGoTagRe.exec(html)) !== null && visibleLabels.length < 2) {
+    while ((m = navGoTagRe.exec(html)) !== null && visibleLabels.length < 4) {
       if (matchesTarget(m[3] ?? m[4] ?? '')) {
         const attrs = m[2] || '';
         const isHidden = /(?:^|\s)hidden(?:\s|=|$)/i.test(attrs);
@@ -1183,24 +1701,44 @@ function extractNavTriggerLabels(html: string, targetFilePath: string): string[]
       }
     }
   }
-  if (visibleLabels.length < 2) {
-    const navHelperRe =
-      /\b(?:nav|go|navigate|linkTo)\s*\(\s*(?:"([^"]*)"|'([^']*)')\s*,\s*([^,)\n]+)/gi;
-    while ((m = navHelperRe.exec(html)) !== null && visibleLabels.length < 2) {
-      if (matchesTarget(m[1] ?? m[2] ?? '')) {
-        const argExpr = m[3] || '';
-        const strMatches = Array.from(argExpr.matchAll(/(?:"([^"\n]{1,28})"|'([^'\n]{1,28})')/g));
-        const candidate =
-          strMatches.length > 0
-            ? strMatches[strMatches.length - 1][1] ?? strMatches[strMatches.length - 1][2] ?? ''
-            : '';
-        if (candidate && !/\.html?$/i.test(candidate)) {
-          pushLabel(candidate, false);
+  const navHelperRe =
+    /\b(?:nav|go|navigate|linkTo)\s*\(\s*(?:"([^"]*)"|'([^']*)')\s*,\s*([^)\n]+)/gi;
+  while ((m = navHelperRe.exec(html)) !== null) {
+    if (matchesTarget(m[1] ?? m[2] ?? '')) {
+      const restArgs = m[3] || '';
+      // Split first label expression from optional class/id trailing arguments at top-level comma
+      let commaIdx = restArgs.length;
+      let quote: string | null = null;
+      for (let i = 0; i < restArgs.length; i += 1) {
+        const ch = restArgs[i];
+        if (quote) {
+          if (ch === '\\') i += 1;
+          else if (ch === quote) quote = null;
+          continue;
         }
+        if (ch === '"' || ch === "'" || ch === '`') quote = ch;
+        else if (ch === ',') {
+          commaIdx = i;
+          break;
+        }
+      }
+      const labelExpr = restArgs.slice(0, commaIdx);
+      const trailingArgs = restArgs.slice(commaIdx);
+      const strMatches = Array.from(labelExpr.matchAll(/(?:"([^"\n]{1,28})"|'([^'\n]{1,28})')/g));
+      const candidate =
+        strMatches.length > 0
+          ? strMatches[strMatches.length - 1][1] ?? strMatches[strMatches.length - 1][2] ?? ''
+          : '';
+      if (candidate && !/\.html?$/i.test(candidate)) {
+        const isPrimaryDefaultCta =
+          /\bgo-[a-z0-9_-]+/i.test(trailingArgs) ||
+          (/[›→]/.test(candidate) && !/^继续/.test(candidate));
+        pushLabel(candidate, false, isPrimaryDefaultCta);
       }
     }
   }
-  const merged = [...visibleLabels];
+
+  const merged = visibleLabels.slice(0, 2);
   for (const h of hiddenLabels) {
     if (merged.length >= 2) break;
     if (!seenVisible.has(h.toLowerCase())) {
@@ -1208,6 +1746,19 @@ function extractNavTriggerLabels(html: string, targetFilePath: string): string[]
     }
   }
   return merged;
+}
+
+function extractNavTriggerLabels(
+  html: string,
+  targetFilePath: string,
+  scoped?: ScopedTemplateAnalysis
+): string[] {
+  if (!html) return [];
+  if (scoped?.isSharedDispatchTemplate) {
+    const fromScoped = extractNavTriggerLabelsFromSource(scoped.scopedHtml, targetFilePath);
+    if (fromScoped.length > 0) return fromScoped;
+  }
+  return extractNavTriggerLabelsFromSource(html, targetFilePath);
 }
 
 /**
@@ -1251,6 +1802,30 @@ export function analyzePrototypeFlowGraph(
 
   const screens = project.productGraph.screens;
   const screenByFp = new Map(screens.map((s) => [s.filePath, s]));
+  const scopedByFp = new Map<string, ScopedTemplateAnalysis>();
+  for (const scr of screens) {
+    scopedByFp.set(scr.filePath, isolateActivePageSharedTemplate(project.files[scr.filePath] || ''));
+  }
+
+  // Filter dormant shared-template hidden bridge targets per screen while keeping all active & broken links intact
+  const effectiveOutgoingByFp = new Map<string, string[]>();
+  const effectiveIncomingByFp = new Map<string, Set<string>>();
+  for (const scr of screens) {
+    effectiveIncomingByFp.set(scr.filePath, new Set<string>());
+  }
+  for (const scr of screens) {
+    const fromHtml = project.files[scr.filePath] || '';
+    const scoped = scopedByFp.get(scr.filePath)!;
+    const rawTargets = scan.outgoingByFile[scr.filePath] || [];
+    const filtered: string[] = [];
+    for (const targetFp of rawTargets) {
+      if (!screenByFp.has(targetFp) || targetFp === scr.filePath) continue;
+      if (!isTargetReachableOnScreen(fromHtml, targetFp, scoped)) continue;
+      filtered.push(targetFp);
+      effectiveIncomingByFp.get(targetFp)?.add(scr.filePath);
+    }
+    effectiveOutgoingByFp.set(scr.filePath, filtered);
+  }
 
   // Collect ghost nodes for broken targets
   const ghostTargets = new Map<string, { incomingFrom: Set<string> }>();
@@ -1270,9 +1845,9 @@ export function analyzePrototypeFlowGraph(
   while (queue.length > 0) {
     const curr = queue.shift()!;
     const currDepth = depthByFp.get(curr) ?? 0;
-    for (const next of scan.outgoingByFile[curr] || []) {
+    for (const next of effectiveOutgoingByFp.get(curr) || []) {
       if (!depthByFp.has(next) && screenByFp.has(next)) {
-        depthByFp.set(next, Math.min(4, currDepth + 1));
+        depthByFp.set(next, Math.min(5, currDepth + 1));
         queue.push(next);
       }
     }
@@ -1282,37 +1857,45 @@ export function analyzePrototypeFlowGraph(
   let fallbackCol = depthByFp.size > 0 ? 1 : 0;
   for (const scr of screens) {
     if (!depthByFp.has(scr.filePath)) {
-      depthByFp.set(scr.filePath, Math.min(4, fallbackCol));
+      depthByFp.set(scr.filePath, Math.min(5, fallbackCol));
       fallbackCol = (fallbackCol % 3) + 1;
     }
   }
 
-  // Unfold forward progressions when >=3 screens collapse into the same BFS column
-  // (e.g. shared header nav / tab bar / unified template linking entry directly to all sub-screens)
-  const screensByInitialCol = new Map<number, string[]>();
-  for (const scr of screens) {
-    const c = depthByFp.get(scr.filePath) ?? 0;
-    const arr = screensByInitialCol.get(c) ?? [];
-    arr.push(scr.filePath);
-    screensByInitialCol.set(c, arr);
-  }
-  for (const [colIdx, colFps] of Array.from(screensByInitialCol.entries()).sort((a, b) => a[0] - b[0])) {
-    if (colIdx < 1 || colFps.length < 3) continue;
-    const assignedInGroup = new Map<string, number>();
-    assignedInGroup.set(colFps[0], colIdx);
-    for (let i = 1; i < colFps.length; i += 1) {
-      const fp = colFps[i];
-      let bestPredCol = -1;
-      for (let j = 0; j < i; j += 1) {
-        const predFp = colFps[j];
-        const predOut = scan.outgoingByFile[predFp] || [];
-        if (predOut.includes(fp)) {
-          bestPredCol = Math.max(bestPredCol, assignedInGroup.get(predFp) ?? colIdx);
-        }
+  // Unfold forward DAG progressions along declared screen order (`entry` < `02` < `03` < `04`...)
+  // so header shortcuts (e.g. `01 -> 04` alongside `01 -> 02 -> 03 -> 04`) never trap `04` to the
+  // left of `03`, while keeping true hub-and-spoke leaf siblings stacked cleanly in the same column.
+  const orderedForwardScreens = [
+    ...screens.filter((s) => s.filePath === entryFp),
+    ...screens.filter((s) => s.filePath !== entryFp),
+  ];
+  const orderRankByFp = new Map<string, number>();
+  orderedForwardScreens.forEach((s, idx) => orderRankByFp.set(s.filePath, idx));
+
+  for (const uScr of orderedForwardScreens) {
+    const u = uScr.filePath;
+    const uRank = orderRankByFp.get(u) ?? 0;
+    const uCol = depthByFp.get(u) ?? 0;
+    for (const v of effectiveOutgoingByFp.get(u) || []) {
+      const vRank = orderRankByFp.get(v) ?? 0;
+      if (vRank <= uRank) continue;
+      const prevVCol = depthByFp.get(v) ?? 0;
+      if (uCol + 1 > prevVCol) {
+        depthByFp.set(v, Math.min(5, uCol + 1));
       }
-      const nextCol = bestPredCol >= colIdx ? Math.min(6, bestPredCol + 1) : colIdx;
-      assignedInGroup.set(fp, nextCol);
-      depthByFp.set(fp, nextCol);
+    }
+  }
+
+  // Ensure any non-entry screen whose ONLY incoming parents now sit at or to the right of its initial
+  // column advances to `minParentCol + 1` (e.g. `library (col 3) -> show` places `show` at col 4).
+  for (const scr of orderedForwardScreens) {
+    if (scr.filePath === entryFp) continue;
+    const inc = Array.from(effectiveIncomingByFp.get(scr.filePath) || []);
+    if (inc.length === 0) continue;
+    const curCol = depthByFp.get(scr.filePath) ?? 1;
+    const minParentCol = Math.min(...inc.map((p) => depthByFp.get(p) ?? 0));
+    if (minParentCol >= curCol) {
+      depthByFp.set(scr.filePath, Math.min(5, minParentCol + 1));
     }
   }
 
@@ -1365,7 +1948,7 @@ export function analyzePrototypeFlowGraph(
   }
 
   const BASE_PAD_X = 72;
-  const BASE_PAD_Y = 96;
+  const BASE_PAD_Y = 128;
   const positionById = new Map<string, { x: number; y: number }>();
   sortedCols.forEach((colIdx, visualColOffset) => {
     const ids = columns.get(colIdx) || [];
@@ -1395,7 +1978,8 @@ export function analyzePrototypeFlowGraph(
   const edges: PrototypeFlowEdge[] = [];
   for (const scr of screens) {
     const fromHtml = project.files[scr.filePath] || '';
-    for (const targetFp of scan.outgoingByFile[scr.filePath] || []) {
+    const scoped = scopedByFp.get(scr.filePath);
+    for (const targetFp of effectiveOutgoingByFp.get(scr.filePath) || []) {
       if (!screenByFp.has(targetFp) || targetFp === scr.filePath) continue;
       edges.push({
         id: `${scr.filePath}->${targetFp}`,
@@ -1403,19 +1987,20 @@ export function analyzePrototypeFlowGraph(
         toFilePath: targetFp,
         broken: false,
         sources: collectEdgeSources(scr.filePath, targetFp, 'data-nav-target'),
-        triggerLabels: extractNavTriggerLabels(fromHtml, targetFp),
+        triggerLabels: extractNavTriggerLabels(fromHtml, targetFp, scoped),
       });
     }
   }
   for (const bl of scan.brokenLinks) {
     const fromHtml = project.files[bl.fromFilePath] || '';
+    const scoped = scopedByFp.get(bl.fromFilePath);
     edges.push({
       id: `broken:${bl.fromFilePath}->${bl.targetFilePath}`,
       fromFilePath: bl.fromFilePath,
       toFilePath: bl.targetFilePath,
       broken: true,
       sources: collectEdgeSources(bl.fromFilePath, bl.targetFilePath, bl.source),
-      triggerLabels: extractNavTriggerLabels(fromHtml, bl.targetFilePath),
+      triggerLabels: extractNavTriggerLabels(fromHtml, bl.targetFilePath, scoped),
     });
   }
 
@@ -1425,9 +2010,7 @@ export function analyzePrototypeFlowGraph(
       const brokenOutgoingCount = scan.brokenLinks.filter(
         (b) => b.fromFilePath === scr.filePath
       ).length;
-      const crossPageOutgoingCount = (scan.outgoingByFile[scr.filePath] || []).filter(
-        (fp) => fp !== scr.filePath
-      ).length;
+      const crossPageOutgoingCount = (effectiveOutgoingByFp.get(scr.filePath) || []).length;
       return {
         id: scr.filePath,
         filePath: scr.filePath,
@@ -1437,7 +2020,7 @@ export function analyzePrototypeFlowGraph(
         isEntry: scr.filePath === entryFp,
         isBrokenGhost: false,
         outgoingCount: crossPageOutgoingCount,
-        incomingCount: (scan.incomingByFile[scr.filePath] || []).length,
+        incomingCount: (effectiveIncomingByFp.get(scr.filePath)?.size ?? 0),
         brokenOutgoingCount,
         x: pos.x,
         y: pos.y,

@@ -31,7 +31,11 @@ import {
   buildStandaloneInlinedHtml,
 } from '../apps/web/src/lib/exporters.ts';
 import { buildMergedProductSpecDocument } from '../apps/web/src/lib/productSpecExporter.ts';
-import { PrototypeFlowCanvas } from '../apps/web/src/components/od/PrototypeFlowCanvas.tsx';
+import {
+  computeRoutedFlowEdges,
+  PrototypeFlowCanvas,
+} from '../apps/web/src/components/od/PrototypeFlowCanvas.tsx';
+import { ProjectThumbnailCover } from '../apps/web/src/components/od/ProjectThumbnailCover.tsx';
 
 function extractAllInlineScripts(html: string): string[] {
   return Array.from(html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)).map((m) => m[1]);
@@ -1010,6 +1014,346 @@ test('PrototypeFlowCanvas & ProductSpecExporter runtime parity: JS-rendered scre
   assert.equal(specDoc.html.includes('<iframe sandbox=""'), false, 'ProductSpecExporter must not strip scripts with sandbox=""');
   assert.match(specDoc.html, /<iframe sandbox="allow-scripts" onload="this\.dataset\.hdLoaded='1'"/);
   assert.match(specDoc.html, /520 × 810/, 'ProductSpecExporter must adapt viewport dimensions for mobile-shell prototypes');
+  assert.match(
+    specDoc.html,
+    /viewport-frame-mobile/,
+    'ProductSpecExporter must center mobile-shell viewports on a dedicated stage backdrop'
+  );
+});
+
+test('Review Regression: Tailwind/rem/min()/var() mobile viewport detection, shortcut DAG unfolding, shared-template phantom-edge pruning, obstacle-free multi-row & coincident routing, and thumbnail/flow parity', async () => {
+  const baseMetaProject: ProjectRecord = {
+    id: 'proj-review-flow-reg',
+    workspaceId: 'ws-demo',
+    name: 'Flow Review Regression',
+    slug: 'flow-review-reg',
+    activeStage: 'prototype',
+    activeScreenFilePath: 'index.html',
+    files: {},
+    productGraph: {
+      brief: 'Flow regression test',
+      designSystemSlug: 'claude',
+      wireframeTemplateSlug: 'wireframe-sketch',
+      prototypeTemplateSlug: 'web-prototype',
+      prototypeConfig: { architecture: 'multi-page', entryFilePath: 'index.html' },
+      activeTensionId: '',
+      tensionCards: [],
+      genuiSurfaces: [],
+      tweaks: { densityScale: 1, fontMood: 'design-system', darkMode: false, themePolarity: 'auto' },
+      screens: [{ id: 's1', code: '01', title: 'Home', route: '/index', filePath: 'index.html' }],
+    },
+    versions: [],
+    comments: [],
+    critiques: [],
+    messages: [],
+    createdAt: '2026-12-28T00:00:00.000Z',
+    updatedAt: '2026-12-28T00:00:00.000Z',
+  };
+
+  // 1. Mobile-shell detection for Tailwind classes, skip-link before .shell, rem/min()/var(), and rem @media desktop guard
+  const twMobile = detectPrototypeNaturalViewport({
+    ...baseMetaProject,
+    files: {
+      'index.html': `<!doctype html><html><body><div class="max-w-md mx-auto min-h-screen">App</div></body></html>`,
+    },
+  });
+  assert.equal(twMobile.device, 'mobile');
+  assert.equal(twMobile.virtualWidth, 448);
+
+  const twResponsiveDesktop = detectPrototypeNaturalViewport({
+    ...baseMetaProject,
+    files: {
+      'index.html': `<!doctype html><html><body><div class="max-w-md md:max-w-5xl mx-auto">Responsive Web</div></body></html>`,
+    },
+  });
+  assert.equal(twResponsiveDesktop.device, 'desktop');
+
+  const skipLinkVarMinShell = detectPrototypeNaturalViewport({
+    ...baseMetaProject,
+    files: {
+      'index.html': `<!doctype html><html><head><style>:root{--shell-w:30rem}.app-shell{max-width:min(100%,var(--shell-w));margin:0 auto}</style></head><body><a class="skip-link" href="#m">Skip</a><header class="bar">Top</header><main id="m" class="app-shell">Body</main></body></html>`,
+    },
+  });
+  assert.equal(skipLinkVarMinShell.device, 'mobile');
+  assert.equal(skipLinkVarMinShell.virtualWidth, 480);
+
+  const remMediaDesktop = detectPrototypeNaturalViewport({
+    ...baseMetaProject,
+    files: {
+      'index.html': `<!doctype html><html><head><style>.wrap{max-width:480px}@media (min-width: 48rem){.wrap{max-width:1120px}}</style></head><body><div class="wrap">Web</div></body></html>`,
+    },
+  });
+  assert.equal(remMediaDesktop.device, 'desktop');
+
+  // 2. Shortcut DAG unfolding (`01 -> [02, 04]`, `02 -> 03`, `03 -> 04`) vs pure hub-and-spoke (`01 -> [a, b, c]`)
+  const shortcutJourneyProject: ProjectRecord = {
+    ...baseMetaProject,
+    files: {
+      'index.html': `<header><button data-nav-target="history.html">买单记录</button></header><button data-nav-target="checkout.html">选自提时段 ›</button>`,
+      'checkout.html': `<button data-nav-target="index.html">返回</button><button data-nav-target="pickup.html">查看凭证</button>`,
+      'pickup.html': `<button data-nav-target="index.html">返回</button><button data-nav-target="history.html">查看买单记录 ›</button>`,
+      'history.html': `<button data-nav-target="index.html">返回</button><button data-nav-target="pickup.html">自提凭证</button>`,
+    },
+    productGraph: {
+      ...baseMetaProject.productGraph,
+      screens: [
+        { id: '1', code: '01', title: '今日出炉', route: '/index', filePath: 'index.html' },
+        { id: '2', code: '02', title: '预约买单', route: '/checkout', filePath: 'checkout.html' },
+        { id: '3', code: '03', title: '出示取货码', route: '/pickup', filePath: 'pickup.html' },
+        { id: '4', code: '04', title: '买单记录', route: '/history', filePath: 'history.html' },
+      ],
+    },
+  };
+  const shortcutGraph = analyzePrototypeFlowGraph(shortcutJourneyProject);
+  const sNodes = ['index.html', 'checkout.html', 'pickup.html', 'history.html'].map(
+    (fp) => shortcutGraph.nodes.find((n) => n.filePath === fp)!
+  );
+  assert.ok(
+    sNodes[0].x < sNodes[1].x && sNodes[1].x < sNodes[2].x && sNodes[2].x < sNodes[3].x,
+    'Header shortcut 01->04 must not trap 04 to the left of 03 along 01->02->03->04'
+  );
+
+  const hubAndSpokeProject: ProjectRecord = {
+    ...baseMetaProject,
+    files: {
+      'index.html': `<a href="a.html">A</a><a href="b.html">B</a><a href="c.html">C</a>`,
+      'a.html': `<a href="index.html">Back</a>`,
+      'b.html': `<a href="index.html">Back</a>`,
+      'c.html': `<a href="index.html">Back</a>`,
+    },
+    productGraph: {
+      ...baseMetaProject.productGraph,
+      screens: [
+        { id: '1', code: '01', title: 'Hub', route: '/index', filePath: 'index.html' },
+        { id: '2', code: '02', title: 'A', route: '/a', filePath: 'a.html' },
+        { id: '3', code: '03', title: 'B', route: '/b', filePath: 'b.html' },
+        { id: '4', code: '04', title: 'C', route: '/c', filePath: 'c.html' },
+      ],
+    },
+  };
+  const hubGraph = analyzePrototypeFlowGraph(hubAndSpokeProject);
+  const [hubN, leafA, leafB, leafC] = ['index.html', 'a.html', 'b.html', 'c.html'].map(
+    (fp) => hubGraph.nodes.find((n) => n.filePath === fp)!
+  );
+  assert.ok(hubN.x < leafA.x);
+  assert.equal(leafA.x, leafB.x, 'Independent hub-and-spoke leaves must stay stacked in Column 1');
+  assert.equal(leafB.x, leafC.x, 'Independent hub-and-spoke leaves must stay stacked in Column 1');
+
+  // 3. Shared multi-page dispatch template: prune dormant hidden bridge edges & prioritize primary CTA label
+  const makeSharedDispatchScreen = (pageKey: 'home' | 'checkout' | 'pickup' | 'history') => `<!doctype html>
+<html><body>
+  <header>${pageKey === 'home' ? '<button data-nav-target="history.html">买单记录 ›</button>' : '<button data-nav-target="index.html">‹ 今日出炉</button>'}</header>
+  <button id="pending-link" data-nav-target="checkout.html" hidden>查看待付款预订</button>
+  <button id="paid-route" data-nav-target="pickup.html" hidden>查看取餐凭证</button>
+  <dialog id="payment"><button data-action="pay">确认模拟付款</button></dialog>
+  <script>
+    const page = ${JSON.stringify(pageKey)};
+    const $ = (id) => document.getElementById(id);
+    const nav = (file, label, cls = '', id = '') => '<button ' + (id ? 'id="' + id + '"' : '') + ' class="' + cls + '" ' + ['data-nav-target', file].join('=') + '>' + label + '</button>';
+    const action = (name, label) => '<button data-action="' + name + '">' + label + '</button>';
+    function renderHome(state) {
+      return state.hold ? nav('checkout.html', '继续付款', 'primary') : nav('checkout.html', state.review ? '确认回购 ›' : '去预订 ›', 'primary', 'go-checkout');
+    }
+    function renderCheckout(state) {
+      return action(state.hold ? 'open-payment' : 'reserve', '微信支付');
+    }
+    function renderPickup() {
+      return nav('history.html', '查看买单记录 ›', 'primary');
+    }
+    function renderHistory() {
+      return '<button data-nav-target="pickup.html">查看取餐凭证 ›</button><button data-nav-target="index.html" data-reorder>再次购买 ›</button>';
+    }
+    const renderPage = { home: renderHome, checkout: renderCheckout, pickup: renderPickup, history: renderHistory }[page];
+    function openPayment() { if (true) { return; } $('payment').showModal(); }
+    document.addEventListener('click', (ev) => {
+      const btn = ev.target;
+      if (btn.hasAttribute('data-reorder')) { $('pending-link').hidden = false; }
+      const name = btn.dataset.action;
+      if (name === 'reserve' || name === 'open-payment') openPayment();
+      if (name === 'pay') { setTimeout(() => { $('paid-route').click(); }, 100); }
+    });
+  </script>
+</body></html>`;
+
+  const sharedTemplateProject: ProjectRecord = {
+    ...shortcutJourneyProject,
+    files: {
+      'index.html': makeSharedDispatchScreen('home'),
+      'checkout.html': makeSharedDispatchScreen('checkout'),
+      'pickup.html': makeSharedDispatchScreen('pickup'),
+      'history.html': makeSharedDispatchScreen('history'),
+    },
+  };
+  const sharedGraph = analyzePrototypeFlowGraph(sharedTemplateProject);
+  const edgeIds = new Set(sharedGraph.edges.map((e) => e.id));
+  assert.equal(edgeIds.has('pickup.html->checkout.html'), false, 'Dormant #pending-link on pickup.html must not emit phantom edge');
+  assert.equal(edgeIds.has('index.html->pickup.html'), false, 'Dormant #paid-route on index.html must not emit phantom edge');
+  assert.equal(edgeIds.has('checkout.html->pickup.html'), true, 'Reachable dialog #paid-route on checkout.html must emit edge');
+  assert.equal(edgeIds.has('history.html->checkout.html'), true, 'Reachable [data-reorder] #pending-link on history.html must emit edge');
+  const homeToCheckout = sharedGraph.edges.find((e) => e.id === 'index.html->checkout.html')!;
+  assert.equal(homeToCheckout.triggerLabels[0], '去预订 ›', 'Primary CTA must rank ahead of conditional hold label');
+
+  // 4. Obstacle-free computeRoutedFlowEdges: multi-row stacked columns, 6 coincident dragged cards, and 20-screen cycle cluster
+  const evalCubic = (p0: number, p1: number, p2: number, p3: number, t: number) => {
+    const u = 1 - t;
+    return u * u * u * p0 + 3 * u * u * t * p1 + 3 * u * t * t * p2 + t * t * t * p3;
+  };
+  const parseCubic = (d: string) => {
+    const nums = (d.match(/-?\d+(?:\.\d+)?/g) || []).map(Number);
+    assert.equal(nums.length, 8, `Expected cubic path with 8 numbers, got: ${d}`);
+    return nums;
+  };
+
+  const makeNode = (id: string, x: number, y: number, w = 420, h = 310) => ({
+    id,
+    filePath: id,
+    code: '01',
+    title: id,
+    route: `/${id}`,
+    isEntry: id === 'n1.html',
+    isBrokenGhost: false,
+    outgoingCount: 1,
+    incomingCount: 1,
+    brokenOutgoingCount: 0,
+    x,
+    y,
+    width: w,
+    height: h,
+    virtualWidth: 1280,
+    virtualHeight: 830,
+  });
+
+  // 4a. Multi-row Column 2 (`n3` top, `n4` bottom): `n3 -> n1` must arch over top (never entering `n4`), `n1 -> n4` must arch under bottom (never entering `n3`)
+  const stackedNodes = [
+    makeNode('n1.html', 72, 287),
+    makeNode('n2.html', 660, 287),
+    makeNode('n3.html', 1248, 96),
+    makeNode('n4.html', 1248, 478),
+  ];
+  const stackedEdges = [
+    { id: 'n3->n1', fromFilePath: 'n3.html', toFilePath: 'n1.html', broken: false, sources: ['href' as const], triggerLabels: ['Back'] },
+    { id: 'n1->n4', fromFilePath: 'n1.html', toFilePath: 'n4.html', broken: false, sources: ['href' as const], triggerLabels: ['Detail'] },
+  ];
+  const routedStacked = computeRoutedFlowEdges(stackedNodes, stackedEdges);
+  assert.equal(routedStacked.length, 2);
+  for (const re of routedStacked) {
+    const [x0, y0, x1, y1, x2, y2, x3, y3] = parseCubic(re.pathD);
+    for (let step = 1; step <= 19; step += 1) {
+      const t = step / 20;
+      const px = evalCubic(x0, x1, x2, x3, t);
+      const py = evalCubic(y0, y1, y2, y3, t);
+      for (const obstacle of stackedNodes) {
+        if (obstacle.id === re.edge.fromFilePath || obstacle.id === re.edge.toFilePath) continue;
+        const inside =
+          px > obstacle.x + 4 &&
+          px < obstacle.x + obstacle.width - 4 &&
+          py > obstacle.y + 4 &&
+          py < obstacle.y + obstacle.height - 4;
+        assert.equal(
+          inside,
+          false,
+          `Edge ${re.edge.id} plowed through non-endpoint card ${obstacle.id} at t=${t} (${Math.round(px)},${Math.round(py)})`
+        );
+      }
+    }
+  }
+
+  // 4b. 6 cards dragged onto identical (300, 200) coordinates -> all edges route via outer right bypass (apex X > 300 + 420)
+  const coincidentNodes = Array.from({ length: 6 }, (_, i) => makeNode(`c${i}.html`, 300, 200));
+  const coincidentEdges = Array.from({ length: 6 }, (_, i) => ({
+    id: `c${i}->c${(i + 1) % 6}`,
+    fromFilePath: `c${i}.html`,
+    toFilePath: `c${(i + 1) % 6}.html`,
+    broken: false,
+    sources: ['href' as const],
+    triggerLabels: [`Step ${i}`],
+  }));
+  const routedCoincident = computeRoutedFlowEdges(coincidentNodes, coincidentEdges);
+  assert.equal(routedCoincident.length, 6);
+  for (const re of routedCoincident) {
+    assert.ok(
+      re.labelX > 300 + 420 + 20,
+      `Coincident card edge ${re.edge.id} must loop outside right card border (got labelX=${re.labelX})`
+    );
+  }
+
+  // 4c. 20-screen cycle cluster across negative and wide coordinates
+  const cluster20Nodes = Array.from({ length: 20 }, (_, i) =>
+    makeNode(`p${i}.html`, -600 + (i % 7) * 620, -300 + Math.floor(i / 7) * 420)
+  );
+  const cluster20Edges = Array.from({ length: 24 }, (_, i) => ({
+    id: `p${i % 20}->p${(i * 3 + 1) % 20}`,
+    fromFilePath: `p${i % 20}.html`,
+    toFilePath: `p${(i * 3 + 1) % 20}.html`,
+    broken: false,
+    sources: ['href' as const],
+    triggerLabels: [`Jump ${i}`],
+  })).filter((e) => e.fromFilePath !== e.toFilePath);
+  const routed20 = computeRoutedFlowEdges(cluster20Nodes, cluster20Edges);
+  assert.equal(routed20.length, cluster20Edges.length);
+
+  // 5. Thumbnail `hidesign:statechange` listener native detection & ProjectThumbnailCover active `filePath` + `brandAssets`
+  const stateEventOnlyDoc = buildPrototypeThumbnailSrcDoc({
+    html: `<!doctype html><html><body><main id="m">Content</main><script>window.addEventListener('hidesign:statechange', () => {});</script></body></html>`,
+    viewState: 'empty',
+  });
+  assert.match(
+    stateEventOnlyDoc,
+    /data-hidesign-state-native="true"/,
+    'hidesign:statechange listener must be recognized as native state support without fallback overlay'
+  );
+
+  const coverMarkup = renderToStaticMarkup(
+    React.createElement(
+      I18nProvider,
+      { initialLocale: 'zh' },
+      React.createElement(ProjectThumbnailCover, {
+        activeStage: 'prototype',
+        html: `<!doctype html><html><body><img src="brand-asset://hero-mark"><script>window.__S__ = window.HiDesignNav.getCurrentScreen();</script></body></html>`,
+        filePath: 'player.html',
+        title: 'Podcast',
+        tokensCss: ':root{--accent:#111;}',
+        brandFontCss: '@font-face{font-family:"BrandSans";src:url("data:font/woff2;base64,AA==")}',
+        brandAssets: [
+          {
+            id: 'ba-hero',
+            workspaceId: 'ws-demo',
+            name: 'Hero Mark',
+            slug: 'hero-mark',
+            kind: 'logo',
+            mimeType: 'image/svg+xml',
+            dataUrl: 'data:image/svg+xml;base64,PHN2ZyBpZD0iaGVybyIvPg==',
+            sizeBytes: 20,
+            createdAt: '2026-12-28T00:00:00.000Z',
+            updatedAt: '2026-12-28T00:00:00.000Z',
+          },
+        ],
+        tokensPending: false,
+      })
+    )
+  );
+  assert.ok(
+    coverMarkup.includes('player.html'),
+    'ProjectThumbnailCover must pass active filePath (not hardcoded index.html) to runtime shim'
+  );
+  assert.ok(
+    coverMarkup.includes('PHN2ZyBpZD0iaGVybyIvPg=='),
+    'ProjectThumbnailCover must rehydrate brand-asset:// URIs'
+  );
+  assert.ok(
+    coverMarkup.includes('BrandSans'),
+    'ProjectThumbnailCover must include brandFontCss in combined tokens'
+  );
+
+  const rightWsSrc = await fs.promises.readFile(
+    path.join(process.cwd(), 'apps/web/src/components/od/ProjectRightWorkspace.tsx'),
+    'utf8'
+  );
+  assert.match(
+    rightWsSrc,
+    /detectHtmlDeclarativeViewStates\(project\.files\[activeFilePath\]/,
+    'ProjectRightWorkspace must statically detect native view states when single-screen iframe has not mounted (e.g. ?view=flow&state=empty)'
+  );
 });
 
 // ============================================================================
@@ -1868,6 +2212,76 @@ test(
           assert.ok(
             flowPx.nonWhiteRatio > 0.02,
             `Expected non-blank composited Flow Canvas pixels (got ${JSON.stringify(flowPx)})`
+          );
+
+          // 4e. Verify ?view=flow&state=empty recognizes native empty state (green badge, zero false fallback warning)
+          //     and supports interactive pointer node dragging + center-preserving 100% zoom reset!
+          await cdp.send('Page.navigate', {
+            url: `http://127.0.0.1:${nextPort}/p/${flowTargetId}?view=flow&state=empty`,
+          });
+          let nativeEmptyBannerReady = false;
+          for (let i = 0; i < 30; i += 1) {
+            await new Promise((r) => setTimeout(r, 140));
+            const bannerText = await cdp.evalJson<string>(
+              `document.querySelector('[data-hidesign-top-region="prototype-view-state-banner"]')?.innerText || ''`
+            );
+            if (bannerText.includes('原生业务态') || bannerText.includes('Native screen state')) {
+              nativeEmptyBannerReady = true;
+              break;
+            }
+          }
+          assert.equal(
+            nativeEmptyBannerReady,
+            true,
+            '?view=flow&state=empty must detect native declarative/JS empty state instead of showing false fallback warning!'
+          );
+
+          // Drag first Flow Canvas card header by (+90, +45) via real PointerEvents and verify transform updates
+          const beforeDrag = await cdp.evalJson<{
+            left: number;
+            top: number;
+            headerCx: number;
+            headerCy: number;
+          } | null>(`(() => {
+            const card = document.querySelector('[data-flow-card="true"][data-flow-screen]');
+            if (!card) return null;
+            const r = card.getBoundingClientRect();
+            return { left: r.left, top: r.top, headerCx: Math.round(r.left + 80), headerCy: Math.round(r.top + 10) };
+          })()`);
+          assert.ok(beforeDrag, 'Expected draggable Flow Canvas card header');
+          await cdp.send('Input.dispatchMouseEvent', {
+            type: 'mousePressed',
+            x: beforeDrag!.headerCx,
+            y: beforeDrag!.headerCy,
+            button: 'left',
+            clickCount: 1,
+          });
+          await cdp.send('Input.dispatchMouseEvent', {
+            type: 'mouseMoved',
+            x: beforeDrag!.headerCx + 90,
+            y: beforeDrag!.headerCy + 45,
+            button: 'left',
+            buttons: 1,
+          });
+          await cdp.send('Input.dispatchMouseEvent', {
+            type: 'mouseReleased',
+            x: beforeDrag!.headerCx + 90,
+            y: beforeDrag!.headerCy + 45,
+            button: 'left',
+            clickCount: 1,
+          });
+          await new Promise((r) => setTimeout(r, 120));
+          const afterDrag = await cdp.evalJson<{ left: number; top: number } | null>(`(() => {
+            const card = document.querySelector('[data-flow-card="true"][data-flow-screen]');
+            if (!card) return null;
+            const r = card.getBoundingClientRect();
+            return { left: r.left, top: r.top };
+          })()`);
+          assert.ok(
+            afterDrag &&
+              Math.abs(afterDrag.left - beforeDrag!.left - 90) < 12 &&
+              Math.abs(afterDrag.top - beforeDrag!.top - 45) < 12,
+            `Expected card drag delta ~(+90,+45), got before=${JSON.stringify(beforeDrag)} after=${JSON.stringify(afterDrag)}`
           );
         } finally {
           nextProc?.kill('SIGKILL');

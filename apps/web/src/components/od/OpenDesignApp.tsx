@@ -9793,6 +9793,8 @@ export const OpenDesignApp: React.FC<{
               onOpenSubscriptionsModal={handleOpenSubscriptionsModal}
               onOpenBrandAssetsModal={handleOpenHomeBrandAssetsModal}
               brandAssetCount={brandAssets.length}
+              brandAssets={brandAssets}
+              brandFontCss={brandFontCss}
               onSyncAllSubscriptions={handleSyncAllSubscriptions}
               subscriptions={dsSubscriptions}
               syncingSubscriptions={syncingSubscriptions}
