@@ -171,6 +171,10 @@ import {
   matchesDesignSystemFilters,
 } from '../../lib/designSystemDisplay';
 import { RawText, translateUiText, useI18n } from '../../lib/i18n';
+import type {
+  ProjectRightWorkspaceUrlSnapshot,
+  ProjectRouteQuery,
+} from '../../lib/studioRouting';
 
 const LazyManualEditPanel = React.lazy(() =>
   import('./ManualEditPanel').then((mod) => ({ default: mod.ManualEditPanel }))
@@ -295,6 +299,11 @@ export interface ProjectRightWorkspaceProps {
   defaultShowFiles?: boolean;
   /** Optional initial open state for the HTML Code Editor view (defaults to false) */
   defaultShowCode?: boolean;
+  /** Optional SSR/URL-hydrated workspace view state & change notifier */
+  initialWorkspaceQuery?: ProjectRouteQuery;
+  workspaceQuerySyncRev?: number;
+  externalOverlayOpen?: boolean;
+  onWorkspaceViewChange?: (snapshot: ProjectRightWorkspaceUrlSnapshot) => void;
   /** Optional controlled/synced view state from parent (for Command Palette & Agent previewContext) */
   viewState?: PrototypeViewState;
   onViewStateChange?: (mode: PrototypeViewState) => void;
@@ -1431,6 +1440,10 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
   onConvertBrokenLinksToInPage,
   defaultShowFiles = false,
   defaultShowCode = false,
+  initialWorkspaceQuery,
+  workspaceQuerySyncRev = 0,
+  externalOverlayOpen = false,
+  onWorkspaceViewChange,
   viewState: viewStateProp,
   onViewStateChange,
   onViewportChange,
@@ -1520,12 +1533,13 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     project.productGraph.wireframeTemplateSlug,
     project.productGraph.wireframeConfig
   ).effectiveDevice;
+  const defaultProjectViewport = resolveInitialPrototypeViewport(
+    project.productGraph.wireframeTemplateSlug,
+    project.productGraph.wireframeConfig
+  );
   const prevWireframeDeviceRef = useRef(resolvedWireframeDevice);
-  const [viewport, setViewport] = useState<'desktop' | 'tablet' | 'mobile'>(() =>
-    resolveInitialPrototypeViewport(
-      project.productGraph.wireframeTemplateSlug,
-      project.productGraph.wireframeConfig
-    )
+  const [viewport, setViewport] = useState<'desktop' | 'tablet' | 'mobile'>(
+    () => initialWorkspaceQuery?.viewport ?? defaultProjectViewport
   );
   useEffect(() => {
     onViewportChange?.(viewport);
@@ -1599,7 +1613,9 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
   const [selectedEditTarget, setSelectedEditTarget] = useState<ManualEditTarget | null>(null);
   const [selectedEditIds, setSelectedEditIds] = useState<string[]>([]);
   const [flowReorderMode, setFlowReorderMode] = useState(false);
-  const [flowCanvasMode, setFlowCanvasMode] = useState(false);
+  const [flowCanvasMode, setFlowCanvasMode] = useState(() =>
+    Boolean(hasPrototypeFiles && initialWorkspaceQuery?.view === 'flow')
+  );
 
   useEffect(() => {
     if (
@@ -1652,11 +1668,21 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     height: 700,
   });
 
-  const [showTweaks, setShowTweaks] = useState(false);
-  const [showFiles, setShowFiles] = useState(defaultShowFiles);
-  const [inspectMetaFile, setInspectMetaFile] = useState<'DESIGN.md' | 'tokens.css' | 'sketch.json' | null>(null);
-  const [showCode, setShowCode] = useState(defaultShowCode);
-  const [codeSplitMode, setCodeSplitMode] = useState(true);
+  const [showTweaks, setShowTweaks] = useState(() =>
+    Boolean(canWriteProject && initialWorkspaceQuery?.panel === 'tweaks')
+  );
+  const [showFiles, setShowFiles] = useState(
+    () => initialWorkspaceQuery?.files ?? defaultShowFiles
+  );
+  const [inspectMetaFile, setInspectMetaFile] = useState<
+    'DESIGN.md' | 'tokens.css' | 'sketch.json' | null
+  >(() => initialWorkspaceQuery?.file ?? null);
+  const [showCode, setShowCode] = useState(() =>
+    initialWorkspaceQuery?.view === 'code' ? true : defaultShowCode
+  );
+  const [codeSplitMode, setCodeSplitMode] = useState(() =>
+    initialWorkspaceQuery?.split !== undefined ? initialWorkspaceQuery.split : true
+  );
   const [cmClientMounted, setCmClientMounted] = useState(false);
   const [codeFocusOdRequest, setCodeFocusOdRequest] = useState<{
     odId: string;
@@ -1673,7 +1699,64 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
   useEffect(() => {
     setCmClientMounted(true);
   }, []);
-  const [deckMode, setDeckMode] = useState(false);
+  const [deckMode, setDeckMode] = useState(() =>
+    Boolean(hasPrototypeFiles && initialWorkspaceQuery?.view === 'deck')
+  );
+
+  useEffect(() => {
+    if (externalOverlayOpen && showTweaks) {
+      setShowTweaks(false);
+    }
+  }, [externalOverlayOpen, showTweaks]);
+
+  const prevWorkspaceQuerySyncRevRef = useRef(workspaceQuerySyncRev);
+  useEffect(() => {
+    if (prevWorkspaceQuerySyncRevRef.current === workspaceQuerySyncRev) return;
+    prevWorkspaceQuerySyncRevRef.current = workspaceQuerySyncRev;
+    setViewport(initialWorkspaceQuery?.viewport ?? defaultProjectViewport);
+    setShowTweaks(Boolean(canWriteProject && initialWorkspaceQuery?.panel === 'tweaks'));
+    setShowFiles(initialWorkspaceQuery?.files ?? defaultShowFiles);
+    setInspectMetaFile(initialWorkspaceQuery?.file ?? null);
+    setShowCode(initialWorkspaceQuery?.view === 'code' ? true : defaultShowCode);
+    setCodeSplitMode(
+      initialWorkspaceQuery?.split !== undefined ? initialWorkspaceQuery.split : true
+    );
+    setFlowCanvasMode(Boolean(hasPrototypeFiles && initialWorkspaceQuery?.view === 'flow'));
+    setDeckMode(Boolean(hasPrototypeFiles && initialWorkspaceQuery?.view === 'deck'));
+  }, [
+    workspaceQuerySyncRev,
+    initialWorkspaceQuery,
+    defaultProjectViewport,
+    canWriteProject,
+    defaultShowFiles,
+    defaultShowCode,
+    hasPrototypeFiles,
+  ]);
+
+  useEffect(() => {
+    onWorkspaceViewChange?.({
+      viewport,
+      defaultViewport: defaultProjectViewport,
+      showTweaks,
+      showFiles,
+      inspectMetaFile,
+      showCode,
+      codeSplitMode,
+      flowCanvasMode,
+      deckMode,
+    });
+  }, [
+    onWorkspaceViewChange,
+    viewport,
+    defaultProjectViewport,
+    showTweaks,
+    showFiles,
+    inspectMetaFile,
+    showCode,
+    codeSplitMode,
+    flowCanvasMode,
+    deckMode,
+  ]);
   const [addingScreen, setAddingScreen] = useState(false);
   const [newScreenTitle, setNewScreenTitle] = useState('');
   const [newScreenFilePathDraft, setNewScreenFilePathDraft] = useState('');
@@ -2587,8 +2670,13 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     []
   );
 
-  // Reset warm screen pool & transient per-project states when switching projects
+  // Reset warm screen pool & transient per-project states when switching projects (never wipe initial SSR/URL-hydrated view states on mount)
+  const mountedProjectIdRef = useRef(project.id);
   useEffect(() => {
+    if (mountedProjectIdRef.current === project.id) {
+      return;
+    }
+    mountedProjectIdRef.current = project.id;
     flushPendingManualEdit();
     pendingAnchorScrollRef.current = null;
     if (ideaScrollRef.current) {
@@ -2624,6 +2712,8 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     setCommentMode(false);
     setPendingPin(null);
     setActivePinId(null);
+    setShowTweaks(false);
+    setFlowCanvasMode(false);
     setShowCode(false);
     setDeckMode(false);
     setDeckStateMenuOpen(false);

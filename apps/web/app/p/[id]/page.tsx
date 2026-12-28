@@ -1,21 +1,25 @@
 import { OpenDesignApp } from '../../../src/components/od/OpenDesignApp';
+import { parseProjectRouteQuery, safeDecodeUriSegment } from '../../../src/lib/studioRouting';
 import { loadProjectPageBootstrap } from '../../../src/lib/workspaceBootstrap';
 
 export const dynamic = 'force-dynamic';
 
-function safeDecodeProjectId(raw: string): string {
-  try {
-    return decodeURIComponent(raw);
-  } catch {
-    return raw;
-  }
-}
-
 export default async function ProjectDeepLinkPage(context: {
   params: Promise<{ id: string }>;
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const { id } = await context.params;
-  const projectId = safeDecodeProjectId(id);
+  const [{ id }, rawSearchParams] = await Promise.all([
+    context.params,
+    context.searchParams ?? Promise.resolve(undefined),
+  ]);
+  const projectId = safeDecodeUriSegment(id);
+  const initialProjectQuery = parseProjectRouteQuery(rawSearchParams);
   const initialBootstrap = await loadProjectPageBootstrap(projectId);
-  return <OpenDesignApp initialProjectId={projectId} initialBootstrap={initialBootstrap} />;
+  return (
+    <OpenDesignApp
+      initialProjectId={projectId}
+      initialProjectQuery={initialProjectQuery}
+      initialBootstrap={initialBootstrap}
+    />
+  );
 }

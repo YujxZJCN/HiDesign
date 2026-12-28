@@ -5,11 +5,13 @@ import {
   loadDesignSystemBundle,
 } from '@hidesign/agent-core';
 import {
+  countTrashedProjects,
   getAuthCapabilities,
   getPersistentWorkspaceUsage,
   getProjectById,
   getWorkspaceByokStatus,
   listProjectsForCards,
+  listProjectSummariesPage,
   listUserWorkspaces,
   resolveUserFromHeadersAndToken,
   SESSION_COOKIE_NAME,
@@ -19,6 +21,7 @@ import {
   normalizeProjectScreens,
   normalizeProjectWireframeCompat,
   stripHistoricalVersionContent,
+  stripProjectForListSummary,
   type AuthMode,
   type AuthUser,
   type ByokVaultStatus,
@@ -138,7 +141,9 @@ export async function resolveAuthorizedProjectForUser(params: {
   };
 }
 
-export async function loadHomePageBootstrap(): Promise<ProjectWorkspaceBootstrap> {
+export async function loadHomePageBootstrap(opts?: {
+  includeTrashedProjects?: boolean;
+}): Promise<ProjectWorkspaceBootstrap> {
   const [cookieStore, requestHeaders, authCapabilities] = await Promise.all([
     cookies(),
     headers(),
@@ -160,17 +165,30 @@ export async function loadHomePageBootstrap(): Promise<ProjectWorkspaceBootstrap
       catalog: null,
       activeProject: null,
       initialProjects: [],
+      initialTrashedProjects: [],
+      initialTrashedCount: 0,
       designBundle: null,
       projectNotFound: false,
     };
   }
 
-  const [initialProjects, rawVault, usage, catalog, workspaces] = await Promise.all([
+  const includeTrashed = Boolean(opts?.includeTrashedProjects);
+  const [initialProjects, rawVault, usage, catalog, workspaces, trashSnapshot] = await Promise.all([
     listProjectsForCards(user.workspaceId).catch(() => []),
     getWorkspaceByokStatus(user.workspaceId),
     getPersistentWorkspaceUsage(user.workspaceId),
     loadAssetCatalog(user.workspaceId).catch(() => null),
     listUserWorkspaces(user).catch(() => []),
+    includeTrashed
+      ? listProjectSummariesPage(user.workspaceId, { trashedOnly: true })
+          .then((page) => ({
+            projects: page.items.map(stripProjectForListSummary),
+            count: page.items.length,
+          }))
+          .catch(() => ({ projects: [] as ProjectRecord[], count: 0 }))
+      : countTrashedProjects(user.workspaceId)
+          .then((count) => ({ projects: undefined, count }))
+          .catch(() => ({ projects: undefined, count: 0 })),
   ]);
 
   return {
@@ -185,6 +203,8 @@ export async function loadHomePageBootstrap(): Promise<ProjectWorkspaceBootstrap
     catalog,
     activeProject: null,
     initialProjects,
+    ...(trashSnapshot.projects ? { initialTrashedProjects: trashSnapshot.projects } : {}),
+    initialTrashedCount: trashSnapshot.count,
     designBundle: null,
     projectNotFound: false,
   };
