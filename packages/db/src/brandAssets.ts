@@ -31,6 +31,16 @@ const ALLOWED_FONT_MIMES = new Set([
   'font/woff2',
   'application/font-woff2',
   'application/x-font-woff2',
+  'font/woff',
+  'application/font-woff',
+  'application/x-font-woff',
+  'font/ttf',
+  'font/sfnt',
+  'application/x-font-ttf',
+  'application/x-font-truetype',
+  'font/otf',
+  'application/x-font-opentype',
+  'application/vnd.ms-opentype',
   'application/octet-stream',
 ]);
 
@@ -171,20 +181,37 @@ function parseAndValidateBrandDataUrl(
     if (!ALLOWED_FONT_MIMES.has(rawMime)) {
       throw new Error('自定义品牌字体仅支持 .woff2 格式');
     }
-    // Verify WOFF2 magic bytes: 'wOF2' (0x77, 0x4F, 0x46, 0x32)
-    if (
-      decoded.length < 16 ||
-      decoded[0] !== 0x77 ||
-      decoded[1] !== 0x4f ||
-      decoded[2] !== 0x46 ||
-      decoded[3] !== 0x32
-    ) {
+    if (decoded.length < 16) {
       throw new Error('无效的 .woff2 字体文件（缺少 wOF2 文件头签名）');
     }
-    const normalizedDataUrl = `data:font/woff2;base64,${decoded.toString('base64')}`;
+    const b0 = decoded[0];
+    const b1 = decoded[1];
+    const b2 = decoded[2];
+    const b3 = decoded[3];
+    let detectedMime: string | null = null;
+    if (b0 === 0x77 && b1 === 0x4f && b2 === 0x46 && b3 === 0x32) {
+      // 'wOF2'
+      detectedMime = 'font/woff2';
+    } else if (b0 === 0x77 && b1 === 0x4f && b2 === 0x46 && b3 === 0x46) {
+      // 'wOFF'
+      detectedMime = 'font/woff';
+    } else if (
+      (b0 === 0x00 && b1 === 0x01 && b2 === 0x00 && b3 === 0x00) ||
+      (b0 === 0x74 && b1 === 0x72 && b2 === 0x75 && b3 === 0x65)
+    ) {
+      // TrueType 0x00010000 or 'true'
+      detectedMime = 'font/ttf';
+    } else if (b0 === 0x4f && b1 === 0x54 && b2 === 0x54 && b3 === 0x4f) {
+      // OpenType CFF 'OTTO'
+      detectedMime = 'font/otf';
+    }
+    if (!detectedMime) {
+      throw new Error('无效的 .woff2 字体文件（缺少 wOF2 文件头签名）');
+    }
+    const normalizedDataUrl = `data:${detectedMime};base64,${decoded.toString('base64')}`;
     return {
       normalizedDataUrl,
-      mimeType: 'font/woff2',
+      mimeType: detectedMime,
       byteSize: decoded.length,
     };
   }
@@ -299,7 +326,7 @@ export async function createWorkspaceBrandAsset(
 
   const fontFamily =
     kind === 'font'
-      ? (String(input.fontFamily || cleanName.replace(/\.woff2$/i, ''))
+      ? (String(input.fontFamily || cleanName.replace(/\.(?:woff2?|ttf|otf)$/i, ''))
           .replace(/["'\\;\r\n{}]/g, '')
           .trim()
           .slice(0, 64) || 'Brand Sans')

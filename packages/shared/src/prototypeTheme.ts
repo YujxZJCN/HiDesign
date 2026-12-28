@@ -49,6 +49,10 @@ export const MANAGED_PREVIEW_TOKEN_KEYS: readonly string[] = [
   '--pad-scale',
   '--font-body',
   '--font-display',
+  '--font-sans',
+  '--font-heading',
+  '--font-sign',
+  '--font-mono',
 ] as const;
 
 export function normalizePrototypeViewState(raw?: string | null): PrototypeViewState {
@@ -102,6 +106,8 @@ const VALID_TWEAK_FONT_MOODS = new Set<DesignTweaks['fontMood']>([
   'sans',
   'editorial',
   'mono',
+  'rounded',
+  'artistic',
 ]);
 
 /**
@@ -648,14 +654,56 @@ export function buildExplicitTweaksVars(
   }
 
   if (safeTweaks.fontMood && safeTweaks.fontMood !== 'design-system') {
-    const fontStack =
-      safeTweaks.fontMood === 'editorial'
-        ? '"Noto Serif SC", "Songti SC", Georgia, serif'
-        : safeTweaks.fontMood === 'mono'
-          ? 'ui-monospace, "SFMono-Regular", Menlo, "PingFang SC", monospace'
-          : '"PingFang SC", "Hiragino Sans GB", "Noto Sans SC", -apple-system, BlinkMacSystemFont, sans-serif';
-    vars['--font-body'] = fontStack;
-    vars['--font-display'] = fontStack;
+    // Always place Latin typefaces BEFORE CJK typefaces so CJK fonts' built-in ASCII glyphs
+    // never hijack English words or numerals, and provide cross-platform macOS/Windows/Linux CJK fallbacks.
+    if (safeTweaks.fontMood === 'editorial') {
+      const displayStack =
+        '"Source Serif 4", Newsreader, Georgia, "Noto Serif SC", "Songti SC", "STSong", SimSun, serif';
+      const bodyStack =
+        '"Source Serif 4", Georgia, "Noto Serif SC", "Songti SC", "STSong", SimSun, serif';
+      vars['--font-display'] = displayStack;
+      vars['--font-heading'] = displayStack;
+      vars['--font-sign'] = displayStack;
+      vars['--font-body'] = bodyStack;
+      vars['--font-sans'] = bodyStack;
+    } else if (safeTweaks.fontMood === 'mono') {
+      const monoStack =
+        '"JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, "PingFang SC", "Microsoft YaHei", monospace';
+      vars['--font-display'] = monoStack;
+      vars['--font-heading'] = monoStack;
+      vars['--font-sign'] = monoStack;
+      vars['--font-body'] = monoStack;
+      vars['--font-sans'] = monoStack;
+      vars['--font-mono'] = monoStack;
+    } else if (safeTweaks.fontMood === 'rounded') {
+      const displayStack =
+        'Nunito, Fredoka, "ZCOOL KuaiLe", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif';
+      const bodyStack =
+        'Nunito, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif';
+      vars['--font-display'] = displayStack;
+      vars['--font-heading'] = displayStack;
+      vars['--font-sign'] = displayStack;
+      vars['--font-body'] = bodyStack;
+      vars['--font-sans'] = bodyStack;
+    } else if (safeTweaks.fontMood === 'artistic') {
+      const displayStack =
+        'Fraunces, "Playfair Display", "ZCOOL XiaoWei", "Ma Shan Zheng", "LXGW WenKai TC", "Kaiti SC", STKaiti, KaiTi, serif';
+      const bodyStack =
+        'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif';
+      vars['--font-display'] = displayStack;
+      vars['--font-heading'] = displayStack;
+      vars['--font-sign'] = displayStack;
+      vars['--font-body'] = bodyStack;
+      vars['--font-sans'] = bodyStack;
+    } else {
+      const sansStack =
+        'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif';
+      vars['--font-display'] = sansStack;
+      vars['--font-heading'] = sansStack;
+      vars['--font-sign'] = sansStack;
+      vars['--font-body'] = sansStack;
+      vars['--font-sans'] = sansStack;
+    }
   }
 
   return vars;

@@ -12,7 +12,11 @@ import {
 import {
   buildOpaqueOriginBrowserApiShimsJs,
   HIDESIGN_DECLARATIVE_STATE_CORE_CSS,
+  hoistCssImportsInHtmlStyles,
+  hoistCssImportsInStyleText,
   injectReadOnlyPreviewBridges as injectHiDesignPreviewBridges,
+  resolveAutoGoogleFontLinkTag,
+  resolveAutoGoogleFontsHref,
 } from '@hidesign/open-design-kit/preview-runtime';
 
 /**
@@ -403,15 +407,24 @@ export function buildStandaloneInlinedHtml(
   tokensCss: string,
   tweaks: DesignTweaks
 ): string {
-  const safeTokens = tokensCss.replace(/<\/(style)/gi, '<\\/$1');
-  const baseBlock = `<style id="hidesign-inlined-tokens">\n${safeTokens}\n${BASE_TOKEN_ALIASES_CSS}\n${DECLARATIVE_STATE_DEFAULT_CSS}\n</style>\n${OFFLINE_MULTI_PAGE_NAV_SCRIPT}`;
+  const safeTokens = hoistCssImportsInStyleText(tokensCss.replace(/<\/(style)/gi, '<\\/$1'));
   const explicitTweaks = buildExplicitTweaksCss(tweaks, tokensCss).replace(/<\/(style)/gi, '<\\/$1');
   const tweaksBlock = explicitTweaks
     ? `<style id="hidesign-user-tweaks">\n${explicitTweaks}\n</style>`
     : '';
   const themeAttrs = getHtmlThemeAttributes(tweaks, tokensCss);
 
-  let out = syncExportedHtmlTagTheme(html, themeAttrs);
+  let out = hoistCssImportsInHtmlStyles(syncExportedHtmlTagTheme(html, themeAttrs));
+  const autoFontLink = resolveAutoGoogleFontLinkTag(out, [explicitTweaks, tokensCss], {
+    includeSandboxShimAttr: false,
+  });
+  const baseBlock = [
+    autoFontLink,
+    `<style id="hidesign-inlined-tokens">\n${safeTokens}\n${BASE_TOKEN_ALIASES_CSS}\n${DECLARATIVE_STATE_DEFAULT_CSS}\n</style>`,
+    OFFLINE_MULTI_PAGE_NAV_SCRIPT,
+  ]
+    .filter(Boolean)
+    .join('\n');
 
   if (/<head\b[^>]*>/i.test(out)) {
     out = out.replace(/<head\b[^>]*>/i, (openTag) => `${openTag}\n${baseBlock}`);
@@ -826,16 +839,37 @@ export function buildReactTailwindComponent(opts: {
   );
 
   const themeAttrs = getHtmlThemeAttributes(opts.tweaks, opts.tokensCss);
-  const combinedCss = [
-    `/* Design System: ${dsHeaderLabel} */`,
-    opts.tokensCss.trim(),
-    BASE_TOKEN_ALIASES_CSS,
-    DECLARATIVE_STATE_DEFAULT_CSS,
-    ...styleMatches,
-    buildExplicitTweaksCss(opts.tweaks, opts.tokensCss),
-  ]
-    .filter(Boolean)
-    .join('\n\n');
+  const explicitTweaksForReact = buildExplicitTweaksCss(opts.tweaks, opts.tokensCss);
+  const authorFontImports: string[] = [];
+  const linkHrefRe = /<link\b[^>]*?\brel\s*=\s*(?:"stylesheet"|'stylesheet'|stylesheet\b)[^>]*>/gi;
+  let linkMatch: RegExpExecArray | null;
+  while ((linkMatch = linkHrefRe.exec(opts.html)) !== null) {
+    const hm = linkMatch[0].match(/\bhref\s*=\s*(?:"([^"]+)"|'([^']+)')/i);
+    const href = (hm?.[1] || hm?.[2] || '').trim().replace(/&amp;/gi, '&');
+    if (/^https:\/\/(?:fonts\.googleapis\.com|fonts\.bunny\.net|use\.typekit\.net|fonts\.font\.im)\b/i.test(href)) {
+      authorFontImports.push(`@import url("${href.replace(/"/g, '%22')}");`);
+    }
+  }
+  const autoReactFontsHref = resolveAutoGoogleFontsHref(opts.html, [
+    explicitTweaksForReact,
+    opts.tokensCss,
+  ]);
+  if (autoReactFontsHref) {
+    authorFontImports.push(`@import url("${autoReactFontsHref}");`);
+  }
+  const combinedCss = hoistCssImportsInStyleText(
+    [
+      ...authorFontImports,
+      `/* Design System: ${dsHeaderLabel} */`,
+      opts.tokensCss.trim(),
+      BASE_TOKEN_ALIASES_CSS,
+      DECLARATIVE_STATE_DEFAULT_CSS,
+      ...styleMatches,
+      explicitTweaksForReact,
+    ]
+      .filter(Boolean)
+      .join('\n\n')
+  );
 
   const escapedCss = combinedCss
     .replace(/\\/g, '\\\\')

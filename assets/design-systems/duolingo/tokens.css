@@ -56,8 +56,8 @@
   /* ─── Typography ──────────────────────────────────────────────────
    * Feather Bold (rounded display) drives chrome and headings; Mona Sans
    * carries body. Default weight is 800 — Duolingo never whispers. */
-  --font-display: "Feather Bold", "DIN Round Pro", "Helvetica Neue", sans-serif;
-  --font-body: "Mona Sans", "Helvetica Neue", system-ui, sans-serif;
+  --font-display: "Feather Bold", "DIN Round Pro", "Nunito", "Helvetica Neue", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-body: "Mona Sans", "Helvetica Neue", system-ui, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, Menlo, Monaco, Consolas, monospace;
 
   /* Type scale — DESIGN.md §3. Display 56px is +25–40% above typical

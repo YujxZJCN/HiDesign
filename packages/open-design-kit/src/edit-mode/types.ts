@@ -327,6 +327,7 @@ export interface PrototypeFirstFrameTelemetry {
   contrastFailures: PrototypeContrastFailure[];
   unlabeledButtons: PrototypeUnlabeledButtonFinding[];
   mobileOverflow: PrototypeMobileOverflowFinding | null;
+  blockedOrBrokenAssets?: string[];
 }
 
 export interface StreamingPreviewShellOptions {

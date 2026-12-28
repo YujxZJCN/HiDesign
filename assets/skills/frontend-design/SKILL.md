@@ -46,7 +46,7 @@ Build working, self-contained HTML/CSS/JS interfaces with a clear design point o
    - Use CSS custom properties (`:root`) for colors, spacing, radii, shadows, and typography.
 
 5. **Refine visual craft.**
-   - **Typography**: Follow the active design system's `var(--font-display)` / `var(--font-body)` pairing and clear size hierarchy; respect CJK leading (`1.3–1.4` headings, `1.65–1.8` body) and `letter-spacing: 0` on CJK headings.
+   - **Typography**: Follow the active design system's `var(--font-display)` / `var(--font-body)` pairing and clear size hierarchy; load real Google Fonts via `<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=...&display=swap">` when open-source or expressive/artistic web fonts are appropriate (placing Latin faces before CJK fallbacks and keeping single-weight calligraphic CJK faces at `font-weight: 400`); respect CJK leading (`1.3–1.4` headings, `1.65–1.8` body) and `letter-spacing: 0` on CJK headings.
    - **Color**: Keep 70–90% clean neutrals and use `--accent` sparingly for primary focal triggers.
    - **Layout**: Use purposeful alignment, rhythm, and whitespace; never let controls, labels, or nav items drift or wrap awkwardly.
    - **Motion**: Use brief, purposeful transitions (`transform` / `opacity`) for state feedback and respect reduced motion.

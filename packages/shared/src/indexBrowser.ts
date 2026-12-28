@@ -347,7 +347,7 @@ export interface DesignTweaks {
   accentColor?: string;
   radiusPx?: number;
   densityScale: number;
-  fontMood: 'design-system' | 'sans' | 'editorial' | 'mono';
+  fontMood: 'design-system' | 'sans' | 'editorial' | 'mono' | 'rounded' | 'artistic';
   /** Legacy dark mode flag retained for backward compatibility with persisted projects */
   darkMode: boolean;
   /** Orthogonal theme polarity: 'auto' (follow Design System), 'light', or 'dark' */

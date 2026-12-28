@@ -2202,18 +2202,355 @@ function decodeAuditAttrEntities(raw: string): string {
 const AUDIT_ATTR_SCAN_RE =
   /(\s*)([^\s=/>"']+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+)))?/g;
 
+const AUDIT_ALLOWED_FONT_STYLE_ORIGINS = new Set([
+  'https://fonts.googleapis.com',
+  'https://fonts.bunny.net',
+  'https://use.typekit.net',
+  'https://fonts.font.im',
+]);
+
+const AUDIT_ALLOWED_FONT_BINARY_ORIGINS = new Set([
+  'https://fonts.googleapis.com',
+  'https://fonts.gstatic.com',
+  'https://fonts.bunny.net',
+  'https://use.typekit.net',
+  'https://p.typekit.net',
+  'https://fonts.font.im',
+  'https://fonts.gstatic.font.im',
+]);
+
+function hoistTopLevelCssImports(cssText: string): string {
+  if (!cssText || !/@import\b/i.test(cssText)) return cssText;
+  const len = cssText.length;
+  let i = 0;
+  let braceDepth = 0;
+  let parenDepth = 0;
+  let sawNonImportRule = false;
+  let prologueEnd = 0;
+  let hasMisplaced = false;
+  const imports: Array<{ start: number; end: number; text: string }> = [];
+
+  const skipQuoted = (pos: number): number => {
+    const q = cssText[pos];
+    let k = pos + 1;
+    while (k < len) {
+      if (cssText[k] === '\\') {
+        k += 2;
+        continue;
+      }
+      if (cssText[k] === q) return k + 1;
+      k += 1;
+    }
+    return len;
+  };
+
+  while (i < len) {
+    const ch = cssText[i];
+    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n' || ch === '\f') {
+      i += 1;
+      continue;
+    }
+    if (ch === '/' && cssText[i + 1] === '*') {
+      const ce = cssText.indexOf('*/', i + 2);
+      i = ce === -1 ? len : ce + 2;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      i = skipQuoted(i);
+      continue;
+    }
+    if (ch === '{') {
+      if (braceDepth === 0 && parenDepth === 0) sawNonImportRule = true;
+      braceDepth += 1;
+      i += 1;
+      continue;
+    }
+    if (ch === '}') {
+      braceDepth = Math.max(0, braceDepth - 1);
+      i += 1;
+      continue;
+    }
+    if (ch === '(') {
+      parenDepth += 1;
+      i += 1;
+      continue;
+    }
+    if (ch === ')') {
+      parenDepth = Math.max(0, parenDepth - 1);
+      i += 1;
+      continue;
+    }
+    if (braceDepth === 0 && parenDepth === 0) {
+      if (ch === '@') {
+        const head = cssText.slice(i, i + 16);
+        if (/^@(?:charset|layer)\b/i.test(head)) {
+          let p = i + 1;
+          let pp = 0;
+          let hitBrace = false;
+          while (p < len) {
+            const c = cssText[p];
+            if (c === '/' && cssText[p + 1] === '*') {
+              const ce = cssText.indexOf('*/', p + 2);
+              p = ce === -1 ? len : ce + 2;
+              continue;
+            }
+            if (c === '"' || c === "'") {
+              p = skipQuoted(p);
+              continue;
+            }
+            if (c === '(') pp += 1;
+            else if (c === ')') pp = Math.max(0, pp - 1);
+            else if (c === '{' && pp === 0) {
+              hitBrace = true;
+              break;
+            } else if (c === ';' && pp === 0) {
+              p += 1;
+              break;
+            }
+            p += 1;
+          }
+          if (!hitBrace) {
+            if (!sawNonImportRule) prologueEnd = p;
+            i = p;
+            continue;
+          }
+        }
+        if (/^@import(?:\s|["'(])/i.test(head)) {
+          let p = i + 7;
+          let pp = 0;
+          let ok = false;
+          while (p < len) {
+            const c = cssText[p];
+            if (c === '/' && cssText[p + 1] === '*') {
+              const ce = cssText.indexOf('*/', p + 2);
+              p = ce === -1 ? len : ce + 2;
+              continue;
+            }
+            if (c === '"' || c === "'") {
+              p = skipQuoted(p);
+              continue;
+            }
+            if (c === '(') pp += 1;
+            else if (c === ')') pp = Math.max(0, pp - 1);
+            else if (c === '{' && pp === 0) break;
+            else if (c === ';' && pp === 0) {
+              p += 1;
+              ok = true;
+              break;
+            }
+            p += 1;
+          }
+          if (ok) {
+            imports.push({ start: i, end: p, text: cssText.slice(i, p).trim() });
+            if (sawNonImportRule) hasMisplaced = true;
+            else prologueEnd = p;
+            i = p;
+            continue;
+          }
+        }
+      }
+      sawNonImportRule = true;
+    }
+    i += 1;
+  }
+
+  if (!hasMisplaced) return cssText;
+  const misplaced = imports.filter((r) => r.start >= prologueEnd);
+  if (misplaced.length === 0) return cssText;
+
+  let stripped = '';
+  let cursor = 0;
+  for (const r of misplaced) {
+    stripped += cssText.slice(cursor, r.start);
+    cursor = r.end;
+    if (cssText[cursor] === '\r' && cssText[cursor + 1] === '\n') cursor += 2;
+    else if (cssText[cursor] === '\n') cursor += 1;
+  }
+  stripped += cssText.slice(cursor);
+
+  const hoisted = misplaced.map((r) => r.text).join('\n');
+  const before = stripped.slice(0, prologueEnd);
+  const after = stripped.slice(prologueEnd);
+  const sepBefore = before.length > 0 && !before.endsWith('\n') ? '\n' : '';
+  const sepAfter = after.startsWith('\n') || after.startsWith('\r') ? '' : '\n';
+  return `${before}${sepBefore}${hoisted}${sepAfter}${after}`;
+}
+
+function normalizeAuditStyleImportsInHtml(rawHtml: string): string {
+  if (!rawHtml || !/@import\b/i.test(rawHtml)) return rawHtml;
+  const rawBlockRe =
+    /<!--[\s\S]*?(?:-->|$)|<script\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?(?:<\/script\s*>|$)|<style\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?(?:<\/style\s*>|$)|<textarea\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?(?:<\/textarea\s*>|$)|<title\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?(?:<\/title\s*>|$)/gi;
+  let lastIdx = 0;
+  let out = '';
+  let changed = false;
+  let m: RegExpExecArray | null;
+  while ((m = rawBlockRe.exec(rawHtml)) !== null) {
+    if (m.index > lastIdx) out += rawHtml.slice(lastIdx, m.index);
+    const seg = m[0];
+    if (/^<style\b/i.test(seg) && /@import\b/i.test(seg)) {
+      const sm = seg.match(/^(<style\b(?:"[^"]*"|'[^']*'|[^>"'])*>)([\s\S]*?)(<\/style\s*>)$/i);
+      if (sm) {
+        const hoisted = hoistTopLevelCssImports(sm[2]);
+        if (hoisted !== sm[2]) {
+          changed = true;
+          out += `${sm[1]}${hoisted}${sm[3]}`;
+        } else {
+          out += seg;
+        }
+      } else {
+        out += seg;
+      }
+    } else {
+      out += seg;
+    }
+    lastIdx = m.index + seg.length;
+    if (seg.length === 0) rawBlockRe.lastIndex += 1;
+  }
+  if (lastIdx < rawHtml.length) out += rawHtml.slice(lastIdx);
+  return changed ? out : rawHtml;
+}
+
+function parseExternalHttpOrigin(rawUrl: string): string | null {
+  const cleaned = decodeAuditAttrEntities(rawUrl || '').trim();
+  if (!cleaned) return null;
+  const normalized = cleaned.startsWith('//') ? `https:${cleaned}` : cleaned;
+  if (!/^https?:\/\//i.test(normalized)) return null;
+  try {
+    const parsed = new URL(normalized);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    return `${parsed.protocol}//${parsed.host}`.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+function collectSandboxBlockedAssetWarnings(
+  html: string,
+  allowExternalAssets: boolean
+): string[] {
+  const warnings: string[] = [];
+  const withoutCommentsAndScripts = html
+    .replace(/<!--[\s\S]*?(?:-->|$)/g, '')
+    .replace(/<script\b((?:"[^"]*"|'[^']*'|[^>"'])*)>[\s\S]*?(?:<\/script\s*>|$)/gi, (_full, attrs: string) => {
+      return `<script${attrs || ''}></script>`;
+    });
+
+  // 1. Always warn on unresolved virtual brand-asset:// URIs (e.g. hallucinated ID)
+  const unresolvedBrandMatch = withoutCommentsAndScripts.match(/brand-asset:\/\/[a-zA-Z0-9._-]+/i);
+  if (unresolvedBrandMatch) {
+    warnings.push(
+      `[Unresolved Brand Asset] "${unresolvedBrandMatch[0]}" does not match any uploaded workspace brand asset. Use a valid brand-asset://<id> from Workspace Brand Assets Library or replace with an inline <svg>.`
+    );
+  }
+
+  if (allowExternalAssets) return warnings;
+
+  const blockedStyles = new Set<string>();
+  const blockedScripts = new Set<string>();
+  const blockedMedia = new Set<string>();
+
+  const markupWithoutStyles = withoutCommentsAndScripts.replace(
+    /<style\b(?:"[^"]*"|'[^']*'|[^>"'])*>([\s\S]*?)(?:<\/style\s*>|$)/gi,
+    ''
+  );
+
+  // External <link rel="stylesheet" href="...">
+  const linkRe = /<link\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/gi;
+  let lm: RegExpExecArray | null;
+  while ((lm = linkRe.exec(markupWithoutStyles)) !== null) {
+    const attrs = lm[1] || '';
+    if (!/\brel\s*=\s*(?:"stylesheet"|'stylesheet'|stylesheet\b)/i.test(attrs)) continue;
+    const hm = attrs.match(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))/i);
+    const href = (hm?.[1] ?? hm?.[2] ?? hm?.[3] ?? '').trim();
+    const origin = parseExternalHttpOrigin(href);
+    if (origin && !AUDIT_ALLOWED_FONT_STYLE_ORIGINS.has(origin)) {
+      blockedStyles.add(href.slice(0, 120));
+    }
+  }
+
+  // External <script src="...">
+  const extScriptRe = /<script\b((?:"[^"]*"|'[^']*'|[^>"'])*)><\/script>/gi;
+  let sm: RegExpExecArray | null;
+  while ((sm = extScriptRe.exec(markupWithoutStyles)) !== null) {
+    const attrs = sm[1] || '';
+    const srcM = attrs.match(/\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))/i);
+    const src = (srcM?.[1] ?? srcM?.[2] ?? srcM?.[3] ?? '').trim();
+    if (parseExternalHttpOrigin(src)) {
+      blockedScripts.add(src.slice(0, 120));
+    }
+  }
+
+  // External <img>, <video>, <audio>, <source> src
+  const mediaTagRe = /<(?:img|video|audio|source)\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/gi;
+  let mm: RegExpExecArray | null;
+  while ((mm = mediaTagRe.exec(markupWithoutStyles)) !== null) {
+    const attrs = mm[1] || '';
+    const srcM = attrs.match(/\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))/i);
+    const src = (srcM?.[1] ?? srcM?.[2] ?? srcM?.[3] ?? '').trim();
+    if (parseExternalHttpOrigin(src)) {
+      blockedMedia.add(src.slice(0, 120));
+    }
+  }
+
+  // CSS @import and url(...) inside <style> blocks
+  const styleBlockRe = /<style\b(?:"[^"]*"|'[^']*'|[^>"'])*>([\s\S]*?)(?:<\/style\s*>|$)/gi;
+  let sb: RegExpExecArray | null;
+  while ((sb = styleBlockRe.exec(withoutCommentsAndScripts)) !== null) {
+    const css = (sb[1] || '').replace(/\/\*[\s\S]*?\*\//g, ' ');
+    const impRe = /@import\s+(?:url\(\s*(?:"([^"]+)"|'([^']+)'|([^)\s'"]+))\s*\)|"([^"]+)"|'([^']+)')/gi;
+    let im: RegExpExecArray | null;
+    while ((im = impRe.exec(css)) !== null) {
+      const impUrl = (im[1] || im[2] || im[3] || im[4] || im[5] || '').trim();
+      const origin = parseExternalHttpOrigin(impUrl);
+      if (origin && !AUDIT_ALLOWED_FONT_STYLE_ORIGINS.has(origin)) {
+        blockedStyles.add(impUrl.slice(0, 120));
+      }
+    }
+    const urlFnRe = /\burl\(\s*(?:"([^"]+)"|'([^']+)'|([^)\s'"]+))\s*\)/gi;
+    let um: RegExpExecArray | null;
+    while ((um = urlFnRe.exec(css)) !== null) {
+      const rawU = (um[1] || um[2] || um[3] || '').trim();
+      const origin = parseExternalHttpOrigin(rawU);
+      if (origin && !AUDIT_ALLOWED_FONT_BINARY_ORIGINS.has(origin)) {
+        blockedMedia.add(rawU.slice(0, 120));
+      }
+    }
+  }
+
+  if (blockedStyles.size > 0) {
+    warnings.push(
+      `[Sandbox CSP Blocked Stylesheet/Font] External stylesheet(s) blocked by strict 4-CDN font sandbox: ${Array.from(blockedStyles).slice(0, 3).join(', ')}. Use https://fonts.googleapis.com/css2?family=...&display=swap (or https://fonts.bunny.net) for web fonts, and inline <svg> instead of external icon-font stylesheets.`
+    );
+  }
+  if (blockedScripts.size > 0) {
+    warnings.push(
+      `[Sandbox CSP Blocked Script] External <script src> blocked in strict sandbox: ${Array.from(blockedScripts).slice(0, 3).join(', ')}. Inline self-contained vanilla JS and inline <svg>/<canvas> instead of external CDN scripts.`
+    );
+  }
+  if (blockedMedia.size > 0) {
+    warnings.push(
+      `[Sandbox CSP Blocked Media] External image/media URL(s) blocked in strict sandbox (img-src/media-src allow data: and blob: only): ${Array.from(blockedMedia).slice(0, 3).join(', ')}. Replace with inline <svg>, data: URI, or pure CSS visuals.`
+    );
+  }
+
+  return warnings;
+}
+
 /**
  * Validates AI-authored prototype HTML before saving:
  * 1. Verifies every inline <script> parses cleanly via `new Function(...)` (blocks broken JS syntax!)
  *    and blocks top-level `location` navigation escapes across `<script>` and HTML `on*` attributes
  *    (without false-positives on `order.location = ...` or local `let location = ...`).
- * 2. Auto-neutralizes bare host-leaking `<a href="/">` links into `#` and warns about missing multi-screen
- *    targets across `data-nav-target`, `<a href="*.html">`, `<form action="*.html">`, and `HiDesignNav.go(...)`.
+ * 2. Auto-hoists misplaced top-level CSS `@import` statements inside `<style>`, auto-neutralizes bare
+ *    host-leaking `<a href="/">` links into `#`, warns on external URLs blocked by the strict 4-CDN
+ *    sandbox CSP, and warns about missing multi-screen targets.
  */
 export function auditPrototypeHtml(
-  html: string,
-  existingFiles: Record<string, string> | string[] = {}
+  rawInputHtml: string,
+  existingFiles: Record<string, string> | string[] = {},
+  options?: { allowExternalAssets?: boolean }
 ): PrototypeHtmlAuditResult {
+  const html = normalizeAuditStyleImportsInHtml(rawInputHtml);
   const warnings: string[] = [];
   const existingSet = new Set<string>();
   const rawKeys = Array.isArray(existingFiles) ? existingFiles : Object.keys(existingFiles || {});
@@ -2404,6 +2741,11 @@ export function auditPrototypeHtml(
       `Referenced screens not yet created: ${Array.from(missingTargets).join(', ')}. Create them with write_html or convert these links into instant in-page tabs/views.`
     );
   }
+
+  // 3b. Check strict sandbox CSP external asset compatibility & unresolved brand-asset:// URIs
+  warnings.push(
+    ...collectSandboxBlockedAssetWarnings(sanitizedHtml, Boolean(options?.allowExternalAssets))
+  );
 
   // 4. Deterministic Anti-AI-Slop & visual craft check
   const antiSlopFindings = lintPrototypeAntiSlop(sanitizedHtml);
@@ -2755,7 +3097,12 @@ export function buildPrototypeStageSystemRules(
     `  * If you use multi-page navigation via data-nav-target="<file>.html", you MUST create every referenced .html file via write_html in the same run; otherwise implement instant in-page view/tab/drawer switching so 100% of buttons respond immediately!`,
     `- CAPABILITY-DRIVEN DATA & INTERACTIVITY (ADAPTIVE TO DOMAIN):`,
     `  * Populate authentic, domain-specific ${opts.locale === 'en' ? 'English' : 'Chinese'} copy and an item count appropriate to the product's natural density (a focused utility or single-record workspace may show 1–4 items; a list, schedule, feed, or catalog may show 5–10 realistic records — never pad with filler items to hit an arbitrary quota).`,
-    `  * Use bespoke inline SVG icons, diagrams, or domain visuals only where they clarify the product; NEVER rely on external image, audio, or media URLs that can 404 or break offline.`,
+    `  * Use bespoke inline SVG icons, diagrams, or domain visuals only where they clarify the product; NEVER rely on external image, audio, script, or icon-font CDN URLs that are blocked by the sandbox or break offline.`,
+    `- WEB FONTS, ARTISTIC TYPOGRAPHY & MULTI-PAGE FONT CONSISTENCY:`,
+    `  * HiDesign's prototype sandbox CSP natively permits webfont stylesheets from \`https://fonts.googleapis.com\` (as well as \`https://fonts.bunny.net\`, \`https://use.typekit.net\`, and \`https://fonts.font.im\`). Load web fonts via \`<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=...&display=swap">\` inside \`<head>\` (if using CSS \`@import\`, it MUST sit at the very top of \`<style>\` before \`:root\`).`,
+    `  * Whenever the user asks for an artistic, calligraphic, handwritten, editorial, signage, or rounded typeface (e.g. "艺术字体", "手写体", "毛笔字", "招牌字", "圆体", "复古衬线") OR the active Design System specifies open-source web fonts, load a genuine Google Font rather than relying solely on plain OS Kaiti/Songti: e.g. Chinese expressive faces \`Ma Shan Zheng\` (马善政毛笔书), \`ZCOOL XiaoWei\` (站酷小薇体 — refined artistic signage), \`ZCOOL KuaiLe\` (站酷快乐体 — playful rounded signage), \`ZCOOL QingKe HuangYou\` (站酷庆科黄油体), \`LXGW WenKai TC\` (霞鹜文楷), \`Long Cang\` (龙藏体), \`Zhi Mang Xing\` (志莽行书), \`Liu Jian Mao Cao\` (流江毛草), \`Noto Serif SC\` (思源宋体 400/600/700); Latin faces \`Fraunces\`, \`Playfair Display\`, \`Newsreader\`, \`Source Serif 4\`, \`Syne\`, \`Bricolage Grotesque\`, \`Space Grotesk\`, \`Plus Jakarta Sans\`, \`Nunito\`, \`Fredoka\`, \`Mona Sans\`, \`Geist\`, \`Inter\`, \`JetBrains Mono\`.`,
+    `  * Font Stack & Weight Craft: Always place Latin typefaces BEFORE CJK typefaces in \`font-family\` stacks (so CJK fonts' built-in ASCII glyphs never hijack English words or numerals) and end with cross-platform macOS/Windows CJK fallbacks. Keep single-weight brush/artistic CJK fonts (\`Ma Shan Zheng\`, \`ZCOOL XiaoWei\`, \`ZCOOL KuaiLe\`, \`Long Cang\`, \`Kaiti SC\`, \`STKaiti\`) at natural \`font-weight: 400\` (avoid synthetic \`700\`/\`800\` faux-bold that smears strokes), and reserve artistic faces for brand marks / display headings while keeping body copy, prices, and buttons crisp and scannable.`,
+    `  * Multi-Screen Typography Parity: When a multi-page prototype has 2+ \`.html\` screens and the user requests a typography, palette, or brand-style change (unless explicitly scoped to one page), inspect sibling screens with \`read_html\` and apply the \`<link>\` + CSS token update across ALL screens so navigation stays visually cohesive.`,,
     `  * Wire genuine working vanilla JS state for whichever capabilities the user's domain actually requires: navigation/view switching, detail inspection, search/filter/sort for collections, create/edit/toggle/submit flows with inline validation & calm confirmation feedback for stateful workflows, and domain-native controls tailored specifically to the brief.`,
     `- HIDDEN OVERLAYS: Closed modals, bottom sheets, and drawers MUST use \`display: none\` (or \`visibility: hidden; opacity: 0; pointer-events: none;\`) so inactive overlays never ghost-bleed behind the main canvas.`,
     `- ZERO JS ERRORS: Null-check DOM lookups, avoid state property name collisions, wrap history.replaceState in try/catch, and ensure clean vanilla JS syntax (write_html automatically validates script syntax).`,
@@ -5561,10 +5908,18 @@ export async function streamCloudDesignAgent(
                 `写入 ${filePath}（${label}）`,
                 async () => {
                   const resolvedHtml = rehydrateBrandAssetUrisInHtml(html, workspaceBrandAssets);
-                  const audit = auditPrototypeHtml(resolvedHtml, {
-                    ...next.files,
-                    [filePath]: resolvedHtml,
-                  });
+                  const audit = auditPrototypeHtml(
+                    resolvedHtml,
+                    {
+                      ...next.files,
+                      [filePath]: resolvedHtml,
+                    },
+                    {
+                      allowExternalAssets: Boolean(
+                        next.productGraph.prototypeConfig?.allowExternalAssets
+                      ),
+                    }
+                  );
                   if (audit.syntaxError) {
                     return {
                       ok: false,
@@ -5780,10 +6135,18 @@ export async function streamCloudDesignAgent(
                     patched.html,
                     workspaceBrandAssets
                   );
-                  const audit = auditPrototypeHtml(rehydratedPatchedHtml, {
-                    ...next.files,
-                    [filePath]: rehydratedPatchedHtml,
-                  });
+                  const audit = auditPrototypeHtml(
+                    rehydratedPatchedHtml,
+                    {
+                      ...next.files,
+                      [filePath]: rehydratedPatchedHtml,
+                    },
+                    {
+                      allowExternalAssets: Boolean(
+                        next.productGraph.prototypeConfig?.allowExternalAssets
+                      ),
+                    }
+                  );
                   if (audit.syntaxError) {
                     return {
                       ok: false,

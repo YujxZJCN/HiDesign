@@ -11,6 +11,41 @@ import {
   BASE_TOKEN_ALIASES_CSS,
   DECLARATIVE_STATE_DEFAULT_CSS,
 } from './exporters';
+import {
+  hoistCssImportsInStyleText,
+  resolveAutoGoogleFontsHref,
+} from '@hidesign/open-design-kit/preview-runtime';
+
+function collectBundleFontStylesheetHrefs(
+  files: Record<string, string>,
+  extraCssList: readonly string[]
+): string[] {
+  const hrefs: string[] = [];
+  const seen = new Set<string>();
+  const combinedHtml = Object.values(files).filter(Boolean).join('\n');
+  const linkRe = /<link\b[^>]*?\brel\s*=\s*(?:"stylesheet"|'stylesheet'|stylesheet\b)[^>]*>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = linkRe.exec(combinedHtml)) !== null) {
+    const hm = m[0].match(/\bhref\s*=\s*(?:"([^"]+)"|'([^']+)')/i);
+    const href = (hm?.[1] || hm?.[2] || '').trim().replace(/&amp;/gi, '&');
+    if (
+      href &&
+      !seen.has(href) &&
+      /^https:\/\/(?:fonts\.googleapis\.com|fonts\.bunny\.net|use\.typekit\.net|fonts\.font\.im)\b/i.test(
+        href
+      )
+    ) {
+      seen.add(href);
+      hrefs.push(href);
+    }
+  }
+  const autoHref = resolveAutoGoogleFontsHref(combinedHtml, extraCssList);
+  if (autoHref && !seen.has(autoHref)) {
+    seen.add(autoHref);
+    hrefs.push(autoHref);
+  }
+  return hrefs;
+}
 
 // ============================================================================
 // Shared HTML AST & State-Machine Extraction for Interactive React / Vue Export
@@ -1520,17 +1555,31 @@ export function buildInteractiveNextJsBundle(opts: {
     }
   }
 
-  const globalsCss = [
-    '@import "tailwindcss";',
-    `/* Design System: ${opts.designSystemLabel || normalized.productGraph.designSystemSlug} */`,
-    opts.tokensCss.trim(),
-    BASE_TOKEN_ALIASES_CSS,
-    DECLARATIVE_STATE_DEFAULT_CSS,
-    buildExplicitTweaksCss(normalized.productGraph.tweaks, opts.tokensCss),
-    ...allScreenStyles,
-  ]
-    .filter(Boolean)
-    .join('\n\n');
+  const nextTweaksCss = buildExplicitTweaksCss(normalized.productGraph.tweaks, opts.tokensCss);
+  const nextFontHrefs = collectBundleFontStylesheetHrefs(normalized.files, [
+    nextTweaksCss,
+    opts.tokensCss,
+  ]);
+  const nextHeadBlock =
+    nextFontHrefs.length > 0
+      ? `\n      <head>\n${nextFontHrefs
+          .map((h) => `        <link rel="stylesheet" href=${JSON.stringify(h)} />`)
+          .join('\n')}\n      </head>`
+      : '';
+
+  const globalsCss = hoistCssImportsInStyleText(
+    [
+      '@import "tailwindcss";',
+      `/* Design System: ${opts.designSystemLabel || normalized.productGraph.designSystemSlug} */`,
+      opts.tokensCss.trim(),
+      BASE_TOKEN_ALIASES_CSS,
+      DECLARATIVE_STATE_DEFAULT_CSS,
+      nextTweaksCss,
+      ...allScreenStyles,
+    ]
+      .filter(Boolean)
+      .join('\n\n')
+  );
 
   entries.push(
     {
@@ -1676,7 +1725,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="zh-CN">
+    <html lang="zh-CN">${nextHeadBlock}
       <body>{children}</body>
     </html>
   );
@@ -2181,16 +2230,30 @@ export function buildInteractiveVue3Bundle(opts: {
     }
   }
 
-  const tokensFileCss = [
-    '@import "tailwindcss";',
-    `/* Design System: ${opts.designSystemLabel || normalized.productGraph.designSystemSlug} */`,
-    opts.tokensCss.trim(),
-    BASE_TOKEN_ALIASES_CSS,
-    DECLARATIVE_STATE_DEFAULT_CSS,
-    buildExplicitTweaksCss(normalized.productGraph.tweaks, opts.tokensCss),
-  ]
-    .filter(Boolean)
-    .join('\n\n');
+  const vueTweaksCss = buildExplicitTweaksCss(normalized.productGraph.tweaks, opts.tokensCss);
+  const vueFontHrefs = collectBundleFontStylesheetHrefs(normalized.files, [
+    vueTweaksCss,
+    opts.tokensCss,
+  ]);
+  const vueFontLinksHtml =
+    vueFontHrefs.length > 0
+      ? `\n${vueFontHrefs
+          .map((h) => `    <link rel="stylesheet" href="${h.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}" />`)
+          .join('\n')}`
+      : '';
+
+  const tokensFileCss = hoistCssImportsInStyleText(
+    [
+      '@import "tailwindcss";',
+      `/* Design System: ${opts.designSystemLabel || normalized.productGraph.designSystemSlug} */`,
+      opts.tokensCss.trim(),
+      BASE_TOKEN_ALIASES_CSS,
+      DECLARATIVE_STATE_DEFAULT_CSS,
+      vueTweaksCss,
+    ]
+      .filter(Boolean)
+      .join('\n\n')
+  );
 
   const routerImports = routeDefs
     .map((r) => `import ${r.viewName} from '../views/${r.viewName}.vue';`)
@@ -2273,7 +2336,7 @@ export default defineConfig({
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>${normalized.name.replace(/</g, '&lt;')}</title>
+    <title>${normalized.name.replace(/</g, '&lt;')}</title>${vueFontLinksHtml}
   </head>
   <body>
     <div id="app"></div>

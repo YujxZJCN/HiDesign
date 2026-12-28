@@ -12,6 +12,10 @@ import {
 import {
   buildOpaqueOriginBrowserApiShimsJs,
   buildPrototypeSandboxCspMetaTag,
+  buildRuntimeDynamicWebFontLoaderJs,
+  hoistCssImportsInHtmlStyles,
+  hoistCssImportsInStyleText,
+  resolveAutoGoogleFontLinkTag,
   rewriteHtmlScriptsForSandboxLocation,
 } from '@hidesign/open-design-kit/preview-runtime';
 
@@ -188,8 +192,10 @@ export function buildVersionPreviewSrcDoc(
   const activeFilePath = options?.filePath || 'index.html';
 
   // Strip navigation-hijacking tags, rewrite legacy window.location / location.search references safely,
-  // and prevent slow external font CDNs from blocking render or shim init
-  let doc = rewriteHtmlScriptsForSandboxLocation(sanitizeVersionMarkupOutsideRaw(source));
+  // hoist misplaced CSS @import rules, and prevent slow external font CDNs from blocking render or shim init
+  let doc = hoistCssImportsInHtmlStyles(
+    rewriteHtmlScriptsForSandboxLocation(sanitizeVersionMarkupOutsideRaw(source))
+  );
   const initialStateIsNative = hasNativeVersionStateInMarkup(doc, initialViewState);
 
   // Capture the snapshot's own initial <html data-theme / data-mode / class="...dark...">
@@ -252,11 +258,6 @@ export function buildVersionPreviewSrcDoc(
   const cspMetaTag = buildPrototypeSandboxCspMetaTag({
     allowExternalAssets: options?.allowExternalAssets,
   });
-  const baseTokensBlock = `${cspMetaTag}
-<style id="hidesign-version-tokens">
-${escapeVersionCssStyleClose(tokensCss || '')}
-:root { --ink: var(--fg, #141413); --radius: var(--radius-md, 6px); }
-</style>`;
 
   // Append explicit user tweaks & 4-state declarative/fallback CSS AFTER the snapshot's own <style>
   // (matching live Preview runtime `inject.ts`) so state visibility & polarity rules reliably win.
@@ -327,6 +328,17 @@ html[data-hidesign-state="error"][data-hidesign-state-native="false"] #hidesign-
   const tweaksBlock = explicitTweaksCss
     ? `<style id="hidesign-version-tweaks">\n${explicitTweaksCss}\n</style>`
     : '';
+  const autoWebFontLink = resolveAutoGoogleFontLinkTag(doc, [
+    explicitTweaksCss,
+    tokensCss || '',
+  ]);
+  const baseTokensBlock = [
+    cspMetaTag,
+    autoWebFontLink,
+    `<style id="hidesign-version-tokens">\n${hoistCssImportsInStyleText(escapeVersionCssStyleClose(tokensCss || ''))}\n:root { --ink: var(--fg, #141413); --radius: var(--radius-md, 6px); }\n</style>`,
+  ]
+    .filter(Boolean)
+    .join('\n');
 
   const safeSlot = safeInlineJson(slotId);
   const safeFilePath = safeInlineJson(activeFilePath);
@@ -1929,6 +1941,13 @@ const SPECIMEN_SANDBOX_SHIM_SCRIPT = `<script data-hidesign-specimen-shim="true"
     if (m === 'dialog') return;
     if (!ev.defaultPrevented) ev.preventDefault();
   });
+  ${buildRuntimeDynamicWebFontLoaderJs()}
+  window.addEventListener('message', function(ev){
+    var d = ev && ev.data;
+    if (d && d.type === 'HIDESIGN_SPECIMEN_LIVE_UPDATE' && typeof d.tokensCss === 'string') {
+      ensureDynamicGoogleFonts(d.tokensCss);
+    }
+  });
 })();</script>`;
 
 /**
@@ -1939,21 +1958,25 @@ const SPECIMEN_SANDBOX_SHIM_SCRIPT = `<script data-hidesign-specimen-shim="true"
 export function wrapDesignSystemSpecimenSrcDoc(rawHtml: string): string {
   const source = rawHtml || '';
   if (!source.trim()) return '';
-  const doc = sanitizeVersionMarkupOutsideRaw(source);
+  const doc = hoistCssImportsInHtmlStyles(sanitizeVersionMarkupOutsideRaw(source));
+  const autoFontLink = resolveAutoGoogleFontLinkTag(doc);
+  const specimenInject = autoFontLink
+    ? `${autoFontLink}\n${SPECIMEN_SANDBOX_SHIM_SCRIPT}`
+    : SPECIMEN_SANDBOX_SHIM_SCRIPT;
   const headOpen = findFirstVdiffTagOutsideRaw(doc, /<head\b(?:"[^"]*"|'[^']*'|[^>"'])*>/i);
   if (headOpen) {
-    return `${doc.slice(0, headOpen.end)}\n${SPECIMEN_SANDBOX_SHIM_SCRIPT}${doc.slice(headOpen.end)}`;
+    return `${doc.slice(0, headOpen.end)}\n${specimenInject}${doc.slice(headOpen.end)}`;
   }
   const htmlOpen = findFirstVdiffTagOutsideRaw(doc, /<html\b(?:"[^"]*"|'[^']*'|[^>"'])*>/i);
   if (htmlOpen) {
-    return `${doc.slice(0, htmlOpen.end)}\n<head>${SPECIMEN_SANDBOX_SHIM_SCRIPT}</head>${doc.slice(htmlOpen.end)}`;
+    return `${doc.slice(0, htmlOpen.end)}\n<head>${specimenInject}</head>${doc.slice(htmlOpen.end)}`;
   }
   const doctypeMatch = findFirstVdiffTagOutsideRaw(doc, /<!doctype\b[^>]*>/i);
   if (
     doctypeMatch &&
     /^\s*$/.test(doc.slice(0, doctypeMatch.start).replace(/<!--[\s\S]*?-->/g, ''))
   ) {
-    return `${doc.slice(0, doctypeMatch.end)}\n<head>${SPECIMEN_SANDBOX_SHIM_SCRIPT}</head>${doc.slice(doctypeMatch.end)}`;
+    return `${doc.slice(0, doctypeMatch.end)}\n<head>${specimenInject}</head>${doc.slice(doctypeMatch.end)}`;
   }
-  return `${SPECIMEN_SANDBOX_SHIM_SCRIPT}\n${doc}`;
+  return `${specimenInject}\n${doc}`;
 }

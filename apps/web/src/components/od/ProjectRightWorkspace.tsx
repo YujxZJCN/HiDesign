@@ -661,6 +661,8 @@ const TweaksInspectorDrawer: React.FC<TweaksInspectorDrawerProps> = React.memo(
                   { id: 'design-system', label: '跟随规范' },
                   { id: 'sans', label: '现代无衬线' },
                   { id: 'editorial', label: '编辑衬线' },
+                  { id: 'rounded', label: '圆润亲和' },
+                  { id: 'artistic', label: '艺术手写' },
                   { id: 'mono', label: '等宽工程' },
                 ] as const
               ).map((fm) => (
@@ -3232,6 +3234,9 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       contrastFailures: (p?.contrastFailures || m?.contrastFailures || []).slice(0, 6),
       unlabeledButtons: (p?.unlabeledButtons || m?.unlabeledButtons || []).slice(0, 6),
       mobileOverflow: m?.mobileOverflow || p?.mobileOverflow || null,
+      blockedOrBrokenAssets: Array.from(
+        new Set([...(p?.blockedOrBrokenAssets || []), ...(m?.blockedOrBrokenAssets || [])])
+      ).slice(0, 6),
     };
     onFirstFrameTelemetryRef.current?.(sess.filePath, merged, sess.baseRequestId);
   }, []);

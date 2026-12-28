@@ -68,27 +68,40 @@ export const DESIGN_SYSTEM_DISPLAY_FONT_PRESETS: readonly FontStackPreset[] = [
     id: 'cjk-sans',
     label: '现代中文无衬线（苹方 / 思源黑体）',
     stack:
-      '"PingFang SC", "Hiragino Sans GB", "Noto Sans SC", -apple-system, BlinkMacSystemFont, sans-serif',
+      'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif',
   },
   {
     id: 'cjk-serif',
     label: '人文编辑衬线（宋体 / 思源宋体 / Georgia）',
-    stack: '"Songti SC", "Noto Serif SC", Georgia, serif',
+    stack:
+      '"Source Serif 4", Newsreader, Georgia, "Noto Serif SC", "Songti SC", "STSong", SimSun, serif',
   },
   {
     id: 'geometric-bold',
     label: '几何硬朗标题（Space Grotesk / 苹方）',
-    stack: '"Space Grotesk", "PingFang SC", "Helvetica Neue", sans-serif',
+    stack: '"Space Grotesk", "Helvetica Neue", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif',
+  },
+  {
+    id: 'artistic-sign',
+    label: '艺术手写招牌（站酷小薇 / 马善政 / Fraunces）',
+    stack:
+      'Fraunces, "Playfair Display", "ZCOOL XiaoWei", "Ma Shan Zheng", "LXGW WenKai TC", "Kaiti SC", STKaiti, KaiTi, serif',
+  },
+  {
+    id: 'rounded-friendly',
+    label: '圆润亲和标题（Nunito / 站酷快乐体）',
+    stack:
+      'Nunito, Fredoka, "ZCOOL KuaiLe", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif',
   },
   {
     id: 'system-ui',
     label: '系统界面字体（SF Pro / Segoe UI）',
-    stack: '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif',
+    stack: '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif',
   },
   {
     id: 'mono-tech',
     label: '技术等宽（SF Mono / Menlo）',
-    stack: 'ui-monospace, "SFMono-Regular", Menlo, "PingFang SC", monospace',
+    stack: '"JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, "PingFang SC", monospace',
   },
 ];
 
@@ -97,22 +110,22 @@ export const DESIGN_SYSTEM_BODY_FONT_PRESETS: readonly FontStackPreset[] = [
     id: 'cjk-sans',
     label: '现代中文无衬线（苹方 / 思源黑体）',
     stack:
-      '"PingFang SC", "Hiragino Sans GB", "Noto Sans SC", -apple-system, BlinkMacSystemFont, sans-serif',
+      'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif',
   },
   {
     id: 'cjk-serif',
     label: '舒缓阅读衬线（思源宋体 / Georgia）',
-    stack: '"Noto Serif SC", Georgia, "PingFang SC", serif',
+    stack: '"Source Serif 4", Georgia, "Noto Serif SC", "Songti SC", "STSong", SimSun, serif',
   },
   {
     id: 'system-ui',
     label: '系统界面字体（SF Pro / Segoe UI）',
-    stack: '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif',
+    stack: '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif',
   },
   {
     id: 'mono-tech',
     label: '技术等宽（SF Mono / Menlo）',
-    stack: 'ui-monospace, "SFMono-Regular", Menlo, "PingFang SC", monospace',
+    stack: '"JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, "PingFang SC", monospace',
   },
 ];
 
@@ -420,14 +433,18 @@ export function getDefaultFontsForMood(
 ): { fontDisplay: string; fontBody: string } {
   const fontDisplay =
     mood === 'editorial'
-      ? '"Songti SC", "Noto Serif SC", Georgia, serif'
+      ? '"Source Serif 4", Newsreader, Georgia, "Noto Serif SC", "Songti SC", "STSong", SimSun, serif'
       : mood === 'bold'
-        ? '"Space Grotesk", "PingFang SC", "Helvetica Neue", sans-serif'
-        : '"PingFang SC", "Hiragino Sans GB", "Noto Sans SC", -apple-system, BlinkMacSystemFont, sans-serif';
+        ? '"Space Grotesk", "Helvetica Neue", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif'
+        : mood === 'soft'
+          ? 'Nunito, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif'
+          : 'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif';
   const fontBody =
     mood === 'editorial'
-      ? '"Noto Serif SC", Georgia, "PingFang SC", serif'
-      : '"PingFang SC", "Hiragino Sans GB", "Noto Sans SC", -apple-system, BlinkMacSystemFont, sans-serif';
+      ? '"Source Serif 4", Georgia, "Noto Serif SC", "Songti SC", "STSong", SimSun, serif'
+      : mood === 'soft'
+        ? 'Nunito, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif'
+        : 'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif';
   return { fontDisplay, fontBody };
 }
 

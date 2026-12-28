@@ -27,20 +27,21 @@ Produce complete, **self-contained** HTML5 + CSS + vanilla JS screens via `write
 
 ## 1. Domain-First Composition
 
-- Derive screens, layout, density, controls, copy, and visuals strictly from the **Product Brief**, **Selected Product Direction**, **Confirmed Product Features**, and up-to-date **Stage 2 Sketch**.
-- Match the true product archetype (workspace, mobile app, editor, media, booking, storefront, dashboard, form flow, or marketing site). Never force a generic landing skeleton onto another domain.
-- Follow project architecture: single-file SPA in `index.html`, or coordinated `.html` screens linked via `data-nav-target="<file>.html"` (create every referenced `.html` in the same run). Use `window.HiDesignNav` (`go`, `back`, `getParams`) and `window.HiDesignStore` (`get`, `set`) for cross-page params/state.
+- Derive screens, layout, density, controls, copy, and visuals strictly from the **Product Brief**, **Selected Product Direction**, **Confirmed Product Features**, and current **Stage 2 Sketch**.
+- Match the true product archetype (workspace, mobile app, editor, media, booking, storefront, dashboard, form flow, or site). Never force a generic landing skeleton onto another domain.
+- Follow project architecture: single-file SPA in `index.html`, or coordinated `.html` screens linked via `data-nav-target="<file>.html"` (create every referenced `.html` in the same run). Use `window.HiDesignNav` (`go`, `back`, `getParams`) and `window.HiDesignStore` (`get`, `set`) for cross-page state.
 
 ## 2. Visual System Binding
 
-- Bind `:root` tokens (`--bg`, `--surface`, `--fg`, `--muted`, `--border`, `--accent`, `--accent-on`, `--radius-md`, `--font-display`, `--font-body`, `--font-mono`) from the active Design System so light/dark polarity switching stays harmonious.
-- CJK readability floor: `line-height: 1.3–1.4` and `letter-spacing: 0` on CJK headings; `1.65–1.8` on CJK body; `tabular-nums` on metrics. Keep 70–90% neutral surfaces and reserve `--accent` for key focal triggers.
+- Bind `:root` tokens (`--bg`, `--surface`, `--fg`, `--muted`, `--border`, `--accent`, `--accent-on`, `--radius-md`, `--font-display`, `--font-body`, `--font-mono`) from the active Design System so light/dark polarity stays harmonious.
+- **Web Fonts**: Sandbox CSP allows Google Fonts (`https://fonts.googleapis.com/css2?...&display=swap`); load real display/artistic CJK & Latin faces (Latin before CJK, weight `400` on brush/script fonts, consistent across pages).
+- CJK readability: `line-height: 1.3–1.4` and `letter-spacing: 0` on headings; `1.65–1.8` on body; `tabular-nums` on metrics; 70–90% neutral surfaces with `--accent` reserved for primary actions.
 
 ## 3. Responsive & Device Ergonomics
 
-- Adapt to the target device (`desktop`, `mobile`, `auto`), split-pane (`760px–960px`), and narrow mobile (`390px`).
+- Adapt to target device (`desktop`, `mobile`, `auto`), split-pane (`760px–960px`), and narrow mobile (`390px`).
 - Set `white-space: nowrap; flex-shrink: 0;` on compact nav items and buttons so CJK labels never stack vertically.
-- For mobile targets, use single-column flow with ≥44px touch targets and **never** draw a fake phone bezel, notch, or device frame.
+- On mobile targets, use single-column flow with ≥44px touch targets; **never** draw a fake phone bezel, notch, or device frame.
 
 ## 4. Declarative View States & Engineering Discipline
 
