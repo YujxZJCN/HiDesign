@@ -21,12 +21,16 @@ import { ProjectRightWorkspace } from '../apps/web/src/components/od/ProjectRigh
 import { WorkspaceChrome } from '../apps/web/src/components/od/WorkspaceChrome';
 import { I18nProvider } from '../apps/web/src/lib/i18n';
 import {
+  buildHomeQueryFromSyncState,
   buildHomeSectionUrl,
+  buildProjectQueryFromWorkspaceSnapshot,
   buildProjectWorkspaceUrl,
   getHomeSectionPath,
+  normalizeAccountPanelTab,
   normalizeDesignSystemModalTab,
   normalizeHomeSection,
   normalizePrototypeDeviceViewport,
+  normalizeShareHandoffTab,
   parseHomeRouteQuery,
   parseProjectRouteQuery,
   parseStudioLocation,
@@ -295,6 +299,100 @@ test('studioRouting pure URL codec parses & serializes Home sections, filters, m
     '/p/proj-123'
   );
   assert.equal(parseProjectRouteQuery('?pane=chat').pane, 'chat');
+
+  // 5. Global modals (`models`, `account` + `acctTab`), ShareHandoffModal `shareTab`, and live snapshot query builders
+  assert.equal(normalizeAccountPanelTab('MEMBERS'), 'members');
+  assert.equal(normalizeAccountPanelTab('invalid'), null);
+  assert.equal(normalizeShareHandoffTab('MCP'), 'mcp');
+  assert.equal(normalizeShareHandoffTab('unknown'), null);
+
+  assert.equal(
+    buildHomeSectionUrl('design-systems', {
+      modal: 'models',
+    }),
+    '/design-systems?modal=models'
+  );
+  assert.equal(
+    buildHomeSectionUrl('home', {
+      modal: 'account',
+      acctTab: 'workspaces', // default omitted
+    }),
+    '/?modal=account'
+  );
+  assert.equal(
+    buildHomeSectionUrl('projects', {
+      modal: 'account',
+      acctTab: 'members',
+    }),
+    '/projects?modal=account&acctTab=members'
+  );
+  assert.deepEqual(parseHomeRouteQuery('?modal=account&acctTab=members'), {
+    modal: 'account',
+    acctTab: 'members',
+  });
+
+  assert.equal(
+    buildProjectWorkspaceUrl('proj-123', {
+      stage: 'prototype',
+      panel: 'share',
+      shareTab: 'share', // default omitted
+      modal: 'brand-assets',
+    }),
+    '/p/proj-123?panel=share&modal=brand-assets'
+  );
+  assert.equal(
+    buildProjectWorkspaceUrl('proj-123', {
+      stage: 'prototype',
+      panel: 'share',
+      shareTab: 'mcp',
+      modal: 'account',
+      acctTab: 'account',
+    }),
+    '/p/proj-123?panel=share&shareTab=mcp&modal=account&acctTab=account'
+  );
+  assert.deepEqual(
+    parseProjectRouteQuery('?panel=share&shareTab=mcp&modal=account&acctTab=account'),
+    {
+      panel: 'share',
+      shareTab: 'mcp',
+      modal: 'account',
+      acctTab: 'account',
+    }
+  );
+
+  assert.deepEqual(
+    buildHomeQueryFromSyncState('design-systems', {
+      filters: {
+        dsSearch: '  linear  ',
+        dsPolarityFilter: 'dark',
+        dsCategory: 'all',
+        dsSourceFilter: 'all',
+        statusFilter: 'all',
+        folderFilter: 'all',
+        tagFilter: 'all',
+      },
+    }),
+    { q: 'linear', polarity: 'dark' }
+  );
+  assert.deepEqual(
+    buildProjectQueryFromWorkspaceSnapshot({
+      viewport: 'mobile',
+      defaultViewport: 'desktop',
+      showCode: true,
+      codeSplitMode: false,
+      showFiles: true,
+      inspectMetaFile: 'tokens.css',
+      showTweaks: true,
+    }),
+    {
+      viewport: 'mobile',
+      view: 'code',
+      split: false,
+      files: true,
+      file: 'tokens.css',
+      panel: 'tweaks',
+    }
+  );
 });
 
 test('Next.js App Router pages, WorkspaceChrome, EntryHomeView, and ProjectRightWorkspace uphold SSR reload parity and bilingual EN hygiene', async () => {
@@ -838,8 +936,12 @@ test(
           return;
         }
         if (msg.method === 'Runtime.exceptionThrown') {
-          const details = msg.params?.exceptionDetails as { text?: string } | undefined;
-          hydrationOrPageErrors.push(`Uncaught exception: ${details?.text || 'unknown'}`);
+          const details = msg.params?.exceptionDetails as
+            | { text?: string; url?: string; exception?: { description?: string } }
+            | undefined;
+          hydrationOrPageErrors.push(
+            `Uncaught exception: ${details?.exception?.description || details?.text || 'unknown'} (${details?.url || ''})`
+          );
         } else if (msg.method === 'Runtime.consoleAPICalled') {
           const type = String(msg.params?.type || '');
           if (type === 'error') {
@@ -1156,11 +1258,670 @@ test(
           document.querySelector('button[aria-label*="移动端"]')?.getAttribute('aria-pressed') === 'true'`
       );
 
+      // Cross-screen navigation inside `/share/[slug]` pushes history so Browser Back returns to index.html
+      await waitFor(
+        'Share header rendered detail.html screen button',
+        `Boolean(document.querySelector('button[title="detail.html"]'))`
+      );
+      await evalJs(`document.querySelector('button[title="detail.html"]').click()`);
+      await waitFor(
+        'Share navigated to detail.html',
+        `location.search.includes('screen=detail.html')`
+      );
+      await evalJs(`window.history.back()`);
+      await waitFor(
+        'Share popstate Back returned to index.html without leaving /share/[slug]',
+        `location.pathname.startsWith('/share/') && (!location.search.includes('screen=') || location.search.includes('screen=index.html'))`
+      );
+
+      // 8. Cross-project tab & Home-remount isolation + ShareHandoffModal shareTab + ModelSettingsModal + dirty draft popstate guards
+      const secondProjRes = await fetch(`${baseUrl}/api/projects`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Second Clean Project',
+          brief: 'Must never inherit project A view=code or files=1',
+          designSystemSlug: 'claude',
+          stage: 'prototype',
+        }),
+      });
+      assert.equal(secondProjRes.ok, true);
+      const secondProjId = ((await secondProjRes.json()) as { project: ProjectRecord }).project.id;
+
+      const customDsRes = await fetch(`${baseUrl}/api/assets`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Reload Guard Custom DS',
+          category: '品牌定制',
+          description: 'Custom DS for dirty popstate guard test',
+          accentColor: '#2563eb',
+          bgColor: '#ffffff',
+          inkColor: '#111827',
+        }),
+      });
+      assert.equal(customDsRes.ok, true);
+      const customDsSlug = (
+        (await customDsRes.json()) as { designSystem: { slug: string } }
+      ).designSystem.slug;
+
+      // 8a. Open Project A with `?view=code&split=0&files=1`, go Home, then open Project B -> Project B URL must be clean `/p/<secondProjId>`
+      await send('Page.navigate', {
+        url: `${baseUrl}/p/${encodeURIComponent(activeProjId)}?view=code&split=0&files=1`,
+      });
+      await waitFor(
+        'Project A loaded with code + files',
+        `Boolean(window.__odEarlyHydrated) && location.search.includes('view=code') && location.search.includes('files=1')`
+      );
+      await evalJs(`(() => {
+        const homeBtn = [...document.querySelector('[data-hidesign-top-region="workspace-chrome"]').querySelectorAll('button')].find((b) => (b.textContent || '').includes('首页'));
+        homeBtn.click();
+      })()`);
+      await waitFor('Returned to Home /', `location.pathname === '/'`);
+      await evalJs(`document.querySelector('[data-project-card-id="${secondProjId}"]').click()`);
+      await waitFor(
+        'Project B opened with clean URL (zero leaked view=code/split=0/files=1)',
+        `location.pathname === '/p/${secondProjId}' && location.search === ''`
+      );
+      // Clicking back on Project A tab in WorkspaceChrome restores Project A's open-tab `view=code&split=0&files=1`!
+      await evalJs(`(() => {
+        const span = [...document.querySelector('[data-hidesign-top-region="workspace-chrome"]').querySelectorAll('span')].find((s) => (s.textContent || '').trim() === 'MultiPage Reload Project');
+        if (!span) throw new Error('Missing MultiPage Reload Project tab');
+        span.click();
+      })()`);
+      await waitFor(
+        'Switching back to Project A tab restored its per-tab view=code&split=0&files=1',
+        `location.pathname === '/p/${activeProjId}' && location.search.includes('view=code') && location.search.includes('files=1')`
+      );
+      // Switching directly back to Project B tab stays clean!
+      await evalJs(`(() => {
+        const span = [...document.querySelector('[data-hidesign-top-region="workspace-chrome"]').querySelectorAll('span')].find((s) => (s.textContent || '').trim() === 'Second Clean Project');
+        if (!span) throw new Error('Missing Second Clean Project tab');
+        span.click();
+      })()`);
+      await waitFor(
+        'Direct tab switch back to Project B stayed clean without ?files=1 leak',
+        `location.pathname === '/p/${secondProjId}' && location.search === ''`
+      );
+
+      // 8b. ShareHandoffModal `?panel=share&shareTab=mcp` persists across Hard Reload
+      await evalJs(`(() => {
+        const shareBtn = [...document.querySelectorAll('button')].find((b) => (b.textContent || '').includes('分享'));
+        shareBtn?.click();
+      })()`);
+      await waitFor('ShareHandoffModal opened', `location.search.includes('panel=share') && Boolean(document.querySelector('[role="dialog"]'))`);
+      await evalJs(`(() => {
+        const mcpBtn = [...document.querySelector('[role="dialog"]').querySelectorAll('button')].find((b) => (b.textContent || '').includes('MCP'));
+        mcpBtn?.click();
+      })()`);
+      await waitFor('ShareHandoffModal shareTab=mcp synced', `location.search.includes('shareTab=mcp')`);
+      await hardReload(
+        'Hard reload preserved ShareHandoffModal on MCP tab',
+        `Boolean(window.__odEarlyHydrated) && location.search.includes('panel=share') && location.search.includes('shareTab=mcp') && (document.querySelector('[role="dialog"]')?.textContent || '').includes('/api/mcp')`
+      );
+
+      // 8c. Global ModelSettingsModal `?modal=models` persists across Hard Reload
+      await send('Page.navigate', { url: `${baseUrl}/design-systems` });
+      await waitFor('Loaded /design-systems', `Boolean(window.__odEarlyHydrated) && location.pathname === '/design-systems'`);
+      await evalJs(`document.querySelector('[data-hidesign-model-settings-trigger="true"]').click()`);
+      await waitFor('ModelSettingsModal modal=models synced', `location.search.includes('modal=models') && Boolean(document.querySelector('[role="dialog"]'))`);
+      await hardReload(
+        'Hard reload preserved ModelSettingsModal on /design-systems?modal=models',
+        `Boolean(window.__odEarlyHydrated) && location.pathname === '/design-systems' && location.search.includes('modal=models') && Boolean(document.querySelector('[role="dialog"]'))`
+      );
+
+      // 8d. Rapid >120 search input events debounce `replaceState` cleanly & clearing filters never zombie-resurrects after project visit
+      await send('Page.navigate', { url: `${baseUrl}/design-systems?q=vercel&polarity=light` });
+      await waitFor('Loaded /design-systems with initial filters', `Boolean(window.__odEarlyHydrated) && location.search.includes('q=vercel')`);
+      const replaceCallsCount = await evalJs<number>(`(() => {
+        let count = 0;
+        const orig = window.history.replaceState.bind(window.history);
+        window.history.replaceState = function(...args) { count += 1; return orig(...args); };
+        const searchInput = [...document.querySelectorAll('main input')].find((i) => i.type !== 'file');
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+        for (let i = 0; i < 125; i += 1) {
+          setter.call(searchInput, 'v'.repeat((i % 6) + 1));
+          searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        setter.call(searchInput, '');
+        searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+        const allPolBtn = [...document.querySelectorAll('main button')].find((b) => (b.textContent || '').trim() === '全极性');
+        allPolBtn?.click();
+        return count;
+      })()`);
+      assert.ok(
+        replaceCallsCount <= 5,
+        `Expected 125 rapid search keystrokes to debounce replaceState (<= 5 calls), got ${replaceCallsCount}`
+      );
+      await waitFor('Cleared DS filters synced to /design-systems', `location.pathname === '/design-systems' && location.search === ''`);
+      await evalJs(`(() => {
+        const recentBtn = [...document.querySelectorAll('aside button')].find((b) => (b.textContent || '').includes('Second Clean Project'));
+        recentBtn?.click();
+      })()`);
+      await waitFor('Entered project from /design-systems', `location.pathname === '/p/${secondProjId}'`);
+      await evalJs(`(() => {
+        const dsBtn = [...document.querySelector('[data-hidesign-top-region="workspace-chrome"]').querySelectorAll('button')].find((b) => (b.textContent || '').includes('设计规范'));
+        dsBtn?.click();
+      })()`);
+      await waitFor(
+        'Returning to /design-systems kept cleared filters without zombie resurrection',
+        `location.pathname === '/design-systems' && location.search === ''`
+      );
+
+      // 8e. Dirty custom DS edit + Browser Back (`popstate`) keeps dialog open & shows unsaved confirmation banner
+      await evalJs(`(() => {
+        const card = [...document.querySelectorAll('main button')].find((b) => (b.textContent || '').includes('编辑'));
+        card?.click();
+      })()`);
+      await waitFor(
+        'Opened custom DS edit modal',
+        `location.search.includes('ds=${customDsSlug}') && location.search.includes('tab=edit') && Boolean(document.querySelector('[role="dialog"] input[type="text"]'))`
+      );
+      await evalJs(`(() => {
+        const nameInput = document.querySelector('[role="dialog"] input[type="text"]');
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+        setter.call(nameInput, 'Unsaved Custom DS Draft');
+        nameInput.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+      await evalJs(`window.history.back()`);
+      await waitFor(
+        'Browser Back on dirty DS edit kept modal open and showed unsaved changes confirmation',
+        `Boolean(document.querySelector('[role="dialog"]')) && (document.querySelector('[role="dialog"]')?.textContent || '').includes('未保存的修改')`
+      );
+      await evalJs(`(() => {
+        const discardBtn = [...document.querySelector('[role="dialog"]').querySelectorAll('button')].find((b) => (b.textContent || '').includes('放弃修改'));
+        discardBtn?.click();
+      })()`);
+      await waitFor(
+        'Clicking Discard completed deferred Back navigation to /design-systems',
+        `location.pathname === '/design-systems' && !location.search.includes('ds=') && !document.querySelector('[role="dialog"]')`
+      );
+
+      // 8f. Dirty Stage 3 HTML Code Editor (`view=code`) + Browser Back (`popstate`) triggers unsaved-code banner instead of losing edits
+      await evalJs(`(() => {
+        const recentBtn = [...document.querySelectorAll('aside button')].find((b) => (b.textContent || '').includes('MultiPage Reload Project'));
+        recentBtn?.click();
+      })()`);
+      await waitFor(
+        'Opened MultiPage Reload Project from /design-systems',
+        `location.pathname === '/p/${activeProjId}' && [...document.querySelectorAll('button')].some((b) => (b.textContent || '').trim() === '源码' || (b.getAttribute('title') || '').includes('源码'))`
+      );
+      await evalJs(`(() => {
+        const codeBtn = [...document.querySelectorAll('button')].find(
+          (b) => (b.textContent || '').trim() === '源码' || (b.getAttribute('title') || '').includes('源码')
+        );
+        codeBtn?.click();
+      })()`);
+      await waitFor(
+        'Entered Code Editor view=code',
+        `location.search.includes('view=code') && Boolean(document.querySelector('.cm-content'))`
+      );
+      await evalJs(`document.querySelector('.cm-content').focus()`);
+      await send('Input.insertText', { text: '<!-- unsaved-html-draft -->' });
+      await new Promise((r) => setTimeout(r, 150));
+      await evalJs(`window.history.back()`);
+      await waitFor(
+        'Browser Back on dirty Code Editor kept project open and showed unsaved code confirmation strip',
+        `location.pathname === '/p/${activeProjId}' && Boolean(document.querySelector('[data-hidesign-top-region="prototype-unsaved-code-banner"]'))`
+      );
+      await evalJs(`(() => {
+        const banner = document.querySelector('[data-hidesign-top-region="prototype-unsaved-code-banner"]');
+        const discardBtn = [...banner.querySelectorAll('button')].find((b) => (b.textContent || '').includes('放弃修改'));
+        discardBtn?.click();
+      })()`);
+      await waitFor(
+        'Clicking Discard in unsaved code strip completed deferred Back navigation to /design-systems',
+        `location.pathname === '/design-systems' && document.querySelector('h1')?.textContent?.includes('设计规范库')`
+      );
+
       // Assert zero React hydration mismatches or uncaught exceptions across the entire E2E session!
       assert.deepEqual(
         hydrationOrPageErrors,
         [],
         `Expected zero hydration/page errors across SSR navigations & hard reloads, got:\n${hydrationOrPageErrors.join('\n')}`
+      );
+    } finally {
+      try {
+        ws?.close();
+      } catch {
+        // ignore
+      }
+      chromeProc?.kill('SIGKILL');
+      nextProc?.kill('SIGKILL');
+      await fs.rm(tmpDataDir, { recursive: true, force: true }).catch(() => {});
+      await fs.rm(profileDir, { recursive: true, force: true }).catch(() => {});
+    }
+  }
+);
+
+test(
+  'Real Headless Chrome E2E (RUN_CHROME_E2E=1, HIDESIGN_AUTH_MODE=accounts): unauthenticated deep-link entry (/trash, /projects?folder&tag, /p/[id]?...), post-login restoration, ?modal=account&acctTab=members reload, and RBAC Viewer deep-link downgrades',
+  { skip: process.env.RUN_CHROME_E2E !== '1' },
+  async () => {
+    const chromeBin = findChromeBinary();
+    assert.ok(chromeBin, 'Expected Google Chrome / Chromium binary when RUN_CHROME_E2E=1');
+    assert.ok(
+      fsSync.existsSync(path.join(process.cwd(), 'apps/web/.next/BUILD_ID')),
+      'Expected apps/web/.next/BUILD_ID (run `npm run build` before RUN_CHROME_E2E=1)'
+    );
+
+    const tmpDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hd-routing-auth-e2e-data-'));
+    const profileDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hd-routing-auth-e2e-chrome-'));
+    const nextPort = await getFreePort();
+    const cdpPort = await getFreePort();
+    let nextProc: ReturnType<typeof spawn> | null = null;
+    let chromeProc: ReturnType<typeof spawn> | null = null;
+    let ws: WebSocket | null = null;
+
+    try {
+      nextProc = spawn(process.execPath, ['server.mjs', '--prod', '--port', String(nextPort)], {
+        cwd: path.join(process.cwd(), 'apps/web'),
+        env: {
+          ...process.env,
+          NODE_ENV: 'production',
+          NODE_OPTIONS: '--no-experimental-webstorage',
+          HIDESIGN_DATA_DIR: tmpDataDir,
+          HIDESIGN_AUTH_MODE: 'accounts',
+          HIDESIGN_ALLOW_SIGNUP: 'true',
+          HIDESIGN_ENCRYPTION_KEY:
+            '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+        },
+        stdio: 'ignore',
+      });
+
+      const baseUrl = `http://127.0.0.1:${nextPort}`;
+      let ready = false;
+      for (let i = 0; i < 80; i += 1) {
+        try {
+          const r = await fetch(`${baseUrl}/api/health`);
+          if (r.ok) {
+            ready = true;
+            break;
+          }
+        } catch {
+          // wait for server
+        }
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      assert.ok(ready, 'Isolated accounts-mode production server failed to become ready');
+
+      // Seed Owner + Viewer accounts, multi-page project with folder/tags, custom DS, and trashed project
+      const ownerReg = await fetch(`${baseUrl}/api/auth/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Alice Owner',
+          email: 'alice@example.com',
+          password: 'Password123!',
+        }),
+      });
+      assert.equal(ownerReg.ok, true);
+      const ownerCookie = ownerReg.headers.get('set-cookie')!.split(';')[0];
+      const ownerUser = ((await ownerReg.json()) as { user: { workspaceId: string } }).user;
+
+      const viewerReg = await fetch(`${baseUrl}/api/auth/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Bob Viewer',
+          email: 'bob@example.com',
+          password: 'Password123!',
+        }),
+      });
+      assert.equal(viewerReg.ok, true);
+      const viewerCookie = viewerReg.headers.get('set-cookie')!.split(';')[0];
+
+      // Add Bob as a read-only `viewer` in Alice's workspace & switch Bob's active workspace to Alice's workspace
+      const addMemberRes = await fetch(
+        `${baseUrl}/api/workspaces/${encodeURIComponent(ownerUser.workspaceId)}/members`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+          body: JSON.stringify({ email: 'bob@example.com', role: 'viewer' }),
+        }
+      );
+      assert.equal(addMemberRes.ok, true);
+      const switchViewerWs = await fetch(
+        `${baseUrl}/api/workspaces/${encodeURIComponent(ownerUser.workspaceId)}/switch`,
+        {
+          method: 'POST',
+          headers: { Cookie: viewerCookie },
+        }
+      );
+      assert.equal(switchViewerWs.ok, true);
+
+      const projRes = await fetch(`${baseUrl}/api/projects`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({
+          name: 'Auth DeepLink Project',
+          brief: 'Accounts mode deep-link & RBAC verification',
+          stage: 'idea',
+        }),
+      });
+      assert.equal(projRes.ok, true);
+      const proj = ((await projRes.json()) as { project: ProjectRecord }).project;
+      await fetch(`${baseUrl}/api/projects/${encodeURIComponent(proj.id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({
+          activeStage: 'prototype',
+          activeScreenFilePath: 'index.html',
+          files: {
+            'index.html': '<!doctype html><html><body><h1>Home</h1></body></html>',
+            'detail.html': '<!doctype html><html><body><h1>Detail</h1></body></html>',
+          },
+          productGraph: {
+            ...proj.productGraph,
+            prototypeConfig: { architecture: 'multi-page', entryFilePath: 'index.html' },
+            screens: [
+              { id: 's1', code: '01', title: '首页', route: '/', filePath: 'index.html', purpose: 'Home' },
+              { id: 's2', code: '02', title: '详情页', route: '/detail', filePath: 'detail.html', purpose: 'Detail' },
+            ],
+          },
+        }),
+      });
+      await fetch(`${baseUrl}/api/projects/${encodeURIComponent(proj.id)}?lite=1`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({
+          action: 'update-lifecycle',
+          lifecycleStatus: 'approved',
+          folder: 'Core',
+          tags: ['Q1'],
+        }),
+      });
+
+      const customDsRes = await fetch(`${baseUrl}/api/assets`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({
+          name: 'Team Custom Brand',
+          category: '品牌定制',
+          description: 'Workspace custom design system',
+          accentColor: '#16a34a',
+          bgColor: '#ffffff',
+          inkColor: '#111827',
+        }),
+      });
+      assert.equal(customDsRes.ok, true);
+      const customDsSlug = (
+        (await customDsRes.json()) as { designSystem: { slug: string } }
+      ).designSystem.slug;
+
+      const trashCreate = await fetch(`${baseUrl}/api/projects`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ name: 'Auth Trashed Project', brief: 'Soft-deleted' }),
+      });
+      const trashedId = ((await trashCreate.json()) as { project: ProjectRecord }).project.id;
+      await fetch(`${baseUrl}/api/projects/${encodeURIComponent(trashedId)}`, {
+        method: 'DELETE',
+        headers: { Cookie: ownerCookie },
+      });
+
+      chromeProc = spawn(
+        chromeBin,
+        [
+          '--headless=new',
+          '--disable-gpu',
+          '--no-sandbox',
+          '--hide-scrollbars',
+          `--remote-debugging-port=${cdpPort}`,
+          `--user-data-dir=${profileDir}`,
+          'about:blank',
+        ],
+        { stdio: 'ignore' }
+      );
+
+      let wsUrl = '';
+      for (let i = 0; i < 60; i += 1) {
+        try {
+          const r = await fetch(`http://127.0.0.1:${cdpPort}/json/list`);
+          const list = (await r.json()) as Array<{ type?: string; webSocketDebuggerUrl?: string }>;
+          const page = list.find((t) => t.type === 'page');
+          if (page?.webSocketDebuggerUrl) {
+            wsUrl = page.webSocketDebuggerUrl;
+            break;
+          }
+        } catch {
+          // wait
+        }
+        await new Promise((r) => setTimeout(r, 120));
+      }
+      assert.ok(wsUrl, 'Failed to obtain CDP WebSocket URL');
+
+      ws = new WebSocket(wsUrl);
+      await new Promise<void>((resolve, reject) => {
+        ws!.addEventListener('open', () => resolve(), { once: true });
+        ws!.addEventListener('error', () => reject(new Error('CDP WS connect failed')), {
+          once: true,
+        });
+      });
+
+      let idSeq = 1;
+      const hydrationOrPageErrors: string[] = [];
+      const pending = new Map<
+        number,
+        { resolve: (v: unknown) => void; reject: (e: Error) => void }
+      >();
+      ws.addEventListener('message', (ev) => {
+        const msg = JSON.parse(String(ev.data)) as {
+          id?: number;
+          method?: string;
+          params?: Record<string, unknown>;
+          result?: unknown;
+          error?: { message?: string };
+        };
+        if (typeof msg.id === 'number' && pending.has(msg.id)) {
+          const p = pending.get(msg.id)!;
+          pending.delete(msg.id);
+          if (msg.error) p.reject(new Error(msg.error.message || 'CDP error'));
+          else p.resolve(msg.result);
+          return;
+        }
+        if (msg.method === 'Runtime.exceptionThrown') {
+          const details = msg.params?.exceptionDetails as
+            | { text?: string; url?: string; exception?: { description?: string } }
+            | undefined;
+          hydrationOrPageErrors.push(
+            `Uncaught exception: ${details?.exception?.description || details?.text || 'unknown'} (${details?.url || ''})`
+          );
+        } else if (msg.method === 'Runtime.consoleAPICalled') {
+          const type = String(msg.params?.type || '');
+          if (type === 'error') {
+            const args = (msg.params?.args as Array<{ value?: unknown; description?: string }>) || [];
+            const text = args.map((a) => String(a.value ?? a.description ?? '')).join(' ');
+            if (/hydration|minified react error #(?:418|423|425)|did not match/i.test(text)) {
+              hydrationOrPageErrors.push(`Hydration error: ${text}`);
+            }
+          }
+        }
+      });
+
+      const send = (method: string, params: Record<string, unknown> = {}) =>
+        new Promise<Record<string, unknown>>((resolve, reject) => {
+          const id = idSeq++;
+          pending.set(id, {
+            resolve: (v) => resolve((v || {}) as Record<string, unknown>),
+            reject,
+          });
+          ws!.send(JSON.stringify({ id, method, params }));
+        });
+
+      const evalJs = async <T = unknown>(expression: string): Promise<T> => {
+        const r = (await send('Runtime.evaluate', {
+          expression,
+          returnByValue: true,
+          awaitPromise: true,
+        })) as {
+          result?: { value?: T };
+          exceptionDetails?: { text?: string; exception?: { description?: string } };
+        };
+        if (r.exceptionDetails) {
+          throw new Error(
+            r.exceptionDetails.exception?.description ||
+              r.exceptionDetails.text ||
+              'Runtime.evaluate error'
+          );
+        }
+        return r.result?.value as T;
+      };
+
+      const waitFor = async (label: string, predicateExpr: string, timeoutMs = 10_000) => {
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+          try {
+            const ok = await evalJs<boolean>(predicateExpr);
+            if (ok) return;
+          } catch {
+            // ignore transient reload eval race
+          }
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        const diag = await evalJs<string>(
+          `JSON.stringify({ url: location.href, h1: document.querySelector('h1')?.textContent })`
+        ).catch(() => 'unavailable');
+        throw new Error(`Timed out waiting for [${label}] (${diag})`);
+      };
+
+      const hardReload = async (label: string, extraPredicate = 'true') => {
+        await evalJs('window.__hdReloadSentinel = true;');
+        await send('Page.reload', { ignoreCache: true });
+        await waitFor(
+          label,
+          `!window.__hdReloadSentinel && document.readyState === 'complete' && (${extraPredicate})`
+        );
+      };
+
+      const loginViaModal = async (email: string, password: string) => {
+        await waitFor('AuthModal login form ready', `document.querySelectorAll('[role="dialog"] input').length >= 2`);
+        await evalJs(`(() => {
+          const inputs = [...document.querySelectorAll('[role="dialog"] input')];
+          const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+          setter.call(inputs[0], ${JSON.stringify(email)});
+          inputs[0].dispatchEvent(new Event('input', { bubbles: true }));
+          setter.call(inputs[1], ${JSON.stringify(password)});
+          inputs[1].dispatchEvent(new Event('input', { bubbles: true }));
+          document.querySelector('[role="dialog"] button[type="submit"]').click();
+        })()`);
+      };
+
+      await send('Page.enable');
+      await send('Runtime.enable');
+      await send('Network.enable');
+      await send('Emulation.setDeviceMetricsOverride', {
+        width: 1280,
+        height: 860,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
+
+      // 1. Unauthenticated `/trash` stays at `/trash` without 401 redirect or fake session-expired toast, then loads trashed projects on login!
+      await send('Page.navigate', { url: `${baseUrl}/trash` });
+      await waitFor(
+        'Unauthenticated /trash opened AuthModal without resetting pathname',
+        `Boolean(window.__odEarlyHydrated) && location.pathname === '/trash' && Boolean(document.querySelector('[role="dialog"]'))`
+      );
+      await new Promise((r) => setTimeout(r, 400));
+      const trashPreLogin = await evalJs<{ pathname: string; hasExpiredToast: boolean }>(
+        `({ pathname: location.pathname, hasExpiredToast: document.body.innerText.includes('会话已失效') })`
+      );
+      assert.equal(trashPreLogin.pathname, '/trash');
+      assert.equal(trashPreLogin.hasExpiredToast, false);
+
+      await loginViaModal('alice@example.com', 'Password123!');
+      await waitFor(
+        'Post-login /trash loaded trashed project card cleanly',
+        `location.pathname === '/trash' && Boolean(document.querySelector('[data-trashed-project-id="${trashedId}"]'))`
+      );
+
+      // 2. Unauthenticated `/projects?folder=Core&tag=Q1` preserves folder & tag filters after login!
+      await send('Network.clearBrowserCookies');
+      await send('Page.navigate', { url: `${baseUrl}/projects?folder=Core&tag=Q1` });
+      await loginViaModal('alice@example.com', 'Password123!');
+      await waitFor(
+        'Post-login /projects?folder=Core&tag=Q1 preserved folder & tag filters',
+        `location.pathname === '/projects' &&
+          location.search.includes('folder=Core') &&
+          location.search.includes('tag=Q1') &&
+          Boolean(document.querySelector('[data-project-card-id="${proj.id}"]'))`
+      );
+
+      // 3. Unauthenticated `/p/<id>?view=code&split=0&files=1&viewport=mobile&panel=tweaks` preserves full workspace query after login!
+      await send('Network.clearBrowserCookies');
+      await send('Page.navigate', {
+        url: `${baseUrl}/p/${encodeURIComponent(proj.id)}?view=code&split=0&files=1&viewport=mobile&panel=tweaks`,
+      });
+      await loginViaModal('alice@example.com', 'Password123!');
+      await waitFor(
+        'Post-login /p/[id] restored Code Editor + split=0 + Files drawer + mobile viewport + Tweaks drawer',
+        `location.pathname === '/p/${proj.id}' &&
+          location.search.includes('view=code') &&
+          location.search.includes('split=0') &&
+          location.search.includes('files=1') &&
+          location.search.includes('viewport=mobile') &&
+          location.search.includes('panel=tweaks') &&
+          Boolean(document.querySelector('[data-tweaks-drawer="true"]'))`
+      );
+
+      // 4. Signed-in AccountWorkspacePanel `?modal=account&acctTab=members` persists across Hard Reload!
+      await send('Page.navigate', { url: `${baseUrl}/design-systems` });
+      await waitFor('Loaded /design-systems as signed-in Owner', `Boolean(window.__odEarlyHydrated) && location.pathname === '/design-systems'`);
+      await evalJs(`document.querySelector('[data-hidesign-account-trigger="true"]').click()`);
+      await waitFor('Account modal opened & synced modal=account', `location.search.includes('modal=account') && Boolean(document.querySelector('[data-account-tab="members"]'))`);
+      await evalJs(`document.querySelector('[data-account-tab="members"]').click()`);
+      await waitFor('Account modal synced acctTab=members', `location.search.includes('acctTab=members')`);
+      await hardReload(
+        'Hard reload preserved AccountWorkspacePanel on members tab',
+        `Boolean(window.__odEarlyHydrated) &&
+          location.pathname === '/design-systems' &&
+          location.search.includes('modal=account') &&
+          location.search.includes('acctTab=members') &&
+          (document.querySelector('[role="dialog"]')?.textContent || '').includes('Bob Viewer')`
+      );
+
+      // 5. Read-Only Viewer (`bob@example.com`) RBAC deep-link downgrades & stage/screen reload persistence!
+      // Opening `/p/[id]` first auto-switches Bob's new browser session to Alice's workspace where Bob is `role: 'viewer'`.
+      await send('Network.clearBrowserCookies');
+      await send('Page.navigate', {
+        url: `${baseUrl}/p/${encodeURIComponent(proj.id)}?stage=prototype&screen=detail.html&panel=tweaks`,
+      });
+      await loginViaModal('bob@example.com', 'Password123!');
+      await waitFor(
+        'Viewer post-login on /p/[id]?stage=prototype&screen=detail.html&panel=tweaks auto-switched workspace, suppressed tweaks drawer, and preserved stage & detail.html',
+        `Boolean(window.__odEarlyHydrated) &&
+          location.pathname === '/p/${proj.id}' &&
+          location.search.includes('stage=prototype') &&
+          location.search.includes('screen=detail.html') &&
+          !location.search.includes('panel=tweaks') &&
+          !document.querySelector('[data-tweaks-drawer="true"]') &&
+          [...document.querySelectorAll('button')].some((b) => b.getAttribute('aria-current') === 'page' && (b.textContent || '').includes('详情页'))`
+      );
+      await hardReload(
+        'Viewer hard reload preserved stage=prototype & screen=detail.html',
+        `Boolean(window.__odEarlyHydrated) &&
+          location.search.includes('stage=prototype') &&
+          location.search.includes('screen=detail.html') &&
+          [...document.querySelectorAll('button')].some((b) => b.getAttribute('aria-current') === 'page' && (b.textContent || '').includes('详情页'))`
+      );
+
+      await send('Page.navigate', {
+        url: `${baseUrl}/design-systems?ds=${encodeURIComponent(customDsSlug)}&tab=edit`,
+      });
+      await waitFor(
+        'Viewer on /design-systems?ds=custom&tab=edit downgraded tab=edit to specimen',
+        `Boolean(window.__odEarlyHydrated) &&
+          location.pathname === '/design-systems' &&
+          location.search.includes('ds=${customDsSlug}') &&
+          !location.search.includes('tab=edit') &&
+          Boolean(document.querySelector('[role="dialog"]'))`
+      );
+
+      assert.deepEqual(
+        hydrationOrPageErrors,
+        [],
+        `Expected zero hydration/page errors in accounts-mode E2E session, got:\n${hydrationOrPageErrors.join('\n')}`
       );
     } finally {
       try {

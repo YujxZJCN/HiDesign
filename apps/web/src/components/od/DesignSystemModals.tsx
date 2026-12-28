@@ -229,6 +229,9 @@ export const DesignSystemPreviewModal: React.FC<{
   onDuplicated?: (item: DesignSystemCatalogItem, catalog?: AssetCatalog) => void;
   onDeleted?: (slug: string, catalog?: AssetCatalog) => void;
   onTabChange?: (tab: DesignSystemModalTab) => void;
+  onRegisterCloseGuard?: (
+    guard: { isDirty: () => boolean; promptClose: () => void } | null
+  ) => void;
   onRequireAuth?: () => void;
   onClose: () => void;
 }> = ({
@@ -243,6 +246,7 @@ export const DesignSystemPreviewModal: React.FC<{
   onDuplicated,
   onDeleted,
   onTabChange,
+  onRegisterCloseGuard,
   onRequireAuth,
   onClose,
 }) => {
@@ -319,6 +323,17 @@ export const DesignSystemPreviewModal: React.FC<{
         draftTokensCss !== bundle.tokensCss)
   );
   isDirtyRef.current = isDirty;
+
+  useEffect(() => {
+    if (!open || !item || !onRegisterCloseGuard) return;
+    onRegisterCloseGuard({
+      isDirty: () => isDirtyRef.current,
+      promptClose: () => setConfirmClose(true),
+    });
+    return () => {
+      onRegisterCloseGuard(null);
+    };
+  }, [open, item, onRegisterCloseGuard]);
 
   const lastHydratedSigRef = useRef<string | null>(null);
 

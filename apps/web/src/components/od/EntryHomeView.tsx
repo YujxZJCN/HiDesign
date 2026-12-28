@@ -1159,7 +1159,7 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
     [designSystems, locale]
   );
   useEffect(() => {
-    if (!catalog) return;
+    if (!catalog || !projectsHydrated) return;
     if (dsCategory === '__custom__' && customDesignSystemCount === 0) {
       setDsCategory('all');
     } else if (
@@ -1169,13 +1169,13 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
     ) {
       setDsCategory('all');
     }
-  }, [catalog, dsCategory, customDesignSystemCount, dsFacets.categories]);
+  }, [catalog, projectsHydrated, dsCategory, customDesignSystemCount, dsFacets.categories]);
   useEffect(() => {
-    if (!catalog) return;
+    if (!catalog || !projectsHydrated) return;
     if (dsSourceFilter !== 'all' && dsFacets.sourceCounts[dsSourceFilter] === 0) {
       setDsSourceFilter('all');
     }
-  }, [catalog, dsSourceFilter, dsFacets.sourceCounts]);
+  }, [catalog, projectsHydrated, dsSourceFilter, dsFacets.sourceCounts]);
   const filteredDesignSystems = useMemo(
     () =>
       designSystems.filter(
