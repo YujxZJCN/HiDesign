@@ -5582,25 +5582,33 @@ export const OpenDesignApp: React.FC<{
     }
   };
 
-  const handleClearVault = async () => {
-    const res = await fetch('/api/settings/byok', { method: 'DELETE' });
-    if (res.status === 401) {
-      handleUnauthorized();
-      return;
+  const handleClearVault = async (): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      const res = await fetch('/api/settings/byok', { method: 'DELETE' });
+      if (res.status === 401) {
+        handleUnauthorized();
+        return { ok: false, error: '会话已失效，请重新认证后再保存' };
+      }
+      if (!res.ok) {
+        const errJson = (await res.json().catch(() => ({}))) as { error?: string };
+        const errMsg = errJson.error || '清除模型配置失败';
+        notify(errMsg);
+        return { ok: false, error: errMsg };
+      }
+      setVaultStatus({ configured: false });
+      setByok(DEFAULT_BYOK);
+      notify('已清除模型配置');
+      return { ok: true };
+    } catch {
+      const errMsg = '清除模型配置失败';
+      notify(errMsg);
+      return { ok: false, error: errMsg };
     }
-    if (!res.ok) {
-      const errJson = (await res.json().catch(() => ({}))) as { error?: string };
-      notify(errJson.error || '清除模型配置失败');
-      return;
-    }
-    setVaultStatus({ configured: false });
-    setByok(DEFAULT_BYOK);
-    notify('已清除模型配置');
   };
 
   // Switch cleanly between strictly user-saved models stored in the workspace vault
   const handleSelectSavedModel = useCallback(
-    async (modelId: string) => {
+    async (modelId: string): Promise<{ ok: boolean; error?: string }> => {
       try {
         const res = await fetch('/api/settings/byok', {
           method: 'PATCH',
@@ -5609,7 +5617,7 @@ export const OpenDesignApp: React.FC<{
         });
         if (res.status === 401) {
           handleUnauthorized();
-          return;
+          return { ok: false, error: '会话已失效，请重新认证后再保存' };
         }
         const json = (await res.json().catch(() => ({}))) as {
           vault?: ByokVaultStatus;
@@ -5627,11 +5635,15 @@ export const OpenDesignApp: React.FC<{
           notify(
             `已切换模型：${formatModelDisplayLabel(json.vault.provider, json.vault.model)}`
           );
-        } else {
-          notify(json.error || '切换模型失败');
+          return { ok: true };
         }
+        const errMsg = json.error || '切换模型失败';
+        notify(errMsg);
+        return { ok: false, error: errMsg };
       } catch {
-        notify('切换模型失败，请检查网络连接');
+        const errMsg = '切换模型失败，请检查网络连接';
+        notify(errMsg);
+        return { ok: false, error: errMsg };
       }
     },
     [handleUnauthorized, notify]
@@ -5642,7 +5654,7 @@ export const OpenDesignApp: React.FC<{
       fastModelId?: string | null;
       flagshipModelId?: string | null;
       autoFailoverEnabled?: boolean;
-    }) => {
+    }): Promise<{ ok: boolean; error?: string }> => {
       try {
         const res = await fetch('/api/settings/byok', {
           method: 'PATCH',
@@ -5651,7 +5663,7 @@ export const OpenDesignApp: React.FC<{
         });
         if (res.status === 401) {
           handleUnauthorized();
-          return;
+          return { ok: false, error: '会话已失效，请重新认证后再保存' };
         }
         const json = (await res.json().catch(() => ({}))) as {
           vault?: ByokVaultStatus;
@@ -5660,25 +5672,29 @@ export const OpenDesignApp: React.FC<{
         if (res.ok && json.vault) {
           setVaultStatus(json.vault);
           notify('已更新任务模型分配');
-        } else {
-          notify(json.error || '更新模型路由策略失败');
+          return { ok: true };
         }
+        const errMsg = json.error || '更新模型路由策略失败';
+        notify(errMsg);
+        return { ok: false, error: errMsg };
       } catch {
-        notify('更新模型路由策略失败，请检查网络连接');
+        const errMsg = '更新模型路由策略失败，请检查网络连接';
+        notify(errMsg);
+        return { ok: false, error: errMsg };
       }
     },
     [handleUnauthorized, notify]
   );
 
   const handleDeleteSavedModel = useCallback(
-    async (modelId: string) => {
+    async (modelId: string): Promise<{ ok: boolean; error?: string }> => {
       try {
         const res = await fetch(`/api/settings/byok?modelId=${encodeURIComponent(modelId)}`, {
           method: 'DELETE',
         });
         if (res.status === 401) {
           handleUnauthorized();
-          return;
+          return { ok: false, error: '会话已失效，请重新认证后再保存' };
         }
         const json = (await res.json().catch(() => ({}))) as {
           vault?: ByokVaultStatus;
@@ -5698,11 +5714,15 @@ export const OpenDesignApp: React.FC<{
             setByok(DEFAULT_BYOK);
           }
           notify('已移除该模型配置');
-        } else {
-          notify(json.error || '移除模型失败');
+          return { ok: true };
         }
+        const errMsg = json.error || '移除模型失败';
+        notify(errMsg);
+        return { ok: false, error: errMsg };
       } catch {
-        notify('移除模型失败，请检查网络连接');
+        const errMsg = '移除模型失败，请检查网络连接';
+        notify(errMsg);
+        return { ok: false, error: errMsg };
       }
     },
     [handleUnauthorized, notify]

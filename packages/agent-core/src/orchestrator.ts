@@ -4448,8 +4448,8 @@ export async function streamCloudDesignAgent(
     if (hasIncomingImages && !resolvedModel.visionSupported) {
       visionDegradeNotice =
         runLocale === 'en'
-          ? `Note: Active model "${resolvedModel.modelId}" does not support image input; automatically fell back to text and DOM context (switch to a vision-capable model in "Model Settings" at top-right if needed).`
-          : `提示：当前模型「${resolvedModel.modelId}」不支持图片输入，已自动降级为纯文本与 DOM 结构上下文处理（如需多模态识图，请在右上角「模型配置」中切换支持识图的模型）。`;
+          ? `Note: Active model "${resolvedModel.modelId}" does not support image input; automatically fell back to text and DOM context (switch to an image-capable model in "Model Settings" at top-right if needed).`
+          : `提示：当前模型「${resolvedModel.modelId}」不支持图片输入，已自动降级为纯文本与 DOM 结构上下文处理（如需读取图片，请在右上角「模型配置」中切换支持图片的模型）。`;
       const warnChunk = `${visionDegradeNotice}\n`;
       thinkingAcc += warnChunk;
       emit({ type: 'thinking_delta', delta: warnChunk });

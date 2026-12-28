@@ -2644,7 +2644,7 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
                     const active = m.id === resolvedActiveId;
                     const baseLabel =
                       isLocalCliProvider(m.provider) && m.model === LOCAL_CLI_DEFAULT_MODEL
-                        ? tx('默认模型', 'Default Model')
+                        ? tx('CLI 默认', 'CLI Default')
                         : formatModelDisplayLabel(m.provider, m.model, locale);
                     const hasSameModelCollision = configuredModels.some(
                       (other) =>
@@ -2670,6 +2670,7 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
                         key={m.id}
                         type="button"
                         disabled={!canManageVault && !active}
+                        title={itemLabel}
                         onClick={() => {
                           setModelOpen(false);
                           if (!active && canManageVault) {
