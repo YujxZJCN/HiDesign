@@ -348,25 +348,49 @@ async function renderHtmlViaHeadlessChromiumPdf(
               }
               const frames = Array.from(document.querySelectorAll('iframe'));
               if (frames.length > 0) {
-                await Promise.race([
-                  Promise.all(frames.map(f => new Promise(resolve => {
-                    if (f.dataset && f.dataset.hdLoaded === '1') {
-                      resolve(true);
-                      return;
+                let fontsReadyCount = 0;
+                let resolveAllFrameFonts = null;
+                const allFrameFontsPromise = new Promise(resolve => {
+                  resolveAllFrameFonts = resolve;
+                });
+                const onFrameMsg = ev => {
+                  if (ev && ev.data && ev.data.type === 'HIDESIGN_THUMB_FONTS_READY') {
+                    fontsReadyCount += 1;
+                    if (fontsReadyCount >= frames.length && resolveAllFrameFonts) {
+                      resolveAllFrameFonts(true);
                     }
-                    try {
-                      if (f.contentDocument && f.contentDocument.readyState === 'complete') {
+                  }
+                };
+                window.addEventListener('message', onFrameMsg);
+                try {
+                  await Promise.race([
+                    Promise.all(frames.map(f => new Promise(resolve => {
+                      if (f.dataset && f.dataset.hdLoaded === '1') {
                         resolve(true);
                         return;
                       }
-                    } catch {}
-                    f.addEventListener('load', () => resolve(true), { once: true });
-                    setTimeout(() => resolve(false), 1800);
-                  }))),
-                  new Promise(r => setTimeout(r, 2200)),
-                ]);
+                      try {
+                        if (f.contentDocument && f.contentDocument.readyState === 'complete') {
+                          resolve(true);
+                          return;
+                        }
+                      } catch {}
+                      f.addEventListener('load', () => resolve(true), { once: true });
+                      setTimeout(() => resolve(false), 1800);
+                    }))),
+                    new Promise(r => setTimeout(r, 2200)),
+                  ]);
+                  if (fontsReadyCount < frames.length) {
+                    await Promise.race([
+                      allFrameFontsPromise,
+                      new Promise(r => setTimeout(r, 1500)),
+                    ]);
+                  }
+                } finally {
+                  window.removeEventListener('message', onFrameMsg);
+                }
               }
-              await new Promise(r => setTimeout(r, 180));
+              await new Promise(r => setTimeout(r, 150));
             } catch {}
             return true;
           })()`,

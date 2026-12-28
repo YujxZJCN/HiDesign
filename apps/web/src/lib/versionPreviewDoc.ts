@@ -335,7 +335,7 @@ html[data-hidesign-state="error"][data-hidesign-state-native="false"] #hidesign-
   const baseTokensBlock = [
     cspMetaTag,
     autoWebFontLink,
-    `<style id="hidesign-version-tokens">\n${hoistCssImportsInStyleText(escapeVersionCssStyleClose(tokensCss || ''))}\n:root { --ink: var(--fg, #141413); --radius: var(--radius-md, 6px); }\n</style>`,
+    `<style id="hidesign-version-tokens">\n${hoistCssImportsInStyleText(escapeVersionCssStyleClose(tokensCss || ''))}\n:root { --ink: var(--fg, #141413); --radius: var(--radius-md, 6px); --font: var(--font-body); --font-sans: var(--font-body); --font-heading: var(--font-display); --mono: var(--font-mono); }\n</style>`,
   ]
     .filter(Boolean)
     .join('\n');
@@ -707,6 +707,7 @@ html[data-hidesign-state="error"][data-hidesign-state-native="false"] #hidesign-
   var ORIG_DARK = ${safeOrigDark};
   var MANAGED_TOKEN_KEYS = ${safeManagedKeys};
   var INITIAL_CSS_VARS = ${safeInitialCssVars};
+  ${buildRuntimeDynamicWebFontLoaderJs()}
   try {
     window.alert = function(){};
     window.confirm = function(){ return false; };
@@ -912,14 +913,18 @@ html[data-hidesign-state="error"][data-hidesign-state-native="false"] #hidesign-
     var docEl = document.documentElement;
     if (!docEl || !docEl.style || typeof docEl.style.setProperty !== 'function') return false;
     var map = cssVars && typeof cssVars === 'object' ? cssVars : null;
+    var fontSamples = [];
     for (var i = 0; i < MANAGED_TOKEN_KEYS.length; i++) {
       var k = MANAGED_TOKEN_KEYS[i];
       if (!map || !Object.prototype.hasOwnProperty.call(map, k) || map[k] === '' || map[k] == null) {
         if (typeof docEl.style.removeProperty === 'function') docEl.style.removeProperty(k);
       } else {
-        docEl.style.setProperty(k, String(map[k]));
+        var strVal = String(map[k]);
+        docEl.style.setProperty(k, strVal);
+        if (k === '--font' || k === '--mono' || k.indexOf('--font-') === 0) fontSamples.push(strVal);
       }
     }
+    if (fontSamples.length > 0) ensureDynamicGoogleFonts(fontSamples.join('; '));
     return true;
   }
 
@@ -966,6 +971,7 @@ html[data-hidesign-state="error"][data-hidesign-state-native="false"] #hidesign-
             (document.head || document.documentElement).appendChild(styleEl);
           }
           styleEl.textContent = fbCss;
+          ensureDynamicGoogleFonts(fbCss);
         } else if (styleEl) {
           styleEl.textContent = '';
         }
@@ -980,6 +986,7 @@ html[data-hidesign-state="error"][data-hidesign-state-native="false"] #hidesign-
           (document.head || document.documentElement).appendChild(styleEl);
         }
         styleEl.textContent = nextCss;
+        ensureDynamicGoogleFonts(nextCss);
       } else if (styleEl) {
         styleEl.textContent = '';
       }

@@ -179,10 +179,10 @@ function parseAndValidateBrandDataUrl(
 
   if (kind === 'font') {
     if (!ALLOWED_FONT_MIMES.has(rawMime)) {
-      throw new Error('自定义品牌字体仅支持 .woff2 格式');
+      throw new Error('自定义品牌字体仅支持 .woff2 / .woff / .ttf / .otf 格式');
     }
     if (decoded.length < 16) {
-      throw new Error('无效的 .woff2 字体文件（缺少 wOF2 文件头签名）');
+      throw new Error('无效的字体文件（需包含有效的 wOF2 / wOFF / TTF / OTTO 文件头签名）');
     }
     const b0 = decoded[0];
     const b1 = decoded[1];
@@ -206,7 +206,7 @@ function parseAndValidateBrandDataUrl(
       detectedMime = 'font/otf';
     }
     if (!detectedMime) {
-      throw new Error('无效的 .woff2 字体文件（缺少 wOF2 文件头签名）');
+      throw new Error('无效的字体文件（需包含有效的 wOF2 / wOFF / TTF / OTTO 文件头签名）');
     }
     const normalizedDataUrl = `data:${detectedMime};base64,${decoded.toString('base64')}`;
     return {

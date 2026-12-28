@@ -58,8 +58,8 @@
   --danger:  #f3727f;                 /* negative red — error states */
 
   /* ─── Typography ───────────────────────────────────────────────── */
-  --font-display: "SpotifyMixUITitle", "CircularSp", "Helvetica Neue", Helvetica, Arial, sans-serif;
-  --font-body:    "SpotifyMixUI", "CircularSp", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --font-display: "SpotifyMixUITitle", "CircularSp", "Plus Jakarta Sans", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --font-body:    "SpotifyMixUI", "CircularSp", "Plus Jakarta Sans", "Helvetica Neue", Helvetica, Arial, sans-serif;
   --font-mono:    ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
   /* Type scale — DESIGN.md §Typography.

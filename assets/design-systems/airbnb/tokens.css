@@ -138,10 +138,10 @@
    * family itself, never from typeface mixing. Mono is a generic
    * stack for kbd, tabular metrics, and the rare code label. */
   --font-display:
-    "Airbnb Cereal VF", "Airbnb Cereal App", Circular,
+    "Airbnb Cereal VF", "Airbnb Cereal App", Circular, "Plus Jakarta Sans",
     -apple-system, system-ui, "Helvetica Neue", Roboto, sans-serif;
   --font-body:
-    "Airbnb Cereal VF", "Airbnb Cereal App", Circular,
+    "Airbnb Cereal VF", "Airbnb Cereal App", Circular, "Plus Jakarta Sans",
     -apple-system, system-ui, "Helvetica Neue", Roboto, sans-serif;
   --font-mono:
     ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Monaco,
