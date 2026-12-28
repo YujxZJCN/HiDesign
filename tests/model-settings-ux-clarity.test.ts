@@ -1,12 +1,24 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import fsSync from 'node:fs';
+import fs from 'node:fs/promises';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import test from 'node:test';
+import { formatModelErrorForUser } from '@hidesign/agent-core';
 import {
   LOCAL_CLI_DEFAULT_MODEL,
   type ByokProviderConfig,
   type ByokVaultStatus,
 } from '@hidesign/shared';
+import {
+  ensureEnglishExactCatalogLoaded,
+  translateUiText,
+  UI_LOCALE_COOKIE_NAME,
+} from '@hidesign/shared/i18n';
 import { ModelSettingsModal } from '../apps/web/src/components/StudioModals';
 import { I18nProvider } from '../apps/web/src/lib/i18n';
 
@@ -405,3 +417,494 @@ test('ModelSettingsModal covers 0-model onboarding, gateway collision suffixes, 
   assertZeroLeakedCjk('read-only empty EN', readOnlyEmptyEn);
   assert.ok(readOnlyEmptyEn.includes('No models are configured in this workspace yet.'));
 });
+
+test('Review hardening: pill & remove tooltips never leak raw "default" sentinel, Section 3 header disambiguates gateway & cross-provider collisions, and image-input hints avoid legacy jargon', async () => {
+  await ensureEnglishExactCatalogLoaded();
+
+  const collisionVault: ByokVaultStatus = {
+    configured: true,
+    provider: 'openai',
+    model: 'gpt-4o',
+    baseUrl: 'https://relay.example.com/v1',
+    keyPreview: 'sk-rela•••2222',
+    activeModelId: 'openai::gpt-4o::relay123',
+    savedModels: [
+      {
+        id: 'openai::gpt-4o::relay123',
+        provider: 'openai',
+        model: 'gpt-4o',
+        baseUrl: 'https://relay.example.com/v1',
+        keyPreview: 'sk-rela•••2222',
+        visionSupported: true,
+        updatedAt: '2026-12-28T08:10:00.000Z',
+      },
+      {
+        id: 'openai::gpt-4o',
+        provider: 'openai',
+        model: 'gpt-4o',
+        keyPreview: 'sk-offi•••1111',
+        visionSupported: true,
+        updatedAt: '2026-12-28T08:09:00.000Z',
+      },
+      {
+        id: `local-codex::${LOCAL_CLI_DEFAULT_MODEL}`,
+        provider: 'local-codex',
+        model: LOCAL_CLI_DEFAULT_MODEL,
+        keyPreview: '本地 CLI 授权',
+        visionSupported: true,
+        updatedAt: '2026-12-28T08:08:00.000Z',
+      },
+      {
+        id: `local-claude::${LOCAL_CLI_DEFAULT_MODEL}`,
+        provider: 'local-claude',
+        model: LOCAL_CLI_DEFAULT_MODEL,
+        keyPreview: '本地 CLI 授权',
+        visionSupported: true,
+        updatedAt: '2026-12-28T08:07:00.000Z',
+      },
+      {
+        id: 'openai::gpt-5.2-pro',
+        provider: 'openai',
+        model: 'gpt-5.2-pro',
+        keyPreview: 'sk-offi•••1111',
+        visionSupported: true,
+        updatedAt: '2026-12-28T08:06:00.000Z',
+      },
+      {
+        id: 'local-codex::gpt-5.2-pro',
+        provider: 'local-codex',
+        model: 'gpt-5.2-pro',
+        keyPreview: '本地 CLI 授权',
+        visionSupported: true,
+        updatedAt: '2026-12-28T08:05:00.000Z',
+      },
+    ],
+  };
+
+  // 1. Active gateway-colliding model disambiguates Section 3 header + pill/remove titles in ZH & EN
+  const activeGatewayCfg: ByokProviderConfig = {
+    provider: 'openai',
+    model: 'gpt-4o',
+    baseUrl: 'https://relay.example.com/v1',
+    apiKey: '',
+    visionSupported: true,
+  };
+  const zhGatewayHtml = renderModal('zh', {
+    open: true,
+    config: activeGatewayCfg,
+    vaultStatus: collisionVault,
+    usage: null,
+    canManageVault: true,
+    onSaveVault: asyncNoop,
+    onSelectSavedModel: asyncNoop,
+    onDeleteSavedModel: asyncNoop,
+    onUpdateModelRouting: asyncNoop,
+    onClearVault: asyncNoop,
+    onClose: noop,
+  });
+  assert.equal(zhGatewayHtml.includes('移除 default'), false);
+  assert.ok(zhGatewayHtml.includes('title="移除 CLI 默认 · Codex 本地"'));
+  assert.ok(zhGatewayHtml.includes('title="移除 CLI 默认 · Claude 本地"'));
+  assert.ok(zhGatewayHtml.includes('title="移除 gpt-4o (relay.example.com) · OpenAI"'));
+  assert.ok(zhGatewayHtml.includes('title="移除 gpt-4o (官方直连) · OpenAI"'));
+  assert.ok(zhGatewayHtml.includes('>gpt-4o (relay.example.com)<'));
+
+  const enGatewayHtml = renderModal('en', {
+    open: true,
+    config: activeGatewayCfg,
+    vaultStatus: collisionVault,
+    usage: null,
+    canManageVault: true,
+    onSaveVault: asyncNoop,
+    onSelectSavedModel: asyncNoop,
+    onDeleteSavedModel: asyncNoop,
+    onUpdateModelRouting: asyncNoop,
+    onClearVault: asyncNoop,
+    onClose: noop,
+  });
+  assertZeroLeakedCjk('collision hardening EN', enGatewayHtml);
+  assert.equal(enGatewayHtml.includes('Remove default'), false);
+  assert.ok(enGatewayHtml.includes('title="Remove CLI Default · Codex Local"'));
+  assert.ok(enGatewayHtml.includes('title="Remove CLI Default · Claude Local"'));
+  assert.ok(enGatewayHtml.includes('title="Remove gpt-4o (relay.example.com) · OpenAI"'));
+  assert.ok(enGatewayHtml.includes('title="Remove gpt-4o (Official) · OpenAI"'));
+  assert.ok(enGatewayHtml.includes('>gpt-4o (relay.example.com)<'));
+
+  // 2. Cross-provider same model ID (`gpt-5.2-pro` across OpenAI & Codex Local) disambiguates Section 3 header
+  const crossProviderCfg: ByokProviderConfig = {
+    provider: 'local-codex',
+    model: 'gpt-5.2-pro',
+    apiKey: '',
+  };
+  const crossProviderEnHtml = renderModal('en', {
+    open: true,
+    config: crossProviderCfg,
+    vaultStatus: {
+      ...collisionVault,
+      provider: 'local-codex',
+      model: 'gpt-5.2-pro',
+      baseUrl: undefined,
+      activeModelId: 'local-codex::gpt-5.2-pro',
+    },
+    usage: null,
+    canManageVault: true,
+    onSaveVault: asyncNoop,
+    onSelectSavedModel: asyncNoop,
+    onDeleteSavedModel: asyncNoop,
+    onUpdateModelRouting: asyncNoop,
+    onClearVault: asyncNoop,
+    onClose: noop,
+  });
+  assertZeroLeakedCjk('cross-provider header EN', crossProviderEnHtml);
+  assert.ok(crossProviderEnHtml.includes('>gpt-5.2-pro · Codex Local<'));
+
+  // 3. Image-input diagnostic hint aligns with renamed "图片输入" terminology and translates cleanly
+  const imgDiag = formatModelErrorForUser(
+    new Error('This endpoint does not support image content_type'),
+    'openai',
+    'deepseek-flash'
+  );
+  assert.equal(imgDiag.hint?.includes('多模态识图'), false);
+  assert.ok(imgDiag.hint?.includes('支持图片输入'));
+  const translatedHint = translateUiText(imgDiag.hint || '', 'en');
+  assert.equal(CJK_RE.test(translatedHint), false);
+  assert.ok(translatedHint.includes('Model Settings'));
+});
+
+function findChromeBinary(): string | null {
+  const candidates = [
+    process.env.CHROME_BIN,
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Chromium.app/Contents/MacOS/Chromium',
+    '/usr/bin/google-chrome',
+    '/usr/bin/google-chrome-stable',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+  ].filter(Boolean) as string[];
+  for (const p of candidates) {
+    if (fsSync.existsSync(p)) return p;
+  }
+  return null;
+}
+
+function getFreePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.on('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address();
+      if (addr && typeof addr === 'object') {
+        const port = addr.port;
+        srv.close(() => resolve(port));
+      } else {
+        srv.close(() => reject(new Error('Failed to allocate free port')));
+      }
+    });
+  });
+}
+
+test(
+  'Real Headless Chrome E2E (RUN_CHROME_E2E=1): ModelSettingsModal 360px long-gateway collision overflow guard & PATCH /api/settings/byok 500 pill-switch rollback + inline error',
+  { skip: process.env.RUN_CHROME_E2E !== '1' },
+  async () => {
+    const chromeBin = findChromeBinary();
+    assert.ok(chromeBin, 'Expected Google Chrome / Chromium binary when RUN_CHROME_E2E=1');
+    assert.ok(
+      fsSync.existsSync(path.join(process.cwd(), 'apps/web/.next/BUILD_ID')),
+      'Expected apps/web/.next/BUILD_ID (run `npm run build` before RUN_CHROME_E2E=1)'
+    );
+
+    const tmpDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hd-model-ux-e2e-data-'));
+    const profileDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hd-model-ux-e2e-chrome-'));
+    const nextPort = await getFreePort();
+    const cdpPort = await getFreePort();
+    let nextProc: ReturnType<typeof spawn> | null = null;
+    let chromeProc: ReturnType<typeof spawn> | null = null;
+    let ws: WebSocket | null = null;
+
+    try {
+      nextProc = spawn(process.execPath, ['server.mjs', '--prod', '--port', String(nextPort)], {
+        cwd: path.join(process.cwd(), 'apps/web'),
+        env: {
+          ...process.env,
+          NODE_ENV: 'production',
+          NODE_OPTIONS: '--no-experimental-webstorage',
+          HIDESIGN_DATA_DIR: tmpDataDir,
+          HIDESIGN_AUTH_MODE: 'none',
+          HIDESIGN_ENCRYPTION_KEY:
+            '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+        },
+        stdio: 'ignore',
+      });
+
+      let ready = false;
+      for (let i = 0; i < 80; i += 1) {
+        try {
+          const r = await fetch(`http://127.0.0.1:${nextPort}/api/health`);
+          if (r.ok) {
+            ready = true;
+            break;
+          }
+        } catch {
+          // wait for server
+        }
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      assert.ok(ready, 'Isolated production server failed to become ready');
+
+      const seedProfiles = [
+        { provider: 'local-claude', model: LOCAL_CLI_DEFAULT_MODEL, apiKey: '' },
+        { provider: 'local-codex', model: 'gpt-5.2-pro', apiKey: '' },
+        {
+          provider: 'openai',
+          model: 'deepseek-flash',
+          baseUrl: 'https://very-long-enterprise-llm-gateway-primary.example.com/v1',
+          apiKey: 'sk-demo-000000000001',
+          visionSupported: false,
+        },
+        {
+          provider: 'openai',
+          model: 'gpt-5.2-pro',
+          baseUrl: 'https://very-long-enterprise-llm-gateway-primary.example.com/v1',
+          apiKey: 'sk-demo-000000000001',
+          visionSupported: true,
+        },
+        { provider: 'openai', model: 'gpt-4o', apiKey: 'sk-demo-000000000002' },
+        {
+          provider: 'openai',
+          model: 'gpt-4o',
+          baseUrl: 'https://very-long-enterprise-llm-gateway-primary.example.com/v1',
+          apiKey: 'sk-demo-000000000001',
+          visionSupported: true,
+        },
+      ];
+      for (const m of seedProfiles) {
+        const res = await fetch(`http://127.0.0.1:${nextPort}/api/settings/byok`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(m),
+        });
+        assert.equal(res.ok, true);
+      }
+
+      chromeProc = spawn(
+        chromeBin,
+        [
+          '--headless=new',
+          '--disable-gpu',
+          '--no-sandbox',
+          '--hide-scrollbars',
+          `--remote-debugging-port=${cdpPort}`,
+          `--user-data-dir=${profileDir}`,
+          'about:blank',
+        ],
+        { stdio: 'ignore' }
+      );
+
+      let wsUrl = '';
+      for (let i = 0; i < 60; i += 1) {
+        try {
+          const r = await fetch(`http://127.0.0.1:${cdpPort}/json/list`);
+          const list = (await r.json()) as Array<{ type?: string; webSocketDebuggerUrl?: string }>;
+          const page = list.find((t) => t.type === 'page');
+          if (page?.webSocketDebuggerUrl) {
+            wsUrl = page.webSocketDebuggerUrl;
+            break;
+          }
+        } catch {
+          // wait for cdp
+        }
+        await new Promise((r) => setTimeout(r, 120));
+      }
+      assert.ok(wsUrl, 'Failed to obtain CDP WebSocket URL');
+
+      ws = new WebSocket(wsUrl);
+      await new Promise<void>((resolve, reject) => {
+        ws!.addEventListener('open', () => resolve(), { once: true });
+        ws!.addEventListener('error', () => reject(new Error('CDP WS connect failed')), {
+          once: true,
+        });
+      });
+
+      let idSeq = 1;
+      const pending = new Map<
+        number,
+        { resolve: (v: unknown) => void; reject: (e: Error) => void }
+      >();
+      ws.addEventListener('message', (ev) => {
+        const msg = JSON.parse(String(ev.data)) as {
+          id?: number;
+          result?: unknown;
+          error?: { message?: string };
+        };
+        if (typeof msg.id === 'number' && pending.has(msg.id)) {
+          const p = pending.get(msg.id)!;
+          pending.delete(msg.id);
+          if (msg.error) p.reject(new Error(msg.error.message || 'CDP error'));
+          else p.resolve(msg.result);
+        }
+      });
+
+      const send = (method: string, params: Record<string, unknown> = {}) =>
+        new Promise<Record<string, unknown>>((resolve, reject) => {
+          const id = idSeq++;
+          pending.set(id, {
+            resolve: (v) => resolve((v || {}) as Record<string, unknown>),
+            reject,
+          });
+          ws!.send(JSON.stringify({ id, method, params }));
+        });
+
+      const evalJs = async <T = unknown>(expression: string): Promise<T> => {
+        const r = (await send('Runtime.evaluate', {
+          expression,
+          returnByValue: true,
+          awaitPromise: true,
+        })) as {
+          result?: { value?: T };
+          exceptionDetails?: { text?: string };
+        };
+        if (r.exceptionDetails) {
+          throw new Error(r.exceptionDetails.text || 'Runtime.evaluate error');
+        }
+        return r.result?.value as T;
+      };
+
+      await send('Page.enable');
+      await send('Runtime.enable');
+      await send('Network.enable');
+      await send('Network.setCookie', {
+        name: UI_LOCALE_COOKIE_NAME,
+        value: 'en',
+        domain: '127.0.0.1',
+        path: '/',
+      });
+      await send('Emulation.setDeviceMetricsOverride', {
+        width: 360,
+        height: 1100,
+        deviceScaleFactor: 2,
+        mobile: true,
+      });
+
+      await send('Page.navigate', { url: `http://127.0.0.1:${nextPort}/` });
+      for (let i = 0; i < 60; i += 1) {
+        const hydrated = await evalJs<boolean>('Boolean(document.querySelector("button"))');
+        if (hydrated) break;
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      await new Promise((r) => setTimeout(r, 500));
+
+      await evalJs(`(() => {
+        const btns = [...document.querySelectorAll("button")];
+        const trigger = btns.find((b) =>
+          /Model Settings|gpt-4o|OpenAI/i.test(b.textContent || "") ||
+          /Model Settings/i.test(b.getAttribute("title") || "") ||
+          /Model Settings/i.test(b.getAttribute("aria-label") || "")
+        );
+        if (!trigger) throw new Error("Missing Model Settings trigger");
+        trigger.click();
+      })()`);
+      await new Promise((r) => setTimeout(r, 400));
+
+      // 1. 360px mobile torture check: zero horizontal overflow, zero CJK leak, disambiguated remove tooltips
+      const mobileCheck = await evalJs<{
+        dlgScrollWidth: number;
+        dlgClientWidth: number;
+        overflowCount: number;
+        dialogText: string;
+        removeTitles: string[];
+      }>(`(() => {
+        const dlg = document.querySelector("[role=dialog]");
+        if (!dlg) throw new Error("Dialog not open");
+        const dr = dlg.getBoundingClientRect();
+        let overflowCount = 0;
+        for (const el of dlg.querySelectorAll("*")) {
+          const r = el.getBoundingClientRect();
+          if (r.width === 0 && r.height === 0) continue;
+          if (r.right > dr.right + 1.5 || r.left < dr.left - 1.5) overflowCount++;
+        }
+        const removeTitles = [...dlg.querySelectorAll("button[title]")]
+          .map((b) => b.getAttribute("title") || "")
+          .filter((t) => t.startsWith("Remove "));
+        return {
+          dlgScrollWidth: dlg.scrollWidth,
+          dlgClientWidth: dlg.clientWidth,
+          overflowCount,
+          dialogText: dlg.textContent || "",
+          removeTitles,
+        };
+      })()`);
+
+      assert.equal(mobileCheck.dlgScrollWidth, mobileCheck.dlgClientWidth);
+      assert.equal(mobileCheck.overflowCount, 0);
+      assert.equal(CJK_RE.test(mobileCheck.dialogText), false);
+      assert.equal(mobileCheck.removeTitles.includes('Remove default'), false);
+      assert.ok(mobileCheck.removeTitles.includes('Remove CLI Default · Claude Local'));
+      assert.ok(mobileCheck.removeTitles.includes('Remove gpt-4o (Official) · OpenAI'));
+      assert.ok(
+        mobileCheck.removeTitles.includes(
+          'Remove gpt-4o (very-long-enterprise-llm-gateway-primary.example.com) · OpenAI'
+        )
+      );
+
+      // 2. Simulated HTTP 500 on PATCH /api/settings/byok rolls back optimistic pill selection & shows inline modal error
+      const rollbackCheck = await evalJs<{
+        darkPillTexts: string[];
+        defaultPillText: string;
+        hasInlineError: boolean;
+        modelInputVal: string;
+      }>(`(async () => {
+        const origFetch = window.fetch;
+        window.fetch = async (input, init) => {
+          const url = typeof input === "string" ? input : input.url;
+          if (url.includes("/api/settings/byok") && init?.method === "PATCH") {
+            return new Response(JSON.stringify({ error: "Failed to switch model" }), {
+              status: 500,
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+          return origFetch(input, init);
+        };
+        try {
+          const dlg = document.querySelector("[role=dialog]");
+          const targetBtn = [...dlg.querySelectorAll("button")].find((b) =>
+            (b.textContent || "").includes("deepseek-flash")
+          );
+          if (!targetBtn) throw new Error("Missing deepseek-flash pill");
+          targetBtn.click();
+          await new Promise((r) => setTimeout(r, 250));
+          const pillDivs = [...dlg.querySelectorAll("div.inline-flex")];
+          const darkPillTexts = pillDivs
+            .filter((el) => el.className.includes("bg-[#181715]"))
+            .map((el) => (el.textContent || "").trim());
+          const defaultPill = pillDivs.find((el) => (el.textContent || "").includes("Default"));
+          const inputs = [...dlg.querySelectorAll("input")];
+          return {
+            darkPillTexts,
+            defaultPillText: (defaultPill?.textContent || "").trim(),
+            hasInlineError: (dlg.textContent || "").includes("Failed to switch model"),
+            modelInputVal: inputs[0]?.value || "",
+          };
+        } finally {
+          window.fetch = origFetch;
+        }
+      })()`);
+
+      assert.equal(rollbackCheck.hasInlineError, true);
+      assert.equal(rollbackCheck.darkPillTexts.length, 1);
+      assert.equal(rollbackCheck.darkPillTexts[0], rollbackCheck.defaultPillText);
+      assert.equal(rollbackCheck.modelInputVal, 'gpt-4o');
+    } finally {
+      try {
+        ws?.close();
+      } catch {
+        // ignore
+      }
+      chromeProc?.kill('SIGKILL');
+      nextProc?.kill('SIGKILL');
+      await fs.rm(tmpDataDir, { recursive: true, force: true }).catch(() => {});
+      await fs.rm(profileDir, { recursive: true, force: true }).catch(() => {});
+    }
+  }
+);

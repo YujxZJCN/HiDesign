@@ -155,6 +155,36 @@ function formatRoutingModelOptionLabel(
   return `${modelLabel}${gatewaySuffix} · ${providerLabel}`;
 }
 
+function formatSavedModelSummaryLabel(
+  m: Pick<SavedModelProfile, 'id' | 'provider' | 'model' | 'baseUrl'>,
+  list: ReadonlyArray<Pick<SavedModelProfile, 'id' | 'provider' | 'model'>>,
+  locale: 'zh' | 'en'
+): string {
+  const modelLabel =
+    isLocalCliProvider(m.provider) && m.model === LOCAL_CLI_DEFAULT_MODEL
+      ? locale === 'en'
+        ? 'CLI Default'
+        : 'CLI 默认'
+      : formatModelDisplayLabel(m.provider, m.model, locale);
+  const gatewaySuffix = formatSavedModelGatewaySuffix(m, list, locale);
+  const hasCrossProviderSameModel = list.some(
+    (other) =>
+      other.id !== m.id &&
+      other.provider !== m.provider &&
+      ((isLocalCliProvider(m.provider) &&
+        m.model === LOCAL_CLI_DEFAULT_MODEL &&
+        isLocalCliProvider(other.provider) &&
+        other.model === LOCAL_CLI_DEFAULT_MODEL) ||
+        other.model.trim() === m.model.trim())
+  );
+  if (hasCrossProviderSameModel) {
+    return `${modelLabel}${gatewaySuffix} · ${formatProviderBadgeLabel(m.provider, locale)}`;
+  }
+  return `${modelLabel}${gatewaySuffix}`;
+}
+
+export type VaultMutationOutcome = void | boolean | { ok: boolean; error?: string };
+
 export const ModelSettingsModal: React.FC<{
   open: boolean;
   config: ByokProviderConfig;
@@ -164,14 +194,14 @@ export const ModelSettingsModal: React.FC<{
   canManageVault?: boolean;
   userRoleLabel?: string;
   onSaveVault: (cfg: ByokProviderConfig) => Promise<void>;
-  onSelectSavedModel?: (modelId: string) => Promise<void>;
-  onDeleteSavedModel?: (modelId: string) => Promise<void>;
+  onSelectSavedModel?: (modelId: string) => Promise<VaultMutationOutcome>;
+  onDeleteSavedModel?: (modelId: string) => Promise<VaultMutationOutcome>;
   onUpdateModelRouting?: (patch: {
     fastModelId?: string | null;
     flagshipModelId?: string | null;
     autoFailoverEnabled?: boolean;
-  }) => Promise<void>;
-  onClearVault: () => Promise<void>;
+  }) => Promise<VaultMutationOutcome>;
+  onClearVault: () => Promise<VaultMutationOutcome>;
   onRequireAuth?: () => void;
   onClose: () => void;
 }> = ({
@@ -216,9 +246,11 @@ export const ModelSettingsModal: React.FC<{
   const [detectingLocal, setDetectingLocal] = useState(false);
   const testAbortRef = useRef<AbortController | null>(null);
   const testSeqRef = useRef(0);
+  const mutationSeqRef = useRef(0);
 
   const cancelPendingTest = () => {
     testSeqRef.current += 1;
+    mutationSeqRef.current += 1;
     if (testAbortRef.current) {
       testAbortRef.current.abort();
       testAbortRef.current = null;
@@ -456,6 +488,35 @@ export const ModelSettingsModal: React.FC<{
     setSaveError(null);
     setSaveHint(null);
     setTestResult((prev) => (opts?.keepOkTest && prev?.ok ? prev : null));
+  };
+
+  const runAsyncVaultAction = (
+    action: () => Promise<VaultMutationOutcome>,
+    fallbackError: string,
+    opts?: { revertDraftOnFail?: boolean }
+  ) => {
+    const seq = ++mutationSeqRef.current;
+    const handleFailure = (errText: string) => {
+      if (seq !== mutationSeqRef.current || !wasOpenRef.current) return;
+      if (opts?.revertDraftOnFail) {
+        const { tab, nextDraft } = buildDefaultDraft();
+        setAuthTab(tab);
+        setDraft(nextDraft);
+      }
+      setSaveError(errText || fallbackError);
+    };
+    void Promise.resolve()
+      .then(action)
+      .then((outcome) => {
+        if (outcome === false) {
+          handleFailure(fallbackError);
+        } else if (typeof outcome === 'object' && outcome !== null && outcome.ok === false) {
+          handleFailure(outcome.error || fallbackError);
+        }
+      })
+      .catch((err) => {
+        handleFailure(err instanceof Error ? err.message : fallbackError);
+      });
   };
 
   const isLocalDraft = isLocalCliProvider(draft.provider);
@@ -838,7 +899,7 @@ export const ModelSettingsModal: React.FC<{
                         setConfirmClear(false);
                         setIsAddingNew(false);
                         clearFeedback();
-                        void onClearVault();
+                        runAsyncVaultAction(() => onClearVault(), '清除模型配置失败');
                       }}
                       className="rounded bg-red-600 px-1.5 py-0.5 text-[10.5px] font-medium text-white hover:bg-red-700"
                     >
@@ -864,6 +925,11 @@ export const ModelSettingsModal: React.FC<{
                   effectiveSavedModels,
                   locale
                 );
+                const fullOptionLabel = formatRoutingModelOptionLabel(
+                  m,
+                  effectiveSavedModels,
+                  locale
+                );
                 const isSelectedInForm =
                   canManageVault && !isAddingNew && matchedDraftSavedModel?.id === m.id;
                 const highlightDark = canManageVault ? isSelectedInForm : isActive;
@@ -882,6 +948,7 @@ export const ModelSettingsModal: React.FC<{
                     <button
                       type="button"
                       disabled={!canManageVault}
+                      title={fullOptionLabel}
                       onClick={() => {
                         if (!canManageVault) return;
                         setIsAddingNew(false);
@@ -895,7 +962,10 @@ export const ModelSettingsModal: React.FC<{
                         });
                         clearFeedback();
                         if (!isActive && onSelectSavedModel) {
-                          void onSelectSavedModel(m.id);
+                          const selectFn = onSelectSavedModel;
+                          runAsyncVaultAction(() => selectFn(m.id), '切换模型失败', {
+                            revertDraftOnFail: true,
+                          });
                         }
                       }}
                       className="flex min-w-0 items-center gap-1.5 text-left disabled:cursor-default"
@@ -931,14 +1001,15 @@ export const ModelSettingsModal: React.FC<{
                         type="button"
                         onClick={() => {
                           clearFeedback();
-                          void onDeleteSavedModel(m.id);
+                          const deleteFn = onDeleteSavedModel;
+                          runAsyncVaultAction(() => deleteFn(m.id), '移除模型失败');
                         }}
                         className={`ml-0.5 rounded p-0.5 transition ${
                           highlightDark
                             ? 'text-white/70 hover:bg-white/15 hover:text-white'
                             : 'text-[#8a8880] hover:bg-black/[0.06] hover:text-red-600'
                         }`}
-                        title={`移除 ${m.model}`}
+                        title={isEn ? `Remove ${fullOptionLabel}` : `移除 ${fullOptionLabel}`}
                       >
                         <X className="h-3 w-3" />
                       </button>
@@ -1004,11 +1075,16 @@ export const ModelSettingsModal: React.FC<{
                       byStrong[0] && byStrong[0].id !== fastId
                         ? byStrong[0].id
                         : byStrong[1]?.id || byStrong[0]?.id || null;
-                    void onUpdateModelRouting({
-                      fastModelId: fastId,
-                      flagshipModelId: flagId,
-                      autoFailoverEnabled: true,
-                    });
+                    const updateRoutingFn = onUpdateModelRouting;
+                    runAsyncVaultAction(
+                      () =>
+                        updateRoutingFn({
+                          fastModelId: fastId,
+                          flagshipModelId: flagId,
+                          autoFailoverEnabled: true,
+                        }),
+                      '更新模型路由策略失败'
+                    );
                   }}
                   className="text-[11px] text-[#57554e] underline decoration-black/20 underline-offset-2 hover:text-[#181715]"
                 >
@@ -1019,9 +1095,14 @@ export const ModelSettingsModal: React.FC<{
                   role="switch"
                   aria-checked={failoverEnabled}
                   onClick={() => {
-                    void onUpdateModelRouting({
-                      autoFailoverEnabled: !failoverEnabled,
-                    });
+                    const updateRoutingFn = onUpdateModelRouting;
+                    runAsyncVaultAction(
+                      () =>
+                        updateRoutingFn({
+                          autoFailoverEnabled: !failoverEnabled,
+                        }),
+                      '更新模型路由策略失败'
+                    );
                   }}
                   className={`inline-flex items-center gap-1.5 rounded-[6px] border px-2 py-0.5 text-[10.5px] transition ${
                     failoverEnabled
@@ -1053,9 +1134,15 @@ export const ModelSettingsModal: React.FC<{
                   size="xs"
                   value={vaultStatus.fastModelId || ''}
                   onChange={(e) => {
-                    void onUpdateModelRouting({
-                      fastModelId: e.target.value || null,
-                    });
+                    const nextVal = e.target.value || null;
+                    const updateRoutingFn = onUpdateModelRouting;
+                    runAsyncVaultAction(
+                      () =>
+                        updateRoutingFn({
+                          fastModelId: nextVal,
+                        }),
+                      '更新模型路由策略失败'
+                    );
                   }}
                   wrapperClassName="w-full rounded-[6px] border border-black/[0.1] bg-white px-2.5 py-1.5 text-[11px] text-[#181715]"
                 >
@@ -1076,9 +1163,15 @@ export const ModelSettingsModal: React.FC<{
                   size="xs"
                   value={vaultStatus.flagshipModelId || ''}
                   onChange={(e) => {
-                    void onUpdateModelRouting({
-                      flagshipModelId: e.target.value || null,
-                    });
+                    const nextVal = e.target.value || null;
+                    const updateRoutingFn = onUpdateModelRouting;
+                    runAsyncVaultAction(
+                      () =>
+                        updateRoutingFn({
+                          flagshipModelId: nextVal,
+                        }),
+                      '更新模型路由策略失败'
+                    );
                   }}
                   wrapperClassName="w-full rounded-[6px] border border-black/[0.1] bg-white px-2.5 py-1.5 text-[11px] text-[#181715]"
                 >
@@ -1124,16 +1217,24 @@ export const ModelSettingsModal: React.FC<{
                 </>
               ) : matchedDraftSavedModel ? (
                 <>
-                  <div className="flex min-w-0 items-center gap-1.5">
+                  <div className="flex min-w-0 max-w-full items-center gap-1.5">
                     <span className="shrink-0 font-medium text-[#181715]">当前模型参数</span>
                     <span className="text-[#8a8880]">·</span>
-                    <span className="truncate font-mono text-[11px] text-[#57554e]">
-                      {isLocalCliProvider(matchedDraftSavedModel.provider) &&
-                      matchedDraftSavedModel.model === LOCAL_CLI_DEFAULT_MODEL ? (
-                        tx('CLI 默认', 'CLI Default')
-                      ) : (
-                        <RawText>{formatModelDisplayLabel(matchedDraftSavedModel.provider, matchedDraftSavedModel.model, locale)}</RawText>
+                    <span
+                      title={formatSavedModelSummaryLabel(
+                        matchedDraftSavedModel,
+                        effectiveSavedModels,
+                        locale
                       )}
+                      className="truncate font-mono text-[11px] text-[#57554e]"
+                    >
+                      <RawText>
+                        {formatSavedModelSummaryLabel(
+                          matchedDraftSavedModel,
+                          effectiveSavedModels,
+                          locale
+                        )}
+                      </RawText>
                     </span>
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5 text-[10.5px] text-[#57554e]">

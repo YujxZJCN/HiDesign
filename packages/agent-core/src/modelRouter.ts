@@ -663,7 +663,7 @@ export function formatModelErrorForUser(
   if (/image|vision|multimodal|content.?type/i.test(lower)) {
     return {
       error: `当前模型「${modelId || ''}」不支持图片输入`,
-      hint: '请移除参考图，或在右上角「模型配置」中切换支持多模态识图的模型。',
+      hint: '请移除参考图，或在右上角「模型配置」中切换支持图片输入的模型。',
     };
   }
   if (

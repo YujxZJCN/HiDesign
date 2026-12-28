@@ -2524,6 +2524,8 @@ export const ZH_TO_EN_EXACT: Readonly<Record<string, string>> = {
     'Model provider or gateway is temporarily unavailable — retry shortly or switch models.',
   '请移除参考图，或在右上角「模型配置」中切换支持多模态识图的模型。':
     'Remove reference images, or switch to a vision-capable model in "Model Settings" at top-right.',
+  '请移除参考图，或在右上角「模型配置」中切换支持图片输入的模型。':
+    'Remove reference images, or switch to an image-capable model in "Model Settings" at top-right.',
   '检测到 TLS 证书校验失败：请检查系统/代理根证书配置（可通过 NODE_EXTRA_CA_CERTS 指定自定义 CA），或确认自定义 Base URL 的 HTTPS 证书有效。':
     'TLS certificate verification failed: check system/proxy root CAs (or set NODE_EXTRA_CA_CERTS) and verify the HTTPS certificate.',
   '无法解析模型接口域名：请检查自定义 Base URL 域名拼写、本机 DNS 或网络代理配置。':
