@@ -250,6 +250,38 @@ export function formatActiveModelTriggerLabel(
   return baseLabel;
 }
 
+export function formatModelRoutingTooltipSummary(
+  activeModel: SavedModelIdentityLike,
+  list: ReadonlyArray<SavedModelIdentityLike>,
+  routing?: {
+    fastModelId?: string | null;
+    flagshipModelId?: string | null;
+  },
+  locale: UiLocale = 'zh'
+): string {
+  const base = formatSavedModelOptionLabel(activeModel, list, locale);
+  if (!routing) return base;
+  const fastProfile = routing.fastModelId
+    ? list.find((m) => m.id === routing.fastModelId)
+    : undefined;
+  const flagshipProfile = routing.flagshipModelId
+    ? list.find((m) => m.id === routing.flagshipModelId)
+    : undefined;
+  const parts: string[] = [];
+  if (fastProfile && fastProfile.id !== activeModel.id) {
+    const label = formatActiveModelTriggerLabel(fastProfile, list, locale);
+    parts.push(locale === 'en' ? `Q&A: ${label}` : `问答：${label}`);
+  }
+  if (flagshipProfile && flagshipProfile.id !== activeModel.id) {
+    const label = formatActiveModelTriggerLabel(flagshipProfile, list, locale);
+    parts.push(locale === 'en' ? `Build: ${label}` : `生成：${label}`);
+  }
+  if (parts.length === 0) return base;
+  return locale === 'en'
+    ? `${base} (${parts.join('; ')})`
+    : `${base}（${parts.join('；')}）`;
+}
+
 export interface LocalCliRuntimeStatus {
   provider: LocalCliProviderId;
   label: string;

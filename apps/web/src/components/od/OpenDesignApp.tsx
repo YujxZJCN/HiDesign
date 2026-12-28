@@ -40,6 +40,7 @@ import {
   extractHtmlTitle,
   formatActiveModelTriggerLabel,
   formatModelDisplayLabel,
+  formatModelRoutingTooltipSummary,
   formatSavedModelOptionLabel,
   getAiProviderLabel,
   getAiProviderShortTag,
@@ -5570,10 +5571,25 @@ export const OpenDesignApp: React.FC<{
       });
       const savedProvider = json.vault.provider || cfg.provider;
       const savedModel = json.vault.model || cfg.model;
+      const nextSavedList = json.vault.savedModels || [];
+      const savedProfile =
+        (json.vault.activeModelId
+          ? nextSavedList.find((m) => m.id === json.vault!.activeModelId)
+          : undefined) || {
+          id: json.vault.activeModelId || `${savedProvider}::${savedModel}`,
+          provider: savedProvider,
+          model: savedModel,
+          baseUrl: json.vault.baseUrl || cfg.baseUrl,
+        };
+      const savedOptionLabel = formatSavedModelOptionLabel(
+        savedProfile,
+        nextSavedList.length > 0 ? nextSavedList : [savedProfile],
+        'zh'
+      );
       notify(
         isLocalCliProvider(savedProvider)
-          ? `已启用本地 CLI：${formatModelDisplayLabel(savedProvider, savedModel)}`
-          : `已保存模型配置：${getAiProviderLabel(savedProvider)} / ${savedModel}`
+          ? `已启用本地 CLI：${savedOptionLabel}`
+          : `已保存模型配置：${savedOptionLabel}`
       );
     } else {
       const saveErr = new Error(json.error || '配置保存失败') as Error & { hint?: string };
@@ -5761,7 +5777,15 @@ export const OpenDesignApp: React.FC<{
     ? formatActiveModelTriggerLabel(activeModelIdentity, activeIdentityList, locale)
     : '';
   const activeModelTooltip = activeModelIdentity
-    ? formatSavedModelOptionLabel(activeModelIdentity, activeIdentityList, locale)
+    ? formatModelRoutingTooltipSummary(
+        activeModelIdentity,
+        activeIdentityList,
+        {
+          fastModelId: vaultStatus.fastModelId,
+          flagshipModelId: vaultStatus.flagshipModelId,
+        },
+        locale
+      )
     : '';
 
   const openDesignSystemModal = useCallback(
@@ -8739,6 +8763,8 @@ export const OpenDesignApp: React.FC<{
                   vaultProvider={vaultStatus.configured ? vaultStatus.provider : undefined}
                   savedModels={vaultStatus.savedModels}
                   activeModelId={vaultStatus.activeModelId}
+                  fastModelId={vaultStatus.fastModelId}
+                  flagshipModelId={vaultStatus.flagshipModelId}
                   streaming={activeProjectStreaming}
                   streamingTextStore={streamingTextStoreRef.current ?? undefined}
                   globalStreamingActive={streaming.active}

@@ -152,8 +152,15 @@ export const ModelSettingsModal: React.FC<{
   const usageFetchAbortRef = useRef<AbortController | null>(null);
   const usageSeqRef = useRef(0);
   const modelInputRef = useRef<HTMLInputElement | null>(null);
+  const draftRef = useRef<ByokProviderConfig>(draft);
+  draftRef.current = draft;
   const wasOpenRef = useRef(false);
   const prevActiveSigRef = useRef('');
+  const prevVaultSnapRef = useRef<{
+    configured: boolean;
+    activeId: string;
+    savedModels: SavedModelProfile[];
+  } | null>(null);
   const [authTab, setAuthTab] = useState<'cloud' | 'local'>(
     isLocalCliProvider(config.provider) ? 'local' : 'cloud'
   );
@@ -290,13 +297,36 @@ export const ModelSettingsModal: React.FC<{
     if (!open) {
       wasOpenRef.current = false;
       prevActiveSigRef.current = '';
+      prevVaultSnapRef.current = null;
       cancelPendingTest();
       return;
     }
-    const activeSig = `${Boolean(vaultStatus.configured)}|${resolvedActiveModelId}|${effectiveSavedModels.length}`;
+    const findSavedForDraft = (
+      d: ByokProviderConfig,
+      list: ReadonlyArray<SavedModelProfile>
+    ): SavedModelProfile | undefined => {
+      const isLoc = isLocalCliProvider(d.provider);
+      const normModel = isLoc ? d.model.trim() || LOCAL_CLI_DEFAULT_MODEL : d.model.trim();
+      if (!normModel) return undefined;
+      const normBase = isLoc ? '' : normalizeUiBaseUrl(d.baseUrl);
+      return list.find(
+        (m) =>
+          m.provider === d.provider &&
+          m.model.trim() === normModel &&
+          (isLoc || normalizeUiBaseUrl(m.baseUrl) === normBase)
+      );
+    };
+
+    const savedIdsSig = effectiveSavedModels.map((m) => m.id).join('\n');
+    const activeSig = `${Boolean(vaultStatus.configured)}|${resolvedActiveModelId}|${savedIdsSig}`;
     if (!wasOpenRef.current) {
       wasOpenRef.current = true;
       prevActiveSigRef.current = activeSig;
+      prevVaultSnapRef.current = {
+        configured: Boolean(vaultStatus.configured),
+        activeId: resolvedActiveModelId,
+        savedModels: effectiveSavedModels,
+      };
       const { tab, nextDraft } = buildDefaultDraft();
       setIsAddingNew(false);
       setAuthTab(tab);
@@ -307,16 +337,36 @@ export const ModelSettingsModal: React.FC<{
       setSaveHint(null);
       setTestResult(null);
     } else if (activeSig !== prevActiveSigRef.current) {
+      const prevSnap = prevVaultSnapRef.current;
       prevActiveSigRef.current = activeSig;
+      prevVaultSnapRef.current = {
+        configured: Boolean(vaultStatus.configured),
+        activeId: resolvedActiveModelId,
+        savedModels: effectiveSavedModels,
+      };
       if (!vaultStatus.configured) {
         setIsAddingNew(false);
         const { tab, nextDraft } = buildDefaultDraft();
         setAuthTab(tab);
         setDraft(nextDraft);
       } else if (!isAddingNew) {
-        const { tab, nextDraft } = buildDefaultDraft();
-        setAuthTab(tab);
-        setDraft(nextDraft);
+        const curDraft = draftRef.current;
+        const prevMatch = prevSnap ? findSavedForDraft(curDraft, prevSnap.savedModels) : undefined;
+        const nextMatch = findSavedForDraft(curDraft, effectiveSavedModels);
+        const hasUnsavedUserEdits =
+          Boolean(curDraft.apiKey.trim()) ||
+          Boolean(
+            prevSnap &&
+              prevSnap.savedModels.length > 0 &&
+              (!prevMatch || prevMatch.visionOverride !== curDraft.visionSupported)
+          );
+        const activeIdChanged = prevSnap?.activeId !== resolvedActiveModelId;
+        const loadedSavedModelDeleted = Boolean(prevMatch && !nextMatch);
+        if (!hasUnsavedUserEdits && (activeIdChanged || loadedSavedModelDeleted)) {
+          const { tab, nextDraft } = buildDefaultDraft();
+          setAuthTab(tab);
+          setDraft(nextDraft);
+        }
       }
     }
   }, [config, vaultStatus, effectiveSavedModels, resolvedActiveModelId, isAddingNew, open]);
@@ -600,7 +650,8 @@ export const ModelSettingsModal: React.FC<{
       setSaveError('请填写 API Key 后再保存');
       return;
     }
-    const stayOpenAfterAdd = isAddingNew && effectiveSavedModels.length > 0;
+    const stayOpenAfterAdd =
+      (isAddingNew || !matchedDraftSavedModel) && effectiveSavedModels.length > 0;
     setSaving(true);
     try {
       await onSaveVault({
@@ -865,16 +916,28 @@ export const ModelSettingsModal: React.FC<{
                 );
                 const isSelectedInForm =
                   canManageVault && !isAddingNew && matchedDraftSavedModel?.id === m.id;
-                const highlightDark = canManageVault ? isSelectedInForm : isActive;
+                const highlightDark = isActive;
+                const showEditingOutline = canManageVault && isSelectedInForm && !isActive;
+                const isFastAssigned = !isActive && vaultStatus.fastModelId === m.id;
+                const isFlagshipAssigned = !isActive && vaultStatus.flagshipModelId === m.id;
+                const assignedRoleLabel =
+                  isFastAssigned && isFlagshipAssigned
+                    ? '问答·生成'
+                    : isFastAssigned
+                      ? '问答'
+                      : isFlagshipAssigned
+                        ? '生成'
+                        : null;
 
                 return (
                   <div
                     key={m.id}
+                    data-saved-model-editing={showEditingOutline ? 'true' : undefined}
                     className={`inline-flex max-w-full items-center gap-1 rounded-[7px] border px-2.5 py-1 text-[11.5px] transition ${
                       highlightDark
                         ? 'border-[#181715] bg-[#181715] text-white'
-                        : isActive
-                          ? 'border-black/[0.22] bg-[#f4f3ef] text-[#181715]'
+                        : showEditingOutline
+                          ? 'border-[#181715] bg-white text-[#181715] ring-1 ring-[#181715]'
                           : 'border-black/[0.1] bg-[#faf9f6] text-[#181715] hover:border-black/[0.25]'
                     }`}
                   >
@@ -928,6 +991,11 @@ export const ModelSettingsModal: React.FC<{
                           默认
                         </span>
                       )}
+                      {assignedRoleLabel && (
+                        <span className="shrink-0 rounded bg-black/[0.06] px-1.5 py-0.2 text-[9.5px] font-medium text-[#57554e]">
+                          {assignedRoleLabel}
+                        </span>
+                      )}
                     </button>
                     {canManageVault && onDeleteSavedModel && effectiveSavedModels.length > 1 && (
                       <button
@@ -957,7 +1025,7 @@ export const ModelSettingsModal: React.FC<{
                   onClick={handleStartAddNew}
                   className={`inline-flex items-center rounded-[7px] border px-2.5 py-1 text-[11.5px] transition ${
                     isAddingNew
-                      ? 'border-[#181715] bg-[#181715] font-medium text-white'
+                      ? 'border-[#181715] bg-white font-medium text-[#181715] ring-1 ring-[#181715]'
                       : 'border-dashed border-black/[0.2] bg-white text-[#57554e] hover:border-black/[0.35] hover:text-[#181715]'
                   }`}
                 >
@@ -1023,6 +1091,26 @@ export const ModelSettingsModal: React.FC<{
                 >
                   自动分配
                 </button>
+                {(vaultStatus.fastModelId || vaultStatus.flagshipModelId) && (
+                  <button
+                    type="button"
+                    data-reset-task-routing="true"
+                    onClick={() => {
+                      const updateRoutingFn = onUpdateModelRouting;
+                      runAsyncVaultAction(
+                        () =>
+                          updateRoutingFn({
+                            fastModelId: null,
+                            flagshipModelId: null,
+                          }),
+                        '更新任务模型分配失败'
+                      );
+                    }}
+                    className="text-[11px] text-[#68665f] underline decoration-black/20 underline-offset-2 hover:text-[#181715]"
+                  >
+                    恢复默认
+                  </button>
+                )}
                 <button
                   type="button"
                   role="switch"
@@ -1187,7 +1275,13 @@ export const ModelSettingsModal: React.FC<{
                       )}
                     </span>
                     <span className="rounded bg-black/[0.05] px-1.5 py-0.5">
-                      {matchedDraftSavedModel.visionSupported === false ? '仅文本' : '支持图片'}
+                      {(
+                        typeof draft.visionSupported === 'boolean'
+                          ? draft.visionSupported
+                          : matchedDraftSavedModel.visionSupported !== false
+                      )
+                        ? '支持图片'
+                        : '仅文本'}
                     </span>
                     {isEditingOtherSavedModel && (
                       <button
