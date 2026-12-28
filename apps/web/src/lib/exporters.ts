@@ -2,8 +2,10 @@ import {
   buildExplicitTweaksCss as sharedBuildExplicitTweaksCss,
   buildExplicitTweaksVars,
   getHtmlThemeAttributes,
+  isPrototypeDesignSystemOverridden,
   normalizeProjectScreens,
   resolveEntryScreenFilePath,
+  type BuildExplicitTweaksOptions,
   type DesignTweaks,
   type ProjectRecord,
   type ThemePolarity,
@@ -163,9 +165,10 @@ export const DECLARATIVE_STATE_DEFAULT_CSS = HIDESIGN_DECLARATIVE_STATE_CORE_CSS
 export function buildExplicitTweaksCss(
   tweaks: DesignTweaks,
   tokensCss?: string,
-  overridePolarity?: ThemePolarity
+  overridePolarity?: ThemePolarity,
+  options?: BuildExplicitTweaksOptions
 ): string {
-  return sharedBuildExplicitTweaksCss(tweaks, tokensCss, overridePolarity);
+  return sharedBuildExplicitTweaksCss(tweaks, tokensCss, overridePolarity, options);
 }
 
 const OFFLINE_MULTI_PAGE_NAV_SCRIPT_TEMPLATE = `<script id="hidesign-offline-nav">(function(){
@@ -410,14 +413,18 @@ function syncExportedHtmlTagTheme(
 export function buildStandaloneInlinedHtml(
   html: string,
   tokensCss: string,
-  tweaks: DesignTweaks
+  tweaks: DesignTweaks,
+  options?: BuildExplicitTweaksOptions
 ): string {
   const safeTokens = hoistCssImportsInStyleText(tokensCss.replace(/<\/(style)/gi, '<\\/$1'));
-  const explicitTweaks = buildExplicitTweaksCss(tweaks, tokensCss).replace(/<\/(style)/gi, '<\\/$1');
+  const explicitTweaks = buildExplicitTweaksCss(tweaks, tokensCss, undefined, options).replace(
+    /<\/(style)/gi,
+    '<\\/$1'
+  );
   const tweaksBlock = explicitTweaks
     ? `<style id="hidesign-user-tweaks">\n${explicitTweaks}\n</style>`
     : '';
-  const themeAttrs = getHtmlThemeAttributes(tweaks, tokensCss);
+  const themeAttrs = getHtmlThemeAttributes(tweaks, tokensCss, undefined, options);
 
   let out = hoistCssImportsInHtmlStyles(syncExportedHtmlTagTheme(html, themeAttrs)).replace(
     /<link\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/gi,
@@ -857,6 +864,7 @@ export function buildReactTailwindComponent(opts: {
   tweaks: DesignTweaks;
   designSystemSlug: string;
   designSystemLabel?: string;
+  designSystemOverride?: boolean;
 }): string {
   const safeCompName = toPascalComponentName(opts.componentName);
 
@@ -874,8 +882,12 @@ export function buildReactTailwindComponent(opts: {
     '* /'
   );
 
-  const themeAttrs = getHtmlThemeAttributes(opts.tweaks, opts.tokensCss);
-  const explicitTweaksForReact = buildExplicitTweaksCss(opts.tweaks, opts.tokensCss);
+  const themeAttrs = getHtmlThemeAttributes(opts.tweaks, opts.tokensCss, undefined, {
+    designSystemOverride: opts.designSystemOverride,
+  });
+  const explicitTweaksForReact = buildExplicitTweaksCss(opts.tweaks, opts.tokensCss, undefined, {
+    designSystemOverride: opts.designSystemOverride,
+  });
   const authorFontImports: string[] = [];
   const linkHrefRe = /<link\b[^>]*?\brel\s*=\s*(?:"stylesheet"|'stylesheet'|stylesheet\b)[^>]*>/gi;
   let linkMatch: RegExpExecArray | null;
@@ -1257,22 +1269,38 @@ export function buildInteractiveMultiPageBundleHtml(
   const isEn = locale === 'en';
   const normalized = normalizeProjectScreens(project);
   const entryFp = resolveEntryScreenFilePath(normalized);
-  const explicitTweaksCss = buildExplicitTweaksCss(normalized.productGraph.tweaks, tokensCss);
-  const themeAttrs = getHtmlThemeAttributes(normalized.productGraph.tweaks, tokensCss);
-  const initialPolarity: ThemePolarity = themeAttrs.isOverridingPolarity
-    ? themeAttrs.effectivePolarity
-    : 'auto';
+  const dsOverride = isPrototypeDesignSystemOverridden(normalized);
+  const explicitTweaksCss = buildExplicitTweaksCss(
+    normalized.productGraph.tweaks,
+    tokensCss,
+    undefined,
+    { designSystemOverride: dsOverride }
+  );
+  const themeAttrs = getHtmlThemeAttributes(
+    normalized.productGraph.tweaks,
+    tokensCss,
+    undefined,
+    { designSystemOverride: dsOverride }
+  );
+  const initialPolarity: ThemePolarity =
+    normalized.productGraph.tweaks.themePolarity ||
+    (normalized.productGraph.tweaks.darkMode ? 'dark' : 'auto');
 
   const polarities: ThemePolarity[] = ['auto', 'light', 'dark'];
   const themePresets = Object.fromEntries(
     polarities.map((pol) => {
-      const attrs = getHtmlThemeAttributes(normalized.productGraph.tweaks, tokensCss, pol);
+      const attrs = getHtmlThemeAttributes(normalized.productGraph.tweaks, tokensCss, pol, {
+        designSystemOverride: dsOverride,
+      });
       return [
         pol,
         {
           polarity: pol,
           effectivePolarity: attrs.effectivePolarity,
-          cssVars: buildExplicitTweaksVars(normalized.productGraph.tweaks, tokensCss, pol),
+          designSystemOverride: dsOverride,
+          cssVars: buildExplicitTweaksVars(normalized.productGraph.tweaks, tokensCss, pol, {
+            designSystemOverride: dsOverride,
+          }),
         },
       ];
     })
@@ -1291,6 +1319,7 @@ export function buildInteractiveMultiPageBundleHtml(
       parentOrigin: '*',
       locale,
       allowExternalAssets: Boolean(normalized.productGraph.prototypeConfig?.allowExternalAssets),
+      designSystemOverride: dsOverride,
     });
     return {
       filePath: scr.filePath,
@@ -1423,6 +1452,7 @@ export function buildInteractiveMultiPageBundleHtml(
             type: 'HIDESIGN_SET_THEME',
             polarity: preset.polarity,
             effectivePolarity: preset.effectivePolarity,
+            designSystemOverride: Boolean(preset.designSystemOverride),
           }, '*');
           frame.contentWindow.postMessage({
             type: 'HIDESIGN_UPDATE_TOKENS',

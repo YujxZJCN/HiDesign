@@ -85,32 +85,34 @@ const SKETCH_STICKY_NOTE_FILLS = new Set([
 ]);
 
 const SKETCH_SCREEN_FRAMES_CACHE_MAX = 48;
-const sketchScreenFramesCache = new Map<string, number>();
+const sketchScreenFramesCache = new Map<
+  string,
+  Array<{ x: number; y: number; w: number; h: number }>
+>();
 
-/**
- * Counts top-level product screen frames in an Excalidraw sketch scene (excluding paired
- * `标注说明 SPEC` annotation panels and sticky-note callouts) so Stage 3 (Prototype)
- * and workspace UI can adapt single-page vs multi-page architecture consistently.
- */
-export function countSketchScreenFrames(sketchSceneJson: string | null | undefined): number {
-  if (!sketchSceneJson) return 0;
+function extractTopLevelSketchProductFrames(
+  sketchSceneJson: string | null | undefined
+): Array<{ x: number; y: number; w: number; h: number }> {
+  if (!sketchSceneJson) return [];
   const cached = sketchScreenFramesCache.get(sketchSceneJson);
   if (cached !== undefined) {
     sketchScreenFramesCache.delete(sketchSceneJson);
     sketchScreenFramesCache.set(sketchSceneJson, cached);
     return cached;
   }
-  const cacheResult = (n: number): number => {
+  const cacheResult = (
+    frames: Array<{ x: number; y: number; w: number; h: number }>
+  ): Array<{ x: number; y: number; w: number; h: number }> => {
     if (sketchScreenFramesCache.size >= SKETCH_SCREEN_FRAMES_CACHE_MAX) {
       const oldest = sketchScreenFramesCache.keys().next().value;
       if (oldest !== undefined) sketchScreenFramesCache.delete(oldest);
     }
-    sketchScreenFramesCache.set(sketchSceneJson, n);
-    return n;
+    sketchScreenFramesCache.set(sketchSceneJson, frames);
+    return frames;
   };
   const sanitizedJson = sanitizeExcalidrawSceneJson(sketchSceneJson).json;
   const live = extractLiveSketchElements(sanitizedJson);
-  if (live.length === 0) return cacheResult(0);
+  if (live.length === 0) return cacheResult([]);
 
   const boundTextByContainer = new Map<string, string>();
   const standaloneTexts: Array<{ x: number; y: number; text: string }> = [];
@@ -205,7 +207,46 @@ export function countSketchScreenFrames(sketchSceneJson: string | null | undefin
     return true;
   });
 
-  return cacheResult(productScreens.slice(0, 8).length);
+  return cacheResult(
+    productScreens.slice(0, 8).map((f) => ({ x: f.x, y: f.y, w: f.w, h: f.h }))
+  );
+}
+
+/**
+ * Counts top-level product screen frames in an Excalidraw sketch scene (excluding paired
+ * `标注说明 SPEC` annotation panels and sticky-note callouts) so Stage 3 (Prototype)
+ * and workspace UI can adapt single-page vs multi-page architecture consistently.
+ */
+export function countSketchScreenFrames(sketchSceneJson: string | null | undefined): number {
+  return extractTopLevelSketchProductFrames(sketchSceneJson).length;
+}
+
+/**
+ * Detects whether an existing Stage 2 Sketch canvas has screen frame proportions or screen count
+ * that mismatch an explicit non-auto `device` (`desktop` vs `mobile`) or `layout` (`single` vs `multi-flow`)
+ * toolbar selection, so the UI can highlight one-click AI wireframe regeneration clearly.
+ */
+export function detectSketchConfigMismatch(
+  sketchSceneJson: string | null | undefined,
+  config: { requestedDevice: 'auto' | 'desktop' | 'mobile'; requestedLayout: 'auto' | 'single' | 'multi-flow' }
+): { deviceMismatch: boolean; layoutMismatch: boolean; hasMismatch: boolean } {
+  const frames = extractTopLevelSketchProductFrames(sketchSceneJson);
+  if (frames.length === 0) {
+    return { deviceMismatch: false, layoutMismatch: false, hasMismatch: false };
+  }
+  const layoutMismatch =
+    (config.requestedLayout === 'multi-flow' && frames.length === 1) ||
+    (config.requestedLayout === 'single' && frames.length >= 2);
+  const isClearlyMobile = frames.every((f) => f.w <= 480 && f.h >= f.w * 1.15);
+  const isClearlyDesktop = frames.some((f) => f.w >= 640 && f.w >= f.h * 0.95);
+  const deviceMismatch =
+    (config.requestedDevice === 'desktop' && isClearlyMobile) ||
+    (config.requestedDevice === 'mobile' && isClearlyDesktop);
+  return {
+    deviceMismatch,
+    layoutMismatch,
+    hasMismatch: deviceMismatch || layoutMismatch,
+  };
 }
 
 /**
@@ -253,9 +294,13 @@ export interface StageSyncState {
   sketchReverseSyncedProtoRev?: string;
   reverseSyncedAt?: string;
 
+  /** Stamped when the currently active custom Design System is edited after Prototype was built */
+  prototypeDesignSystemEditedAt?: string;
+
   /** Explicit user dismissal keys so "保持当前 / 暂不更新" sticks until the next real upstream edit */
   dismissedSketchIdeaRev?: string;
   dismissedPrototypeDriftKey?: string;
+  dismissedPrototypeDesignSystemKey?: string;
   dismissedReverseProtoRev?: string;
 }
 
@@ -426,6 +471,9 @@ export interface StageWorkflowSummary {
   prototypeIdeaChanges: string[];
   prototypeStaleFromSketch: boolean;
   prototypeDesignSystemChanged: boolean;
+  prototypeDesignSystemKey: string;
+  prototypeDesignSystemDismissed: boolean;
+  showPrototypeDesignSystemBanner: boolean;
   prototypeDriftKey: string;
   prototypeDriftDismissed: boolean;
   showPrototypeSyncBanner: boolean;
@@ -796,10 +844,19 @@ export function evaluateStageWorkflow(project: ProjectRecord): StageWorkflowSumm
     }
   }
 
+  const baselineDsSlug = (sync?.prototypeBaseline?.designSystemSlug || '').trim().toLowerCase();
+  const currentDsSlug = (currentIdeaSnapshot.designSystemSlug || '').trim().toLowerCase();
   const prototypeDesignSystemChanged =
     hasPrototype &&
-    Boolean(sync?.prototypeBaseline?.designSystemSlug) &&
-    sync!.prototypeBaseline!.designSystemSlug !== currentIdeaSnapshot.designSystemSlug;
+    ((Boolean(baselineDsSlug) && Boolean(currentDsSlug) && baselineDsSlug !== currentDsSlug) ||
+      Boolean(sync?.prototypeDesignSystemEditedAt));
+  const prototypeDesignSystemKey = prototypeDesignSystemChanged
+    ? `${currentDsSlug}::${sync?.prototypeDesignSystemEditedAt || '-'}`
+    : '';
+  const prototypeDesignSystemDismissed =
+    prototypeDesignSystemChanged &&
+    Boolean(prototypeDesignSystemKey) &&
+    sync?.dismissedPrototypeDesignSystemKey === prototypeDesignSystemKey;
 
   const prototypeDriftKey = `${prototypeStaleFromIdea ? currentIdeaRev : '-'}::${
     prototypeStaleFromSketch ? currentSketchRev : '-'
@@ -814,6 +871,8 @@ export function evaluateStageWorkflow(project: ProjectRecord): StageWorkflowSumm
       (legacyDriftKey !== undefined && sync?.dismissedPrototypeDriftKey === legacyDriftKey));
   const showPrototypeSyncBanner =
     (prototypeStaleFromIdea || prototypeStaleFromSketch) && !prototypeDriftDismissed;
+  const showPrototypeDesignSystemBanner =
+    prototypeDesignSystemChanged && !prototypeDesignSystemDismissed && !showPrototypeSyncBanner;
 
   // Reverse sync drift: Prototype has iterated ahead of recorded Idea / Sketch baselines
   const ideaProtoBaseline = sync?.ideaReverseSyncedProtoRev ?? sync?.prototypeSyncedProtoRev;
@@ -871,6 +930,9 @@ export function evaluateStageWorkflow(project: ProjectRecord): StageWorkflowSumm
     prototypeIdeaChanges,
     prototypeStaleFromSketch,
     prototypeDesignSystemChanged,
+    prototypeDesignSystemKey,
+    prototypeDesignSystemDismissed,
+    showPrototypeDesignSystemBanner,
     prototypeDriftKey,
     prototypeDriftDismissed,
     showPrototypeSyncBanner,
@@ -920,30 +982,102 @@ export function prepareStageSyncBeforeIdeaMutation(
 }
 
 /**
+ * Returns `true` when existing Stage 3 prototype screens were generated against an earlier Design
+ * System (`prototypeBaseline.designSystemSlug !== productGraph.designSystemSlug`) OR when the active
+ * Custom Design System's tokens were edited after the prototype was last generated/synced.
+ * Works identically on full `ProjectRecord` instances and unhydrated `listSummaryOnly` shells.
+ */
+export function isPrototypeDesignSystemOverridden(
+  project:
+    | Pick<ProjectRecord, 'files' | 'screenCount' | 'listSummaryOnly' | 'productGraph' | 'stageSync'>
+    | null
+    | undefined
+): boolean {
+  if (!project) return false;
+  const loadedFileCount = Object.keys(project.files || {}).length;
+  const screenCount =
+    project.listSummaryOnly && typeof project.screenCount === 'number'
+      ? Math.max(loadedFileCount, project.screenCount)
+      : loadedFileCount;
+  if (screenCount <= 0) return false;
+  const sync = project.stageSync;
+  if (!sync) return false;
+  if (sync.prototypeDesignSystemEditedAt) return true;
+  const baselineSlug = (sync.prototypeBaseline?.designSystemSlug || '').trim().toLowerCase();
+  const currentSlug = (project.productGraph?.designSystemSlug || '').trim().toLowerCase();
+  return Boolean(baselineSlug && currentSlug && baselineSlug !== currentSlug);
+}
+
+/**
  * Call BEFORE changing `designSystemSlug`.
  * Lazily backfills `prototypeBaseline` on legacy projects so switching design system tokens
  * surfaces the soft "按新规范重绘原型" option consistently without marking Idea/Sketch stale.
  */
 export function prepareStageSyncBeforeDesignSystemMutation(
-  project: ProjectRecord
+  project: ProjectRecord,
+  targetDesignSystemSlug?: string
 ): StageSyncState | undefined {
-  const hasPrototype = Object.keys(project.files || {}).length > 0;
+  const hasPrototype =
+    Object.keys(project.files || {}).length > 0 ||
+    Boolean(project.listSummaryOnly && (project.screenCount || 0) > 0);
   if (!hasPrototype) return project.stageSync;
-  if (project.stageSync?.prototypeBaseline?.designSystemSlug) {
-    return project.stageSync;
-  }
+
   const next: StageSyncState = { ...(project.stageSync || {}) };
-  const oldSnapshot = captureIdeaSnapshot(project.productGraph);
-  next.prototypeBaseline = {
-    ...(next.prototypeBaseline || oldSnapshot),
-    designSystemSlug: project.productGraph.designSystemSlug || '',
+  let touched = false;
+  if (!next.prototypeBaseline?.designSystemSlug) {
+    const oldSnapshot = captureIdeaSnapshot(project.productGraph);
+    next.prototypeBaseline = {
+      ...(next.prototypeBaseline || oldSnapshot),
+      designSystemSlug: project.productGraph.designSystemSlug || '',
+    };
+    if (!next.prototypeSyncedIdeaRev) {
+      next.prototypeSyncedIdeaRev = computeIdeaContentRev(project.productGraph);
+    }
+    if (next.prototypeSyncedSketchRev === undefined) {
+      next.prototypeSyncedSketchRev = computeSketchContentRev(project.sketchSceneJson);
+    }
+    touched = true;
+  }
+  const normalizedTarget = (targetDesignSystemSlug || '').trim().toLowerCase();
+  const baselineSlug = (next.prototypeBaseline?.designSystemSlug || '').trim().toLowerCase();
+  if (next.dismissedPrototypeDesignSystemKey !== undefined) {
+    delete next.dismissedPrototypeDesignSystemKey;
+    touched = true;
+  }
+  if (
+    next.prototypeDesignSystemEditedAt &&
+    normalizedTarget &&
+    normalizedTarget !== (project.productGraph.designSystemSlug || '').trim().toLowerCase()
+  ) {
+    delete next.prototypeDesignSystemEditedAt;
+    touched = true;
+  }
+  if (normalizedTarget && normalizedTarget === baselineSlug && next.prototypeDesignSystemEditedAt) {
+    // Keep prototypeDesignSystemEditedAt if switching back to an edited custom baseline?
+    // If we cleared it above on slug change, returning to baseline matches baseline unless edited again.
+  }
+  return touched ? next : project.stageSync;
+}
+
+/**
+ * Call when the currently active Custom Design System's tokens/palette/typography are edited
+ * AFTER Stage 3 prototype screens already exist, so live Design System token overrides and
+ * the optional Stage 3 restyle prompt activate immediately even though `designSystemSlug` stayed identical.
+ */
+export function prepareStageSyncBeforeActiveDesignSystemEdit(
+  project: ProjectRecord,
+  editedAt = new Date().toISOString()
+): StageSyncState | undefined {
+  const hasPrototype =
+    Object.keys(project.files || {}).length > 0 ||
+    Boolean(project.listSummaryOnly && (project.screenCount || 0) > 0);
+  if (!hasPrototype) return project.stageSync;
+  const seeded = prepareStageSyncBeforeDesignSystemMutation(project) || {};
+  const next: StageSyncState = {
+    ...seeded,
+    prototypeDesignSystemEditedAt: editedAt,
   };
-  if (!next.prototypeSyncedIdeaRev) {
-    next.prototypeSyncedIdeaRev = computeIdeaContentRev(project.productGraph);
-  }
-  if (next.prototypeSyncedSketchRev === undefined) {
-    next.prototypeSyncedSketchRev = computeSketchContentRev(project.sketchSceneJson);
-  }
+  delete next.dismissedPrototypeDesignSystemKey;
   return next;
 }
 
@@ -1099,7 +1233,9 @@ export function markPrototypeSynced(
           sketchReverseSyncedProtoRev: currentProtoRev,
         }
       : {}),
+    prototypeDesignSystemEditedAt: undefined,
     dismissedPrototypeDriftKey: undefined,
+    dismissedPrototypeDesignSystemKey: undefined,
     dismissedReverseProtoRev: undefined,
   };
 }
@@ -1184,6 +1320,14 @@ export function dismissPrototypeDrift(project: ProjectRecord): StageSyncState {
   return {
     ...(project.stageSync || {}),
     dismissedPrototypeDriftKey: workflow.prototypeDriftKey,
+  };
+}
+
+export function dismissPrototypeDesignSystemDrift(project: ProjectRecord): StageSyncState {
+  const workflow = evaluateStageWorkflow(project);
+  return {
+    ...(project.stageSync || {}),
+    dismissedPrototypeDesignSystemKey: workflow.prototypeDesignSystemKey || undefined,
   };
 }
 
@@ -3167,6 +3311,14 @@ function mergeStageSyncStates(
     } else if (!base.prototypeSyncedIdeaRev && fromRun.prototypeSyncedIdeaRev) {
       base.prototypeSyncedIdeaRev = fromRun.prototypeSyncedIdeaRev;
       base.prototypeBaseline = fromRun.prototypeBaseline;
+    } else if (!base.prototypeBaseline?.designSystemSlug && fromRun.prototypeBaseline?.designSystemSlug) {
+      base.prototypeBaseline = fromRun.prototypeBaseline;
+    }
+    if (fromRun.prototypeDesignSystemEditedAt !== baseFromRun?.prototypeDesignSystemEditedAt) {
+      base.prototypeDesignSystemEditedAt = fromRun.prototypeDesignSystemEditedAt;
+    }
+    if (fromRun.dismissedPrototypeDesignSystemKey !== baseFromRun?.dismissedPrototypeDesignSystemKey) {
+      base.dismissedPrototypeDesignSystemKey = fromRun.dismissedPrototypeDesignSystemKey;
     }
     if (base.prototypeSyncedSketchRev === undefined && fromRun.prototypeSyncedSketchRev !== undefined) {
       base.prototypeSyncedSketchRev = fromRun.prototypeSyncedSketchRev;
@@ -3222,7 +3374,9 @@ function mergeStageSyncStates(
     fromRun.prototypeSyncedProtoRev !== baseFromRun.prototypeSyncedProtoRev ||
     fromRun.ideaReverseSyncedProtoRev !== baseFromRun.ideaReverseSyncedProtoRev ||
     fromRun.sketchReverseSyncedProtoRev !== baseFromRun.sketchReverseSyncedProtoRev ||
-    fromRun.dismissedReverseProtoRev !== baseFromRun.dismissedReverseProtoRev;
+    fromRun.dismissedReverseProtoRev !== baseFromRun.dismissedReverseProtoRev ||
+    fromRun.prototypeDesignSystemEditedAt !== baseFromRun.prototypeDesignSystemEditedAt ||
+    fromRun.dismissedPrototypeDesignSystemKey !== baseFromRun.dismissedPrototypeDesignSystemKey;
   if (protoSyncChanged) {
     if (fromRun.prototypeSyncedIdeaRev) {
       base.prototypeSyncedIdeaRev = fromRun.prototypeSyncedIdeaRev;
@@ -3230,6 +3384,8 @@ function mergeStageSyncStates(
       base.prototypeSyncedSketchRev = fromRun.prototypeSyncedSketchRev;
       base.prototypeSyncedAt = fromRun.prototypeSyncedAt;
       base.dismissedPrototypeDriftKey = fromRun.dismissedPrototypeDriftKey;
+      base.prototypeDesignSystemEditedAt = fromRun.prototypeDesignSystemEditedAt;
+      base.dismissedPrototypeDesignSystemKey = fromRun.dismissedPrototypeDesignSystemKey;
     }
     if (fromRun.prototypeSyncedProtoRev && !base.prototypeSyncedProtoRev) {
       base.prototypeSyncedProtoRev = fromRun.prototypeSyncedProtoRev;
@@ -4577,6 +4733,7 @@ export function toProjectListSummary(project: ProjectRecord): ProjectListSummary
       ? stripExcalidrawEmbeddedFilesForSummary(project.sketchSceneJson)
       : '',
     productGraph: buildSummaryProductGraph(project.productGraph),
+    ...(project.stageSync ? { stageSync: project.stageSync } : {}),
     shareSlug: project.shareSlug,
     shareEnabled: project.shareEnabled,
     ...(project.lifecycleStatus ? { lifecycleStatus: normalizeProjectLifecycleStatus(project.lifecycleStatus) } : {}),
@@ -4590,10 +4747,11 @@ export function toProjectListSummary(project: ProjectRecord): ProjectListSummary
 export function toProjectSummaryDescriptor(
   summary: ProjectListSummary
 ): ProjectSummaryDescriptor {
-  const {
+    const {
     coverHtml: _coverHtml,
     sketchSceneJson: _sketchSceneJson,
     productGraph: _productGraph,
+    stageSync: _stageSync,
     ...descriptor
   } = summary;
   return descriptor;
@@ -4633,6 +4791,7 @@ export function stripProjectForListSummary(
     comments: [],
     critiques: [],
     messages: [],
+    ...(summary.stageSync ? { stageSync: summary.stageSync } : {}),
     shareSlug: summary.shareSlug,
     shareEnabled: summary.shareEnabled,
     ...(summary.lifecycleStatus ? { lifecycleStatus: normalizeProjectLifecycleStatus(summary.lifecycleStatus) } : {}),

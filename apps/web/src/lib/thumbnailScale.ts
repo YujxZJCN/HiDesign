@@ -1010,6 +1010,7 @@ export interface BuildPrototypeThumbnailSrcDocOptions {
   brandAssets?: readonly WorkspaceBrandAssetRecord[];
   locale?: UiLocale;
   allowExternalAssets?: boolean;
+  designSystemOverride?: boolean;
   extraCspOrigins?: readonly string[];
   extraCss?: string;
 }
@@ -1039,7 +1040,8 @@ export function buildPrototypeThumbnailSrcDoc(opts: BuildPrototypeThumbnailSrcDo
       : rawInput;
 
   const normTokens = opts.tokensCss || '';
-  const tweaksKey = serializeThumbnailTweaksKey(opts.tweaks);
+  const dsOverride = Boolean(opts.designSystemOverride);
+  const tweaksKey = `${serializeThumbnailTweaksKey(opts.tweaks)}dsOv:${dsOverride ? '1' : '0'}`;
   const allowExternalAssets = Boolean(opts.allowExternalAssets);
   const viewState = normalizePrototypeViewState(opts.viewState);
   const filePath = (opts.filePath || 'index.html').trim() || 'index.html';
@@ -1073,7 +1075,9 @@ export function buildPrototypeThumbnailSrcDoc(opts: BuildPrototypeThumbnailSrcDo
     rewriteHtmlScriptsForSandboxLocation(transformHtmlOutsideRawText(source, sanitizeThumbnailHtmlChunk))
   );
   const stateIsNative = hasNativeThumbnailStateInMarkup(doc, viewState);
-  const themeAttrs = getHtmlThemeAttributes(opts.tweaks, opts.tokensCss, opts.themePolarity);
+  const themeAttrs = getHtmlThemeAttributes(opts.tweaks, opts.tokensCss, opts.themePolarity, {
+    designSystemOverride: dsOverride,
+  });
   doc = syncThumbnailHtmlTagTheme(doc, themeAttrs, viewState, stateIsNative);
 
   const cspMetaTag = buildPrototypeSandboxCspMetaTag({
@@ -1082,12 +1086,13 @@ export function buildPrototypeThumbnailSrcDoc(opts: BuildPrototypeThumbnailSrcDo
   });
   const safeTokensCss = hoistCssImportsInStyleText(escapeCssStyleClose(normTokens));
   const explicitTweaks =
-    opts.tweaks || opts.themePolarity
+    opts.tweaks || opts.themePolarity || dsOverride
       ? escapeCssStyleClose(
           buildExplicitTweaksCss(
             opts.tweaks || { densityScale: 1, fontMood: 'design-system', darkMode: false },
             opts.tokensCss,
-            opts.themePolarity
+            opts.themePolarity,
+            { designSystemOverride: dsOverride }
           )
         )
       : '';

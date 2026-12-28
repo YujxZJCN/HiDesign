@@ -32,6 +32,7 @@ import {
   normalizeUiLocale,
   type UiLocale,
   parseNavTarget,
+  prepareStageSyncBeforeActiveDesignSystemEdit,
   prepareStageSyncBeforeDesignSystemMutation,
   prepareStageSyncBeforeIdeaMutation,
   prepareStageSyncBeforePrototypeMutation,
@@ -3103,6 +3104,7 @@ export function buildPrototypeStageSystemRules(
     `  * Whenever the user asks for an artistic, calligraphic, handwritten, editorial, signage, or rounded typeface (e.g. "艺术字体", "手写体", "毛笔字", "招牌字", "圆体", "复古衬线") OR the active Design System specifies open-source web fonts, load a genuine Google Font rather than relying solely on plain OS Kaiti/Songti: e.g. Chinese expressive faces \`Ma Shan Zheng\` (马善政毛笔书), \`ZCOOL XiaoWei\` (站酷小薇体 — refined artistic signage), \`ZCOOL KuaiLe\` (站酷快乐体 — playful rounded signage), \`ZCOOL QingKe HuangYou\` (站酷庆科黄油体), \`LXGW WenKai TC\` (霞鹜文楷), \`Long Cang\` (龙藏体), \`Zhi Mang Xing\` (志莽行书), \`Liu Jian Mao Cao\` (流江毛草), \`Noto Serif SC\` (思源宋体 400/600/700); Latin faces \`Fraunces\`, \`Playfair Display\`, \`Newsreader\`, \`Source Serif 4\`, \`Syne\`, \`Bricolage Grotesque\`, \`Space Grotesk\`, \`Plus Jakarta Sans\`, \`Nunito\`, \`Fredoka\`, \`Mona Sans\`, \`Geist\`, \`Inter\`, \`JetBrains Mono\`.`,
     `  * Font Stack & Weight Craft: Always place Latin typefaces BEFORE CJK typefaces in \`font-family\` stacks (so CJK fonts' built-in ASCII glyphs never hijack English words or numerals) and end with cross-platform macOS/Windows CJK fallbacks. Keep single-weight brush/artistic CJK fonts (\`Ma Shan Zheng\`, \`ZCOOL XiaoWei\`, \`ZCOOL KuaiLe\`, \`Long Cang\`, \`Kaiti SC\`, \`STKaiti\`) at natural \`font-weight: 400\` (avoid synthetic \`700\`/\`800\` faux-bold that smears strokes), and reserve artistic faces for brand marks / display headings while keeping body copy, prices, and buttons crisp and scannable.`,
     `  * Multi-Screen Typography Parity: When a multi-page prototype has 2+ \`.html\` screens and the user requests a typography, palette, or brand-style change (unless explicitly scoped to one page), inspect sibling screens with \`read_html\` and apply the \`<link>\` + CSS token update across ALL screens so navigation stays visually cohesive.`,
+    `  * Live Design-System Token Hygiene: Express every surface, text tier, border, hover/active state, accent tint, radius, and font family through semantic CSS custom properties (\`var(--bg)\`, \`var(--surface)\`, \`var(--surface-warm)\`, \`var(--fg)\`, \`var(--muted)\`, \`var(--border)\`, \`var(--accent)\`, \`var(--accent-on)\`, \`var(--accent-hover)\`, \`var(--accent-active)\`, \`var(--radius-sm)\`, \`var(--radius-md)\`, \`var(--radius-lg)\`, \`var(--font-display)\`, \`var(--font-body)\`, \`var(--font-mono)\`, or \`color-mix(in srgb, var(--accent) ..., var(--bg))\`) rather than hardcoded hex colors so switching Design Systems or Light/Dark polarity hot-swaps cleanly across all screens.`,
     `  * Wire genuine working vanilla JS state for whichever capabilities the user's domain actually requires: navigation/view switching, detail inspection, search/filter/sort for collections, create/edit/toggle/submit flows with inline validation & calm confirmation feedback for stateful workflows, and domain-native controls tailored specifically to the brief.`,
     `- HIDDEN OVERLAYS: Closed modals, bottom sheets, and drawers MUST use \`display: none\` (or \`visibility: hidden; opacity: 0; pointer-events: none;\`) so inactive overlays never ghost-bleed behind the main canvas.`,
     `- ZERO JS ERRORS: Null-check DOM lookups, avoid state property name collisions, wrap history.replaceState in try/catch, and ensure clean vanilla JS syntax (write_html automatically validates script syntax).`,
@@ -4239,7 +4241,7 @@ export async function executeUpdateDesignSystemTool(
   let appliedNow = false;
   let projectMutated = false;
   if (input.applyToProject === true && project.productGraph.designSystemSlug !== updated.slug) {
-    project.stageSync = prepareStageSyncBeforeDesignSystemMutation(project);
+    project.stageSync = prepareStageSyncBeforeDesignSystemMutation(project, updated.slug);
     project.productGraph.designSystemSlug = updated.slug;
     project.productGraph.designSystemLocked = true;
     project.productGraph.tweaks = {
@@ -4251,6 +4253,11 @@ export async function executeUpdateDesignSystemTool(
     appliedNow = true;
     projectMutated = true;
   } else if (project.productGraph.designSystemSlug === updated.slug && hasTokenPatch) {
+    const nextSync = prepareStageSyncBeforeActiveDesignSystemEdit(project);
+    if (nextSync !== project.stageSync) {
+      project.stageSync = nextSync;
+      projectMutated = true;
+    }
     // Clear conflicting manual tweaks overrides when updating the active custom design system's tokens
     const t = project.productGraph.tweaks;
     if (

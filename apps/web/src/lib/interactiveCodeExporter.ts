@@ -1,6 +1,7 @@
 import {
   buildExplicitTweaksCss,
   getHtmlThemeAttributes,
+  isPrototypeDesignSystemOverridden,
   normalizeProjectScreens,
   resolveEntryScreenFilePath,
   type DesignTweaks,
@@ -1555,7 +1556,13 @@ export function buildInteractiveNextJsBundle(opts: {
     }
   }
 
-  const nextTweaksCss = buildExplicitTweaksCss(normalized.productGraph.tweaks, opts.tokensCss);
+  const dsOverride = isPrototypeDesignSystemOverridden(normalized);
+  const nextTweaksCss = buildExplicitTweaksCss(
+    normalized.productGraph.tweaks,
+    opts.tokensCss,
+    undefined,
+    { designSystemOverride: dsOverride }
+  );
   const nextFontHrefs = collectBundleFontStylesheetHrefs(normalized.files, [
     nextTweaksCss,
     opts.tokensCss,
@@ -1574,8 +1581,8 @@ export function buildInteractiveNextJsBundle(opts: {
       opts.tokensCss.trim(),
       BASE_TOKEN_ALIASES_CSS,
       DECLARATIVE_STATE_DEFAULT_CSS,
-      nextTweaksCss,
       ...allScreenStyles,
+      nextTweaksCss,
     ]
       .filter(Boolean)
       .join('\n\n')
@@ -2151,18 +2158,25 @@ ${modTpl}
     )
     .join('\n');
 
+  const vueScreenDsOverride = isPrototypeDesignSystemOverridden(normalized);
+  const vueScreenOverrideCss = buildExplicitTweaksCss(
+    normalized.productGraph.tweaks,
+    opts.tokensCss,
+    undefined,
+    { designSystemOverride: vueScreenDsOverride }
+  );
   const styleContent = opts.standaloneStyles
     ? [
         `/* Design System: ${opts.designSystemLabel || normalized.productGraph.designSystemSlug} */`,
         opts.tokensCss.trim(),
         BASE_TOKEN_ALIASES_CSS,
         DECLARATIVE_STATE_DEFAULT_CSS,
-        buildExplicitTweaksCss(normalized.productGraph.tweaks, opts.tokensCss),
         ...styleBlocks,
+        vueScreenOverrideCss,
       ]
         .filter(Boolean)
         .join('\n\n')
-    : styleBlocks.join('\n\n');
+    : [...styleBlocks, vueScreenOverrideCss].filter(Boolean).join('\n\n');
 
   const styleTag = styleContent ? `\n<style>\n${styleContent}\n</style>\n` : '';
 
@@ -2230,7 +2244,13 @@ export function buildInteractiveVue3Bundle(opts: {
     }
   }
 
-  const vueTweaksCss = buildExplicitTweaksCss(normalized.productGraph.tweaks, opts.tokensCss);
+  const vueBundleDsOverride = isPrototypeDesignSystemOverridden(normalized);
+  const vueTweaksCss = buildExplicitTweaksCss(
+    normalized.productGraph.tweaks,
+    opts.tokensCss,
+    undefined,
+    { designSystemOverride: vueBundleDsOverride }
+  );
   const vueFontHrefs = collectBundleFontStylesheetHrefs(normalized.files, [
     vueTweaksCss,
     opts.tokensCss,

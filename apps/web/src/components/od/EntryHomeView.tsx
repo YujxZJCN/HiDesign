@@ -33,6 +33,7 @@ import {
   getDesignSystemSourceBadgeLabel,
   getDesignSystemSourceType,
   getProjectLifecycleStatusLabel,
+  isPrototypeDesignSystemOverridden,
   localizeDesignSystemDescription,
   normalizeProjectLifecycleStatus,
   normalizeProjectRename,
@@ -384,6 +385,7 @@ const ProjectGridCard: React.FC<ProjectGridCardProps> = React.memo(({
         brandAssets={brandAssets}
         tokensPending={tokensPending}
         tweaks={proj.productGraph.tweaks}
+        designSystemOverride={isPrototypeDesignSystemOverridden(proj)}
       />
 
       {/* Lifecycle Status Pill on top-left of thumbnail */}
@@ -2644,6 +2646,7 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
                           brandAssets={brandAssets}
                           tokensPending={false}
                           tweaks={proj.productGraph.tweaks}
+                          designSystemOverride={isPrototypeDesignSystemOverridden(proj)}
                         />
                         <span className="absolute top-2 left-2 z-20 rounded-[5px] border border-amber-200 bg-amber-50/95 px-1.5 py-0.5 text-[10.5px] font-medium text-amber-900">
                           {isEn

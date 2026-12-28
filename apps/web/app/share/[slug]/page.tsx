@@ -40,6 +40,7 @@ import {
   buildExplicitTweaksVars,
   formatCollaboratorDisplayName,
   getTweaksThemePolarity,
+  isPrototypeDesignSystemOverridden,
   normalizeProjectScreens,
   normalizePrototypeViewState,
   normalizeScreenFilePath,
@@ -482,13 +483,17 @@ export default function PublicSharePage() {
       setThemePolarity(nextTheme);
       syncUrlParams(activeFile, viewStateRef.current, nextTheme);
       if (!project) return;
+      const dsOverride = isPrototypeDesignSystemOverridden(project);
       const info = resolveEffectiveThemePolarity(project.productGraph.tweaks, tokensCss, nextTheme);
-      const vars = buildExplicitTweaksVars(project.productGraph.tweaks, tokensCss, nextTheme);
+      const vars = buildExplicitTweaksVars(project.productGraph.tweaks, tokensCss, nextTheme, {
+        designSystemOverride: dsOverride,
+      });
       iframeRef.current?.contentWindow?.postMessage(
         {
           type: 'HIDESIGN_SET_THEME',
           polarity: nextTheme,
           effectivePolarity: info.effectivePolarity,
+          designSystemOverride: dsOverride,
         },
         '*'
       );
@@ -533,13 +538,17 @@ export default function PublicSharePage() {
         { type: 'HIDESIGN_SET_STATE', mode: nextState },
         '*'
       );
+      const dsOverride = isPrototypeDesignSystemOverridden(project);
       const info = resolveEffectiveThemePolarity(project.productGraph.tweaks, tokensCss, nextTheme);
-      const vars = buildExplicitTweaksVars(project.productGraph.tweaks, tokensCss, nextTheme);
+      const vars = buildExplicitTweaksVars(project.productGraph.tweaks, tokensCss, nextTheme, {
+        designSystemOverride: dsOverride,
+      });
       iframeRef.current?.contentWindow?.postMessage(
         {
           type: 'HIDESIGN_SET_THEME',
           polarity: nextTheme,
           effectivePolarity: info.effectivePolarity,
+          designSystemOverride: dsOverride,
         },
         '*'
       );
@@ -732,13 +741,19 @@ export default function PublicSharePage() {
   // Build initial srcDoc strictly per (project, rawHtml, tokensCss, activeFile) — viewState & themePolarity hot-sync at 0ms via postMessage!
   const sharedSrcDoc = useMemo(() => {
     if (!project || !rawHtml) return '';
+    const dsOverride = isPrototypeDesignSystemOverridden(project);
     const initTheme = themePolarityRef.current;
     const effectiveTheme = resolveEffectiveThemePolarity(
       project.productGraph.tweaks,
       tokensCss,
       initTheme
     ).effectivePolarity;
-    const explicitCss = buildExplicitTweaksCss(project.productGraph.tweaks, tokensCss, initTheme);
+    const explicitCss = buildExplicitTweaksCss(
+      project.productGraph.tweaks,
+      tokensCss,
+      initTheme,
+      { designSystemOverride: dsOverride }
+    );
     const parentOrigin =
       typeof window !== 'undefined' &&
       window.location?.origin &&
@@ -760,6 +775,7 @@ export default function PublicSharePage() {
       alreadyStamped: true,
       locale: localeRef.current,
       allowExternalAssets: Boolean(project.productGraph.prototypeConfig?.allowExternalAssets),
+      designSystemOverride: dsOverride,
     });
   }, [project, rawHtml, tokensCss, activeFile, shareEnvRev]);
 
@@ -944,10 +960,11 @@ export default function PublicSharePage() {
     (c) => c.filePath !== activeFile && !(!c.filePath && activeFile === 'index.html')
   );
   const titleByPath = new Map(project.productGraph.screens.map((s) => [s.filePath, s.title]));
+  const shareDsOverride = isPrototypeDesignSystemOverridden(project);
   const shareEffectiveDark =
     resolveEffectiveThemePolarity(project.productGraph.tweaks, tokensCss, themePolarity)
       .effectivePolarity === 'dark' ||
-    (themePolarity !== 'light' && isDarkHtmlSrcDoc(rawHtml));
+    (!shareDsOverride && themePolarity !== 'light' && isDarkHtmlSrcDoc(rawHtml));
   const shareSurfaceBgClass = shareEffectiveDark ? 'bg-[#141413]' : 'bg-white';
   const currentStateObj =
     SHARE_VIEW_STATES.find((s) => s.id === viewState) || SHARE_VIEW_STATES[0];
@@ -1302,6 +1319,7 @@ export default function PublicSharePage() {
                 onLoad={(e) => {
                   const win = e.currentTarget.contentWindow || iframeRef.current?.contentWindow;
                   if (!win) return;
+                  const dsOverride = isPrototypeDesignSystemOverridden(project);
                   const info = resolveEffectiveThemePolarity(
                     project.productGraph.tweaks,
                     tokensCss,
@@ -1310,7 +1328,8 @@ export default function PublicSharePage() {
                   const vars = buildExplicitTweaksVars(
                     project.productGraph.tweaks,
                     tokensCss,
-                    themePolarityRef.current
+                    themePolarityRef.current,
+                    { designSystemOverride: dsOverride }
                   );
                   win.postMessage({ type: 'HIDESIGN_STORE_SYNC', store: sharedStoreRef.current }, '*');
                   win.postMessage(
@@ -1326,6 +1345,7 @@ export default function PublicSharePage() {
                       type: 'HIDESIGN_SET_THEME',
                       polarity: themePolarityRef.current,
                       effectivePolarity: info.effectivePolarity,
+                      designSystemOverride: dsOverride,
                     },
                     '*'
                   );

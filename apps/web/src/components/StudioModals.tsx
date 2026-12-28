@@ -41,6 +41,7 @@ import {
   getAiProviderLabel,
   getAiProviderShortTag,
   isLocalCliProvider,
+  isPrototypeDesignSystemOverridden,
   lintProjectAntiSlop,
   lintPrototypeAntiSlop,
   LOCAL_CLI_DEFAULT_MODEL,
@@ -2667,12 +2668,15 @@ export const ShareHandoffModal: React.FC<{
     () => (brandFontCss ? [tokensCss, brandFontCss].filter(Boolean).join('\n') : tokensCss),
     [tokensCss, brandFontCss]
   );
+  const handoffDsOverride = isPrototypeDesignSystemOverridden(project);
   const standaloneHtml = useMemo(
     () =>
       open && activeHtml.trim()
-        ? buildStandaloneInlinedHtml(activeHtml, runtimeTokensCss, project.productGraph.tweaks)
+        ? buildStandaloneInlinedHtml(activeHtml, runtimeTokensCss, project.productGraph.tweaks, {
+            designSystemOverride: handoffDsOverride,
+          })
         : '',
-    [open, activeHtml, runtimeTokensCss, project.productGraph.tweaks]
+    [open, activeHtml, runtimeTokensCss, project.productGraph.tweaks, handoffDsOverride]
   );
   const reactTsx = useMemo(
     () =>
@@ -2684,6 +2688,7 @@ export const ShareHandoffModal: React.FC<{
             tweaks: project.productGraph.tweaks,
             designSystemSlug: project.productGraph.designSystemSlug,
             designSystemLabel: dsCompactLabel,
+            designSystemOverride: handoffDsOverride,
           })
         : '',
     [
@@ -2695,6 +2700,7 @@ export const ShareHandoffModal: React.FC<{
       project.productGraph.tweaks,
       project.productGraph.designSystemSlug,
       dsCompactLabel,
+      handoffDsOverride,
     ]
   );
   const nextJsScreen = useMemo(
