@@ -103,6 +103,7 @@ import {
   countLiveFreedrawElements,
   countSketchScreenFrames,
   DEFAULT_DESIGN_TWEAKS,
+  detectHtmlDeclarativeViewStates,
   detectPrototypeNaturalViewport,
   evaluateStageWorkflow,
   formatCollaboratorDisplayName,
@@ -1856,7 +1857,15 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
         : null,
     [stage, hasPrototypeFiles, isHydratingSummary, project.files]
   );
-  const activeScreenCaps = stateCapsByFile[activeFilePath] || null;
+  const staticActiveScreenCaps = useMemo<ScreenStateCapabilities | null>(() => {
+    if (stage !== 'prototype' || !hasPrototypeFiles || isHydratingSummary) return null;
+    const detected = detectHtmlDeclarativeViewStates(project.files[activeFilePath] || '');
+    return {
+      nativeStates: detected.nativeStates,
+      hasHook: detected.hasJsHook,
+    };
+  }, [stage, hasPrototypeFiles, isHydratingSummary, project.files, activeFilePath]);
+  const activeScreenCaps = stateCapsByFile[activeFilePath] || staticActiveScreenCaps;
   const isCurrentViewStateNative =
     viewState === 'populated' || Boolean(activeScreenCaps?.nativeStates[viewState]);
 

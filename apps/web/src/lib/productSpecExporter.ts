@@ -817,14 +817,14 @@ export function buildMergedProductSpecDocument(
         <div class="dual-viewport-grid">
           <div class="viewport-card">
             <div class="viewport-bar"><span>☀️ ${isEn ? 'Light Polarity' : '浅色主题视口 (Light)'}</span><span>${specVirtualW} × ${specVirtualH}</span></div>
-            <div class="viewport-frame-scale" style="height:${specFrameHeightPx}px">
-              <iframe sandbox="allow-scripts" onload="this.dataset.hdLoaded='1'" title="${escapeHtml(scr.title)}-light" srcdoc="${lightSrcDoc}" style="width:${specVirtualW}px;height:${specVirtualH}px;transform:scale(${specScale})"></iframe>
+            <div class="viewport-frame-scale${naturalViewport.device === 'mobile' ? ' viewport-frame-mobile' : ''}" style="height:${specFrameHeightPx}px">
+              <iframe sandbox="allow-scripts" onload="this.dataset.hdLoaded='1'" title="${escapeHtml(scr.title)}-light" srcdoc="${lightSrcDoc}" style="width:${specVirtualW}px;height:${specVirtualH}px;transform:translateX(-50%) scale(${specScale})"></iframe>
             </div>
           </div>
           <div class="viewport-card viewport-card-dark">
             <div class="viewport-bar viewport-bar-dark"><span>🌙 ${isEn ? 'Dark Polarity' : '深色主题视口 (Dark)'}</span><span>${specVirtualW} × ${specVirtualH}</span></div>
-            <div class="viewport-frame-scale" style="height:${specFrameHeightPx}px">
-              <iframe sandbox="allow-scripts" onload="this.dataset.hdLoaded='1'" title="${escapeHtml(scr.title)}-dark" srcdoc="${darkSrcDoc}" style="width:${specVirtualW}px;height:${specVirtualH}px;transform:scale(${specScale})"></iframe>
+            <div class="viewport-frame-scale${naturalViewport.device === 'mobile' ? ' viewport-frame-mobile' : ''}" style="height:${specFrameHeightPx}px">
+              <iframe sandbox="allow-scripts" onload="this.dataset.hdLoaded='1'" title="${escapeHtml(scr.title)}-dark" srcdoc="${darkSrcDoc}" style="width:${specVirtualW}px;height:${specVirtualH}px;transform:translateX(-50%) scale(${specScale})"></iframe>
             </div>
           </div>
         </div>
@@ -910,6 +910,16 @@ export function buildMergedProductSpecDocument(
       background: #ffffff;
       font-size: 12px;
       line-height: 1.6;
+    }
+    @media screen {
+      html { background: #f3f2ee; }
+      body {
+        max-width: 920px;
+        margin: 24px auto 48px;
+        padding: 28px 32px 40px;
+        border-radius: 12px;
+        box-shadow: 0 12px 36px rgba(24, 23, 21, 0.08);
+      }
     }
     .cover-banner {
       background: #181715;
@@ -1063,17 +1073,27 @@ export function buildMergedProductSpecDocument(
       width: 100%;
       height: 220px;
       overflow: hidden;
+      background: #f6f5f2;
+    }
+    .viewport-card-dark .viewport-frame-scale {
+      background: #0d0d10;
     }
     .viewport-frame-scale iframe {
       position: absolute;
       top: 0;
-      left: 0;
+      left: 50%;
       width: 1280px;
       height: 800px;
       border: 0;
-      transform: scale(0.265);
-      transform-origin: top left;
+      transform: translateX(-50%) scale(0.265);
+      transform-origin: top center;
       pointer-events: none;
+    }
+    .viewport-frame-mobile iframe {
+      box-shadow: 0 8px 24px rgba(24, 23, 21, 0.12);
+    }
+    .viewport-card-dark .viewport-frame-mobile iframe {
+      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.48);
     }
     .meta-strip {
       border: 1px solid #eceae4;

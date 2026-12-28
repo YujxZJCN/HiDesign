@@ -47,6 +47,7 @@ import {
   type ProjectSortOrder,
   type ReferenceImageAttachment,
   type StageMode,
+  type WorkspaceBrandAssetRecord,
 } from '@hidesign/shared';
 import {
   ProjectThumbnailCover,
@@ -148,6 +149,8 @@ interface EntryHomeViewProps {
   onOpenSubscriptionsModal?: () => void;
   onOpenBrandAssetsModal?: () => void;
   brandAssetCount?: number;
+  brandAssets?: readonly WorkspaceBrandAssetRecord[];
+  brandFontCss?: string;
   onSyncAllSubscriptions?: () => Promise<void> | void;
   subscriptions?: DesignSystemSubscriptionRecord[];
   syncingSubscriptions?: boolean;
@@ -266,6 +269,8 @@ interface ProjectGridCardProps {
   dsLabel: string;
   nowMs: number;
   tokensCss?: string;
+  brandFontCss?: string;
+  brandAssets?: readonly WorkspaceBrandAssetRecord[];
   tokensPending: boolean;
   isRenaming: boolean;
   isDeleting: boolean;
@@ -291,6 +296,8 @@ const ProjectGridCard: React.FC<ProjectGridCardProps> = React.memo(({
   dsLabel,
   nowMs,
   tokensCss,
+  brandFontCss,
+  brandAssets,
   tokensPending,
   isRenaming,
   isDeleting,
@@ -335,15 +342,25 @@ const ProjectGridCard: React.FC<ProjectGridCardProps> = React.memo(({
     }
   }, [isEditingMeta, proj.lifecycleStatus, proj.folder, proj.tags]);
 
-  const activeHtml = useMemo(
-    () =>
-      (proj.activeScreenFilePath && proj.files[proj.activeScreenFilePath]) ||
-      proj.files['index.html'] ||
-      Object.entries(proj.files).find(([fp]) => /\.html?$/i.test(fp))?.[1] ||
-      Object.values(proj.files)[0] ||
-      '',
-    [proj.activeScreenFilePath, proj.files]
-  );
+  const resolvedActiveScreen = useMemo(() => {
+    if (proj.activeScreenFilePath && proj.files[proj.activeScreenFilePath]) {
+      return {
+        filePath: proj.activeScreenFilePath,
+        html: proj.files[proj.activeScreenFilePath],
+      };
+    }
+    if (proj.files['index.html']) {
+      return { filePath: 'index.html', html: proj.files['index.html'] };
+    }
+    const htmlEntry = Object.entries(proj.files).find(([fp]) => /\.html?$/i.test(fp));
+    if (htmlEntry) {
+      return { filePath: htmlEntry[0], html: htmlEntry[1] };
+    }
+    const firstEntry = Object.entries(proj.files)[0];
+    return firstEntry
+      ? { filePath: firstEntry[0], html: firstEntry[1] }
+      : { filePath: 'index.html', html: '' };
+  }, [proj.activeScreenFilePath, proj.files]);
 
   return localizeNode(
     <div
@@ -357,11 +374,14 @@ const ProjectGridCard: React.FC<ProjectGridCardProps> = React.memo(({
       <ProjectThumbnailCover
         data-i18n-raw="true"
         activeStage={proj.activeStage}
-        html={activeHtml}
+        html={resolvedActiveScreen.html}
+        filePath={resolvedActiveScreen.filePath}
         title={proj.name}
         sketchSceneJson={proj.sketchSceneJson}
         productGraph={proj.productGraph}
         tokensCss={tokensCss}
+        brandFontCss={brandFontCss}
+        brandAssets={brandAssets}
         tokensPending={tokensPending}
         tweaks={proj.productGraph.tweaks}
       />
@@ -907,6 +927,8 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
   onOpenSubscriptionsModal,
   onOpenBrandAssetsModal,
   brandAssetCount = 0,
+  brandAssets,
+  brandFontCss,
   onSyncAllSubscriptions,
   subscriptions = [],
   syncingSubscriptions = false,
@@ -1418,6 +1440,8 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
         dsLabel={dsLabel}
         nowMs={nowMs}
         tokensCss={dsSlug ? tokensBySlug[dsSlug] : undefined}
+        brandFontCss={brandFontCss}
+        brandAssets={brandAssets}
         tokensPending={tokensPending}
         isRenaming={canWriteProject && renamingId === proj.id}
         isDeleting={canDeleteProject && confirmDeleteId === proj.id}
@@ -2586,11 +2610,20 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
                   const daysLeft = computeTrashDaysRemaining(proj.deletedAt, nowMs);
                   const isConfirmPerm = confirmPermanentDeleteId === proj.id;
                   const dsSlug = (proj.productGraph.designSystemSlug || '').trim();
-                  const activeHtml =
-                    (proj.activeScreenFilePath && proj.files[proj.activeScreenFilePath]) ||
-                    proj.files['index.html'] ||
-                    Object.values(proj.files)[0] ||
-                    '';
+                  const resolvedTrashScreen =
+                    proj.activeScreenFilePath && proj.files[proj.activeScreenFilePath]
+                      ? {
+                          filePath: proj.activeScreenFilePath,
+                          html: proj.files[proj.activeScreenFilePath],
+                        }
+                      : proj.files['index.html']
+                        ? { filePath: 'index.html', html: proj.files['index.html'] }
+                        : (() => {
+                            const entry = Object.entries(proj.files)[0];
+                            return entry
+                              ? { filePath: entry[0], html: entry[1] }
+                              : { filePath: 'index.html', html: '' };
+                          })();
                   return (
                     <div
                       key={proj.id}
@@ -2601,11 +2634,14 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
                         <ProjectThumbnailCover
                           data-i18n-raw="true"
                           activeStage={proj.activeStage}
-                          html={activeHtml}
+                          html={resolvedTrashScreen.html}
+                          filePath={resolvedTrashScreen.filePath}
                           title={proj.name}
                           sketchSceneJson={proj.sketchSceneJson}
                           productGraph={proj.productGraph}
                           tokensCss={dsSlug ? tokensBySlug[dsSlug] : undefined}
+                          brandFontCss={brandFontCss}
+                          brandAssets={brandAssets}
                           tokensPending={false}
                           tweaks={proj.productGraph.tweaks}
                         />

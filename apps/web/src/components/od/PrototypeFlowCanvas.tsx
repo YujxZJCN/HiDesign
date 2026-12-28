@@ -56,7 +56,7 @@ const MIN_ZOOM = 0.22;
 const MAX_ZOOM = 1.6;
 const CARD_HEADER_HEIGHT = 38;
 
-interface RoutedFlowEdge {
+export interface RoutedFlowEdge {
   edge: PrototypeFlowEdge;
   pathD: string;
   startX: number;
@@ -74,7 +74,7 @@ function evalCubicMidpoint(p0: number, p1: number, p2: number, p3: number): numb
   return 0.125 * p0 + 0.375 * p1 + 0.375 * p2 + 0.125 * p3;
 }
 
-function computeRoutedFlowEdges(
+export function computeRoutedFlowEdges(
   nodes: readonly PrototypeFlowNode[],
   edges: readonly PrototypeFlowEdge[]
 ): RoutedFlowEdge[] {
@@ -101,7 +101,26 @@ function computeRoutedFlowEdges(
     toCx: number;
     toCy: number;
     obstructingNodes: PrototypeFlowNode[];
+    fromBlockedSameCol: boolean;
+    toBlockedSameCol: boolean;
   }
+
+  const hasSameColumnNeighbor = (
+    target: PrototypeFlowNode,
+    direction: 'above' | 'below',
+    ignoreId: string
+  ): boolean => {
+    const tCx = target.x + target.width / 2;
+    return nodes.some((other) => {
+      if (other.id === target.id || other.id === ignoreId) return false;
+      const oCx = other.x + other.width / 2;
+      if (Math.abs(oCx - tCx) >= Math.min(target.width, other.width) * 0.65) return false;
+      if (direction === 'above') {
+        return other.y + other.height <= target.y + 24;
+      }
+      return other.y >= target.y + target.height - 24;
+    });
+  };
 
   const classified: ClassifiedEdge[] = [];
   for (const edge of edges) {
@@ -113,8 +132,14 @@ function computeRoutedFlowEdges(
     const toCx = to.x + to.width / 2;
     const toCy = to.y + to.height / 2;
     const minW = Math.min(from.width, to.width);
+    const minH = Math.min(from.height, to.height);
 
     if (Math.abs(toCx - fromCx) < minW * 0.65) {
+      // Coincident or overlapping cards (e.g. dragged onto identical coordinates) must loop outside via right bypass,
+      // never draw a vertical line backwards through card interiors.
+      const verticallyOverlapping =
+        Math.abs(toCy - fromCy) < minH * 0.72 ||
+        (from.y < to.y + to.height - 8 && from.y + from.height > to.y + 8);
       const minY = Math.min(from.y + from.height, to.y + to.height);
       const maxY = Math.max(from.y, to.y);
       const colLeft = Math.min(from.x, to.x) - 24;
@@ -125,53 +150,90 @@ function computeRoutedFlowEdges(
           other.id !== to.id &&
           other.x + other.width > colLeft &&
           other.x < colRight &&
-          other.y + other.height > minY + 8 &&
-          other.y < maxY - 8
+          (verticallyOverlapping
+            ? other.y < Math.max(from.y + from.height, to.y + to.height) &&
+              other.y + other.height > Math.min(from.y, to.y)
+            : other.y + other.height > minY + 8 && other.y < maxY - 8)
       );
       classified.push({
         edge,
         from,
         to,
-        kind: verticalBlockers.length > 0 ? 'vertical-bypass' : 'vertical-adjacent',
+        kind:
+          verticallyOverlapping || verticalBlockers.length > 0
+            ? 'vertical-bypass'
+            : 'vertical-adjacent',
         fromCx,
         fromCy,
         toCx,
         toCy,
         obstructingNodes: verticalBlockers,
+        fromBlockedSameCol: false,
+        toBlockedSameCol: false,
       });
       continue;
     }
 
-    const leftCx = Math.min(fromCx, toCx);
-    const rightCx = Math.max(fromCx, toCx);
-    const corridorTop = Math.min(from.y, to.y) - 16;
-    const corridorBottom = Math.max(from.y + from.height, to.y + to.height) + 16;
+    const isBack = toCx < fromCx;
+    const spanLeft = Math.min(from.x + from.width * 0.25, to.x + to.width * 0.25);
+    const spanRight = Math.max(from.x + from.width * 0.75, to.x + to.width * 0.75);
+    const approxStartY =
+      from.y + CARD_HEADER_HEIGHT + (from.height - CARD_HEADER_HEIGHT) * (isBack ? 0.72 : 0.3);
+    const approxEndY =
+      to.y + CARD_HEADER_HEIGHT + (to.height - CARD_HEADER_HEIGHT) * (isBack ? 0.72 : 0.3);
+    const corridorTop = Math.min(from.y, to.y, approxStartY, approxEndY) - 24;
+    const corridorBottom =
+      Math.max(from.y + from.height, to.y + to.height, approxStartY, approxEndY) + 24;
+
     const horizontalBlockers = nodes.filter((other) => {
       if (other.id === from.id || other.id === to.id) return false;
-      const ocx = other.x + other.width / 2;
-      if (ocx <= leftCx + 48 || ocx >= rightCx - 48) return false;
-      // Check if card overlaps the linear Y interpolation corridor between from and to
-      const t = (ocx - fromCx) / (toCx - fromCx);
-      const lineY = fromCy + t * (toCy - fromCy);
+      if (other.x + other.width <= spanLeft + 16 || other.x >= spanRight - 16) return false;
+      const ocx = Math.max(
+        Math.min(fromCx, toCx),
+        Math.min(Math.max(fromCx, toCx), other.x + other.width / 2)
+      );
+      const denom = toCx - fromCx;
+      const t = Math.abs(denom) > 1 ? (ocx - fromCx) / denom : 0.5;
+      const lineY = approxStartY + t * (approxEndY - approxStartY);
       return (
-        lineY >= other.y - 44 &&
-        lineY <= other.y + other.height + 44 &&
+        lineY >= other.y - 36 &&
+        lineY <= other.y + other.height + 36 &&
         other.y + other.height >= corridorTop &&
         other.y <= corridorBottom
       );
     });
 
     if (horizontalBlockers.length > 0) {
+      const fromAbove = hasSameColumnNeighbor(from, 'above', to.id);
+      const fromBelow = hasSameColumnNeighbor(from, 'below', to.id);
+      const toAbove = hasSameColumnNeighbor(to, 'above', from.id);
+      const toBelow = hasSameColumnNeighbor(to, 'below', from.id);
+      const blockedAbove = fromAbove || toAbove;
+      const blockedBelow = fromBelow || toBelow;
+
+      // Prefer clear sky (`top-arch`) when a card has a stacked neighbor below it, and clear floor
+      // (`bottom-arch`) when a card has a stacked neighbor above it, preventing cross-card collisions.
+      let archKind: 'top-arch' | 'bottom-arch';
+      if (blockedBelow && !blockedAbove) {
+        archKind = 'top-arch';
+      } else if (blockedAbove && !blockedBelow) {
+        archKind = 'bottom-arch';
+      } else {
+        archKind = toCx > fromCx ? 'top-arch' : 'bottom-arch';
+      }
+
       classified.push({
         edge,
         from,
         to,
-        kind: toCx > fromCx ? 'top-arch' : 'bottom-arch',
+        kind: archKind,
         fromCx,
         fromCy,
         toCx,
         toCy,
         obstructingNodes: horizontalBlockers,
+        fromBlockedSameCol: archKind === 'top-arch' ? fromAbove : fromBelow,
+        toBlockedSameCol: archKind === 'top-arch' ? toAbove : toBelow,
       });
     } else {
       classified.push({
@@ -184,6 +246,8 @@ function computeRoutedFlowEdges(
         toCx,
         toCy,
         obstructingNodes: [],
+        fromBlockedSameCol: false,
+        toBlockedSameCol: false,
       });
     }
   }
@@ -192,19 +256,19 @@ function computeRoutedFlowEdges(
   const topArchLaneById = new Map<string, number>();
   classified
     .filter((c) => c.kind === 'top-arch')
-    .sort((a, b) => a.toCx - a.fromCx - (b.toCx - b.fromCx) || a.fromCx - b.fromCx)
+    .sort((a, b) => Math.abs(a.toCx - a.fromCx) - Math.abs(b.toCx - b.fromCx) || a.fromCx - b.fromCx)
     .forEach((c, idx) => topArchLaneById.set(c.edge.id, idx));
 
   const bottomArchLaneById = new Map<string, number>();
   classified
     .filter((c) => c.kind === 'bottom-arch')
-    .sort((a, b) => a.fromCx - a.toCx - (b.fromCx - b.toCx) || b.toCx - a.toCx)
+    .sort((a, b) => Math.abs(a.fromCx - a.toCx) - Math.abs(b.fromCx - b.toCx) || b.toCx - a.toCx)
     .forEach((c, idx) => bottomArchLaneById.set(c.edge.id, idx));
 
   const bypassLaneById = new Map<string, number>();
   classified
     .filter((c) => c.kind === 'vertical-bypass')
-    .sort((a, b) => Math.abs(a.toCy - a.fromCy) - Math.abs(b.toCy - b.fromCy))
+    .sort((a, b) => Math.abs(a.toCy - a.fromCy) - Math.abs(b.toCy - b.fromCy) || a.edge.id.localeCompare(b.edge.id))
     .forEach((c, idx) => bypassLaneById.set(c.edge.id, idx));
 
   // Distribute side ports cleanly for horizontal-direct edges per (nodeId, side, isReturnBand)
@@ -246,10 +310,28 @@ function computeRoutedFlowEdges(
     return Math.round(bandMin + (bandMax - bandMin) * t);
   };
 
+  const collectAllSpanNodes = (from: PrototypeFlowNode, to: PrototypeFlowNode): PrototypeFlowNode[] => {
+    const minX = Math.min(from.x, to.x) - 24;
+    const maxX = Math.max(from.x + from.width, to.x + to.width) + 24;
+    return nodes.filter((n) => n.x + n.width > minX && n.x < maxX);
+  };
+
   const routed: RoutedFlowEdge[] = [];
 
   for (const c of classified) {
-    const { edge, from, to, kind, fromCx, fromCy, toCx, toCy, obstructingNodes } = c;
+    const {
+      edge,
+      from,
+      to,
+      kind,
+      fromCx,
+      fromCy,
+      toCx,
+      toCy,
+      obstructingNodes,
+      fromBlockedSameCol,
+      toBlockedSameCol,
+    } = c;
     const hasReverse = pairSet.has(`${to.id}->${from.id}`);
 
     if (kind === 'vertical-adjacent') {
@@ -277,8 +359,8 @@ function computeRoutedFlowEdges(
         labelX,
         labelY,
         isReturn: !goingDown && !edge.broken,
-        boundsMinX: Math.min(startX, endX) - 72,
-        boundsMaxX: Math.max(startX, endX) + 72,
+        boundsMinX: Math.min(startX, endX) - 80,
+        boundsMaxX: Math.max(startX, endX) + 80,
         boundsMinY: Math.min(startY, endY),
         boundsMaxY: Math.max(startY, endY),
       });
@@ -286,14 +368,30 @@ function computeRoutedFlowEdges(
     }
 
     if (kind === 'vertical-bypass') {
-      const goingDown = toCy >= fromCy;
+      const sameSpot = Math.abs(toCy - fromCy) < 28;
+      const goingDown = sameSpot ? from.id <= to.id : toCy >= fromCy;
       const lane = bypassLaneById.get(edge.id) ?? 0;
       const allGroup = [from, to, ...obstructingNodes];
       const maxRight = Math.max(...allGroup.map((n) => n.x + n.width));
       const startX = from.x + from.width;
       const endX = to.x + to.width;
-      const startY = Math.round(from.y + CARD_HEADER_HEIGHT + (from.height - CARD_HEADER_HEIGHT) * (goingDown ? 0.62 : 0.38));
-      const endY = Math.round(to.y + CARD_HEADER_HEIGHT + (to.height - CARD_HEADER_HEIGHT) * (goingDown ? 0.38 : 0.62));
+      const portSpread = Math.min(0.24, lane * 0.04);
+      const startRatio = sameSpot
+        ? Math.max(0.18, 0.34 - portSpread)
+        : goingDown
+          ? 0.62
+          : 0.38;
+      const endRatio = sameSpot
+        ? Math.min(0.86, 0.66 + portSpread)
+        : goingDown
+          ? 0.38
+          : 0.62;
+      const startY = Math.round(
+        from.y + CARD_HEADER_HEIGHT + (from.height - CARD_HEADER_HEIGHT) * startRatio
+      );
+      const endY = Math.round(
+        to.y + CARD_HEADER_HEIGHT + (to.height - CARD_HEADER_HEIGHT) * endRatio
+      );
       const apexX = maxRight + 56 + lane * 34;
       const ctrlX = Math.round((apexX - 0.25 * ((startX + endX) / 2)) / 0.75);
       const c1y = Math.round(startY + (endY - startY) * 0.18);
@@ -310,26 +408,52 @@ function computeRoutedFlowEdges(
         labelY,
         isReturn: !goingDown && !edge.broken,
         boundsMinX: Math.min(startX, endX),
-        boundsMaxX: apexX + 84,
-        boundsMinY: Math.min(startY, endY),
-        boundsMaxY: Math.max(startY, endY),
+        boundsMaxX: apexX + 88,
+        boundsMinY: Math.min(startY, endY) - 18,
+        boundsMaxY: Math.max(startY, endY) + 18,
       });
       continue;
     }
 
     if (kind === 'top-arch') {
       const lane = topArchLaneById.get(edge.id) ?? 0;
-      const allGroup = [from, to, ...obstructingNodes];
-      const minTopY = Math.min(...allGroup.map((n) => n.y));
-      const startX = Math.round(from.x + from.width * Math.min(0.86, 0.64 + lane * 0.08));
-      const startY = from.y;
-      const endX = Math.round(to.x + to.width * Math.max(0.14, 0.36 - lane * 0.08));
-      const endY = to.y;
-      const apexY = minTopY - (42 + lane * 30);
-      const ctrlY = Math.round((apexY - 0.25 * ((startY + endY) / 2)) / 0.75);
+      const isBack = toCx < fromCx;
+      const spanNodes = collectAllSpanNodes(from, to);
+      const minTopY = Math.min(...spanNodes.map((n) => n.y));
+      const startX = fromBlockedSameCol
+        ? isBack
+          ? from.x
+          : from.x + from.width
+        : Math.round(
+            from.x +
+              from.width *
+                (isBack
+                  ? Math.max(0.14, 0.36 - lane * 0.07)
+                  : Math.min(0.86, 0.64 + lane * 0.07))
+          );
+      const startY = fromBlockedSameCol ? from.y + CARD_HEADER_HEIGHT + 24 : from.y;
+      const endX = toBlockedSameCol
+        ? isBack
+          ? to.x + to.width
+          : to.x
+        : Math.round(
+            to.x +
+              to.width *
+                (isBack
+                  ? Math.min(0.86, 0.64 + lane * 0.07)
+                  : Math.max(0.14, 0.36 - lane * 0.07))
+          );
+      const endY = toBlockedSameCol ? to.y + CARD_HEADER_HEIGHT + 24 : to.y;
+      const apexY = minTopY - (44 + lane * 32);
+      const heightCompensation = Math.round(Math.max(0, Math.max(startY, endY) - minTopY) * 0.28);
+      const ctrlY = Math.round((apexY - 0.25 * ((startY + endY) / 2)) / 0.75) - heightCompensation;
       const spanX = endX - startX;
-      const c1x = Math.round(startX + spanX * 0.15);
-      const c2x = Math.round(endX - spanX * 0.15);
+      const c1x = fromBlockedSameCol
+        ? Math.round(startX + (isBack ? -44 : 44))
+        : Math.round(startX + spanX * 0.05);
+      const c2x = toBlockedSameCol
+        ? Math.round(endX + (isBack ? 44 : -44))
+        : Math.round(endX - spanX * 0.05);
       const pathD = `M ${startX} ${startY} C ${c1x} ${ctrlY}, ${c2x} ${ctrlY}, ${endX} ${endY}`;
       const labelX = Math.round(evalCubicMidpoint(startX, c1x, c2x, endX));
       const labelY = Math.round(evalCubicMidpoint(startY, ctrlY, ctrlY, endY));
@@ -340,10 +464,10 @@ function computeRoutedFlowEdges(
         startY,
         labelX,
         labelY,
-        isReturn: false,
-        boundsMinX: Math.min(startX, endX),
-        boundsMaxX: Math.max(startX, endX),
-        boundsMinY: apexY - 22,
+        isReturn: isBack && !edge.broken,
+        boundsMinX: Math.min(startX, endX, c1x, c2x) - 24,
+        boundsMaxX: Math.max(startX, endX, c1x, c2x) + 24,
+        boundsMinY: Math.min(apexY, labelY) - 26,
         boundsMaxY: Math.max(startY, endY),
       });
       continue;
@@ -351,17 +475,45 @@ function computeRoutedFlowEdges(
 
     if (kind === 'bottom-arch') {
       const lane = bottomArchLaneById.get(edge.id) ?? 0;
-      const allGroup = [from, to, ...obstructingNodes];
-      const maxBottomY = Math.max(...allGroup.map((n) => n.y + n.height));
-      const startX = Math.round(from.x + from.width * Math.max(0.14, 0.36 - lane * 0.08));
-      const startY = from.y + from.height;
-      const endX = Math.round(to.x + to.width * Math.min(0.86, 0.64 + lane * 0.08));
-      const endY = to.y + to.height;
-      const apexY = maxBottomY + (42 + lane * 30);
-      const ctrlY = Math.round((apexY - 0.25 * ((startY + endY) / 2)) / 0.75);
-      const spanX = startX - endX;
-      const c1x = Math.round(startX - spanX * 0.15);
-      const c2x = Math.round(endX + spanX * 0.15);
+      const isBack = toCx < fromCx;
+      const spanNodes = collectAllSpanNodes(from, to);
+      const maxBottomY = Math.max(...spanNodes.map((n) => n.y + n.height));
+      const startX = fromBlockedSameCol
+        ? isBack
+          ? from.x
+          : from.x + from.width
+        : Math.round(
+            from.x +
+              from.width *
+                (isBack
+                  ? Math.max(0.14, 0.36 - lane * 0.07)
+                  : Math.min(0.86, 0.64 + lane * 0.07))
+          );
+      const startY = fromBlockedSameCol ? from.y + from.height - 24 : from.y + from.height;
+      const endX = toBlockedSameCol
+        ? isBack
+          ? to.x + to.width
+          : to.x
+        : Math.round(
+            to.x +
+              to.width *
+                (isBack
+                  ? Math.min(0.86, 0.64 + lane * 0.07)
+                  : Math.max(0.14, 0.36 - lane * 0.07))
+          );
+      const endY = toBlockedSameCol ? to.y + to.height - 24 : to.y + to.height;
+      const apexY = maxBottomY + (44 + lane * 32);
+      const heightCompensation = Math.round(
+        Math.max(0, maxBottomY - Math.min(startY, endY)) * 0.28
+      );
+      const ctrlY = Math.round((apexY - 0.25 * ((startY + endY) / 2)) / 0.75) + heightCompensation;
+      const spanX = endX - startX;
+      const c1x = fromBlockedSameCol
+        ? Math.round(startX + (isBack ? -44 : 44))
+        : Math.round(startX + spanX * 0.05);
+      const c2x = toBlockedSameCol
+        ? Math.round(endX + (isBack ? 44 : -44))
+        : Math.round(endX - spanX * 0.05);
       const pathD = `M ${startX} ${startY} C ${c1x} ${ctrlY}, ${c2x} ${ctrlY}, ${endX} ${endY}`;
       const labelX = Math.round(evalCubicMidpoint(startX, c1x, c2x, endX));
       const labelY = Math.round(evalCubicMidpoint(startY, ctrlY, ctrlY, endY));
@@ -372,11 +524,11 @@ function computeRoutedFlowEdges(
         startY,
         labelX,
         labelY,
-        isReturn: !edge.broken,
-        boundsMinX: Math.min(startX, endX),
-        boundsMaxX: Math.max(startX, endX),
+        isReturn: isBack && !edge.broken,
+        boundsMinX: Math.min(startX, endX, c1x, c2x) - 24,
+        boundsMaxX: Math.max(startX, endX, c1x, c2x) + 24,
         boundsMinY: Math.min(startY, endY),
-        boundsMaxY: apexY + 22,
+        boundsMaxY: Math.max(apexY, labelY) + 26,
       });
       continue;
     }
@@ -408,21 +560,21 @@ function computeRoutedFlowEdges(
     });
   }
 
-  // Deterministic label pill de-collision pass so adjacent edge pills never overlap
-  for (let pass = 0; pass < 2; pass += 1) {
+  // Deterministic label pill de-collision pass so adjacent edge pills remain cleanly separated even at overview zoom
+  for (let pass = 0; pass < 3; pass += 1) {
     for (let i = 0; i < routed.length; i += 1) {
       for (let j = i + 1; j < routed.length; j += 1) {
         const a = routed[i];
         const b = routed[j];
-        if (Math.abs(a.labelX - b.labelX) < 132 && Math.abs(a.labelY - b.labelY) < 23) {
-          const dir = b.labelY >= a.labelY ? 1 : -1;
-          const shift = Math.ceil((24 - Math.abs(a.labelY - b.labelY)) / 2);
+        if (Math.abs(a.labelX - b.labelX) < 152 && Math.abs(a.labelY - b.labelY) < 29) {
+          const dir = b.labelY > a.labelY || (b.labelY === a.labelY && j > i) ? 1 : -1;
+          const shift = Math.ceil((30 - Math.abs(a.labelY - b.labelY)) / 2);
           a.labelY -= dir * shift;
           b.labelY += dir * shift;
-          a.boundsMinY = Math.min(a.boundsMinY, a.labelY - 14);
-          a.boundsMaxY = Math.max(a.boundsMaxY, a.labelY + 14);
-          b.boundsMinY = Math.min(b.boundsMinY, b.labelY - 14);
-          b.boundsMaxY = Math.max(b.boundsMaxY, b.labelY + 14);
+          a.boundsMinY = Math.min(a.boundsMinY, a.labelY - 18);
+          a.boundsMaxY = Math.max(a.boundsMaxY, a.labelY + 18);
+          b.boundsMinY = Math.min(b.boundsMinY, b.labelY - 18);
+          b.boundsMaxY = Math.max(b.boundsMaxY, b.labelY + 18);
         }
       }
     }
@@ -581,6 +733,62 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
     ro.observe(el);
     return () => ro.disconnect();
   }, [fitAllToViewport, resolvedNodes.length, currentScopeKey]);
+
+  // When user clicks a top screen tab while already inside Flow Canvas, bring off-screen selected card into view
+  const prevActiveFpRef = useRef(activeFilePath);
+  useEffect(() => {
+    if (prevActiveFpRef.current === activeFilePath) return;
+    prevActiveFpRef.current = activeFilePath;
+    if (!didInitialFitRef.current) return;
+    const el = containerRef.current;
+    const targetNode = resolvedNodes.find((n) => !n.isBrokenGhost && n.filePath === activeFilePath);
+    if (!el || !targetNode) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 80 || rect.height <= 80) return;
+    const z = zoomRef.current;
+    const curPan = panRef.current;
+    const left = curPan.x + targetNode.x * z;
+    const top = curPan.y + targetNode.y * z;
+    const right = left + targetNode.width * z;
+    const bottom = top + targetNode.height * z;
+    const margin = 36;
+    if (
+      left < margin ||
+      top < margin + 20 ||
+      right > rect.width - margin ||
+      bottom > rect.height - margin
+    ) {
+      setPan({
+        x: Math.round(rect.width / 2 - (targetNode.x + targetNode.width / 2) * z),
+        y: Math.round(rect.height / 2 - (targetNode.y + targetNode.height / 2) * z),
+      });
+    }
+  }, [activeFilePath, resolvedNodes]);
+
+  const svgWorldBounds = useMemo(() => {
+    let minX = 0;
+    let minY = 0;
+    let maxX = 2400;
+    let maxY = 1600;
+    for (const n of resolvedNodes) {
+      minX = Math.min(minX, n.x);
+      minY = Math.min(minY, n.y);
+      maxX = Math.max(maxX, n.x + n.width);
+      maxY = Math.max(maxY, n.y + n.height);
+    }
+    for (const re of routedEdges) {
+      minX = Math.min(minX, re.boundsMinX);
+      minY = Math.min(minY, re.boundsMinY);
+      maxX = Math.max(maxX, re.boundsMaxX);
+      maxY = Math.max(maxY, re.boundsMaxY);
+    }
+    const pad = 400;
+    const left = Math.floor(minX - pad);
+    const top = Math.floor(minY - pad);
+    const width = Math.max(1200, Math.ceil(maxX - minX + pad * 2));
+    const height = Math.max(900, Math.ceil(maxY - minY + pad * 2));
+    return { left, top, width, height };
+  }, [resolvedNodes, routedEdges]);
 
   // Container-scoped non-passive wheel listener: pinch/Cmd+Wheel zooms around cursor, 2-finger scroll pans
   useEffect(() => {
@@ -791,25 +999,34 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
     }
   };
 
-  const stepZoom = (delta: number) => {
+  const zoomToValue = (targetZ: number) => {
     const el = containerRef.current;
     const curZ = zoomRef.current;
-    const nextZ = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round((curZ + delta) * 100) / 100));
+    const nextZ = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round(targetZ * 100) / 100));
     if (!el) {
       setZoom(nextZ);
       return;
     }
     const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) {
+      setZoom(nextZ);
+      return;
+    }
     const cx = rect.width / 2;
     const cy = rect.height / 2;
     const curPan = panRef.current;
     const worldX = (cx - curPan.x) / curZ;
     const worldY = (cy - curPan.y) / curZ;
     setZoom(nextZ);
-    setPan({ x: cx - worldX * nextZ, y: cy - worldY * nextZ });
+    setPan({ x: Math.round(cx - worldX * nextZ), y: Math.round(cy - worldY * nextZ) });
+  };
+
+  const stepZoom = (delta: number) => {
+    zoomToValue(zoomRef.current + delta);
   };
 
   const hasFocusFilter = Boolean(hoveredNodeId || hoveredEdgeId);
+  const pillScreenScale = Math.max(0.76, Math.min(1.04, Math.pow(zoom, 0.45)));
 
   return localizeNode(
     <div
@@ -843,11 +1060,16 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
         }}
         className="pointer-events-none absolute top-0 left-0"
       >
-        {/* Cross-Page SVG Navigation & Broken-Link Connectors Layer */}
+        {/* Cross-Page SVG Navigation & Broken-Link Connectors Layer (dynamically bounded for negative/wide coordinates) */}
         <svg
-          width="4000"
-          height="3000"
-          className="pointer-events-none absolute top-0 left-0 overflow-visible"
+          style={{
+            left: svgWorldBounds.left,
+            top: svgWorldBounds.top,
+          }}
+          width={svgWorldBounds.width}
+          height={svgWorldBounds.height}
+          viewBox={`${svgWorldBounds.left} ${svgWorldBounds.top} ${svgWorldBounds.width} ${svgWorldBounds.height}`}
+          className="pointer-events-none absolute overflow-visible"
         >
           <defs>
             <marker
@@ -886,7 +1108,7 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
           </defs>
 
           {routedEdges.map((re) => {
-            const { edge, pathD, startX, startY, labelX, labelY, isReturn } = re;
+            const { edge, pathD, startX, startY, isReturn } = re;
             const isHighlighted =
               hoveredEdgeId === edge.id ||
               (hoveredNodeId !== null &&
@@ -911,10 +1133,6 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
               : isReturn && !isHighlighted
                 ? 'url(#hd-flow-arrow-return)'
                 : 'url(#hd-flow-arrow-valid)';
-
-            const labelText = edge.broken
-              ? `${isEn ? 'Broken' : '断链'}: ${edge.toFilePath}`
-              : edge.triggerLabels[0] || edge.toFilePath;
 
             return (
               <g
@@ -941,36 +1159,6 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
                   fill={isHighlighted && isReturn && !edge.broken ? '#181715' : strokeColor}
                   fillOpacity={isDimmed ? 0.5 : 0.9}
                 />
-                <foreignObject
-                  x={labelX - 88}
-                  y={labelY - 12}
-                  width="176"
-                  height="24"
-                  className="overflow-visible"
-                >
-                  <div className="flex justify-center">
-                    <span
-                      data-flow-edge-pill="true"
-                      data-i18n-raw="true"
-                      onMouseEnter={() => setHoveredEdgeId(edge.id)}
-                      onMouseLeave={() =>
-                        setHoveredEdgeId((prev) => (prev === edge.id ? null : prev))
-                      }
-                      title={`${edge.fromFilePath} → ${edge.toFilePath}: ${labelText}`}
-                      className={`pointer-events-auto max-w-[172px] truncate rounded-full border px-2 py-0.5 font-mono text-[10px] shadow-xs transition ${
-                        edge.broken
-                          ? 'border-orange-300 bg-orange-50 font-medium text-orange-900'
-                          : isHighlighted
-                            ? 'border-[#181715] bg-white font-medium text-[#181715] shadow-sm'
-                            : isReturn
-                              ? 'border-black/[0.09] bg-[#faf9f6]/95 text-[#68665f]'
-                              : 'border-black/[0.14] bg-white/95 text-[#2e2c29]'
-                      }`}
-                    >
-                      <RawText>{labelText}</RawText>
-                    </span>
-                  </div>
-                </foreignObject>
               </g>
             );
           })}
@@ -1187,6 +1375,105 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
         })}
       </div>
 
+      {/* Highlighted Incident Connectors Top Overlay (visible even if user dragged cards across edges) */}
+      {hasFocusFilter && (
+        <div
+          style={{
+            transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
+            transformOrigin: '0 0',
+          }}
+          className="pointer-events-none absolute top-0 left-0 z-[9]"
+        >
+          <svg
+            style={{
+              left: svgWorldBounds.left,
+              top: svgWorldBounds.top,
+            }}
+            width={svgWorldBounds.width}
+            height={svgWorldBounds.height}
+            viewBox={`${svgWorldBounds.left} ${svgWorldBounds.top} ${svgWorldBounds.width} ${svgWorldBounds.height}`}
+            className="pointer-events-none absolute overflow-visible"
+          >
+            {routedEdges.map((re) => {
+              const { edge, pathD, startX, startY, isReturn } = re;
+              const isHighlighted =
+                hoveredEdgeId === edge.id ||
+                (hoveredNodeId !== null &&
+                  (edge.fromFilePath === hoveredNodeId || edge.toFilePath === hoveredNodeId));
+              if (!isHighlighted) return null;
+              const strokeColor = edge.broken ? '#c2410c' : '#181715';
+              const dashArray = edge.broken ? '7 5' : isReturn ? '5 4' : undefined;
+              const markerUrl = edge.broken
+                ? 'url(#hd-flow-arrow-broken)'
+                : 'url(#hd-flow-arrow-valid)';
+              return (
+                <g key={`hl:${edge.id}`}>
+                  <path
+                    d={pathD}
+                    fill="none"
+                    stroke={strokeColor}
+                    strokeWidth={edge.broken ? 2.5 : 2.35}
+                    strokeDasharray={dashArray}
+                    markerEnd={markerUrl}
+                  />
+                  <circle cx={startX} cy={startY} r={4} fill={strokeColor} />
+                </g>
+              );
+            })}
+          </svg>
+        </div>
+      )}
+
+      {/* Crisp Screen-Space Edge Label Pills Layer (above cards, legible at overview zoom, zero SVG foreignObject) */}
+      <div className="pointer-events-none absolute inset-0 z-10 overflow-hidden">
+        {routedEdges.map((re) => {
+          const { edge, labelX, labelY, isReturn } = re;
+          const isHighlighted =
+            hoveredEdgeId === edge.id ||
+            (hoveredNodeId !== null &&
+              (edge.fromFilePath === hoveredNodeId || edge.toFilePath === hoveredNodeId));
+          const isDimmed = hasFocusFilter && !isHighlighted;
+          const labelText = edge.broken
+            ? `${isEn ? 'Broken' : '断链'}: ${edge.toFilePath}`
+            : edge.triggerLabels[0] || edge.toFilePath;
+          const screenLabelX = pan.x + labelX * zoom;
+          const screenLabelY = pan.y + labelY * zoom;
+
+          return (
+            <div
+              key={`pill:${edge.id}`}
+              style={{
+                left: 0,
+                top: 0,
+                transform: `translate3d(${screenLabelX}px, ${screenLabelY}px, 0) translate(-50%, -50%) scale(${pillScreenScale})`,
+                opacity: isDimmed ? 0.22 : 1,
+                zIndex: isHighlighted ? 2 : 1,
+              }}
+              className="pointer-events-none absolute transition-opacity duration-150"
+            >
+              <span
+                data-flow-edge-pill="true"
+                data-i18n-raw="true"
+                onMouseEnter={() => setHoveredEdgeId(edge.id)}
+                onMouseLeave={() => setHoveredEdgeId((prev) => (prev === edge.id ? null : prev))}
+                title={`${edge.fromFilePath} → ${edge.toFilePath}: ${labelText}`}
+                className={`pointer-events-auto inline-block max-w-[184px] truncate rounded-full border px-2.5 py-0.5 font-mono text-[10.5px] leading-snug shadow-xs transition ${
+                  edge.broken
+                    ? 'border-orange-300 bg-orange-50 font-medium text-orange-900'
+                    : isHighlighted
+                      ? 'border-[#181715] bg-white font-medium text-[#181715] shadow-sm'
+                      : isReturn
+                        ? 'border-black/[0.11] bg-[#faf9f6]/95 text-[#64625b]'
+                        : 'border-black/[0.15] bg-white/95 text-[#252421]'
+                }`}
+              >
+                <RawText>{labelText}</RawText>
+              </span>
+            </div>
+          );
+        })}
+      </div>
+
       {/* Top-Left Legend & Flow Summary Pill */}
       <div
         data-flow-hud="true"
@@ -1234,7 +1521,7 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
         </button>
         <button
           type="button"
-          onClick={() => setZoom(1)}
+          onClick={() => zoomToValue(1)}
           className="min-w-[46px] rounded-[5px] px-1.5 py-0.5 font-mono text-[11px] text-[#181715] hover:bg-black/[0.05]"
           title="重置 100% 缩放"
         >

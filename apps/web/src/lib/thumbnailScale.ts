@@ -300,7 +300,9 @@ function safeInlineThumbJson(value: unknown): string {
 
 function hasNativeThumbnailStateInMarkup(html: string, stateMode: PrototypeViewState): boolean {
   if (stateMode === 'populated') return true;
-  if (/__HIDESIGN_SET_STATE__/.test(html)) return true;
+  if (/\b__HIDESIGN_SET_STATE__\b/.test(html) || /['"]hidesign:statechange['"]/.test(html)) {
+    return true;
+  }
   const re = new RegExp(
     `\\bdata-hidesign-state-view\\s*=\\s*(?:"${stateMode}"|'${stateMode}'|${stateMode}\\b)`,
     'i'
@@ -656,7 +658,7 @@ function buildThumbnailReadonlyShimScript(opts: {
     try {
       var hasHook = typeof window.__HIDESIGN_SET_STATE__ === 'function';
       var nativeSlots = document.querySelectorAll('[data-hidesign-state-view="' + mode + '"]');
-      var isNative = Boolean(hasHook || (nativeSlots && nativeSlots.length > 0));
+      var isNative = Boolean(hasHook || (nativeSlots && nativeSlots.length > 0) || (ENV && ENV.stateIsNative));
       document.documentElement.setAttribute('data-hidesign-state', mode);
       document.documentElement.setAttribute('data-hidesign-state-native', isNative ? 'true' : 'false');
       if (hasHook) {
