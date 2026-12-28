@@ -148,6 +148,24 @@ test('apple-icon.png, logo SVGs, live Studio screenshots, and English README anc
     `Expected demo-en.gif to stay under GitHub 10MB autoplay limit, got ${demoStat.size} bytes`
   );
 
+  const demoWebpAbs = path.join(REPO_ROOT, 'docs/assets/demo-en.webp');
+  const [demoWebpStat, demoWebpMeta] = await Promise.all([
+    fs.stat(demoWebpAbs),
+    sharp(demoWebpAbs, { animated: true, limitInputPixels: false }).metadata(),
+  ]);
+  assert.equal(demoWebpMeta.format, 'webp', 'docs/assets/demo-en.webp must be an animated WebP');
+  assert.equal(demoWebpMeta.width, 1280, `Expected demo-en.webp width to be 1280, got ${demoWebpMeta.width}`);
+  assert.equal(
+    demoWebpMeta.pageHeight ?? demoWebpMeta.height,
+    720,
+    `Expected demo-en.webp frame height to be 720, got ${demoWebpMeta.pageHeight ?? demoWebpMeta.height}`
+  );
+  assert.ok((demoWebpMeta.pages ?? 1) > 100, 'Expected demo-en.webp to contain animated walkthrough frames');
+  assert.ok(
+    demoWebpStat.size > 300 * 1024 && demoWebpStat.size < demoStat.size,
+    `Expected demo-en.webp (${demoWebpStat.size} bytes) to be smaller than demo-en.gif (${demoStat.size} bytes)`
+  );
+
   const expectedScreenshots = [
     'docs/assets/idea-en.png',
     'docs/assets/sketch-en.png',
@@ -226,10 +244,40 @@ test('apple-icon.png, logo SVGs, live Studio screenshots, and English README anc
       md.includes('src="./docs/assets/demo-en.gif"'),
       `${readmeRel} must embed the autoplaying ./docs/assets/demo-en.gif hero walkthrough`
     );
+    const heroPictureMatch = md.match(
+      /<picture>\s*<source\s+srcset="\.\/docs\/assets\/demo-en\.webp"\s+type="image\/webp"\s*\/>\s*<img\s+([^>]*src="\.\/docs\/assets\/demo-en\.gif"[^>]*)\/>\s*<\/picture>/
+    );
+    assert.ok(
+      heroPictureMatch,
+      `${readmeRel} must wrap hero walkthrough in <picture> with ./docs/assets/demo-en.webp source and ./docs/assets/demo-en.gif fallback to bypass GitHub <animated-image> blank collapse`
+    );
+    assert.equal(
+      /\bheight=/.test(heroPictureMatch[1]),
+      false,
+      `${readmeRel} hero <img> inside <picture> must not set a fixed pixel height attribute (GitHub themed-picture strips inline height:auto)`
+    );
+    assert.equal(
+      /\bloading="lazy"/.test(heroPictureMatch[1]),
+      false,
+      `${readmeRel} above-the-fold hero <img> must load eagerly without loading="lazy"`
+    );
     for (const shotName of requiredShots) {
       assert.ok(
         md.includes(`<a href="${shotName}">`),
         `${readmeRel} must wrap ${shotName} in a click-to-zoom link`
+      );
+      const escapedShot = shotName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const shotImgMatch = md.match(new RegExp(`<img\\s+[^>]*src="${escapedShot}"[^>]*\\/>`));
+      assert.ok(shotImgMatch, `${readmeRel} must include an <img> tag for ${shotName}`);
+      assert.match(
+        shotImgMatch[0],
+        /\bwidth="1600"\s+height="1000"/,
+        `${readmeRel} ${shotName} <img> must declare intrinsic width="1600" height="1000" to prevent layout collapse`
+      );
+      assert.match(
+        shotImgMatch[0],
+        /\bloading="lazy"\s+decoding="async"/,
+        `${readmeRel} ${shotName} <img> must include loading="lazy" decoding="async"`
       );
     }
     assert.ok(
