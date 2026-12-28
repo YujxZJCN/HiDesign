@@ -367,6 +367,41 @@ const WIREFRAME_CALLOUT_STICKY_FILLS = new Set([
   '#ffec99',
 ]);
 
+function parseSketchColorRgb(raw: string): [number, number, number] | null {
+  const s = raw.trim().toLowerCase();
+  const hex6 = s.match(/^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})(?:[0-9a-f]{2})?$/);
+  if (hex6) {
+    return [parseInt(hex6[1], 16), parseInt(hex6[2], 16), parseInt(hex6[3], 16)];
+  }
+  const hex3 = s.match(/^#([0-9a-f])([0-9a-f])([0-9a-f])(?:[0-9a-f])?$/);
+  if (hex3) {
+    return [
+      parseInt(hex3[1] + hex3[1], 16),
+      parseInt(hex3[2] + hex3[2], 16),
+      parseInt(hex3[3] + hex3[3], 16),
+    ];
+  }
+  const rgbMatch = s.match(/^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})/);
+  if (rgbMatch) {
+    return [Number(rgbMatch[1]), Number(rgbMatch[2]), Number(rgbMatch[3])];
+  }
+  return null;
+}
+
+/**
+ * Returns true when a stroke or fill color has distinct chromatic saturation (e.g. semantic
+ * green/red/amber/blue/pink status boxes or yellow/coral sticky callouts) as opposed to neutral
+ * grayscale or warm-paper wireframe greys (`#e5e0d8`, `#ece4d4`, `#e3e3e6`, `#dee2e6`, `#2b2620`).
+ */
+function isCustomChromaticSketchColor(raw: string): boolean {
+  if (!raw || raw === 'transparent' || raw === 'none') return false;
+  const rgb = parseSketchColorRgb(raw);
+  if (!rgb) return false;
+  const maxC = Math.max(rgb[0], rgb[1], rgb[2]);
+  const minC = Math.min(rgb[0], rgb[1], rgb[2]);
+  return maxC - minC > 26;
+}
+
 /**
  * Restyles an existing Excalidraw scene JSON in 0ms to match the selected `wireframeTemplateSlug`
  * visual preset (`wireframe-sketch` hand-drawn vs `wireframe-greybox` crisp structural vs
@@ -524,8 +559,15 @@ export function applyWireframePresetToSketchSceneJson(
         bgLower === 'none' ||
         bgLower === '#fff' ||
         bgLower === '#ffffff';
-      const isStickyCallout = WIREFRAME_CALLOUT_STICKY_FILLS.has(bgLower);
-      if (!isStickyCallout) {
+      const hasCustomSemanticFillOrStroke =
+        WIREFRAME_CALLOUT_STICKY_FILLS.has(bgLower) ||
+        isCustomChromaticSketchColor(bgLower) ||
+        Boolean(
+          strokeLower &&
+            !KNOWN_WIREFRAME_SHAPE_STROKES.has(strokeLower) &&
+            isCustomChromaticSketchColor(strokeLower)
+        );
+      if (!hasCustomSemanticFillOrStroke) {
         const desiredFill = !isPlainBg ? targetPreset.accentFillStyle : targetPreset.defaultFillStyle;
         if (el.fillStyle !== desiredFill) {
           el.fillStyle = desiredFill;

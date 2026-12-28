@@ -21,7 +21,9 @@ import {
   getHtmlThemeAttributes,
   isPrototypeDesignSystemOverridden,
   markPrototypeSynced,
+  markReverseSyncedFromPrototype,
   prepareStageSyncBeforeActiveDesignSystemEdit,
+  prepareStageSyncBeforeCustomDesignSystemEdit,
   prepareStageSyncBeforeDesignSystemMutation,
   resolveEffectiveThemePolarity,
   resolveWireframeConfig,
@@ -45,11 +47,16 @@ import {
 } from '../apps/web/src/lib/exporters';
 import {
   buildInteractiveNextJsBundle,
+  buildInteractiveNextJsScreen,
   buildInteractiveVue3Bundle,
   buildInteractiveVue3Sfc,
 } from '../apps/web/src/lib/interactiveCodeExporter';
 import { buildMergedProductSpecDocument } from '../apps/web/src/lib/productSpecExporter';
-import { flushPendingProjectStoreWrites } from '../packages/db/src/index';
+import { sanitizePublicProject } from '../apps/web/src/lib/publicShare';
+import {
+  flushPendingProjectStoreWrites,
+  importProjectFromArchive,
+} from '../packages/db/src/index';
 
 const ISOLATED_TEST_DATA_DIR = fs.mkdtempSync(
   path.join(os.tmpdir(), 'hidesign-ds-live-apply-test-')
@@ -923,5 +930,469 @@ test('Headless Chrome real computed-style proof: live 0ms Design System hot-swap
     chrome?.kill('SIGKILL');
     await new Promise<void>((resolve) => srv.close(() => resolve()));
     await fsp.rm(profileDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+});
+
+test('Public Share sanitization strips private stageSync while preserving live designSystemOverride (except on pinned historical version snapshots)', () => {
+  const baselineProj = makeBakeryProject();
+  const baselinePub = sanitizePublicProject(baselineProj);
+  assert.equal('workspaceId' in baselinePub, false);
+  assert.equal('stageSync' in baselinePub, false);
+  assert.equal(isPrototypeDesignSystemOverridden(baselinePub), false);
+
+  const switchedProj: ProjectRecord = {
+    ...baselineProj,
+    stageSync: prepareStageSyncBeforeDesignSystemMutation(baselineProj, 'spotify'),
+    productGraph: {
+      ...baselineProj.productGraph,
+      designSystemSlug: 'spotify',
+    },
+  };
+  const switchedPub = sanitizePublicProject(switchedProj);
+  assert.equal('workspaceId' in switchedPub, false, 'workspaceId must remain stripped');
+  assert.equal('stageSync' in switchedPub, false, 'internal stageSync must remain stripped');
+  assert.equal(
+    isPrototypeDesignSystemOverridden(switchedPub),
+    true,
+    'PublicSharePage must receive precomputed designSystemOverride=true when DS was switched'
+  );
+
+  // Pinned historical version snapshot must NOT apply post-hoc live DS override
+  const pinnedProj: ProjectRecord = {
+    ...switchedProj,
+    versions: [
+      {
+        id: 'ver-hist-1',
+        projectId: switchedProj.id,
+        stage: 'prototype',
+        kind: 'prototype_html',
+        filePath: 'index.html',
+        label: 'Initial Duolingo build',
+        content: BAKERY_DUOLINGO_HTML,
+        createdAt: '2026-12-28T08:10:00.000Z',
+      },
+    ],
+    shareConfig: {
+      pinnedVersionId: 'ver-hist-1',
+    },
+  };
+  const pinnedPub = sanitizePublicProject(pinnedProj);
+  assert.equal('stageSync' in pinnedPub, false);
+  assert.equal(
+    isPrototypeDesignSystemOverridden(pinnedPub),
+    false,
+    'pinned historical snapshot shares must render as-authored without post-hoc DS override'
+  );
+});
+
+test('Edited Custom Design System remembers override across A -> edit -> B -> A round-trips and inactive-baseline edits', async () => {
+  const custom = await createCustomDesignSystem(
+    {
+      name: '静听蓝印自建规范',
+      description: '自建测试规范',
+      bgColor: '#F7F7F2',
+      surfaceColor: '#FFFFFF',
+      inkColor: '#202839',
+      mutedColor: '#596477',
+      accentColor: '#2448A6',
+      radiusPx: 12,
+      skipLlmEnrichment: true,
+    },
+    'ws-custom-roundtrip'
+  );
+
+  // Case A: Baseline is custom DS -> edit custom DS -> switch to Spotify -> switch BACK to custom DS
+  let proj = makeBakeryProject({
+    workspaceId: 'ws-custom-roundtrip',
+    productGraph: {
+      ...makeBakeryProject().productGraph,
+      designSystemSlug: custom.slug,
+    },
+  });
+  assert.equal(isPrototypeDesignSystemOverridden(proj), false);
+
+  proj = {
+    ...proj,
+    stageSync: prepareStageSyncBeforeCustomDesignSystemEdit(
+      proj,
+      custom.slug,
+      '2026-12-28T16:00:00.000Z'
+    ),
+  };
+  assert.equal(isPrototypeDesignSystemOverridden(proj), true);
+  assert.equal(evaluateStageWorkflow(proj).prototypeDesignSystemChanged, true);
+
+  // Switch away to Spotify
+  proj = {
+    ...proj,
+    stageSync: prepareStageSyncBeforeDesignSystemMutation(proj, 'spotify'),
+    productGraph: {
+      ...proj.productGraph,
+      designSystemSlug: 'spotify',
+    },
+  };
+  assert.equal(isPrototypeDesignSystemOverridden(proj), true);
+
+  // Switch BACK to edited baseline custom DS -> must STILL be overridden!
+  proj = {
+    ...proj,
+    stageSync: prepareStageSyncBeforeDesignSystemMutation(proj, custom.slug),
+    productGraph: {
+      ...proj.productGraph,
+      designSystemSlug: custom.slug,
+    },
+  };
+  assert.equal(
+    isPrototypeDesignSystemOverridden(proj),
+    true,
+    'switching away and back to an edited baseline Custom Design System must keep override active'
+  );
+  assert.equal(evaluateStageWorkflow(proj).prototypeDesignSystemChanged, true);
+
+  // Case B: Baseline is built-in Duolingo -> switch to custom DS -> edit custom DS -> switch back to Duolingo
+  let duoBase = makeBakeryProject({ workspaceId: 'ws-custom-roundtrip' });
+  duoBase = {
+    ...duoBase,
+    stageSync: prepareStageSyncBeforeDesignSystemMutation(duoBase, custom.slug),
+    productGraph: {
+      ...duoBase.productGraph,
+      designSystemSlug: custom.slug,
+    },
+  };
+  duoBase = {
+    ...duoBase,
+    stageSync: prepareStageSyncBeforeCustomDesignSystemEdit(
+      duoBase,
+      custom.slug,
+      '2026-12-28T16:10:00.000Z'
+    ),
+  };
+  assert.equal(isPrototypeDesignSystemOverridden(duoBase), true);
+
+  duoBase = {
+    ...duoBase,
+    stageSync: prepareStageSyncBeforeDesignSystemMutation(duoBase, 'duolingo'),
+    productGraph: {
+      ...duoBase.productGraph,
+      designSystemSlug: 'duolingo',
+    },
+  };
+  assert.equal(
+    isPrototypeDesignSystemOverridden(duoBase),
+    false,
+    'returning to unedited Duolingo baseline must cleanly restore override=false'
+  );
+
+  // Case C: Baseline is custom DS, currently switched to Duolingo, then custom DS is edited via Agent while inactive
+  let inactiveEditProj = makeBakeryProject({
+    workspaceId: 'ws-custom-roundtrip',
+    productGraph: {
+      ...makeBakeryProject().productGraph,
+      designSystemSlug: custom.slug,
+    },
+  });
+  inactiveEditProj = {
+    ...inactiveEditProj,
+    stageSync: prepareStageSyncBeforeDesignSystemMutation(inactiveEditProj, 'duolingo'),
+    productGraph: {
+      ...inactiveEditProj.productGraph,
+      designSystemSlug: 'duolingo',
+    },
+  };
+  const updRes = await executeUpdateDesignSystemTool(
+    inactiveEditProj,
+    {
+      slug: custom.slug,
+      accentColor: '#DC2626',
+    },
+    { emit: () => {}, actionsTaken: [] }
+  );
+  assert.equal(updRes.ok, true);
+  // Now user switches back from Duolingo -> custom.slug
+  inactiveEditProj = {
+    ...inactiveEditProj,
+    stageSync: prepareStageSyncBeforeDesignSystemMutation(inactiveEditProj, custom.slug),
+    productGraph: {
+      ...inactiveEditProj.productGraph,
+      designSystemSlug: custom.slug,
+    },
+  };
+  assert.equal(
+    isPrototypeDesignSystemOverridden(inactiveEditProj),
+    true,
+    'editing baseline Custom DS while inactive must keep override active upon switching back'
+  );
+});
+
+test('Multi-screen partial sync and reverse-sync to Idea never prematurely clear designSystemOverride for un-restyled screens', () => {
+  const base = makeBakeryProject({
+    files: {
+      'index.html': BAKERY_DUOLINGO_HTML,
+      'checkout.html': BAKERY_DUOLINGO_HTML,
+      'pickup.html': BAKERY_DUOLINGO_HTML,
+    },
+  });
+  let switched: ProjectRecord = {
+    ...base,
+    stageSync: prepareStageSyncBeforeDesignSystemMutation(base, 'spotify'),
+    productGraph: {
+      ...base.productGraph,
+      designSystemSlug: 'spotify',
+    },
+  };
+  assert.equal(isPrototypeDesignSystemOverridden(switched), true);
+
+  // 1. Reverse-syncing Prototype copy/features back to Idea must NOT overwrite prototypeBaseline.designSystemSlug to spotify
+  const afterReverse = {
+    ...switched,
+    stageSync: markReverseSyncedFromPrototype(switched, 'idea', '2026-12-28T17:00:00.000Z'),
+  };
+  assert.equal(
+    isPrototypeDesignSystemOverridden(afterReverse),
+    true,
+    'markReverseSyncedFromPrototype must preserve prototypeBaseline.designSystemSlug when DS override is active'
+  );
+  assert.equal(afterReverse.stageSync?.prototypeBaseline?.designSystemSlug, 'duolingo');
+
+  // 2. Partial multi-screen sync (1 of 3 screens updated so far) must preserve DS override for remaining screens
+  const afterScreen1 = {
+    ...switched,
+    stageSync: markPrototypeSynced(switched, '2026-12-28T17:05:00.000Z', {
+      preserveDesignSystemOverride: true,
+    }),
+  };
+  assert.equal(
+    isPrototypeDesignSystemOverridden(afterScreen1),
+    true,
+    'partial multi-screen sync must not clear DS override before all pre-existing screens are restyled'
+  );
+
+  // 3. Final screen updated (preserveDesignSystemOverride: false) advances baseline to spotify & clears override
+  const afterAllScreens = {
+    ...afterScreen1,
+    stageSync: markPrototypeSynced(afterScreen1, '2026-12-28T17:06:00.000Z', {
+      preserveDesignSystemOverride: false,
+    }),
+  };
+  assert.equal(isPrototypeDesignSystemOverridden(afterAllScreens), false);
+  assert.equal(afterAllScreens.stageSync?.prototypeBaseline?.designSystemSlug, 'spotify');
+});
+
+test('importProjectFromArchive activates designSystemOverride on fallback to claude and avoids false drift on collision-disambiguated custom DS slugs', async () => {
+  // 1. Legacy archive without stageSync whose missing custom DS falls back to 'claude'
+  const legacyArchive = makeBakeryProject({
+    stageSync: undefined,
+    productGraph: {
+      ...makeBakeryProject().productGraph,
+      designSystemSlug: 'custom-missing-brand-xyz',
+    },
+  });
+  const importedFallback = await importProjectFromArchive(legacyArchive, {
+    workspaceId: 'ws-import-ds-test',
+    designSystemSlugOverride: 'claude',
+    designSystemOverrideIsFallback: true,
+  });
+  assert.equal(importedFallback.productGraph.designSystemSlug, 'claude');
+  assert.equal(
+    importedFallback.stageSync?.prototypeBaseline?.designSystemSlug,
+    'custom-missing-brand-xyz'
+  );
+  assert.equal(
+    isPrototypeDesignSystemOverridden(importedFallback),
+    true,
+    'fallback to claude on legacy archive import must immediately activate designSystemOverride'
+  );
+
+  // 2. Archive with embedded custom DS whose slug was disambiguated on import (same DS, new unique slug)
+  const embeddedArchive = makeBakeryProject({
+    productGraph: {
+      ...makeBakeryProject().productGraph,
+      designSystemSlug: 'custom-bakery-orig',
+    },
+    stageSync: {
+      prototypeSyncedIdeaRev: 'rev1',
+      prototypeSyncedSketchRev: '',
+      prototypeBaseline: {
+        ...captureIdeaSnapshot(makeBakeryProject().productGraph),
+        designSystemSlug: 'custom-bakery-orig',
+      },
+      sketchSyncedIdeaRev: 'rev1',
+      sketchBaseline: {
+        ...captureIdeaSnapshot(makeBakeryProject().productGraph),
+        designSystemSlug: 'custom-bakery-orig',
+      },
+    },
+  });
+  const importedRenamed = await importProjectFromArchive(embeddedArchive, {
+    workspaceId: 'ws-import-ds-test',
+    designSystemSlugOverride: 'custom-bakery-orig-a9f2',
+    designSystemOverrideIsFallback: false,
+  });
+  assert.equal(importedRenamed.productGraph.designSystemSlug, 'custom-bakery-orig-a9f2');
+  assert.equal(
+    importedRenamed.stageSync?.prototypeBaseline?.designSystemSlug,
+    'custom-bakery-orig-a9f2'
+  );
+  assert.equal(
+    importedRenamed.stageSync?.sketchBaseline?.designSystemSlug,
+    'custom-bakery-orig-a9f2'
+  );
+  assert.equal(
+    isPrototypeDesignSystemOverridden(importedRenamed),
+    false,
+    'slug disambiguation of an embedded custom DS must not trigger false DS drift'
+  );
+});
+
+test('Next.js & Vue 3 exporters sync dark/light theme attributes on screen wrappers and root <html>, real-project secondary aliases emit, and custom semantic sketch boxes stay solid', async () => {
+  const spotifyBundle = await loadDesignSystemBundle('spotify');
+  const base = makeBakeryProject();
+  const switchedToDark: ProjectRecord = {
+    ...base,
+    stageSync: prepareStageSyncBeforeDesignSystemMutation(base, 'spotify'),
+    productGraph: {
+      ...base.productGraph,
+      designSystemSlug: 'spotify',
+    },
+  };
+
+  // 1. Next.js single screen + bundle layout.tsx dark theme attrs
+  const nextScreen = buildInteractiveNextJsScreen({
+    project: switchedToDark,
+    filePath: 'index.html',
+    tokensCss: spotifyBundle.tokensCss,
+  });
+  assert.match(nextScreen.pageTsx, /data-theme="dark"/);
+  assert.match(nextScreen.pageTsx, /\bdark\b/);
+
+  const nextBundle = buildInteractiveNextJsBundle({
+    project: switchedToDark,
+    tokensCss: spotifyBundle.tokensCss,
+  });
+  const nextLayout = nextBundle.find((e) => e.name === 'nextjs/app/layout.tsx')?.content || '';
+  assert.match(nextLayout, /<html lang="zh-CN" className="dark" data-theme="dark" data-mode="dark">/);
+
+  // 2. Vue 3 single SFC + bundle index.html dark theme attrs
+  const vueSfc = buildInteractiveVue3Sfc({
+    project: switchedToDark,
+    filePath: 'index.html',
+    tokensCss: spotifyBundle.tokensCss,
+    standaloneStyles: true,
+  });
+  assert.match(vueSfc.sfcCode, /data-theme="dark"/);
+  assert.match(vueSfc.sfcCode, /\bdark\b/);
+
+  const vueBundle = buildInteractiveVue3Bundle({
+    project: switchedToDark,
+    tokensCss: spotifyBundle.tokensCss,
+  });
+  const vueIndex = vueBundle.find((e) => e.name === 'vue/index.html')?.content || '';
+  assert.match(vueIndex, /<html lang="zh-CN" class="dark" data-theme="dark" data-mode="dark">/);
+
+  // 3. Real-project secondary custom property aliases
+  const vars = buildExplicitTweaksVars(
+    DEFAULT_DESIGN_TWEAKS,
+    spotifyBundle.tokensCss,
+    'auto',
+    { designSystemOverride: true }
+  );
+  for (const aliasKey of [
+    '--hover',
+    '--hover-strong',
+    '--off',
+    '--faint',
+    '--hair',
+    '--hair-2',
+    '--pressed',
+    '--accent-tint',
+    '--accent-line',
+    '--r-sm',
+    '--r-md',
+    '--r-card',
+    '--r-lg',
+    '--r-pill',
+  ]) {
+    assert.ok(vars[aliasKey]?.length > 0, `Expected secondary alias ${aliasKey} to be emitted`);
+  }
+
+  // 4. Custom user-colored semantic diagram groups in Excalidraw retain strokeColor, backgroundColor, AND fillStyle='solid'
+  const semanticScene = JSON.stringify({
+    type: 'excalidraw',
+    version: 2,
+    appState: { viewBackgroundColor: '#f5f5f7', gridModeEnabled: false },
+    elements: [
+      {
+        id: 'wf-card',
+        type: 'rectangle',
+        x: 40,
+        y: 40,
+        width: 240,
+        height: 80,
+        strokeColor: '#1c1b1a',
+        backgroundColor: '#e5e0d8',
+        fillStyle: 'solid',
+        strokeWidth: 1,
+        roughness: 0,
+      },
+      {
+        id: 'status-ok',
+        type: 'rectangle',
+        x: 40,
+        y: 140,
+        width: 120,
+        height: 40,
+        strokeColor: '#4f8a4f',
+        backgroundColor: '#b7e4c7',
+        fillStyle: 'solid',
+        strokeWidth: 1,
+        roughness: 0,
+      },
+      {
+        id: 'status-err',
+        type: 'rectangle',
+        x: 180,
+        y: 140,
+        width: 120,
+        height: 40,
+        strokeColor: '#b33a3a',
+        backgroundColor: '#f0c9c9',
+        fillStyle: 'solid',
+        strokeWidth: 1,
+        roughness: 0,
+      },
+      {
+        id: 'status-blue',
+        type: 'rectangle',
+        x: 40,
+        y: 200,
+        width: 120,
+        height: 40,
+        strokeColor: '#2448a6',
+        backgroundColor: '#edf2ff',
+        fillStyle: 'solid',
+        strokeWidth: 1,
+        roughness: 0,
+      },
+    ],
+  });
+
+  const switchedSketch = JSON.parse(
+    applyWireframePresetToSketchSceneJson(semanticScene, 'wireframe-sketch', 'wireframe-greybox')
+  );
+  const wfCard = switchedSketch.elements.find((e: any) => e.id === 'wf-card');
+  assert.equal(wfCard.fillStyle, 'hachure', 'neutral wireframe accent fill converts to hachure');
+  for (const [id, stroke, bg] of [
+    ['status-ok', '#4f8a4f', '#b7e4c7'],
+    ['status-err', '#b33a3a', '#f0c9c9'],
+    ['status-blue', '#2448a6', '#edf2ff'],
+  ] as const) {
+    const el = switchedSketch.elements.find((e: any) => e.id === id);
+    assert.equal(el.strokeColor, stroke);
+    assert.equal(el.backgroundColor, bg);
+    assert.equal(
+      el.fillStyle,
+      'solid',
+      `custom semantic box ${id} must preserve solid fillStyle instead of turning into hachure`
+    );
   }
 });

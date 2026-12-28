@@ -640,6 +640,14 @@ export function buildExplicitTweaksVars(
       resolveCssVarFromMap(activeDsMap['--surface-2'], activeDsMap) || vars['--surface-warm'];
     vars['--surface-3'] =
       resolveCssVarFromMap(activeDsMap['--surface-3'], activeDsMap) || vars['--surface-subtle'];
+    vars['--hover'] =
+      resolveCssVarFromMap(activeDsMap['--hover'], activeDsMap) ||
+      `color-mix(in srgb, ${surface}, ${fg} 6%)`;
+    vars['--hover-strong'] =
+      resolveCssVarFromMap(activeDsMap['--hover-strong'], activeDsMap) ||
+      `color-mix(in srgb, ${surface}, ${fg} 10%)`;
+    vars['--off'] =
+      resolveCssVarFromMap(activeDsMap['--off'], activeDsMap) || vars['--surface-subtle'];
     vars['--fg'] = fg;
     vars['--fg-2'] =
       resolveCssVarFromMap(activeDsMap['--fg-2'], activeDsMap) ||
@@ -649,6 +657,9 @@ export function buildExplicitTweaksVars(
     vars['--meta'] =
       resolveCssVarFromMap(activeDsMap['--meta'], activeDsMap) ||
       `color-mix(in srgb, ${muted} 82%, ${bg})`;
+    vars['--faint'] =
+      resolveCssVarFromMap(activeDsMap['--faint'], activeDsMap) ||
+      `color-mix(in srgb, ${muted} 72%, ${bg})`;
     vars['--border'] = border;
     vars['--border-soft'] =
       resolveCssVarFromMap(activeDsMap['--border-soft'], activeDsMap) ||
@@ -656,6 +667,10 @@ export function buildExplicitTweaksVars(
     vars['--border-strong'] =
       resolveCssVarFromMap(activeDsMap['--border-strong'], activeDsMap) ||
       `color-mix(in srgb, ${fg} 20%, ${border})`;
+    vars['--hair'] =
+      resolveCssVarFromMap(activeDsMap['--hair'], activeDsMap) || vars['--border-soft'];
+    vars['--hair-2'] =
+      resolveCssVarFromMap(activeDsMap['--hair-2'], activeDsMap) || border;
     vars['--elev-ring'] =
       resolveCssVarFromMap(activeDsMap['--elev-ring'], activeDsMap) || `0 0 0 1px ${border}`;
 
@@ -693,12 +708,24 @@ export function buildExplicitTweaksVars(
       vars['--accent-bg'] =
         resolveCssVarFromMap(activeDsMap['--accent-bg'], activeDsMap) ||
         `color-mix(in srgb, ${accent} 12%, ${bg})`;
+      vars['--accent-tint'] =
+        resolveCssVarFromMap(activeDsMap['--accent-tint'], activeDsMap) || vars['--tint'];
+      vars['--accent-line'] =
+        resolveCssVarFromMap(activeDsMap['--accent-line'], activeDsMap) ||
+        `color-mix(in srgb, ${accent} 34%, ${border})`;
       vars['--deep'] =
         resolveCssVarFromMap(activeDsMap['--deep'], activeDsMap) || vars['--accent-active'];
       vars['--press'] =
         resolveCssVarFromMap(activeDsMap['--press'], activeDsMap) || vars['--accent-active'];
+      vars['--pressed'] =
+        resolveCssVarFromMap(activeDsMap['--pressed'], activeDsMap) || vars['--accent-active'];
     }
 
+    const radiusSm = resolveCssVarFromMap(activeDsMap['--radius-sm'], activeDsMap);
+    if (radiusSm) {
+      vars['--radius-sm'] = radiusSm;
+      vars['--r-sm'] = resolveCssVarFromMap(activeDsMap['--r-sm'], activeDsMap) || radiusSm;
+    }
     const radiusMd = resolveCssVarFromMap(
       activeDsMap['--radius-md'] || activeDsMap['--radius'],
       activeDsMap
@@ -706,6 +733,18 @@ export function buildExplicitTweaksVars(
     if (radiusMd) {
       vars['--radius-md'] = radiusMd;
       vars['--radius'] = resolveCssVarFromMap(activeDsMap['--radius'], activeDsMap) || radiusMd;
+      vars['--r-md'] = resolveCssVarFromMap(activeDsMap['--r-md'], activeDsMap) || radiusMd;
+      vars['--r-card'] = resolveCssVarFromMap(activeDsMap['--r-card'], activeDsMap) || radiusMd;
+    }
+    const radiusLg = resolveCssVarFromMap(activeDsMap['--radius-lg'], activeDsMap);
+    if (radiusLg) {
+      vars['--radius-lg'] = radiusLg;
+      vars['--r-lg'] = resolveCssVarFromMap(activeDsMap['--r-lg'], activeDsMap) || radiusLg;
+    }
+    const radiusPill = resolveCssVarFromMap(activeDsMap['--radius-pill'], activeDsMap);
+    if (radiusPill) {
+      vars['--radius-pill'] = radiusPill;
+      vars['--r-pill'] = resolveCssVarFromMap(activeDsMap['--r-pill'], activeDsMap) || radiusPill;
     }
     const fontBody = resolveCssVarFromMap(
       activeDsMap['--font-body'] || activeDsMap['--font-sans'] || activeDsMap['--font'],
@@ -746,7 +785,13 @@ export function buildExplicitTweaksVars(
     if (dsOverride) {
       vars['--surface-2'] = vars['--surface-warm'];
       vars['--surface-3'] = vars['--surface-subtle'];
+      vars['--hover'] = `color-mix(in srgb, ${vars['--surface']}, ${vars['--fg']} 6%)`;
+      vars['--hover-strong'] = `color-mix(in srgb, ${vars['--surface']}, ${vars['--fg']} 10%)`;
+      vars['--off'] = vars['--surface-subtle'];
+      vars['--faint'] = `color-mix(in srgb, ${vars['--muted']} 72%, ${vars['--bg']})`;
       vars['--border-strong'] = `color-mix(in srgb, ${vars['--fg']} 20%, ${vars['--border']})`;
+      vars['--hair'] = vars['--border-soft'];
+      vars['--hair-2'] = vars['--border'];
     }
   }
 
@@ -776,13 +821,17 @@ export function buildExplicitTweaksVars(
     })`;
     vars['--focus-ring'] = `0 0 0 2px color-mix(in srgb, ${adapted.accent}, transparent 55%)`;
     if (dsOverride) {
+      const baseBorder = vars['--border'] || 'rgba(20, 21, 24, 0.12)';
       vars['--tint'] = `color-mix(in srgb, ${adapted.accent} 11%, ${canvasBg})`;
       vars['--selected'] = `color-mix(in srgb, ${adapted.accent} 12%, ${canvasBg})`;
       vars['--accent-soft'] = `color-mix(in srgb, ${adapted.accent} 12%, ${canvasBg})`;
       vars['--accent-subtle'] = `color-mix(in srgb, ${adapted.accent} 10%, ${canvasBg})`;
       vars['--accent-bg'] = `color-mix(in srgb, ${adapted.accent} 12%, ${canvasBg})`;
+      vars['--accent-tint'] = vars['--tint'];
+      vars['--accent-line'] = `color-mix(in srgb, ${adapted.accent} 34%, ${baseBorder})`;
       vars['--deep'] = vars['--accent-active'];
       vars['--press'] = vars['--accent-active'];
+      vars['--pressed'] = vars['--accent-active'];
     }
   } else if (info.isOverridingPolarity) {
     const canvasBg = vars['--bg'] || (info.effectivePolarity === 'dark' ? '#121316' : '#ffffff');
@@ -803,13 +852,17 @@ export function buildExplicitTweaksVars(
           info.effectivePolarity === 'dark' ? 'white 20%' : 'black 16%'
         })`;
         if (dsOverride) {
+          const baseBorder = vars['--border'] || 'rgba(20, 21, 24, 0.12)';
           vars['--tint'] = `color-mix(in srgb, ${adapted.accent} 11%, ${canvasBg})`;
           vars['--selected'] = `color-mix(in srgb, ${adapted.accent} 12%, ${canvasBg})`;
           vars['--accent-soft'] = `color-mix(in srgb, ${adapted.accent} 12%, ${canvasBg})`;
           vars['--accent-subtle'] = `color-mix(in srgb, ${adapted.accent} 10%, ${canvasBg})`;
           vars['--accent-bg'] = `color-mix(in srgb, ${adapted.accent} 12%, ${canvasBg})`;
+          vars['--accent-tint'] = vars['--tint'];
+          vars['--accent-line'] = `color-mix(in srgb, ${adapted.accent} 34%, ${baseBorder})`;
           vars['--deep'] = vars['--accent-active'];
           vars['--press'] = vars['--accent-active'];
+          vars['--pressed'] = vars['--accent-active'];
         }
       }
       vars['--focus-ring'] =
@@ -830,6 +883,10 @@ export function buildExplicitTweaksVars(
     vars['--radius-sm'] = `${Math.max(0, r - 2)}px`;
     vars['--radius-md'] = `${r}px`;
     vars['--radius-lg'] = `${r + 4}px`;
+    vars['--r-sm'] = vars['--radius-sm'];
+    vars['--r-md'] = vars['--radius-md'];
+    vars['--r-card'] = vars['--radius-md'];
+    vars['--r-lg'] = vars['--radius-lg'];
   }
 
   if (typeof safeTweaks.densityScale === 'number' && safeTweaks.densityScale !== 1) {

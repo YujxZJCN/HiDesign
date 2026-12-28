@@ -3306,11 +3306,17 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       window.location.origin !== 'null'
         ? window.location.origin
         : '*';
+    const streamPolarity = getTweaksThemePolarity(project.productGraph.tweaks);
     const srcDoc = buildStreamingPreviewShellHtml(streamingHtmlPreview.html, {
       filePath: streamingHtmlPreview.filePath,
       designTokensCss: tokensCss,
-      explicitTweaksCss: buildExplicitTweaksCss(project.productGraph.tweaks),
-      themePolarity: getTweaksThemePolarity(project.productGraph.tweaks),
+      explicitTweaksCss: buildExplicitTweaksCss(
+        project.productGraph.tweaks,
+        tokensCss,
+        streamPolarity,
+        { designSystemOverride: workflow.prototypeDesignSystemChanged }
+      ),
+      themePolarity: streamPolarity,
       effectiveTheme: syncStateRef.current.effectivePolarity,
       parentOrigin,
       allowExternalAssets: Boolean(project.productGraph.prototypeConfig?.allowExternalAssets),
@@ -3324,6 +3330,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     stage,
     streamingHtmlPreview,
     tokensCss,
+    workflow.prototypeDesignSystemChanged,
     project.productGraph.tweaks,
     project.productGraph.prototypeConfig?.allowExternalAssets,
   ]);
@@ -3580,8 +3587,18 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
   const handleCloseTweaks = useCallback(() => setShowTweaks(false), []);
 
   useEffect(() => {
+    if (tokensPending && workflow.prototypeDesignSystemChanged && !tokensCss) {
+      // Avoid transient 0-token flash while an uncached switched Design System's tokens.css is in flight
+      return;
+    }
     postTweaksPreviewImmediate(tweaks);
-  }, [tweaks, tokensCss, workflow.prototypeDesignSystemChanged, postTweaksPreviewImmediate]);
+  }, [
+    tweaks,
+    tokensCss,
+    tokensPending,
+    workflow.prototypeDesignSystemChanged,
+    postTweaksPreviewImmediate,
+  ]);
 
   useEffect(() => {
     broadcastToPreviewFrames({ type: 'HIDESIGN_SET_STATE', mode: viewState });

@@ -1444,7 +1444,13 @@ export default ${mod.componentName};
     );
   }
 
-  const themeAttrs = getHtmlThemeAttributes(normalized.productGraph.tweaks, opts.tokensCss);
+  const nextScreenDsOverride = isPrototypeDesignSystemOverridden(normalized);
+  const themeAttrs = getHtmlThemeAttributes(
+    normalized.productGraph.tweaks,
+    opts.tokensCss,
+    undefined,
+    { designSystemOverride: nextScreenDsOverride }
+  );
   const wrapperClass = [
     'min-h-screen w-full bg-[var(--bg)] text-[var(--fg,var(--ink))]',
     bodyClass,
@@ -1557,6 +1563,18 @@ export function buildInteractiveNextJsBundle(opts: {
   }
 
   const dsOverride = isPrototypeDesignSystemOverridden(normalized);
+  const nextHtmlThemeAttrs = getHtmlThemeAttributes(
+    normalized.productGraph.tweaks,
+    opts.tokensCss,
+    undefined,
+    { designSystemOverride: dsOverride }
+  );
+  const nextHtmlProps = [
+    nextHtmlThemeAttrs.hasDarkClass ? ' className="dark"' : '',
+    nextHtmlThemeAttrs.isOverridingPolarity
+      ? ` data-theme="${nextHtmlThemeAttrs.effectivePolarity}" data-mode="${nextHtmlThemeAttrs.effectivePolarity}"`
+      : '',
+  ].join('');
   const nextTweaksCss = buildExplicitTweaksCss(
     normalized.productGraph.tweaks,
     opts.tokensCss,
@@ -1732,7 +1750,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="zh-CN">${nextHeadBlock}
+    <html lang="zh-CN"${nextHtmlProps}>${nextHeadBlock}
       <body>{children}</body>
     </html>
   );
@@ -2124,7 +2142,13 @@ ${modTpl}
     }
   }
 
-  const themeAttrs = getHtmlThemeAttributes(normalized.productGraph.tweaks, opts.tokensCss);
+  const vueScreenDsOverride = isPrototypeDesignSystemOverridden(normalized);
+  const themeAttrs = getHtmlThemeAttributes(
+    normalized.productGraph.tweaks,
+    opts.tokensCss,
+    undefined,
+    { designSystemOverride: vueScreenDsOverride }
+  );
   const wrapperClass = [
     'min-h-screen w-full bg-[var(--bg)] text-[var(--fg,var(--ink))]',
     bodyClass,
@@ -2158,7 +2182,6 @@ ${modTpl}
     )
     .join('\n');
 
-  const vueScreenDsOverride = isPrototypeDesignSystemOverridden(normalized);
   const vueScreenOverrideCss = buildExplicitTweaksCss(
     normalized.productGraph.tweaks,
     opts.tokensCss,
@@ -2245,6 +2268,18 @@ export function buildInteractiveVue3Bundle(opts: {
   }
 
   const vueBundleDsOverride = isPrototypeDesignSystemOverridden(normalized);
+  const vueHtmlThemeAttrs = getHtmlThemeAttributes(
+    normalized.productGraph.tweaks,
+    opts.tokensCss,
+    undefined,
+    { designSystemOverride: vueBundleDsOverride }
+  );
+  const vueHtmlAttrs = [
+    vueHtmlThemeAttrs.hasDarkClass ? ' class="dark"' : '',
+    vueHtmlThemeAttrs.isOverridingPolarity
+      ? ` data-theme="${vueHtmlThemeAttrs.effectivePolarity}" data-mode="${vueHtmlThemeAttrs.effectivePolarity}"`
+      : '',
+  ].join('');
   const vueTweaksCss = buildExplicitTweaksCss(
     normalized.productGraph.tweaks,
     opts.tokensCss,
@@ -2352,7 +2387,7 @@ export default defineConfig({
     {
       name: 'vue/index.html',
       content: `<!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN"${vueHtmlAttrs}>
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />

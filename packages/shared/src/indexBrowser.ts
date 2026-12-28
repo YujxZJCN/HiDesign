@@ -610,7 +610,10 @@ export type ProjectSummaryDescriptor = Omit<
 >;
 
 /** Public share view of a project with internal workspace identifiers stripped. */
-export type PublicProjectRecord = Omit<ProjectRecord, 'workspaceId'>;
+export type PublicProjectRecord = Omit<ProjectRecord, 'workspaceId'> & {
+  /** Precomputed Design System post-author token override flag (stageSync itself is stripped for privacy) */
+  designSystemOverride?: boolean;
+};
 
 export interface PublicShareConfig {
   /** Optional pinned historical version ID (or coordinated group snapshot) served on `/share/[slug]` */
