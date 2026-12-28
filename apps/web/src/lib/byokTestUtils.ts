@@ -50,7 +50,7 @@ export function resolveEffectiveByokForTest(
       provider: effectiveProvider,
       model: '',
       error: '请先填写要测试的模型名称',
-      hint: '输入完整的模型 ID 后再运行连通性测试。',
+      hint: '填写模型名称后再点击「测试连接」。',
     };
   }
   const sameModelAsSaved = Boolean(sameProviderAsSaved && saved?.model === effectiveModel);

@@ -34,6 +34,10 @@ import {
   buildW3cDtcgTokensJson,
   formatCollaboratorDisplayName,
   formatModelDisplayLabel,
+  formatProviderBadgeLabel,
+  formatSavedModelGatewaySuffix,
+  formatSavedModelOptionLabel,
+  formatSavedModelSummaryLabel,
   getAiProviderLabel,
   getAiProviderShortTag,
   isLocalCliProvider,
@@ -98,89 +102,6 @@ function formatLocalCliAuthDetail(detail: string | undefined, isEn: boolean, t: 
     if (/^logged in using api key$/i.test(trimmed)) return '已通过 API Key 登录';
   }
   return t(trimmed);
-}
-
-function formatProviderBadgeLabel(provider: AiProviderId, locale: 'zh' | 'en'): string {
-  switch (provider) {
-    case 'local-codex':
-      return locale === 'en' ? 'Codex Local' : 'Codex 本地';
-    case 'local-claude':
-      return locale === 'en' ? 'Claude Local' : 'Claude 本地';
-    case 'openrouter':
-      return 'OpenRouter';
-    case 'anthropic':
-      return 'Anthropic';
-    case 'google':
-      return 'Google';
-    case 'openai':
-      return 'OpenAI';
-    case 'deepseek':
-      return 'DeepSeek';
-  }
-}
-
-function formatSavedModelGatewaySuffix(
-  m: Pick<SavedModelProfile, 'id' | 'provider' | 'model' | 'baseUrl'>,
-  list: ReadonlyArray<Pick<SavedModelProfile, 'id' | 'provider' | 'model'>>,
-  locale: 'zh' | 'en'
-): string {
-  if (isLocalCliProvider(m.provider)) return '';
-  const hasCollision = list.some(
-    (other) => other.id !== m.id && other.provider === m.provider && other.model === m.model
-  );
-  if (!hasCollision) return '';
-  if (m.baseUrl) {
-    try {
-      return ` (${new URL(m.baseUrl).host})`;
-    } catch {
-      return ` (${m.baseUrl})`;
-    }
-  }
-  return locale === 'en' ? ' (Official)' : ' (官方直连)';
-}
-
-function formatRoutingModelOptionLabel(
-  m: Pick<SavedModelProfile, 'id' | 'provider' | 'model' | 'baseUrl'>,
-  list: ReadonlyArray<Pick<SavedModelProfile, 'id' | 'provider' | 'model'>>,
-  locale: 'zh' | 'en'
-): string {
-  const modelLabel =
-    isLocalCliProvider(m.provider) && m.model === LOCAL_CLI_DEFAULT_MODEL
-      ? locale === 'en'
-        ? 'CLI Default'
-        : 'CLI 默认'
-      : formatModelDisplayLabel(m.provider, m.model, locale);
-  const gatewaySuffix = formatSavedModelGatewaySuffix(m, list, locale);
-  const providerLabel = formatProviderBadgeLabel(m.provider, locale);
-  return `${modelLabel}${gatewaySuffix} · ${providerLabel}`;
-}
-
-function formatSavedModelSummaryLabel(
-  m: Pick<SavedModelProfile, 'id' | 'provider' | 'model' | 'baseUrl'>,
-  list: ReadonlyArray<Pick<SavedModelProfile, 'id' | 'provider' | 'model'>>,
-  locale: 'zh' | 'en'
-): string {
-  const modelLabel =
-    isLocalCliProvider(m.provider) && m.model === LOCAL_CLI_DEFAULT_MODEL
-      ? locale === 'en'
-        ? 'CLI Default'
-        : 'CLI 默认'
-      : formatModelDisplayLabel(m.provider, m.model, locale);
-  const gatewaySuffix = formatSavedModelGatewaySuffix(m, list, locale);
-  const hasCrossProviderSameModel = list.some(
-    (other) =>
-      other.id !== m.id &&
-      other.provider !== m.provider &&
-      ((isLocalCliProvider(m.provider) &&
-        m.model === LOCAL_CLI_DEFAULT_MODEL &&
-        isLocalCliProvider(other.provider) &&
-        other.model === LOCAL_CLI_DEFAULT_MODEL) ||
-        other.model.trim() === m.model.trim())
-  );
-  if (hasCrossProviderSameModel) {
-    return `${modelLabel}${gatewaySuffix} · ${formatProviderBadgeLabel(m.provider, locale)}`;
-  }
-  return `${modelLabel}${gatewaySuffix}`;
 }
 
 export type VaultMutationOutcome = void | boolean | { ok: boolean; error?: string };
@@ -580,6 +501,20 @@ export const ModelSettingsModal: React.FC<{
           matchedDraftSavedModel.visionOverride !== draft.visionSupported))
   );
 
+  const isEditingOtherSavedModel = Boolean(
+    !isAddingNew &&
+      matchedDraftSavedModel &&
+      resolvedActiveModelId &&
+      matchedDraftSavedModel.id !== resolvedActiveModelId
+  );
+
+  const findPreferredSavedForProvider = (
+    targetProvider: AiProviderId
+  ): SavedModelProfile | undefined =>
+    effectiveSavedModels.find(
+      (m) => m.id === resolvedActiveModelId && m.provider === targetProvider
+    ) || effectiveSavedModels.find((m) => m.provider === targetProvider);
+
   const handleStartAddNew = () => {
     setIsAddingNew(true);
     setDraft((prev) => ({
@@ -617,9 +552,7 @@ export const ModelSettingsModal: React.FC<{
         (savedLocal && isLocalCliProvider(savedLocal.provider) ? savedLocal.provider : undefined) ||
         authedRuntime?.provider ||
         'local-codex';
-      const matchingLocal = isAddingNew
-        ? undefined
-        : effectiveSavedModels.find((m) => m.provider === nextProvider);
+      const matchingLocal = isAddingNew ? undefined : findPreferredSavedForProvider(nextProvider);
       setDraft({
         provider: nextProvider,
         model: matchingLocal?.model || LOCAL_CLI_DEFAULT_MODEL,
@@ -635,7 +568,7 @@ export const ModelSettingsModal: React.FC<{
           : undefined) ||
         savedCloud?.provider ||
         'openrouter';
-      const matchingCloud = cloudSavedModels.find((m) => m.provider === nextProvider);
+      const matchingCloud = findPreferredSavedForProvider(nextProvider);
       setDraft({
         provider: nextProvider,
         model: isAddingNew ? '' : matchingCloud?.model || '',
@@ -925,7 +858,7 @@ export const ModelSettingsModal: React.FC<{
                   effectiveSavedModels,
                   locale
                 );
-                const fullOptionLabel = formatRoutingModelOptionLabel(
+                const fullOptionLabel = formatSavedModelOptionLabel(
                   m,
                   effectiveSavedModels,
                   locale
@@ -1083,7 +1016,7 @@ export const ModelSettingsModal: React.FC<{
                           flagshipModelId: flagId,
                           autoFailoverEnabled: true,
                         }),
-                      '更新模型路由策略失败'
+                      '更新任务模型分配失败'
                     );
                   }}
                   className="text-[11px] text-[#57554e] underline decoration-black/20 underline-offset-2 hover:text-[#181715]"
@@ -1101,7 +1034,7 @@ export const ModelSettingsModal: React.FC<{
                         updateRoutingFn({
                           autoFailoverEnabled: !failoverEnabled,
                         }),
-                      '更新模型路由策略失败'
+                      '更新任务模型分配失败'
                     );
                   }}
                   className={`inline-flex items-center gap-1.5 rounded-[6px] border px-2 py-0.5 text-[10.5px] transition ${
@@ -1141,7 +1074,7 @@ export const ModelSettingsModal: React.FC<{
                         updateRoutingFn({
                           fastModelId: nextVal,
                         }),
-                      '更新模型路由策略失败'
+                      '更新任务模型分配失败'
                     );
                   }}
                   wrapperClassName="w-full rounded-[6px] border border-black/[0.1] bg-white px-2.5 py-1.5 text-[11px] text-[#181715]"
@@ -1149,7 +1082,7 @@ export const ModelSettingsModal: React.FC<{
                   <option value="">{tx('使用默认模型', 'Use default model')}</option>
                   {effectiveSavedModels.map((m) => (
                     <option key={`fast-${m.id}`} value={m.id}>
-                      {formatRoutingModelOptionLabel(m, effectiveSavedModels, locale)}
+                      {formatSavedModelOptionLabel(m, effectiveSavedModels, locale)}
                     </option>
                   ))}
                 </StudioSelect>
@@ -1170,7 +1103,7 @@ export const ModelSettingsModal: React.FC<{
                         updateRoutingFn({
                           flagshipModelId: nextVal,
                         }),
-                      '更新模型路由策略失败'
+                      '更新任务模型分配失败'
                     );
                   }}
                   wrapperClassName="w-full rounded-[6px] border border-black/[0.1] bg-white px-2.5 py-1.5 text-[11px] text-[#181715]"
@@ -1178,7 +1111,7 @@ export const ModelSettingsModal: React.FC<{
                   <option value="">{tx('使用默认模型', 'Use default model')}</option>
                   {effectiveSavedModels.map((m) => (
                     <option key={`flagship-${m.id}`} value={m.id}>
-                      {formatRoutingModelOptionLabel(m, effectiveSavedModels, locale)}
+                      {formatSavedModelOptionLabel(m, effectiveSavedModels, locale)}
                     </option>
                   ))}
                 </StudioSelect>
@@ -1218,7 +1151,9 @@ export const ModelSettingsModal: React.FC<{
               ) : matchedDraftSavedModel ? (
                 <>
                   <div className="flex min-w-0 max-w-full items-center gap-1.5">
-                    <span className="shrink-0 font-medium text-[#181715]">当前模型参数</span>
+                    <span className="shrink-0 font-medium text-[#181715]">
+                      {isEditingOtherSavedModel ? '已存模型参数' : '当前模型参数'}
+                    </span>
                     <span className="text-[#8a8880]">·</span>
                     <span
                       title={formatSavedModelSummaryLabel(
@@ -1254,13 +1189,31 @@ export const ModelSettingsModal: React.FC<{
                     <span className="rounded bg-black/[0.05] px-1.5 py-0.5">
                       {matchedDraftSavedModel.visionSupported === false ? '仅文本' : '支持图片'}
                     </span>
+                    {isEditingOtherSavedModel && (
+                      <button
+                        type="button"
+                        onClick={handleCancelAddNew}
+                        className="ml-0.5 shrink-0 text-[11px] text-[#57554e] underline decoration-black/20 underline-offset-2 hover:text-[#181715]"
+                      >
+                        返回默认模型
+                      </button>
+                    )}
                   </div>
                 </>
               ) : (
-                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                  <span className="font-medium text-[#181715]">将新增为独立模型</span>
-                  <span className="text-[11px] text-[#68665f]">· 原模型仍会保留</span>
-                </div>
+                <>
+                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                    <span className="font-medium text-[#181715]">将新增为独立模型</span>
+                    <span className="text-[11px] text-[#68665f]">· 原模型仍会保留</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleCancelAddNew}
+                    className="shrink-0 text-[11px] text-[#57554e] underline decoration-black/20 underline-offset-2 hover:text-[#181715]"
+                  >
+                    返回默认模型
+                  </button>
+                </>
               )}
             </div>
 
@@ -1358,7 +1311,7 @@ export const ModelSettingsModal: React.FC<{
                             onClick={() => {
                               const savedForCli = isAddingNew
                                 ? undefined
-                                : effectiveSavedModels.find((m) => m.provider === cliProvider);
+                                : findPreferredSavedForProvider(cliProvider);
                               setDraft({
                                 provider: cliProvider,
                                 model: savedForCli?.model || LOCAL_CLI_DEFAULT_MODEL,
@@ -1499,7 +1452,7 @@ export const ModelSettingsModal: React.FC<{
                       value={isLocalDraft ? 'openrouter' : draft.provider}
                       onChange={(e) => {
                         const p = e.target.value as AiProviderId;
-                        const savedForProvider = cloudSavedModels.find((m) => m.provider === p);
+                        const savedForProvider = findPreferredSavedForProvider(p);
                         const matchesVault = Boolean(
                           vaultStatus.configured && vaultStatus.provider === p
                         );
@@ -1508,24 +1461,22 @@ export const ModelSettingsModal: React.FC<{
                           provider: p,
                           model: isAddingNew
                             ? ''
-                            : matchesVault && vaultStatus.model
-                              ? vaultStatus.model
-                              : savedForProvider
-                                ? savedForProvider.model
-                                : '',
-                          baseUrl: matchesVault
-                            ? vaultStatus.baseUrl || ''
                             : savedForProvider
-                              ? savedForProvider.baseUrl || ''
-                              : isAddingNew
-                                ? draft.baseUrl || ''
+                              ? savedForProvider.model
+                              : matchesVault && vaultStatus.model
+                                ? vaultStatus.model
                                 : '',
+                          baseUrl: savedForProvider
+                            ? savedForProvider.baseUrl || ''
+                            : matchesVault
+                              ? vaultStatus.baseUrl || ''
+                              : '',
                           visionSupported: isAddingNew
                             ? undefined
-                            : matchesVault
-                              ? vaultStatus.visionOverride
-                              : savedForProvider
-                                ? savedForProvider.visionOverride
+                            : savedForProvider
+                              ? savedForProvider.visionOverride
+                              : matchesVault
+                                ? vaultStatus.visionOverride
                                 : undefined,
                         });
                         clearFeedback();
@@ -1749,8 +1700,11 @@ export const ModelSettingsModal: React.FC<{
                 >
                   {saving ? (
                     '保存中...'
-                  ) : isAddingNew && effectiveSavedModels.length > 0 ? (
+                  ) : (isAddingNew || !matchedDraftSavedModel) &&
+                    effectiveSavedModels.length > 0 ? (
                     '添加并设为默认'
+                  ) : isEditingOtherSavedModel ? (
+                    '保存并设为默认'
                   ) : isEn ? (
                     <>
                       <span className="sm:hidden">Save</span>

@@ -39,6 +39,7 @@ interface WorkspaceChromeProps {
   railOpen: boolean;
   isLiveModel: boolean;
   modelLabel: string;
+  modelTooltip?: string;
   authMode?: AuthMode;
   authRequired?: boolean;
   user?: AuthUser | null;
@@ -66,6 +67,7 @@ export const WorkspaceChrome: React.FC<WorkspaceChromeProps> = React.memo(({
   railOpen,
   isLiveModel,
   modelLabel,
+  modelTooltip,
   authMode = 'none',
   authRequired = false,
   user = null,
@@ -209,7 +211,11 @@ export const WorkspaceChrome: React.FC<WorkspaceChromeProps> = React.memo(({
           data-hidesign-model-settings-trigger="true"
           onClick={onOpenModelSettings}
           className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[6px] px-2.5 text-[12px] whitespace-nowrap text-[#68665f] transition hover:bg-black/[0.04] hover:text-[#181715]"
-          title={isLiveModel ? `当前模型：${t(modelLabel)}` : '尚未配置模型或本地 CLI，点击配置'}
+          title={
+            isLiveModel
+              ? `当前模型：${t(modelTooltip || modelLabel)}`
+              : '尚未配置模型或本地 CLI，点击配置'
+          }
         >
           <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
           <span className="max-w-[116px] truncate sm:max-w-[164px]">

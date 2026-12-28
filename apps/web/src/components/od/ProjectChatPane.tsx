@@ -48,8 +48,11 @@ import {
 } from '../../lib/designSystemDisplay';
 import {
   countSanitizedSemanticSketchElements,
+  formatActiveModelTriggerLabel,
   formatModelDisplayLabel,
-  getAiProviderLabel,
+  formatProviderBadgeLabel,
+  formatSavedModelGatewaySuffix,
+  formatSavedModelOptionLabel,
   getAiProviderShortTag,
   getDesignSystemSourceShortBadge,
   isLocalCliProvider,
@@ -1638,6 +1641,40 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
   const isLiveModel = Boolean(
     (isLocalCliProvider(byok.provider) && Boolean(byok.model.trim())) || byok.apiKey.trim()
   );
+  const configuredModels = useMemo<SavedModelProfile[]>(() => {
+    if (savedModels && savedModels.length > 0) return savedModels;
+    if (isLiveModel && byok.model.trim()) {
+      return [
+        {
+          id: `${byok.provider}::${byok.model.trim()}`,
+          provider: byok.provider,
+          model: byok.model.trim(),
+          baseUrl: byok.baseUrl,
+          keyPreview: '',
+          visionSupported: byok.visionSupported,
+          updatedAt: '',
+        },
+      ];
+    }
+    return [];
+  }, [savedModels, isLiveModel, byok.provider, byok.model, byok.baseUrl, byok.visionSupported]);
+  const resolvedActiveId = useMemo(
+    () =>
+      activeModelId ||
+      (byok.model.trim() ? `${byok.provider}::${byok.model.trim()}` : ''),
+    [activeModelId, byok.provider, byok.model]
+  );
+  const activeComposerModelLabel = useMemo(() => {
+    if (!isLiveModel) return '';
+    const matched =
+      configuredModels.find((m) => m.id === resolvedActiveId) || {
+        id: resolvedActiveId || `${byok.provider}::${byok.model.trim()}`,
+        provider: byok.provider,
+        model: byok.model,
+        baseUrl: byok.baseUrl,
+      };
+    return formatActiveModelTriggerLabel(matched, configuredModels, locale);
+  }, [isLiveModel, configuredModels, resolvedActiveId, byok.provider, byok.model, byok.baseUrl, locale]);
   const stageMeta = STAGE_META[stage];
   const sketchElementCount = useMemo(() => {
     if (!atOpen) return 0;
@@ -2605,28 +2642,7 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
         )}
 
         {/* Inline Model Switcher Popover (strictly user-configured models, zero phantom presets) */}
-        {modelOpen && (() => {
-          const fallbackList: SavedModelProfile[] =
-            isLiveModel && byok.model.trim()
-              ? [
-                  {
-                    id: `${byok.provider}::${byok.model.trim()}`,
-                    provider: byok.provider,
-                    model: byok.model.trim(),
-                    baseUrl: byok.baseUrl,
-                    keyPreview: '',
-                    visionSupported: byok.visionSupported,
-                    updatedAt: '',
-                  },
-                ]
-              : [];
-          const configuredModels =
-            savedModels && savedModels.length > 0 ? savedModels : fallbackList;
-          const resolvedActiveId =
-            activeModelId ||
-            (byok.model.trim() ? `${byok.provider}::${byok.model.trim()}` : '');
-
-          return (
+        {modelOpen && (
             <div
               data-hidesign-model-popover="true"
               className="thin-scroll absolute right-3 bottom-full mb-2 z-40 max-h-[min(280px,calc(100dvh-205px-var(--od-safe-top,0px)-var(--od-safe-bottom,0px)))] w-68 max-w-[calc(100%-24px)] overflow-y-auto rounded-[10px] border border-black/[0.1] bg-white p-1.5 text-[12px] shadow-[0_14px_36px_rgba(24,23,21,0.14)]"
@@ -2646,31 +2662,23 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
                       isLocalCliProvider(m.provider) && m.model === LOCAL_CLI_DEFAULT_MODEL
                         ? tx('CLI 默认', 'CLI Default')
                         : formatModelDisplayLabel(m.provider, m.model, locale);
-                    const hasSameModelCollision = configuredModels.some(
-                      (other) =>
-                        other.id !== m.id &&
-                        other.provider === m.provider &&
-                        other.model === m.model
+                    const gatewaySuffix = formatSavedModelGatewaySuffix(
+                      m,
+                      configuredModels,
+                      locale
                     );
-                    let gatewaySuffix = '';
-                    if (hasSameModelCollision) {
-                      if (m.baseUrl) {
-                        try {
-                          gatewaySuffix = ` (${new URL(m.baseUrl).host})`;
-                        } catch {
-                          gatewaySuffix = ` (${m.baseUrl})`;
-                        }
-                      } else {
-                        gatewaySuffix = isEn ? ' (Official)' : ' (官方直连)';
-                      }
-                    }
                     const itemLabel = `${baseLabel}${gatewaySuffix}`;
+                    const fullOptionTitle = formatSavedModelOptionLabel(
+                      m,
+                      configuredModels,
+                      locale
+                    );
                     return (
                       <button
                         key={m.id}
                         type="button"
                         disabled={!canManageVault && !active}
-                        title={itemLabel}
+                        title={fullOptionTitle}
                         onClick={() => {
                           setModelOpen(false);
                           if (!active && canManageVault) {
@@ -2687,13 +2695,9 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
                           <RawText>{itemLabel}</RawText>
                         </span>
                         <span className="shrink-0 font-mono text-[10px] opacity-70">
-                          {`${
-                            isLocalCliProvider(m.provider)
-                              ? getAiProviderShortTag(m.provider, locale)
-                              : getAiProviderLabel(m.provider, locale) === 'Google AI Studio'
-                                ? 'Google'
-                                : getAiProviderLabel(m.provider, locale)
-                          }${active ? ` · ${tx('默认', 'Default')}` : ''}`}
+                          {`${formatProviderBadgeLabel(m.provider, locale)}${
+                            active ? ` · ${tx('默认', 'Default')}` : ''
+                          }`}
                         </span>
                       </button>
                     );
@@ -2718,8 +2722,7 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
                 </button>
               </div>
             </div>
-          );
-        })()}
+        )}
 
         <form
           onSubmit={handleSubmit}
@@ -2959,7 +2962,7 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
                 />
                 <span className="max-w-[140px] truncate">
                   {isLiveModel ? (
-                    <RawText>{formatModelDisplayLabel(byok.provider, byok.model, locale)}</RawText>
+                    <RawText>{activeComposerModelLabel}</RawText>
                   ) : (
                     tx('未配置模型', 'No Model Configured')
                   )}

@@ -50,13 +50,13 @@ export async function POST(request: Request) {
       const retryAfter = Math.max(1, blocked.resetAtEpochSec - Math.floor(Date.now() / 1000));
       return NextResponse.json(
         {
-          error: '连通性测试过于频繁，请稍后再试',
+          error: '测试连接过于频繁，请稍后再试',
           result: {
             ok: false,
             provider: 'openrouter',
             model: '',
             visionSupported: false,
-            error: `连通性测试过于频繁，请 ${retryAfter} 秒后再试`,
+            error: `测试连接过于频繁，请 ${retryAfter} 秒后再试`,
           },
         },
         {

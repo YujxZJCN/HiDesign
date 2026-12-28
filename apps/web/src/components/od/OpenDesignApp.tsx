@@ -38,7 +38,9 @@ import {
   ensureSnapshotBeforeOverwrite,
   evaluateStageWorkflow,
   extractHtmlTitle,
+  formatActiveModelTriggerLabel,
   formatModelDisplayLabel,
+  formatSavedModelOptionLabel,
   getAiProviderLabel,
   getAiProviderShortTag,
   getArtifactVersionKey,
@@ -5632,9 +5634,22 @@ export const OpenDesignApp: React.FC<{
             apiKey: '',
             visionSupported: json.vault.visionOverride,
           });
-          notify(
-            `已切换模型：${formatModelDisplayLabel(json.vault.provider, json.vault.model)}`
+          const nextSavedList = json.vault.savedModels || [];
+          const activatedProfile =
+            (json.vault.activeModelId
+              ? nextSavedList.find((m) => m.id === json.vault!.activeModelId)
+              : undefined) || {
+              id: json.vault.activeModelId || `${json.vault.provider}::${json.vault.model || ''}`,
+              provider: json.vault.provider,
+              model: json.vault.model || '',
+              baseUrl: json.vault.baseUrl,
+            };
+          const switchedLabel = formatSavedModelOptionLabel(
+            activatedProfile,
+            nextSavedList.length > 0 ? nextSavedList : [activatedProfile],
+            'zh'
           );
+          notify(`已切换模型：${switchedLabel}`);
           return { ok: true };
         }
         const errMsg = json.error || '切换模型失败';
@@ -5674,11 +5689,11 @@ export const OpenDesignApp: React.FC<{
           notify('已更新任务模型分配');
           return { ok: true };
         }
-        const errMsg = json.error || '更新模型路由策略失败';
+        const errMsg = json.error || '更新任务模型分配失败';
         notify(errMsg);
         return { ok: false, error: errMsg };
       } catch {
-        const errMsg = '更新模型路由策略失败，请检查网络连接';
+        const errMsg = '更新任务模型分配失败，请检查网络连接';
         notify(errMsg);
         return { ok: false, error: errMsg };
       }
@@ -5729,15 +5744,24 @@ export const OpenDesignApp: React.FC<{
   );
 
   const activeProvider = vaultStatus.provider || byok.provider;
-  const activeModelName = isLiveModel
-    ? formatModelDisplayLabel(activeProvider, vaultStatus.model || byok.model, locale)
+  const activeSavedList = vaultStatus.savedModels || [];
+  const activeModelIdentity = isLiveModel
+    ? (vaultStatus.activeModelId
+        ? activeSavedList.find((m) => m.id === vaultStatus.activeModelId)
+        : undefined) || {
+        id: vaultStatus.activeModelId || `${activeProvider}::${(vaultStatus.model || byok.model || '').trim()}`,
+        provider: activeProvider,
+        model: vaultStatus.model || byok.model,
+        baseUrl: vaultStatus.baseUrl || byok.baseUrl,
+      }
+    : null;
+  const activeIdentityList =
+    activeModelIdentity && activeSavedList.length === 0 ? [activeModelIdentity] : activeSavedList;
+  const activeModelName = activeModelIdentity
+    ? formatActiveModelTriggerLabel(activeModelIdentity, activeIdentityList, locale)
     : '';
-  const activeChromeModelLabel = isLiveModel
-    ? isLocalCliProvider(activeProvider)
-      ? getAiProviderShortTag(activeProvider, locale)
-      : getAiProviderLabel(activeProvider, locale) === 'Google AI Studio'
-        ? 'Google'
-        : getAiProviderLabel(activeProvider, locale)
+  const activeModelTooltip = activeModelIdentity
+    ? formatSavedModelOptionLabel(activeModelIdentity, activeIdentityList, locale)
     : '';
 
   const openDesignSystemModal = useCallback(
@@ -8566,7 +8590,8 @@ export const OpenDesignApp: React.FC<{
             projects={projects}
             railOpen={railOpen}
             isLiveModel={isLiveModel}
-            modelLabel={activeChromeModelLabel}
+            modelLabel={activeModelName}
+            modelTooltip={activeModelTooltip}
             authMode={authMode}
             authRequired={authRequired}
             user={user}
@@ -8604,6 +8629,7 @@ export const OpenDesignApp: React.FC<{
               tokensBySlug={tokensBySlug}
               isLiveModel={isLiveModel}
               modelLabel={activeModelName}
+              modelTooltip={activeModelTooltip}
               creating={creating}
               selectedDesignSystemSlug={heroSelectedDs}
               selectedDesignSystemLocked={heroDsLocked}

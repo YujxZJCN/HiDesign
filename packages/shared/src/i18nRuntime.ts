@@ -297,6 +297,7 @@ const ZH_TO_EN_PATTERNS: readonly PatternRule[] = [
   [/^·\s*(.+?)\s*分支$/, (_m, b) => `· ${trBranchName(b)} branch`],
 
   // --- Chrome, Workspace & Role Labels ---
+  [/^(.+?)\s*\(官方直连\)$/, (_m, m) => `${trSub(m)} (Official)`],
   [/^当前模型：(.+)$/, (_m, m) => `Active model: ${trSub(m)}`],
   [/^本地接入：(.+)$/, (_m, p) => `Local CLI: ${trSub(p)}`],
   [/^已加密托管：(.+)$/, (_m, p) => `Encrypted Vault: ${trSub(p)}`],
@@ -560,7 +561,7 @@ const ZH_TO_EN_PATTERNS: readonly PatternRule[] = [
 
   // --- API, Auth, Quota, Rate-Limit, CLI & SSRF Errors ---
   [/^已达到今日额度上限\s*\((\d+)\s*次\)$/, (_m, n) => `Daily run limit reached (${n} runs)`],
-  [/^(?:请求|连通性测试)过于频繁，请\s*(\d+)\s*秒后再试$/, (_m, s) => `Too many requests — please retry in ${s}s`],
+  [/^(?:请求|连通性测试|测试连接)过于频繁，请\s*(\d+)\s*秒后再试$/, (_m, s) => `Too many requests — please retry in ${s}s`],
   [/^单张图片不能超过\s*(\d+)MB$/, (_m, mb) => `Each image must be under ${mb}MB`],
   [/^文件「(.+?)」超过 1\.5MB 限制$/, (_m, name) => `File "${name}" exceeds the 1.5MB limit`],
   [/^批注内容不能超过\s*(\d+)\s*字$/, (_m, n) => `Comment cannot exceed ${n} characters`],
@@ -588,7 +589,7 @@ const ZH_TO_EN_PATTERNS: readonly PatternRule[] = [
   [/^重连进行中的任务失败\s*\(HTTP\s*(\d+)\)｜请点击重试继续生成。$/, (_m, s) => `Failed to reattach to running task (HTTP ${s}) — click Retry.`],
   [/^重连进行中的任务失败\s*\(HTTP\s*(\d+)\)$/, (_m, s) => `Failed to reattach to running task (HTTP ${s})`],
   [/^(.+?)｜请打开右上角「模型配置」切换至云端 API。$/, (_m, reason) => `${trSub(reason)} — open "Model Settings" at top-right to switch to a Cloud API.`],
-  [/^请打开右上角「模型配置」检查\s*(.+?)\s*登录状态并运行连通性测试。$/, (_m, p) => `Open "Model Settings" at top-right to check ${trSub(p)} sign-in status and run Test Connection.`],
+  [/^请打开右上角「模型配置」检查\s*(.+?)\s*登录状态并(?:运行连通性测试|点击「测试连接」排查)。$/, (_m, p) => `Open "Model Settings" at top-right to check ${trSub(p)} sign-in status and click "Test Connection".`],
 
   // --- Additional Dynamic Interpolated Phrases Across Modals, Critique, Workspace & Version Studio ---
   [

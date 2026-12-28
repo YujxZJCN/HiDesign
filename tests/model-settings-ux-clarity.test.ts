@@ -9,7 +9,10 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import test from 'node:test';
 import { formatModelErrorForUser } from '@hidesign/agent-core';
+import { computeNextVaultEntryOnUpdateRouting } from '@hidesign/db';
 import {
+  formatActiveModelTriggerLabel,
+  formatSavedModelOptionLabel,
   LOCAL_CLI_DEFAULT_MODEL,
   type ByokProviderConfig,
   type ByokVaultStatus,
@@ -20,6 +23,8 @@ import {
   UI_LOCALE_COOKIE_NAME,
 } from '@hidesign/shared/i18n';
 import { ModelSettingsModal } from '../apps/web/src/components/StudioModals';
+import { WorkspaceChrome } from '../apps/web/src/components/od/WorkspaceChrome';
+import { resolveEffectiveByokForTest } from '../apps/web/src/lib/byokTestUtils';
 import { I18nProvider } from '../apps/web/src/lib/i18n';
 
 const CJK_RE = /[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]/;
@@ -571,6 +576,274 @@ test('Review hardening: pill & remove tooltips never leak raw "default" sentinel
   assert.ok(translatedHint.includes('Model Settings'));
 });
 
+test('Entry-point model triggers, non-default saved draft states, and routing/test diagnostics eliminate remaining ambiguity & jargon in ZH/EN', async () => {
+  await ensureEnglishExactCatalogLoaded();
+
+  const savedList = [
+    {
+      id: 'openai::gpt-5.4',
+      provider: 'openai' as const,
+      model: 'gpt-5.4',
+      baseUrl: 'https://relay.example.com/v1',
+      keyPreview: 'sk-demo•••0001',
+      visionOverride: true,
+      visionSupported: true,
+      updatedAt: '2026-12-28T09:00:00.000Z',
+    },
+    {
+      id: 'openai::gpt-5.2-pro',
+      provider: 'openai' as const,
+      model: 'gpt-5.2-pro',
+      baseUrl: 'https://relay.example.com/v1',
+      keyPreview: 'sk-demo•••0001',
+      visionSupported: true,
+      updatedAt: '2026-12-28T08:59:00.000Z',
+    },
+    {
+      id: 'local-codex::gpt-5.2-pro',
+      provider: 'local-codex' as const,
+      model: 'gpt-5.2-pro',
+      keyPreview: '本地 CLI 授权',
+      visionSupported: true,
+      updatedAt: '2026-12-28T08:58:00.000Z',
+    },
+    {
+      id: 'local-codex::gpt-5-codex',
+      provider: 'local-codex' as const,
+      model: 'gpt-5-codex',
+      keyPreview: '本地 CLI 授权',
+      visionSupported: true,
+      updatedAt: '2026-12-28T08:57:00.000Z',
+    },
+    {
+      id: 'openai::gpt-4o',
+      provider: 'openai' as const,
+      model: 'gpt-4o',
+      keyPreview: 'sk-offi•••1111',
+      visionSupported: true,
+      updatedAt: '2026-12-28T08:56:00.000Z',
+    },
+    {
+      id: 'openai::gpt-4o::relay',
+      provider: 'openai' as const,
+      model: 'gpt-4o',
+      baseUrl: 'https://relay.example.com/v1',
+      keyPreview: 'sk-demo•••0001',
+      visionSupported: true,
+      updatedAt: '2026-12-28T08:55:00.000Z',
+    },
+  ];
+
+  // 1. Entry-point trigger & tooltip labels disambiguate colliding models and show real model ID instead of bare provider
+  assert.equal(formatActiveModelTriggerLabel(savedList[0], savedList, 'zh'), 'gpt-5.4');
+  assert.equal(
+    formatSavedModelOptionLabel(savedList[0], savedList, 'zh'),
+    'gpt-5.4 · OpenAI'
+  );
+  assert.equal(
+    formatActiveModelTriggerLabel(savedList[1], savedList, 'zh'),
+    'gpt-5.2-pro · OpenAI'
+  );
+  assert.equal(
+    formatActiveModelTriggerLabel(savedList[2], savedList, 'zh'),
+    'gpt-5.2-pro · Codex 本地'
+  );
+  assert.equal(
+    formatActiveModelTriggerLabel(savedList[2], savedList, 'en'),
+    'gpt-5.2-pro · Codex Local'
+  );
+  assert.equal(
+    formatActiveModelTriggerLabel(savedList[4], savedList, 'zh'),
+    'gpt-4o (官方直连)'
+  );
+  assert.equal(formatActiveModelTriggerLabel(savedList[4], savedList, 'en'), 'gpt-4o (Official)');
+
+  // WorkspaceChrome renders modelLabel in button and full model+provider in tooltip with zero EN CJK leak
+  const chromeZh = renderToStaticMarkup(
+    React.createElement(
+      I18nProvider,
+      { initialLocale: 'zh' },
+      React.createElement(WorkspaceChrome, {
+        activeView: 'home',
+        activeProjectId: null,
+        openProjectIds: [],
+        projects: [],
+        railOpen: true,
+        isLiveModel: true,
+        modelLabel: formatActiveModelTriggerLabel(savedList[0], savedList, 'zh'),
+        modelTooltip: formatSavedModelOptionLabel(savedList[0], savedList, 'zh'),
+        onToggleRail: noop,
+        onGoHome: noop,
+        onSelectProjectTab: noop,
+        onCloseProjectTab: noop,
+        onOpenNewProject: noop,
+        onOpenCommandPalette: noop,
+        onOpenModelSettings: noop,
+      })
+    )
+  );
+  assert.ok(chromeZh.includes('>gpt-5.4<'));
+  assert.ok(chromeZh.includes('title="当前模型：gpt-5.4 · OpenAI"'));
+
+  const chromeEn = renderToStaticMarkup(
+    React.createElement(
+      I18nProvider,
+      { initialLocale: 'en' },
+      React.createElement(WorkspaceChrome, {
+        activeView: 'home',
+        activeProjectId: null,
+        openProjectIds: [],
+        projects: [],
+        railOpen: true,
+        isLiveModel: true,
+        modelLabel: formatActiveModelTriggerLabel(savedList[4], savedList, 'en'),
+        modelTooltip: formatSavedModelOptionLabel(savedList[4], savedList, 'en'),
+        onToggleRail: noop,
+        onGoHome: noop,
+        onSelectProjectTab: noop,
+        onCloseProjectTab: noop,
+        onOpenNewProject: noop,
+        onOpenCommandPalette: noop,
+        onOpenModelSettings: noop,
+      })
+    )
+  );
+  const chromeEnWithoutLangToggle = chromeEn.replace(
+    /<button[^>]*data-hidesign-lang-switcher="true"[\s\S]*?<\/button>/g,
+    ''
+  );
+  assertZeroLeakedCjk('WorkspaceChrome model trigger EN', chromeEnWithoutLangToggle);
+  assert.ok(chromeEn.includes('>gpt-4o (Official)<'));
+  assert.ok(chromeEn.includes('title="Active model: gpt-4o (Official) · OpenAI"'));
+
+  // Dynamic toast / tooltip runtime translations for `(官方直连)` never leak CJK
+  assert.equal(
+    translateUiText('当前模型：gpt-4o (官方直连) · OpenAI', 'en'),
+    'Active model: gpt-4o (Official) · OpenAI'
+  );
+  assert.equal(
+    translateUiText('已切换模型：gpt-4o (官方直连) · OpenAI', 'en'),
+    'Switched model: gpt-4o (Official) · OpenAI'
+  );
+
+  const vaultWithCloudDefault: ByokVaultStatus = {
+    configured: true,
+    provider: 'openai',
+    model: 'gpt-5.4',
+    baseUrl: 'https://relay.example.com/v1',
+    keyPreview: 'sk-demo•••0001',
+    activeModelId: 'openai::gpt-5.4',
+    savedModels: savedList,
+  };
+
+  // Unsaved modified draft (`anthropic` -> `将新增为独立模型`) exposes `返回默认模型` & `添加并设为默认`
+  const unsavedNewZh = renderModal('zh', {
+    open: true,
+    config: { provider: 'anthropic', model: 'claude-sonnet-4-20250514', baseUrl: '', apiKey: '' },
+    vaultStatus: {
+      configured: true,
+      provider: 'openai',
+      model: 'gpt-4o',
+      activeModelId: 'openai::gpt-4o',
+      savedModels: [savedList[4]],
+    },
+    usage: null,
+    canManageVault: true,
+    onSaveVault: asyncNoop,
+    onClearVault: asyncNoop,
+    onClose: noop,
+  });
+  assert.ok(unsavedNewZh.includes('将新增为独立模型'));
+  assert.ok(unsavedNewZh.includes('返回默认模型'));
+  assert.ok(unsavedNewZh.includes('添加并设为默认'));
+
+  const unsavedNewEn = renderModal('en', {
+    open: true,
+    config: { provider: 'anthropic', model: 'claude-sonnet-4-20250514', baseUrl: '', apiKey: '' },
+    vaultStatus: {
+      configured: true,
+      provider: 'openai',
+      model: 'gpt-4o',
+      activeModelId: 'openai::gpt-4o',
+      savedModels: [savedList[4]],
+    },
+    usage: null,
+    canManageVault: true,
+    onSaveVault: asyncNoop,
+    onClearVault: asyncNoop,
+    onClose: noop,
+  });
+  assertZeroLeakedCjk('unsaved new draft EN', unsavedNewEn);
+  assert.ok(unsavedNewEn.includes('Saving as New Model'));
+  assert.ok(unsavedNewEn.includes('Back to default'));
+  assert.ok(unsavedNewEn.includes('Add &amp; Set Default'));
+
+  assert.equal(vaultWithCloudDefault.activeModelId, 'openai::gpt-5.4');
+
+  // 3. Routing & test-connection diagnostics align with "测试连接" & task-assignment copy (zero "快模型"/"旗舰模型"/"连通性测试")
+  const sampleVaultEntry = {
+    provider: 'openai' as const,
+    model: 'gpt-4o',
+    encryptedApiKey: 'enc',
+    keyPreview: 'sk-•••1111',
+    updatedAt: '2026-12-28T09:00:00.000Z',
+  };
+  assert.throws(
+    () =>
+      computeNextVaultEntryOnUpdateRouting('ws-1', sampleVaultEntry, {
+        fastModelId: 'openai::non-existent',
+      }),
+    (err: unknown) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      assert.equal(msg.includes('快模型'), false);
+      assert.equal(CJK_RE.test(translateUiText(msg, 'en')), false);
+      return true;
+    }
+  );
+  assert.throws(
+    () =>
+      computeNextVaultEntryOnUpdateRouting('ws-1', sampleVaultEntry, {
+        flagshipModelId: 'openai::non-existent',
+      }),
+    (err: unknown) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      assert.equal(msg.includes('旗舰模型'), false);
+      assert.equal(CJK_RE.test(translateUiText(msg, 'en')), false);
+      return true;
+    }
+  );
+
+  const emptyModelRes = resolveEffectiveByokForTest({
+    provider: 'openai',
+    model: '',
+    apiKey: 'sk-test',
+  });
+  assert.equal(emptyModelRes.ok, false);
+  if (!emptyModelRes.ok) {
+    assert.equal(emptyModelRes.hint.includes('连通性测试'), false);
+    assert.ok(emptyModelRes.hint.includes('测试连接'));
+    assert.equal(CJK_RE.test(translateUiText(emptyModelRes.hint, 'en')), false);
+  }
+
+  const genericCliDiag = formatModelErrorForUser(
+    new Error('unexpected exit code 2'),
+    'local-codex',
+    'gpt-5.2-pro'
+  );
+  assert.equal(genericCliDiag.hint?.includes('连通性测试'), false);
+  assert.ok(genericCliDiag.hint?.includes('测试连接'));
+  assert.equal(CJK_RE.test(translateUiText(genericCliDiag.hint || '', 'en')), false);
+
+  const genericCloudDiag = formatModelErrorForUser(
+    new Error('upstream unexpected error'),
+    'openai',
+    'gpt-4o'
+  );
+  assert.equal(genericCloudDiag.hint?.includes('连通性测试'), false);
+  assert.ok(genericCloudDiag.hint?.includes('测试连接'));
+  assert.equal(CJK_RE.test(translateUiText(genericCloudDiag.hint || '', 'en')), false);
+});
+
 function findChromeBinary(): string | null {
   const candidates = [
     process.env.CHROME_BIN,
@@ -895,6 +1168,93 @@ test(
       assert.equal(rollbackCheck.darkPillTexts.length, 1);
       assert.equal(rollbackCheck.darkPillTexts[0], rollbackCheck.defaultPillText);
       assert.equal(rollbackCheck.modelInputVal, 'gpt-4o');
+
+      // 3. Topbar trigger disambiguates active gateway model; switching Cloud <-> Local tabs disambiguates
+      //    non-default saved model ("Saved Model" + "Save & Set Default" + "Back to default") & returns to active relay;
+      //    switching Provider in "+ Add Model" never leaks custom gateway Base URL onto unconfigured providers
+      const tabAndEntryCheck = await evalJs<{
+        triggerText: string;
+        triggerTitle: string;
+        localHeaderHasSavedModel: boolean;
+        localHasSaveAndSetDefault: boolean;
+        localHasBackToDefault: boolean;
+        localOverflowCount: number;
+        localHasCjk: boolean;
+        roundtripCloudBaseUrl: string;
+        anthropicAddNewBaseUrl: string;
+      }>(`(async () => {
+        const trigger = document.querySelector("[data-hidesign-model-settings-trigger]");
+        const triggerText = (trigger?.textContent || "").trim();
+        const triggerTitle = trigger?.getAttribute("title") || "";
+
+        const dlg = document.querySelector("[role=dialog]");
+        document.querySelector("[data-model-mode-tab=local]")?.click();
+        await new Promise((r) => setTimeout(r, 200));
+
+        const localText = dlg.textContent || "";
+        const dr = dlg.getBoundingClientRect();
+        let localOverflowCount = 0;
+        for (const el of dlg.querySelectorAll("*")) {
+          const r = el.getBoundingClientRect();
+          if (r.width === 0 && r.height === 0) continue;
+          if (r.right > dr.right + 1.5 || r.left < dr.left - 1.5) localOverflowCount++;
+        }
+
+        // Round-trip back to Cloud API must land on the active Default relay profile, NOT the Official profile
+        document.querySelector("[data-model-mode-tab=cloud]")?.click();
+        await new Promise((r) => setTimeout(r, 150));
+        const cloudInputs = [...dlg.querySelectorAll("input")];
+        const roundtripCloudBaseUrl = cloudInputs[2]?.value || "";
+
+        // Click "+ Add Model", then switch Provider dropdown from OpenAI to Anthropic (unconfigured)
+        const addBtn = [...dlg.querySelectorAll("button")].find((b) =>
+          (b.textContent || "").includes("+ Add Model")
+        );
+        addBtn?.click();
+        await new Promise((r) => setTimeout(r, 120));
+        const selects = [...dlg.querySelectorAll("select")];
+        const providerSelect = selects.find((s) =>
+          [...s.options].some((o) => o.value === "anthropic")
+        );
+        if (!providerSelect) throw new Error("Missing provider select");
+        const valSetter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, "value").set;
+        valSetter.call(providerSelect, "anthropic");
+        providerSelect.dispatchEvent(new Event("change", { bubbles: true }));
+        await new Promise((r) => setTimeout(r, 120));
+        const afterSwitchInputs = [...dlg.querySelectorAll("input")];
+        const anthropicAddNewBaseUrl = afterSwitchInputs[2]?.value || "";
+
+        return {
+          triggerText,
+          triggerTitle,
+          localHeaderHasSavedModel: localText.includes("Saved Model"),
+          localHasSaveAndSetDefault: localText.includes("Save & Set Default"),
+          localHasBackToDefault: localText.includes("Back to default"),
+          localOverflowCount,
+          localHasCjk: /[\\u4e00-\\u9fff\\u3000-\\u303f\\uff00-\\uffef]/.test(localText),
+          roundtripCloudBaseUrl,
+          anthropicAddNewBaseUrl,
+        };
+      })()`);
+
+      assert.equal(
+        tabAndEntryCheck.triggerText,
+        'gpt-4o (very-long-enterprise-llm-gateway-primary.example.com)'
+      );
+      assert.equal(
+        tabAndEntryCheck.triggerTitle,
+        'Active model: gpt-4o (very-long-enterprise-llm-gateway-primary.example.com) · OpenAI'
+      );
+      assert.equal(tabAndEntryCheck.localHeaderHasSavedModel, true);
+      assert.equal(tabAndEntryCheck.localHasSaveAndSetDefault, true);
+      assert.equal(tabAndEntryCheck.localHasBackToDefault, true);
+      assert.equal(tabAndEntryCheck.localOverflowCount, 0);
+      assert.equal(tabAndEntryCheck.localHasCjk, false);
+      assert.equal(
+        tabAndEntryCheck.roundtripCloudBaseUrl,
+        'https://very-long-enterprise-llm-gateway-primary.example.com/v1'
+      );
+      assert.equal(tabAndEntryCheck.anthropicAddNewBaseUrl, '');
     } finally {
       try {
         ws?.close();

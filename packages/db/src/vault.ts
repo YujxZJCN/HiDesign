@@ -860,7 +860,7 @@ export function computeNextVaultEntryOnUpdateRouting(
       ? findProfileByModelId(profiles, patch.fastModelId.trim())
       : undefined;
   if (typeof patch.fastModelId === 'string' && patch.fastModelId.trim() && !fastTarget) {
-    throw new Error('未找到指定的快模型配置');
+    throw new Error('未找到所选的日常问答模型');
   }
 
   const flagshipTarget =
@@ -868,7 +868,7 @@ export function computeNextVaultEntryOnUpdateRouting(
       ? findProfileByModelId(profiles, patch.flagshipModelId.trim())
       : undefined;
   if (typeof patch.flagshipModelId === 'string' && patch.flagshipModelId.trim() && !flagshipTarget) {
-    throw new Error('未找到指定的旗舰模型配置');
+    throw new Error('未找到所选的主力生成模型');
   }
 
   const nextProfiles = profiles.map((p) => {
