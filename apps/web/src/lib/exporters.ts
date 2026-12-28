@@ -474,7 +474,25 @@ export function buildStandaloneInlinedHtml(
         initialAliases: autoFontResolution.aliases,
       })
   );
+  const htmlLessExportAttrScript =
+    !/<html\b[^>]*>/i.test(out) &&
+    (themeAttrs.isOverridingPolarity || themeAttrs.hasDarkClass || themeAttrs.designSystemOverride)
+      ? `<script>(function(){var d=document.documentElement;if(!d)return;${
+          themeAttrs.designSystemOverride ? "d.setAttribute('data-hidesign-ds-override','true');" : ''
+        }${
+          themeAttrs.isOverridingPolarity
+            ? `d.setAttribute('data-theme',${JSON.stringify(themeAttrs.effectivePolarity)});d.setAttribute('data-mode',${JSON.stringify(themeAttrs.effectivePolarity)});${
+                themeAttrs.effectivePolarity === 'dark'
+                  ? "d.classList&&d.classList.add('dark');"
+                  : "d.classList&&d.classList.remove('dark');"
+              }`
+            : themeAttrs.hasDarkClass
+              ? "d.classList&&d.classList.add('dark');"
+              : ''
+        }})();</script>`
+      : '';
   const baseBlock = [
+    htmlLessExportAttrScript,
     autoFontLink,
     `<style id="hidesign-inlined-tokens">\n${safeTokens}\n${BASE_TOKEN_ALIASES_CSS}\n${HIDESIGN_FONT_GATE_CSS}\n${DECLARATIVE_STATE_DEFAULT_CSS}\n</style>`,
     offlineNavScript,

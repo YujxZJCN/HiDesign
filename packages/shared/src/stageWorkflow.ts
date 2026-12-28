@@ -846,8 +846,15 @@ export function evaluateStageWorkflow(project: ProjectRecord): StageWorkflowSumm
     }
   }
 
-  const baselineDsSlug = (sync?.prototypeBaseline?.designSystemSlug || '').trim().toLowerCase();
+  const explicitBaselineDsSlug = (sync?.prototypeBaseline?.designSystemSlug || '')
+    .trim()
+    .toLowerCase();
   const currentDsSlug = (currentIdeaSnapshot.designSystemSlug || '').trim().toLowerCase();
+  const baselineDsSlug =
+    explicitBaselineDsSlug ||
+    (!isSummaryShell
+      ? inferLegacyPrototypeBaselineDesignSystemSlug(project.files, currentDsSlug)
+      : '');
   const activeEditedAt =
     (currentDsSlug ? sync?.prototypeEditedDesignSystemSlugs?.[currentDsSlug] : undefined) ||
     sync?.prototypeDesignSystemEditedAt;
@@ -959,6 +966,125 @@ export function evaluateStageWorkflow(project: ProjectRecord): StageWorkflowSumm
  * artifacts without `stageSync`, so editing Idea immediately & accurately detects downstream drift
  * without producing false alarms when merely opening existing projects.
  */
+const KNOWN_BUILTIN_DESIGN_SYSTEM_SLUGS = new Set<string>([
+  'airbnb',
+  'airtable',
+  'ant',
+  'apple',
+  'arc',
+  'atelier-zero',
+  'bento',
+  'brutalism',
+  'cal',
+  'claude',
+  'claymorphism',
+  'clean',
+  'clickhouse',
+  'cloudflare-kumo',
+  'cohere',
+  'coinbase',
+  'cursor',
+  'discord',
+  'duolingo',
+  'editorial',
+  'elevenlabs',
+  'figma',
+  'framer',
+  'github',
+  'glassmorphism',
+  'minimal',
+  'notion',
+  'openai',
+  'raycast',
+  'shopify',
+  'slack',
+  'spotify',
+  'stripe',
+  'supabase',
+  'vercel',
+]);
+
+const LEGACY_BUILTIN_DS_ROOT_SIGNATURES: Readonly<Record<string, string>> = {
+  '#ffffff|#ff385c': 'airbnb',
+  '#ffffff|#1b61c9': 'airtable',
+  '#ffffff|#d32029': 'ant',
+  '#ffffff|#1677ff': 'ant',
+  '#ffffff|#0071e3': 'apple',
+  '#f5f5f7|#0071e3': 'apple',
+  '#fdf3ec|#ff5f5f': 'arc',
+  '#f5f8ff|#2563eb': 'bento',
+  '#f5f1e8|#ffef5a': 'brutalism',
+  '#ffffff|#0099ff': 'cal',
+  '#f5f4ed|#c96442': 'claude',
+  '#f7eee6|#b46a46': 'claymorphism',
+  '#000000|#faff69': 'clickhouse',
+  '#ffffff|#1863dc': 'cohere',
+  '#ffffff|#0052ff': 'coinbase',
+  '#f2f1ed|#f54e00': 'cursor',
+  '#313338|#5865f2': 'discord',
+  '#ffffff|#58cc02': 'duolingo',
+  '#fbf7f0|#9a5a2f': 'editorial',
+  '#000000|#0099ff': 'framer',
+  '#ffffff|#0969da': 'github',
+  '#eef6ff|#4f8cff': 'glassmorphism',
+  '#ffffff|#0075de': 'notion',
+  '#ffffff|#10a37f': 'openai',
+  '#07080a|#ff6363': 'raycast',
+  '#000000|#36f4a4': 'shopify',
+  '#ffffff|#4a154b': 'slack',
+  '#121212|#1ed760': 'spotify',
+  '#ffffff|#533afd': 'stripe',
+  '#171717|#3ecf8e': 'supabase',
+  '#ffffff|#0070f3': 'vercel',
+};
+
+function normalizeShortOrLongHex6(raw: string | undefined): string {
+  if (!raw) return '';
+  const m = raw.trim().match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
+  if (!m) return '';
+  const h = m[1].toLowerCase();
+  if (h.length === 3) {
+    return `#${h[0]}${h[0]}${h[1]}${h[1]}${h[2]}${h[2]}`;
+  }
+  return `#${h}`;
+}
+
+/**
+ * Detects pre-`stageSync` legacy projects whose `productGraph.designSystemSlug` was already
+ * switched to a different built-in Design System after Stage 3 screens were generated against a
+ * known chromatic built-in Design System (e.g. `spotify` `#121212` + `#1ed760` switched to `claude`).
+ * Returns `''` when `currentSlug` is not a known built-in DS or when the HTML `:root` matches
+ * `currentSlug` / custom tokens.
+ */
+export function inferLegacyPrototypeBaselineDesignSystemSlug(
+  files: Record<string, string> | null | undefined,
+  currentDesignSystemSlug: string | null | undefined
+): string {
+  const current = (currentDesignSystemSlug || '').trim().toLowerCase();
+  if (!current || !KNOWN_BUILTIN_DESIGN_SYSTEM_SLUGS.has(current) || !files) {
+    return '';
+  }
+  const preferredKey =
+    typeof files['index.html'] === 'string' && files['index.html'].trim()
+      ? 'index.html'
+      : Object.keys(files)
+          .sort()
+          .find((k) => typeof files[k] === 'string' && files[k].trim().length > 0);
+  if (!preferredKey) return '';
+  const html = files[preferredKey];
+  const styleMatch = html.match(/<style\b[^>]*>([\s\S]*?)<\/style>/i);
+  if (!styleMatch) return '';
+  const stripped = styleMatch[1].replace(/\/\*[\s\S]*?\*\//g, ' ');
+  const rootMatch = stripped.match(/:root\s*\{([^}]+)\}/i);
+  if (!rootMatch) return '';
+  const rootBody = rootMatch[1];
+  const bgHex = normalizeShortOrLongHex6(rootBody.match(/(?:^|;)\s*--bg\s*:\s*([^;]+)/i)?.[1]);
+  const accHex = normalizeShortOrLongHex6(rootBody.match(/(?:^|;)\s*--accent\s*:\s*([^;]+)/i)?.[1]);
+  if (!bgHex || !accHex) return '';
+  const matched = LEGACY_BUILTIN_DS_ROOT_SIGNATURES[`${bgHex}|${accHex}`];
+  return matched && matched !== current ? matched : '';
+}
+
 export function prepareStageSyncBeforeIdeaMutation(
   project: ProjectRecord
 ): StageSyncState | undefined {
@@ -977,8 +1103,14 @@ export function prepareStageSyncBeforeIdeaMutation(
     next.sketchBaseline = oldSnapshot;
   }
   if (hasPrototype && !next.prototypeSyncedIdeaRev) {
+    const inferredProtoBaselineSlug = inferLegacyPrototypeBaselineDesignSystemSlug(
+      project.files,
+      oldSnapshot.designSystemSlug
+    );
     next.prototypeSyncedIdeaRev = oldIdeaRev;
-    next.prototypeBaseline = oldSnapshot;
+    next.prototypeBaseline = inferredProtoBaselineSlug
+      ? { ...oldSnapshot, designSystemSlug: inferredProtoBaselineSlug }
+      : oldSnapshot;
     if (next.prototypeSyncedSketchRev === undefined) {
       next.prototypeSyncedSketchRev = computeSketchContentRev(project.sketchSceneJson);
     }
@@ -1014,11 +1146,17 @@ export function isPrototypeDesignSystemOverridden(
       : loadedFileCount;
   if (screenCount <= 0) return false;
   const sync = project.stageSync;
-  if (!sync) return false;
   const currentSlug = (project.productGraph?.designSystemSlug || '').trim().toLowerCase();
-  if (sync.prototypeDesignSystemEditedAt) return true;
-  if (currentSlug && sync.prototypeEditedDesignSystemSlugs?.[currentSlug]) return true;
-  const baselineSlug = (sync.prototypeBaseline?.designSystemSlug || '').trim().toLowerCase();
+  if (sync?.prototypeDesignSystemEditedAt) return true;
+  if (currentSlug && sync?.prototypeEditedDesignSystemSlugs?.[currentSlug]) return true;
+  const explicitBaselineSlug = (sync?.prototypeBaseline?.designSystemSlug || '')
+    .trim()
+    .toLowerCase();
+  const baselineSlug =
+    explicitBaselineSlug ||
+    (loadedFileCount > 0
+      ? inferLegacyPrototypeBaselineDesignSystemSlug(project.files, currentSlug)
+      : '');
   return Boolean(baselineSlug && currentSlug && baselineSlug !== currentSlug);
 }
 
@@ -1040,9 +1178,13 @@ export function prepareStageSyncBeforeDesignSystemMutation(
   let touched = false;
   if (!next.prototypeBaseline?.designSystemSlug) {
     const oldSnapshot = captureIdeaSnapshot(project.productGraph);
+    const inferredBaseline = inferLegacyPrototypeBaselineDesignSystemSlug(
+      project.files,
+      project.productGraph.designSystemSlug
+    );
     next.prototypeBaseline = {
       ...(next.prototypeBaseline || oldSnapshot),
-      designSystemSlug: project.productGraph.designSystemSlug || '',
+      designSystemSlug: inferredBaseline || project.productGraph.designSystemSlug || '',
     };
     if (!next.prototypeSyncedIdeaRev) {
       next.prototypeSyncedIdeaRev = computeIdeaContentRev(project.productGraph);
@@ -1313,8 +1455,11 @@ export function markReverseSyncedFromPrototype(
   const currentSketchRev = computeSketchContentRev(project.sketchSceneJson);
   const currentProtoRev = computePrototypeContentRev(project.files, project.productGraph.screens);
   const prev = project.stageSync || {};
+  const preservedBaselineSlug =
+    prev.prototypeBaseline?.designSystemSlug ||
+    inferLegacyPrototypeBaselineDesignSystemSlug(project.files, currentSnapshot.designSystemSlug);
   const preserveOverriddenProtoDs =
-    isPrototypeDesignSystemOverridden(project) && Boolean(prev.prototypeBaseline?.designSystemSlug);
+    isPrototypeDesignSystemOverridden(project) && Boolean(preservedBaselineSlug);
   const next: StageSyncState = {
     ...prev,
     reverseSyncedAt: nowIso,
@@ -1330,7 +1475,7 @@ export function markReverseSyncedFromPrototype(
     }
     next.prototypeSyncedIdeaRev = currentIdeaRev;
     next.prototypeBaseline = preserveOverriddenProtoDs
-      ? { ...currentSnapshot, designSystemSlug: prev.prototypeBaseline!.designSystemSlug }
+      ? { ...currentSnapshot, designSystemSlug: preservedBaselineSlug }
       : currentSnapshot;
     const sketchAlignedWithPrototype =
       (!next.prototypeSyncedSketchRev || next.prototypeSyncedSketchRev === currentSketchRev) &&
@@ -4790,6 +4935,24 @@ export function toProjectListSummary(project: ProjectRecord): ProjectListSummary
   const needCoverHtml = project.activeStage === 'prototype';
   const needSketchPreview = project.activeStage === 'sketch';
 
+  const inferredLegacyProtoBaseline =
+    !project.stageSync && !project.listSummaryOnly
+      ? inferLegacyPrototypeBaselineDesignSystemSlug(
+          project.files,
+          project.productGraph?.designSystemSlug
+        )
+      : '';
+  const summaryStageSync: StageSyncState | undefined = project.stageSync
+    ? project.stageSync
+    : inferredLegacyProtoBaseline
+      ? {
+          prototypeBaseline: {
+            ...captureIdeaSnapshot(project.productGraph),
+            designSystemSlug: inferredLegacyProtoBaseline,
+          },
+        }
+      : undefined;
+
   return {
     id: project.id,
     workspaceId: project.workspaceId,
@@ -4809,7 +4972,7 @@ export function toProjectListSummary(project: ProjectRecord): ProjectListSummary
       ? stripExcalidrawEmbeddedFilesForSummary(project.sketchSceneJson)
       : '',
     productGraph: buildSummaryProductGraph(project.productGraph),
-    ...(project.stageSync ? { stageSync: project.stageSync } : {}),
+    ...(summaryStageSync ? { stageSync: summaryStageSync } : {}),
     shareSlug: project.shareSlug,
     shareEnabled: project.shareEnabled,
     ...(project.lifecycleStatus ? { lifecycleStatus: normalizeProjectLifecycleStatus(project.lifecycleStatus) } : {}),

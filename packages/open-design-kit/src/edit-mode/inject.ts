@@ -5193,10 +5193,20 @@ export function buildStreamingPreviewShellHtml(
     if (!msg || typeof msg !== 'object') return;
     if (msg.type === 'HIDESIGN_STREAM_HTML_UPDATE' && typeof msg.html === 'string') {
       applyStreamingHtml(msg.html);
+      if (typeof msg.compatCss === 'string') {
+        var compatStyleEl = document.getElementById('hidesign-ds-compat');
+        if (compatStyleEl && compatStyleEl.textContent !== msg.compatCss) {
+          compatStyleEl.textContent = msg.compatCss;
+        }
+      }
     }
   });
 })();
 </script>`;
+
+  const safeStreamCompatCss = escapeInjectCssStyleClose(
+    buildPrototypeDesignSystemCompatCss(authorStyles.join('\n'))
+  );
 
   return [
     '<!DOCTYPE html>',
@@ -5210,6 +5220,7 @@ export function buildStreamingPreviewShellHtml(
     `<style data-od-sandbox-shim id="hidesign-design-tokens">\n${safeTokensCss}\n</style>`,
     HIDESIGN_TOKEN_ALIASES_STYLE,
     `<style data-od-sandbox-shim id="hidesign-stream-author-styles">\n${hoistCssImportsInStyleText(authorStyles.join('\n'))}\n</style>`,
+    `<style data-od-sandbox-shim id="hidesign-ds-compat">\n${safeStreamCompatCss}\n</style>`,
     safeTweaksCss.trim()
       ? `<style data-od-sandbox-shim id="hidesign-user-tweaks">\n${safeTweaksCss}\n</style>`
       : '',

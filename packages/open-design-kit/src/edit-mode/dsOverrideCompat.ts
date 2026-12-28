@@ -248,6 +248,28 @@ function hueDistanceDeg(h1: number, h2: number): number {
   return diff > 180 ? 360 - diff : diff;
 }
 
+function oklabToSrgbCompat(L: number, a: number, b: number): [number, number, number] {
+  const l_ = L + 0.3963377774 * a + 0.2158037573 * b;
+  const m_ = L - 0.1055613458 * a - 0.0638541728 * b;
+  const s_ = L - 0.0894841775 * a - 1.291485548 * b;
+
+  const l = l_ * l_ * l_;
+  const m = m_ * m_ * m_;
+  const s = s_ * s_ * s_;
+
+  const rLin = +4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s;
+  const gLin = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s;
+  const bLin = -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s;
+
+  const toByte = (lin: number) => {
+    const clamped = Math.max(0, Math.min(1, lin));
+    const gamma =
+      clamped <= 0.0031308 ? 12.92 * clamped : 1.055 * Math.pow(clamped, 1 / 2.4) - 0.055;
+    return Math.round(Math.max(0, Math.min(1, gamma)) * 255);
+  };
+  return [toByte(rLin), toByte(gLin), toByte(bLin)];
+}
+
 function parseCompatCssColor(raw: string | undefined): ParsedCompatColor | null {
   if (!raw) return null;
   const trimmed = raw.trim();
@@ -364,6 +386,60 @@ function parseCompatCssColor(raw: string | undefined): ParsedCompatColor | null 
     const hex6 = hslToHex6(hDeg, s, l);
     const [r, g, b] = hex6ToRgb(hex6);
     return build(r, g, b, a);
+  }
+
+  const okMatch = trimmed.match(/^(oklch|oklab)\(\s*([^()]+)\s*\)$/i);
+  if (okMatch) {
+    const fn = okMatch[1].toLowerCase();
+    const inner = okMatch[2].trim();
+    if (inner.includes(',')) return null;
+    const slashSplit = inner.split('/');
+    if (slashSplit.length > 2) return null;
+    const chanTokens = slashSplit[0].trim().split(/\s+/).filter(Boolean);
+    if (chanTokens.length !== 3) return null;
+    const parseNumPct = (tok: string, pctScale: number): number | null => {
+      if (tok.toLowerCase() === 'none') return 0;
+      const m = tok.match(/^([+-]?(?:\d+\.?\d*|\.\d+))(%?)$/);
+      if (!m) return null;
+      const n = Number(m[1]);
+      if (!Number.isFinite(n)) return null;
+      return m[2] === '%' ? (n / 100) * pctScale : n;
+    };
+    const L = parseNumPct(chanTokens[0], 1);
+    if (L === null) return null;
+    let aLab = 0;
+    let bLab = 0;
+    if (fn === 'oklch') {
+      const C = parseNumPct(chanTokens[1], 0.4);
+      if (C === null || C < 0) return null;
+      let hDeg = 0;
+      if (chanTokens[2].toLowerCase() !== 'none') {
+        const hm = chanTokens[2].match(/^([+-]?(?:\d+\.?\d*|\.\d+))(deg|rad|grad|turn)?$/i);
+        if (!hm) return null;
+        hDeg = Number(hm[1]);
+        const unit = (hm[2] || 'deg').toLowerCase();
+        if (unit === 'rad') hDeg = (hDeg * 180) / Math.PI;
+        else if (unit === 'grad') hDeg *= 0.9;
+        else if (unit === 'turn') hDeg *= 360;
+      }
+      const rad = (hDeg * Math.PI) / 180;
+      aLab = C * Math.cos(rad);
+      bLab = C * Math.sin(rad);
+    } else {
+      const parsedA = parseNumPct(chanTokens[1], 0.4);
+      const parsedB = parseNumPct(chanTokens[2], 0.4);
+      if (parsedA === null || parsedB === null) return null;
+      aLab = parsedA;
+      bLab = parsedB;
+    }
+    let alpha = 1;
+    if (slashSplit.length === 2) {
+      const parsedAlpha = parseNumPct(slashSplit[1].trim(), 1);
+      if (parsedAlpha === null) return null;
+      alpha = parsedAlpha;
+    }
+    const [r, g, b] = oklabToSrgbCompat(Math.max(0, Math.min(1, L)), aLab, bLab);
+    return build(r, g, b, alpha);
   }
 
   return null;
@@ -558,11 +634,17 @@ interface ParsedCssDecl {
   important: boolean;
 }
 
-function parseRuleDeclarationsOnly(body: string): ParsedCssDecl[] {
+function parseRuleBodyAndNested(body: string): {
+  decls: ParsedCssDecl[];
+  nestedBlocks: ParsedCssBlock[];
+} {
   const decls: ParsedCssDecl[] = [];
+  const nestedBlocks: ParsedCssBlock[] = [];
   let i = 0;
   const len = body.length;
   let chunkStart = 0;
+  let nestedPrelude = '';
+  let nestedBodyStart = 0;
   let quote: '"' | "'" | null = null;
   let parenDepth = 0;
   let braceDepth = 0;
@@ -602,6 +684,10 @@ function parseRuleDeclarationsOnly(body: string): ParsedCssDecl[] {
       continue;
     }
     if (ch === '{') {
+      if (braceDepth === 0) {
+        nestedPrelude = body.slice(chunkStart, i).trim();
+        nestedBodyStart = i + 1;
+      }
       braceDepth += 1;
       i += 1;
       continue;
@@ -610,6 +696,13 @@ function parseRuleDeclarationsOnly(body: string): ParsedCssDecl[] {
       if (braceDepth > 0) {
         braceDepth -= 1;
         if (braceDepth === 0) {
+          if (nestedPrelude) {
+            nestedBlocks.push({
+              prelude: nestedPrelude,
+              body: body.slice(nestedBodyStart, i),
+            });
+          }
+          nestedPrelude = '';
           chunkStart = i + 1;
         }
       }
@@ -639,7 +732,28 @@ function parseRuleDeclarationsOnly(body: string): ParsedCssDecl[] {
   if (braceDepth === 0 && chunkStart < len) {
     pushChunk(body.slice(chunkStart));
   }
-  return decls;
+  return { decls, nestedBlocks };
+}
+
+function parseRuleDeclarationsOnly(body: string): ParsedCssDecl[] {
+  return parseRuleBodyAndNested(body).decls;
+}
+
+function combineNestedSelectors(parentList: string, childList: string): string {
+  const parents = splitTopLevelSelectors(parentList);
+  const children = splitTopLevelSelectors(childList);
+  const combined: string[] = [];
+  for (const p of parents) {
+    const pWrap = /[\s>+~]/.test(p) ? `:is(${p})` : p;
+    for (const c of children) {
+      if (c.includes('&')) {
+        combined.push(c.replace(/&/g, pWrap));
+      } else {
+        combined.push(`${pWrap} ${c}`);
+      }
+    }
+  }
+  return combined.join(', ');
 }
 
 function splitTopLevelSelectors(selectorList: string): string[] {
@@ -699,11 +813,17 @@ function scopeSelectorForDsOverride(
             ? `[data-hidesign-ds-override="true"]:where([data-theme="${themeFilter}"])`
             : attr
         );
+      } else {
+        scoped.push(`${zeroGate}${s.slice(5)}`);
       }
     } else if (/^html(?=$|[\s.#:[])/i.test(s)) {
-      scoped.push(`${s}${zeroGate}`);
+      scoped.push(`${s}${zeroGate}`, s.replace(/^html/i, `html:where(:has(${attr}))`));
     } else if (/^body(?=$|[\s.#:[])/i.test(s)) {
-      scoped.push(`${zeroGate} ${s}`, `${s}${zeroGate}`);
+      scoped.push(
+        `${zeroGate} ${s}`,
+        `${s}${zeroGate}`,
+        s.replace(/^body/i, `body:where(:has(${attr}))`)
+      );
     } else {
       scoped.push(`${zeroGate} ${s}`);
     }
@@ -768,7 +888,7 @@ function replaceCompositeColorsSafe(
       continue;
     }
 
-    const colorFn = rest.match(/^(?:rgba?|hsla?)\(\s*[^()]+\s*\)/i);
+    const colorFn = rest.match(/^(?:rgba?|hsla?|oklch|oklab)\(\s*[^()]+\s*\)/i);
     if (colorFn && (i === 0 || !/[a-zA-Z0-9_-]/.test(rawVal[i - 1]))) {
       const token = colorFn[0];
       const parsed = parseCompatCssColor(token);
@@ -813,14 +933,41 @@ function formatDeclValue(val: string, important: boolean): string {
   return important ? `${val} !important` : val;
 }
 
+const ROOT_DARK_THEME_SELECTOR_RE =
+  /(?:\[data-(?:theme|mode)\s*=\s*["']?dark["']?\]|(?:^|[\s>+~])(?:(?:html|:root|body)\.dark(?=$|[\s>+~:[.#])|\.dark(?=$|[\s>+~:])))/i;
+const ROOT_LIGHT_THEME_SELECTOR_RE =
+  /(?:\[data-(?:theme|mode)\s*=\s*["']?light["']?\]|(?:^|[\s>+~])(?:(?:html|:root|body)\.light(?=$|[\s>+~:[.#])|\.light(?=$|[\s>+~:])))/i;
+
 function isOppositeThemeOnlySelector(selector: string, oppositePolarity: 'light' | 'dark'): boolean {
   const parts = splitTopLevelSelectors(selector);
   if (parts.length === 0) return false;
-  return parts.every((part) => {
-    if (oppositePolarity === 'dark') {
-      return /(?:\[data-(?:theme|mode)\s*=\s*["']?dark["']?\]|\.dark\b)/i.test(part);
+  return parts.every((part) =>
+    oppositePolarity === 'dark'
+      ? ROOT_DARK_THEME_SELECTOR_RE.test(part)
+      : ROOT_LIGHT_THEME_SELECTOR_RE.test(part)
+  );
+}
+
+function normalizeSelectorKey(sel: string): string {
+  return sel.replace(/\s+/g, ' ').trim();
+}
+
+function isStrictDescendantSelectorOf(selectorList: string, prefixes: ReadonlySet<string>): boolean {
+  if (prefixes.size === 0) return false;
+  const parts = splitTopLevelSelectors(selectorList);
+  if (parts.length === 0) return false;
+  return parts.every((rawPart) => {
+    const part = normalizeSelectorKey(rawPart);
+    for (const pfx of prefixes) {
+      if (
+        part.length > pfx.length &&
+        part.startsWith(pfx) &&
+        (part[pfx.length] === ' ' || part[pfx.length] === '>')
+      ) {
+        return true;
+      }
     }
-    return /(?:\[data-(?:theme|mode)\s*=\s*["']?light["']?\]|\.light\b)/i.test(part);
+    return false;
   });
 }
 
@@ -847,9 +994,7 @@ export function buildPrototypeDesignSystemCompatCss(sourceHtmlOrCss: string): st
       }
       const selParts = splitTopLevelSelectors(item.prelude);
       const hasBaseRoot = selParts.some(
-        (s) =>
-          (s === ':root' || s === 'html') &&
-          !/(?:\[data-(?:theme|mode)\s*=\s*["']?dark["']?\]|\.dark\b)/i.test(s)
+        (s) => (s === ':root' || s === 'html') && !ROOT_DARK_THEME_SELECTOR_RE.test(s)
       );
       if (!hasBaseRoot) continue;
       for (const d of parseRuleDeclarationsOnly(item.body)) {
@@ -878,6 +1023,98 @@ export function buildPrototypeDesignSystemCompatCss(sourceHtmlOrCss: string): st
   const hasChromaticAccent = Boolean(
     protoAccentColor && protoAccentColor.a >= 0.5 && protoAccentColor.s >= 0.16
   );
+
+  const accentSurfacePrefixes = new Set<string>();
+  const fgSurfacePrefixes = new Set<string>();
+  const darkSurfacePrefixes = new Set<string>();
+  const explicitBgTailCompounds = new Set<string>();
+  let hasExplicitDarkBodyCanvas = false;
+
+  const collectSurfaceContexts = (items: ParsedCssBlock[]) => {
+    for (const item of items) {
+      const prelude = item.prelude.trim();
+      if (!prelude) continue;
+      if (prelude.startsWith('@')) {
+        if (/^@(?:-webkit-)?keyframes\b|^@font-face\b|^@property\b|^@page\b/i.test(prelude)) {
+          continue;
+        }
+        if (/^@(?:media|supports|layer|container)\b/i.test(prelude)) {
+          collectSurfaceContexts(parseTopLevelCssBlocks(item.body));
+        }
+        continue;
+      }
+      if (prelude === ':root' || isOppositeThemeOnlySelector(prelude, oppositePolarity)) {
+        continue;
+      }
+      const { decls, nestedBlocks } = parseRuleBodyAndNested(item.body);
+      let bgDecl: ParsedCssDecl | null = null;
+      for (const d of decls) {
+        if (d.prop === 'background' || d.prop === 'background-color') bgDecl = d;
+      }
+      if (bgDecl) {
+        const bgValTrimmed = bgDecl.val.trim().toLowerCase();
+        const hasNonTransparentBg =
+          bgValTrimmed !== 'none' &&
+          bgValTrimmed !== 'transparent' &&
+          bgValTrimmed !== 'inherit' &&
+          bgValTrimmed !== 'initial' &&
+          bgValTrimmed !== 'unset';
+        const bgC = parseCompatCssColor(bgDecl.val);
+        const isAccentBg =
+          /var\(\s*--(?:accent|brand|primary)\b/i.test(bgDecl.val) ||
+          Boolean(
+            hasChromaticAccent &&
+              bgC &&
+              bgC.a >= 0.5 &&
+              bgC.s >= 0.18 &&
+              hueDistanceDeg(bgC.h, protoAccentColor!.h) <= 26 &&
+              ((protoPolarity === 'light' && bgC.l < 0.86) ||
+                (protoPolarity === 'dark' && bgC.l > 0.22))
+          );
+        const isFgBg = /var\(\s*--(?:fg|ink)\b/i.test(bgDecl.val);
+        const isExplicitDarkSection =
+          protoPolarity === 'light' && Boolean(bgC && bgC.a >= 0.8 && bgC.l <= 0.22);
+
+        for (const rawPart of splitTopLevelSelectors(prelude)) {
+          const norm = normalizeSelectorKey(rawPart);
+          if (!norm) continue;
+          if (isAccentBg) accentSurfacePrefixes.add(norm);
+          if (isFgBg) fgSurfacePrefixes.add(norm);
+          if (isExplicitDarkSection) {
+            darkSurfacePrefixes.add(norm);
+            if (
+              /^body(?:\.[a-zA-Z0-9_-]+)+$/i.test(norm) &&
+              !ROOT_DARK_THEME_SELECTOR_RE.test(norm)
+            ) {
+              hasExplicitDarkBodyCanvas = true;
+            }
+          }
+          if (hasNonTransparentBg && (!bgC || bgC.a >= 0.25)) {
+            const tokens = norm.split(/[\s>+~]+/).filter(Boolean);
+            const tail = tokens[tokens.length - 1] || '';
+            if (
+              /^(?:[.#][a-zA-Z_][a-zA-Z0-9_-]*)+$/.test(tail) ||
+              /^(?:strong|b|em|i|u|ins|del|sub|sup)$/i.test(tail)
+            ) {
+              explicitBgTailCompounds.add(tail);
+            }
+          }
+        }
+      }
+      for (const nb of nestedBlocks) {
+        if (nb.prelude.startsWith('@')) {
+          if (/^@(?:media|supports|layer|container)\b/i.test(nb.prelude)) {
+            collectSurfaceContexts([{ prelude, body: nb.body }]);
+          }
+        } else {
+          collectSurfaceContexts([
+            { prelude: combineNestedSelectors(prelude, nb.prelude), body: nb.body },
+          ]);
+        }
+      }
+    }
+  };
+  collectSurfaceContexts(topBlocks);
 
   const statusVarKeys = new Set<string>();
   for (const k of Object.keys(protoRootVars)) {
@@ -1052,321 +1289,407 @@ export function buildPrototypeDesignSystemCompatCss(sourceHtmlOrCss: string): st
       if (prelude === ':root') continue;
       if (isOppositeThemeOnlySelector(prelude, oppositePolarity)) continue;
 
-      const decls = parseRuleDeclarationsOnly(item.body);
-      if (decls.length === 0) continue;
+      const { decls, nestedBlocks } = parseRuleBodyAndNested(item.body);
 
-      const isBackdrop = /::backdrop\b/i.test(prelude);
-      const isSelection = /::-?(?:moz-)?selection\b/i.test(prelude);
-      const isExplicitErrorWarn = /\b(?:error|danger|warn|warning|alert|critical)\b/i.test(prelude);
+      if (decls.length > 0) {
+        const isBackdrop = /::backdrop\b/i.test(prelude);
+        const isSelection = /::-?(?:moz-)?selection\b/i.test(prelude);
+        const isExplicitErrorWarn = /\b(?:error|danger|warn|warning|alert|critical)\b/i.test(prelude);
 
-      let bgDecl: ParsedCssDecl | null = null;
-      let colorDecl: ParsedCssDecl | null = null;
-      for (const d of decls) {
-        if (d.prop === 'background' || d.prop === 'background-color') bgDecl = d;
-        else if (d.prop === 'color') colorDecl = d;
-      }
-
-      const bgColor = bgDecl ? parseCompatCssColor(bgDecl.val) : null;
-      const fgColor = colorDecl ? parseCompatCssColor(colorDecl.val) : null;
-
-      const isSelfContainedColorPair = Boolean(
-        bgColor &&
-          fgColor &&
-          bgColor.a >= 0.75 &&
-          fgColor.a >= 0.75 &&
-          computeHex6ContrastRatio(fgColor.hex6, bgColor.hex6) >= 3.2
-      );
-
-      const hasAccentVarBg = Boolean(
-        bgDecl && /var\(\s*--(?:accent|brand|primary)\b/i.test(bgDecl.val)
-      );
-      const hasFgVarBg = Boolean(bgDecl && /var\(\s*--(?:fg|ink)\b/i.test(bgDecl.val));
-      const hasOpaqueLightBgInRule = Boolean(bgColor && bgColor.a >= 0.7 && bgColor.l >= 0.65);
-      const hasOpaqueDarkBgInRule = Boolean(bgColor && bgColor.a >= 0.7 && bgColor.l <= 0.35);
-      const hasOpaqueDarkFgInRule = Boolean(fgColor && fgColor.a >= 0.7 && fgColor.l <= 0.45);
-      const hasOpaqueLightFgInRule = Boolean(fgColor && fgColor.a >= 0.7 && fgColor.l >= 0.7);
-
-      const alwaysDecls: Array<[string, string]> = [];
-      const oppositeDecls: Array<[string, string]> = [];
-      const alwaysPropSet = new Set<string>();
-
-      const pushAlways = (prop: string, val: string) => {
-        alwaysPropSet.add(prop);
-        alwaysDecls.push([prop, val]);
-      };
-
-      if (hasAccentVarBg && bgDecl) {
-        if (!colorDecl) {
-          pushAlways(bgDecl.prop, formatDeclValue(bgDecl.val, bgDecl.important));
-          pushAlways('color', 'var(--accent-on)');
-        } else if (
-          fgColor &&
-          isNearNeutralCompatColor(fgColor, 0.15) &&
-          (fgColor.l >= 0.9 || fgColor.l <= 0.15)
-        ) {
-          pushAlways(bgDecl.prop, formatDeclValue(bgDecl.val, bgDecl.important));
-          pushAlways('color', formatDeclValue('var(--accent-on)', colorDecl.important));
-        }
-      }
-
-      if (hasFgVarBg && bgDecl && colorDecl && fgColor && isNearNeutralCompatColor(fgColor, 0.15)) {
-        if (
-          (protoPolarity === 'light' && fgColor.l >= 0.85) ||
-          (protoPolarity === 'dark' && fgColor.l <= 0.18)
-        ) {
-          oppositeDecls.push([bgDecl.prop, formatDeclValue(bgDecl.val, bgDecl.important)]);
-          oppositeDecls.push(['color', formatDeclValue('var(--bg)', colorDecl.important)]);
-        }
-      }
-
-      if (hasChromaticAccent && !isExplicitErrorWarn && !isSelfContainedColorPair) {
-        const accentH = protoAccentColor!.h;
+        let bgDecl: ParsedCssDecl | null = null;
+        let colorDecl: ParsedCssDecl | null = null;
         for (const d of decls) {
-          if (d.prop === 'background' || d.prop === 'background-color') {
-            const c = parseCompatCssColor(d.val);
-            if (c && c.a >= 0.5 && c.s >= 0.18 && hueDistanceDeg(c.h, accentH) <= 26) {
-              const mapped =
-                (protoPolarity === 'light' && c.l >= 0.86) ||
-                (protoPolarity === 'dark' && c.l <= 0.22)
-                  ? 'var(--tint)'
-                  : /:active\b/i.test(prelude)
-                    ? 'var(--accent-active)'
-                    : /:hover\b/i.test(prelude)
-                      ? 'var(--accent-hover)'
-                      : 'var(--accent)';
-              pushAlways(d.prop, formatDeclValue(mapped, d.important));
-            }
-          } else if (d.prop === 'color' && !hasAccentVarBg && !alwaysPropSet.has('color')) {
-            const c = parseCompatCssColor(d.val);
-            if (c && c.a >= 0.6 && c.s >= 0.18 && hueDistanceDeg(c.h, accentH) <= 26) {
-              pushAlways('color', formatDeclValue('var(--accent-ink)', d.important));
-            }
-          } else if (d.prop === 'border-color' || d.prop === 'outline-color') {
-            const c = parseCompatCssColor(d.val);
-            if (c && c.a >= 0.4 && c.s >= 0.18 && hueDistanceDeg(c.h, accentH) <= 26) {
-              const mapped =
-                (protoPolarity === 'light' && c.l >= 0.55) ||
-                (protoPolarity === 'dark' && c.l <= 0.45)
-                  ? 'var(--accent-line)'
-                  : 'var(--accent)';
-              pushAlways(d.prop, formatDeclValue(mapped, d.important));
-            }
+          if (d.prop === 'background' || d.prop === 'background-color') bgDecl = d;
+          else if (d.prop === 'color') colorDecl = d;
+        }
+
+        const bgColor = bgDecl ? parseCompatCssColor(bgDecl.val) : null;
+        const fgColor = colorDecl ? parseCompatCssColor(colorDecl.val) : null;
+
+        const isSelfContainedColorPair = Boolean(
+          bgColor &&
+            fgColor &&
+            bgColor.a >= 0.75 &&
+            fgColor.a >= 0.75 &&
+            computeHex6ContrastRatio(fgColor.hex6, bgColor.hex6) >= 3.2
+        );
+
+        const hasAccentVarBg = Boolean(
+          bgDecl && /var\(\s*--(?:accent|brand|primary)\b/i.test(bgDecl.val)
+        );
+        const hasFgVarBg = Boolean(bgDecl && /var\(\s*--(?:fg|ink)\b/i.test(bgDecl.val));
+        const hasOpaqueLightBgInRule = Boolean(bgColor && bgColor.a >= 0.7 && bgColor.l >= 0.65);
+        const hasOpaqueDarkBgInRule = Boolean(bgColor && bgColor.a >= 0.7 && bgColor.l <= 0.35);
+        const hasOpaqueDarkFgInRule = Boolean(fgColor && fgColor.a >= 0.7 && fgColor.l <= 0.45);
+        const hasOpaqueLightFgInRule = Boolean(fgColor && fgColor.a >= 0.7 && fgColor.l >= 0.7);
+        const isInsideAccentSurface =
+          !bgDecl && isStrictDescendantSelectorOf(prelude, accentSurfacePrefixes);
+        const isInsideFgSurface =
+          !bgDecl && isStrictDescendantSelectorOf(prelude, fgSurfacePrefixes);
+        const isInsideExplicitDarkSection =
+          hasExplicitDarkBodyCanvas ||
+          hasOpaqueDarkBgInRule ||
+          isStrictDescendantSelectorOf(prelude, darkSurfacePrefixes);
+
+        const alwaysDecls: Array<[string, string]> = [];
+        const oppositeDecls: Array<[string, string]> = [];
+        const extraCompanionRules: string[] = [];
+        const alwaysPropSet = new Set<string>();
+
+        const pushAlways = (prop: string, val: string) => {
+          alwaysPropSet.add(prop);
+          alwaysDecls.push([prop, val]);
+        };
+
+        if (hasAccentVarBg && bgDecl) {
+          if (!colorDecl) {
+            pushAlways(bgDecl.prop, formatDeclValue(bgDecl.val, bgDecl.important));
+            pushAlways('color', 'var(--accent-on)');
+            const companionExclusions = [
+              'button',
+              'a',
+              'input',
+              'select',
+              'textarea',
+              'mark',
+              'code',
+              'kbd',
+              '.badge',
+              '.pill',
+              '.tag',
+              '.chip',
+              '.btn',
+              '.card',
+              ...Array.from(explicitBgTailCompounds),
+            ].join(', ');
+            extraCompanionRules.push(
+              `${scopeSelectorForDsOverride(prelude)} :where(p, span, small, div, li, dt, dd, h1, h2, h3, h4, b, strong, em):not(${companionExclusions}){color:var(--accent-on);}`
+            );
           } else if (
-            d.prop === 'border' ||
-            d.prop === 'border-top' ||
-            d.prop === 'border-right' ||
-            d.prop === 'border-bottom' ||
-            d.prop === 'border-left' ||
-            d.prop === 'border-inline' ||
-            d.prop === 'border-block' ||
-            d.prop === 'outline' ||
-            d.prop === 'box-shadow'
+            fgColor &&
+            isNearNeutralCompatColor(fgColor, 0.15) &&
+            (fgColor.l >= 0.9 || fgColor.l <= 0.15)
           ) {
-            const replaced = replaceCompositeColorsSafe(d.val, (c) => {
-              if (c.a >= 0.4 && c.s >= 0.18 && hueDistanceDeg(c.h, accentH) <= 26) {
-                return (protoPolarity === 'light' && c.l >= 0.55) ||
-                  (protoPolarity === 'dark' && c.l <= 0.45)
-                  ? 'var(--accent-line)'
-                  : 'var(--accent)';
-              }
-              return null;
-            });
-            if (replaced) {
-              pushAlways(d.prop, formatDeclValue(replaced, d.important));
-            }
+            pushAlways(bgDecl.prop, formatDeclValue(bgDecl.val, bgDecl.important));
+            pushAlways('color', formatDeclValue('var(--accent-on)', colorDecl.important));
+          }
+        } else if (isInsideAccentSurface && colorDecl) {
+          if (
+            (fgColor &&
+              isNearNeutralCompatColor(fgColor, 0.2) &&
+              (fgColor.l <= 0.28 || fgColor.l >= 0.85)) ||
+            /var\(\s*--(?:muted|fg|fg-2|ink|meta)\b/i.test(colorDecl.val)
+          ) {
+            pushAlways('color', formatDeclValue('var(--accent-on)', colorDecl.important));
           }
         }
-      }
 
-      if (!isSelfContainedColorPair && !isSelection) {
-        if (protoPolarity === 'light') {
+        if (hasFgVarBg && bgDecl && colorDecl && fgColor && isNearNeutralCompatColor(fgColor, 0.15)) {
           if (
-            colorDecl &&
-            fgColor &&
-            fgColor.a >= 0.7 &&
-            !alwaysPropSet.has('color') &&
-            !hasFgVarBg &&
-            !hasAccentVarBg &&
-            !hasOpaqueLightBgInRule
+            (protoPolarity === 'light' && fgColor.l >= 0.85) ||
+            (protoPolarity === 'dark' && fgColor.l <= 0.18)
           ) {
-            if (fgColor.s <= 0.18) {
-              if (fgColor.l <= 0.26) {
-                pushAlways('color', formatDeclValue('var(--fg)', colorDecl.important));
-              } else if (fgColor.l <= 0.46) {
-                pushAlways('color', formatDeclValue('var(--fg-2)', colorDecl.important));
-              } else if (fgColor.l < 0.56) {
-                oppositeDecls.push(['color', formatDeclValue('var(--muted)', colorDecl.important)]);
-              }
-            } else if (computeHex6ContrastRatio(fgColor.hex6, '#121316') < 4.5) {
-              oppositeDecls.push([
-                'color',
-                formatDeclValue(
-                  computeContrastSafeInkHex6(fgColor.hex6, 'dark', '#121316'),
-                  colorDecl.important
-                ),
-              ]);
-            }
+            oppositeDecls.push([bgDecl.prop, formatDeclValue(bgDecl.val, bgDecl.important)]);
+            oppositeDecls.push(['color', formatDeclValue('var(--bg)', colorDecl.important)]);
           }
+        } else if (
+          isInsideFgSurface &&
+          colorDecl &&
+          fgColor &&
+          isNearNeutralCompatColor(fgColor, 0.2) &&
+          ((protoPolarity === 'light' && fgColor.l >= 0.8) ||
+            (protoPolarity === 'dark' && fgColor.l <= 0.22))
+        ) {
+          const targetFgOnInverted =
+            fgColor.a < 0.96
+              ? `color-mix(in srgb, var(--bg) ${Math.max(15, Math.round(fgColor.a * 100))}%, transparent)`
+              : 'var(--bg)';
+          oppositeDecls.push(['color', formatDeclValue(targetFgOnInverted, colorDecl.important)]);
+        }
 
-          if (
-            bgDecl &&
-            !isBackdrop &&
-            !alwaysPropSet.has(bgDecl.prop) &&
-            !hasOpaqueDarkFgInRule
-          ) {
-            if (
-              bgColor &&
-              bgColor.a >= 0.75 &&
-              isNearNeutralCompatColor(bgColor, 0.18) &&
-              bgColor.l >= 0.82
-            ) {
-              const targetBgVar =
-                bgColor.l >= 0.96
-                  ? 'var(--surface)'
-                  : /:hover\b/i.test(prelude)
-                    ? 'var(--hover)'
-                    : 'var(--surface-subtle)';
-              oppositeDecls.push([bgDecl.prop, formatDeclValue(targetBgVar, bgDecl.important)]);
+        if (hasChromaticAccent && !isExplicitErrorWarn && !isSelfContainedColorPair) {
+          const accentH = protoAccentColor!.h;
+          for (const d of decls) {
+            if (d.prop === 'background' || d.prop === 'background-color') {
+              const c = parseCompatCssColor(d.val);
+              if (c && c.a >= 0.5 && c.s >= 0.18 && hueDistanceDeg(c.h, accentH) <= 26) {
+                const mapped =
+                  (protoPolarity === 'light' && c.l >= 0.86) ||
+                  (protoPolarity === 'dark' && c.l <= 0.22)
+                    ? 'var(--tint)'
+                    : /:active\b/i.test(prelude)
+                      ? 'var(--accent-active)'
+                      : /:hover\b/i.test(prelude)
+                        ? 'var(--accent-hover)'
+                        : 'var(--accent)';
+                pushAlways(d.prop, formatDeclValue(mapped, d.important));
+              }
+            } else if (d.prop === 'color' && !hasAccentVarBg && !alwaysPropSet.has('color')) {
+              const c = parseCompatCssColor(d.val);
+              if (c && c.a >= 0.6 && c.s >= 0.18 && hueDistanceDeg(c.h, accentH) <= 26) {
+                pushAlways('color', formatDeclValue('var(--accent-ink)', d.important));
+              }
+            } else if (d.prop === 'border-color' || d.prop === 'outline-color') {
+              const c = parseCompatCssColor(d.val);
+              if (c && c.a >= 0.4 && c.s >= 0.18 && hueDistanceDeg(c.h, accentH) <= 26) {
+                const mapped =
+                  (protoPolarity === 'light' && c.l >= 0.55) ||
+                  (protoPolarity === 'dark' && c.l <= 0.45)
+                    ? 'var(--accent-line)'
+                    : 'var(--accent)';
+                pushAlways(d.prop, formatDeclValue(mapped, d.important));
+              }
             } else if (
-              /linear-gradient\([^)]*(?:#fff(?:fff)?\b|rgba?\(\s*255\s*,\s*255\s*,\s*255)/i.test(
-                bgDecl.val
-              )
+              d.prop === 'border' ||
+              d.prop === 'border-top' ||
+              d.prop === 'border-right' ||
+              d.prop === 'border-bottom' ||
+              d.prop === 'border-left' ||
+              d.prop === 'border-inline' ||
+              d.prop === 'border-block' ||
+              d.prop === 'outline' ||
+              d.prop === 'box-shadow'
             ) {
-              const replacedGrad = replaceCompositeColorsSafe(bgDecl.val, (c) => {
-                if (c.s <= 0.1 && c.l >= 0.95) {
-                  if (c.a >= 0.98) return 'var(--bg)';
-                  const pct = Math.max(5, Math.min(99, Math.round(c.a * 100)));
-                  return `color-mix(in srgb, var(--bg) ${pct}%, transparent)`;
+              const replaced = replaceCompositeColorsSafe(d.val, (c) => {
+                if (c.a >= 0.4 && c.s >= 0.18 && hueDistanceDeg(c.h, accentH) <= 26) {
+                  return (protoPolarity === 'light' && c.l >= 0.55) ||
+                    (protoPolarity === 'dark' && c.l <= 0.45)
+                    ? 'var(--accent-line)'
+                    : 'var(--accent)';
                 }
                 return null;
               });
-              if (replacedGrad) {
-                oppositeDecls.push([bgDecl.prop, formatDeclValue(replacedGrad, bgDecl.important)]);
-              }
-            }
-          }
-
-          for (const d of decls) {
-            if (alwaysPropSet.has(d.prop)) continue;
-            if (d.prop === 'border-color') {
-              const c = parseCompatCssColor(d.val);
-              if (c && c.a >= 0.5 && c.s <= 0.22 && c.l >= 0.6) {
-                const targetBorder =
-                  c.l >= 0.8 ? 'var(--border)' : 'var(--border-strong, var(--border))';
-                pushAlways('border-color', formatDeclValue(targetBorder, d.important));
-              }
-            } else if (
-              d.prop === 'border' ||
-              d.prop === 'border-top' ||
-              d.prop === 'border-right' ||
-              d.prop === 'border-bottom' ||
-              d.prop === 'border-left' ||
-              d.prop === 'border-inline' ||
-              d.prop === 'border-block'
-            ) {
-              const replaced = replaceCompositeColorsSafe(d.val, (c) =>
-                c.a >= 0.5 && c.s <= 0.22 && c.l >= 0.68 ? 'var(--border)' : null
-              );
               if (replaced) {
-                oppositeDecls.push([d.prop, formatDeclValue(replaced, d.important)]);
-              }
-            } else if (d.prop === 'box-shadow') {
-              const replaced = replaceCompositeColorsSafe(d.val, (c) =>
-                c.a >= 0.75 && c.s <= 0.2 && c.l >= 0.65 ? 'var(--border)' : null
-              );
-              if (replaced) {
-                pushAlways('box-shadow', formatDeclValue(replaced, d.important));
-              }
-            }
-          }
-        } else {
-          if (
-            colorDecl &&
-            fgColor &&
-            fgColor.a >= 0.7 &&
-            !alwaysPropSet.has('color') &&
-            !hasFgVarBg &&
-            !hasAccentVarBg &&
-            !hasOpaqueDarkBgInRule &&
-            !/\bavatar\b/i.test(prelude)
-          ) {
-            if (fgColor.s <= 0.18 && fgColor.l >= 0.72) {
-              oppositeDecls.push([
-                'color',
-                formatDeclValue(fgColor.l >= 0.9 ? 'var(--fg)' : 'var(--fg-2)', colorDecl.important),
-              ]);
-            } else if (fgColor.s > 0.18 && computeHex6ContrastRatio(fgColor.hex6, '#ffffff') < 4.2) {
-              oppositeDecls.push([
-                'color',
-                formatDeclValue(
-                  computeContrastSafeInkHex6(fgColor.hex6, 'light', '#ffffff'),
-                  colorDecl.important
-                ),
-              ]);
-            }
-          }
-
-          if (
-            bgDecl &&
-            !isBackdrop &&
-            !alwaysPropSet.has(bgDecl.prop) &&
-            !hasOpaqueLightFgInRule
-          ) {
-            if (bgColor && bgColor.a >= 0.75 && bgColor.s <= 0.18 && bgColor.l <= 0.26) {
-              const targetBgVar =
-                /^(?:html|body)$/i.test(prelude) || bgColor.l <= 0.08
-                  ? 'var(--bg)'
-                  : bgColor.l <= 0.15
-                    ? 'var(--surface)'
-                    : 'var(--surface-subtle)';
-              oppositeDecls.push([bgDecl.prop, formatDeclValue(targetBgVar, bgDecl.important)]);
-            } else if (
-              bgColor &&
-              bgColor.a > 0.04 &&
-              bgColor.a <= 0.25 &&
-              bgColor.s <= 0.18 &&
-              bgColor.l >= 0.85
-            ) {
-              oppositeDecls.push([
-                bgDecl.prop,
-                formatDeclValue('var(--surface-subtle)', bgDecl.important),
-              ]);
-            }
-          }
-
-          for (const d of decls) {
-            if (alwaysPropSet.has(d.prop)) continue;
-            if (
-              d.prop === 'border-color' ||
-              d.prop === 'border' ||
-              d.prop === 'border-top' ||
-              d.prop === 'border-right' ||
-              d.prop === 'border-bottom' ||
-              d.prop === 'border-left' ||
-              d.prop === 'border-inline' ||
-              d.prop === 'border-block'
-            ) {
-              const replaced = replaceCompositeColorsSafe(d.val, (c) =>
-                (c.a >= 0.5 && c.s <= 0.18 && c.l <= 0.35) ||
-                (c.a > 0.04 && c.a <= 0.35 && c.s <= 0.18 && c.l >= 0.85)
-                  ? 'var(--border)'
-                  : null
-              );
-              if (replaced) {
-                oppositeDecls.push([d.prop, formatDeclValue(replaced, d.important)]);
+                pushAlways(d.prop, formatDeclValue(replaced, d.important));
               }
             }
           }
         }
+
+        if (!isSelfContainedColorPair && !isSelection) {
+          if (protoPolarity === 'light') {
+            if (
+              colorDecl &&
+              fgColor &&
+              fgColor.a >= 0.7 &&
+              !alwaysPropSet.has('color') &&
+              !hasFgVarBg &&
+              !hasAccentVarBg &&
+              !isInsideFgSurface &&
+              !hasOpaqueLightBgInRule &&
+              !isInsideExplicitDarkSection
+            ) {
+              if (fgColor.s <= 0.18) {
+                if (fgColor.l <= 0.22) {
+                  pushAlways('color', formatDeclValue('var(--fg)', colorDecl.important));
+                } else if (fgColor.l <= 0.26) {
+                  pushAlways('color', formatDeclValue('var(--fg-2)', colorDecl.important));
+                } else if (fgColor.l <= 0.42) {
+                  oppositeDecls.push(['color', formatDeclValue('var(--fg-2)', colorDecl.important)]);
+                } else if (fgColor.l < 0.56) {
+                  oppositeDecls.push(['color', formatDeclValue('var(--muted)', colorDecl.important)]);
+                }
+              } else if (computeHex6ContrastRatio(fgColor.hex6, '#121316') < 4.5) {
+                oppositeDecls.push([
+                  'color',
+                  formatDeclValue(
+                    computeContrastSafeInkHex6(fgColor.hex6, 'dark', '#121316'),
+                    colorDecl.important
+                  ),
+                ]);
+              }
+            }
+
+            if (
+              bgDecl &&
+              !isBackdrop &&
+              !alwaysPropSet.has(bgDecl.prop) &&
+              !hasOpaqueDarkFgInRule
+            ) {
+              if (
+                bgColor &&
+                bgColor.a >= 0.32 &&
+                bgColor.l >= 0.82 &&
+                (isNearNeutralCompatColor(bgColor, 0.24) ||
+                  (bgColor.a < 0.75 && bgColor.chroma <= 0.14))
+              ) {
+                const targetBgVar =
+                  bgColor.a < 0.75
+                    ? `color-mix(in srgb, var(--surface) ${Math.round(bgColor.a * 100)}%, transparent)`
+                    : bgColor.l >= 0.96
+                      ? 'var(--surface)'
+                      : /:hover\b/i.test(prelude)
+                        ? 'var(--hover)'
+                        : 'var(--surface-subtle)';
+                oppositeDecls.push([bgDecl.prop, formatDeclValue(targetBgVar, bgDecl.important)]);
+              } else if (/linear-gradient\(/i.test(bgDecl.val)) {
+                const replacedGrad = replaceCompositeColorsSafe(bgDecl.val, (c) => {
+                  if (
+                    c.l >= 0.82 &&
+                    (isNearNeutralCompatColor(c, 0.24) || (c.a < 0.75 && c.chroma <= 0.14))
+                  ) {
+                    if (c.a >= 0.98) return 'var(--bg)';
+                    if (c.a >= 0.32) {
+                      return `color-mix(in srgb, var(--surface) ${Math.round(c.a * 100)}%, transparent)`;
+                    }
+                    if (c.s <= 0.1 && c.l >= 0.95 && c.a > 0) {
+                      const pct = Math.max(5, Math.min(99, Math.round(c.a * 100)));
+                      return `color-mix(in srgb, var(--bg) ${pct}%, transparent)`;
+                    }
+                  }
+                  return null;
+                });
+                if (replacedGrad) {
+                  oppositeDecls.push([bgDecl.prop, formatDeclValue(replacedGrad, bgDecl.important)]);
+                }
+              }
+            }
+
+            for (const d of decls) {
+              if (alwaysPropSet.has(d.prop)) continue;
+              if (d.prop === 'border-color') {
+                const c = parseCompatCssColor(d.val);
+                if (c && c.a >= 0.5 && c.s <= 0.22 && c.l >= 0.6) {
+                  const targetBorder =
+                    c.l >= 0.8 ? 'var(--border)' : 'var(--border-strong, var(--border))';
+                  pushAlways('border-color', formatDeclValue(targetBorder, d.important));
+                }
+              } else if (
+                d.prop === 'border' ||
+                d.prop === 'border-top' ||
+                d.prop === 'border-right' ||
+                d.prop === 'border-bottom' ||
+                d.prop === 'border-left' ||
+                d.prop === 'border-inline' ||
+                d.prop === 'border-block'
+              ) {
+                const replaced = replaceCompositeColorsSafe(d.val, (c) =>
+                  c.a >= 0.5 && c.s <= 0.22 && c.l >= 0.68 ? 'var(--border)' : null
+                );
+                if (replaced) {
+                  oppositeDecls.push([d.prop, formatDeclValue(replaced, d.important)]);
+                }
+              } else if (d.prop === 'box-shadow') {
+                const replaced = replaceCompositeColorsSafe(d.val, (c) =>
+                  c.a >= 0.75 && c.s <= 0.2 && c.l >= 0.65 ? 'var(--border)' : null
+                );
+                if (replaced) {
+                  pushAlways('box-shadow', formatDeclValue(replaced, d.important));
+                }
+              }
+            }
+          } else {
+            if (
+              colorDecl &&
+              fgColor &&
+              fgColor.a >= 0.7 &&
+              !alwaysPropSet.has('color') &&
+              !hasFgVarBg &&
+              !hasAccentVarBg &&
+              !isInsideFgSurface &&
+              !hasOpaqueDarkBgInRule &&
+              !/\bavatar\b/i.test(prelude)
+            ) {
+              if (fgColor.s <= 0.18 && fgColor.l >= 0.44) {
+                const targetLightInk =
+                  fgColor.l >= 0.88
+                    ? 'var(--fg)'
+                    : fgColor.l >= 0.62
+                      ? 'var(--fg-2)'
+                      : 'var(--muted)';
+                oppositeDecls.push(['color', formatDeclValue(targetLightInk, colorDecl.important)]);
+              } else if (fgColor.s > 0.18 && computeHex6ContrastRatio(fgColor.hex6, '#ffffff') < 4.2) {
+                oppositeDecls.push([
+                  'color',
+                  formatDeclValue(
+                    computeContrastSafeInkHex6(fgColor.hex6, 'light', '#ffffff'),
+                    colorDecl.important
+                  ),
+                ]);
+              }
+            }
+
+            if (
+              bgDecl &&
+              !isBackdrop &&
+              !alwaysPropSet.has(bgDecl.prop) &&
+              !hasOpaqueLightFgInRule
+            ) {
+              if (bgColor && bgColor.a >= 0.75 && bgColor.s <= 0.18 && bgColor.l <= 0.26) {
+                const targetBgVar =
+                  /^(?:html|body)$/i.test(prelude) || bgColor.l <= 0.08
+                    ? 'var(--bg)'
+                    : bgColor.l <= 0.15
+                      ? 'var(--surface)'
+                      : 'var(--surface-subtle)';
+                oppositeDecls.push([bgDecl.prop, formatDeclValue(targetBgVar, bgDecl.important)]);
+              } else if (
+                bgColor &&
+                bgColor.a > 0.04 &&
+                bgColor.a <= 0.25 &&
+                bgColor.s <= 0.18 &&
+                bgColor.l >= 0.85
+              ) {
+                oppositeDecls.push([
+                  bgDecl.prop,
+                  formatDeclValue('var(--surface-subtle)', bgDecl.important),
+                ]);
+              }
+            }
+
+            for (const d of decls) {
+              if (alwaysPropSet.has(d.prop)) continue;
+              if (
+                d.prop === 'border-color' ||
+                d.prop === 'border' ||
+                d.prop === 'border-top' ||
+                d.prop === 'border-right' ||
+                d.prop === 'border-bottom' ||
+                d.prop === 'border-left' ||
+                d.prop === 'border-inline' ||
+                d.prop === 'border-block'
+              ) {
+                const replaced = replaceCompositeColorsSafe(d.val, (c) =>
+                  (c.a >= 0.5 && c.s <= 0.18 && c.l <= 0.35) ||
+                  (c.a > 0.04 && c.a <= 0.35 && c.s <= 0.18 && c.l >= 0.85)
+                    ? 'var(--border)'
+                    : null
+                );
+                if (replaced) {
+                  oppositeDecls.push([d.prop, formatDeclValue(replaced, d.important)]);
+                }
+              }
+            }
+          }
+        }
+
+        if (alwaysDecls.length > 0) {
+          const bodyStr = alwaysDecls.map(([p, v]) => `${p}:${v}`).join(';');
+          localOut.push(`${scopeSelectorForDsOverride(prelude)}{${bodyStr};}`);
+        }
+        if (extraCompanionRules.length > 0) {
+          localOut.push(...extraCompanionRules);
+        }
+        if (oppositeDecls.length > 0) {
+          const bodyStr = oppositeDecls.map(([p, v]) => `${p}:${v}`).join(';');
+          localOut.push(`${scopeSelectorForDsOverride(prelude, oppositePolarity)}{${bodyStr};}`);
+        }
       }
 
-      if (alwaysDecls.length > 0) {
-        const bodyStr = alwaysDecls.map(([p, v]) => `${p}:${v}`).join(';');
-        localOut.push(`${scopeSelectorForDsOverride(prelude)}{${bodyStr};}`);
-      }
-      if (oppositeDecls.length > 0) {
-        const bodyStr = oppositeDecls.map(([p, v]) => `${p}:${v}`).join(';');
-        localOut.push(`${scopeSelectorForDsOverride(prelude, oppositePolarity)}{${bodyStr};}`);
+      for (const nb of nestedBlocks) {
+        if (nb.prelude.startsWith('@')) {
+          if (/^@(?:media|supports|layer|container)\b/i.test(nb.prelude)) {
+            const nestedOut = processBlocks([{ prelude, body: nb.body }]);
+            if (nestedOut.length > 0) {
+              localOut.push(`${nb.prelude}{${nestedOut.join('')}}`);
+            }
+          }
+        } else {
+          const flattenedSel = combineNestedSelectors(prelude, nb.prelude);
+          if (flattenedSel) {
+            localOut.push(...processBlocks([{ prelude: flattenedSel, body: nb.body }]));
+          }
+        }
       }
     }
     return localOut;
