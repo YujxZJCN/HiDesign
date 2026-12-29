@@ -1809,12 +1809,81 @@ function extractNavTriggerLabelsFromSource(html: string, targetFilePath: string)
   const hiddenLabels: string[] = [];
   const seenVisible = new Set<string>();
   const seenHidden = new Set<string>();
-  const pushLabel = (innerHtml: string, isHiddenTag: boolean, preferFront = false) => {
-    const text = (innerHtml || '')
+  const extractConciseTriggerText = (innerHtml: string, attrs = ''): string => {
+    const cleanedInner = (innerHtml || '').replace(
+      /<(?:script|style|svg)\b[\s\S]*?<\/(?:script|style|svg)\s*>/gi,
+      ' '
+    );
+    const fullText = cleanedInner
       .replace(/<[^>]+>/g, ' ')
       .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 28);
+      .trim();
+
+    if (fullText.length > 16 && /<[a-z]/i.test(cleanedInner)) {
+      const headingMatch =
+        /<h[1-6]\b[^>]*>([\s\S]*?)<\/h[1-6]>/i.exec(cleanedInner) ||
+        /<(?:span|div|strong|b|p)\b[^>]*\bclass\s*=\s*(?:"[^"]*\b(?:title|name|heading|cta|btn|action|more)\b[^"]*"|'[^']*\b(?:title|name|heading|cta|btn|action|more)\b[^']*')[^>]*>([\s\S]*?)<\/(?:span|div|strong|b|p)>/i.exec(
+          cleanedInner
+        ) ||
+        /<(?:strong|b)\b[^>]*>([\s\S]*?)<\/(?:strong|b)>/i.exec(cleanedInner);
+      if (headingMatch?.[1]) {
+        const headingText = headingMatch[1]
+          .replace(/<[^>]+>/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (headingText.length >= 2 && headingText.length <= 22) {
+          return headingText;
+        }
+      }
+
+      const chunks = cleanedInner
+        .split(/<[^>]+>/g)
+        .map((c) => c.replace(/\s+/g, ' ').trim())
+        .filter(Boolean);
+      if (chunks.length >= 3) {
+        for (let idx = 0; idx < chunks.length; idx += 1) {
+          const cur = chunks[idx];
+          if (cur.length < 2) continue;
+          const next = chunks[idx + 1] || '';
+          const next2 = chunks[idx + 2] || '';
+          const combinedTwo = `${cur}${next}`.replace(/\s+/g, '');
+          if (next2 && next2.replace(/\s+/g, '') === combinedTwo && next2.length <= 22) {
+            return next2;
+          }
+          if (
+            next &&
+            cur.length <= 3 &&
+            next.length <= 22 &&
+            next.replace(/\s+/g, '').startsWith(cur.replace(/\s+/g, ''))
+          ) {
+            return next;
+          }
+          if (cur.length <= 22) {
+            return cur;
+          }
+        }
+      }
+    }
+
+    if (fullText) {
+      return fullText.slice(0, 24);
+    }
+
+    if (attrs) {
+      const ariaMatch = /\b(?:aria-label|title)\s*=\s*(?:"([^"]+)"|'([^']+)')/i.exec(attrs);
+      const fallbackAttr = (ariaMatch?.[1] ?? ariaMatch?.[2] ?? '').replace(/\s+/g, ' ').trim();
+      if (fallbackAttr) return fallbackAttr.slice(0, 24);
+    }
+    return '';
+  };
+
+  const pushLabel = (
+    innerHtml: string,
+    isHiddenTag: boolean,
+    preferFront = false,
+    attrs = ''
+  ) => {
+    const text = extractConciseTriggerText(innerHtml, attrs);
     if (!text) return;
     const key = text.toLowerCase();
     if (isHiddenTag) {
@@ -1835,7 +1904,7 @@ function extractNavTriggerLabelsFromSource(html: string, targetFilePath: string)
     if (matchesTarget(m[3] ?? m[4] ?? '')) {
       const attrs = m[2] || '';
       const isHidden = /(?:^|\s)hidden(?:\s|=|$)/i.test(attrs);
-      pushLabel(m[5] || '', isHidden);
+      pushLabel(m[5] || '', isHidden, false, attrs);
     }
   }
   if (visibleLabels.length < 3) {
@@ -1845,7 +1914,7 @@ function extractNavTriggerLabelsFromSource(html: string, targetFilePath: string)
       if (matchesTarget(m[3] ?? m[4] ?? '')) {
         const attrs = m[2] || '';
         const isHidden = /(?:^|\s)hidden(?:\s|=|$)/i.test(attrs);
-        pushLabel(m[5] || '', isHidden);
+        pushLabel(m[5] || '', isHidden, false, attrs);
       }
     }
   }
@@ -1945,7 +2014,7 @@ export function analyzePrototypeFlowGraph(
   }
 
   const GHOST_H = 196;
-  const COL_GAP = effectiveViewport === 'mobile' ? 148 : 168;
+  const COL_GAP = effectiveViewport === 'mobile' ? 160 : 180;
   const ROW_GAP = 72;
 
   const screens = project.productGraph.screens;

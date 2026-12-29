@@ -181,10 +181,17 @@ import type {
   ProjectRouteQuery,
 } from '../../lib/studioRouting';
 
+import {
+  PrototypeFlowCanvas,
+  schedulePrototypeFlowCanvasPrewarm,
+} from './PrototypeFlowCanvas';
+
+const useIsomorphicWorkspaceLayoutEffect =
+  typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+
 const LazyManualEditPanel = React.lazy(() =>
   import('./ManualEditPanel').then((mod) => ({ default: mod.ManualEditPanel }))
 );
-const LazyPrototypeFlowCanvas = React.lazy(() => import('./PrototypeFlowCanvas'));
 const LazyCodeMirrorHtmlEditor = React.lazy(() => import('./LazyCodeMirrorHtmlEditor'));
 
 interface PendingPinDraft {
@@ -3096,16 +3103,39 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       }
     >
   >(new Map());
-  const isPreviewCanvasHidden =
-    (showCode && !codeSplitMode) || flowCanvasMode || Boolean(inspectMetaFile);
+  const isPreviewCanvasUnmounted = (showCode && !codeSplitMode) || Boolean(inspectMetaFile);
+  const isPreviewCanvasHidden = isPreviewCanvasUnmounted || flowCanvasMode;
+  const normalPreviewProjectIdRef = useRef<string>(project.id);
+  const hasActivatedNormalPreviewRef = useRef<boolean>(false);
+  if (
+    normalPreviewProjectIdRef.current !== project.id ||
+    isPreviewCanvasUnmounted ||
+    !hasPrototypeFiles
+  ) {
+    normalPreviewProjectIdRef.current = project.id;
+    hasActivatedNormalPreviewRef.current = false;
+  }
+  if (
+    stage === 'prototype' &&
+    hasPrototypeFiles &&
+    !isPreviewCanvasHidden &&
+    !isHydratingTargetScreen
+  ) {
+    hasActivatedNormalPreviewRef.current = true;
+  }
+  const keepWarmPreviewPoolMounted =
+    stage === 'prototype' &&
+    hasPrototypeFiles &&
+    !isPreviewCanvasUnmounted &&
+    (!flowCanvasMode || hasActivatedNormalPreviewRef.current);
   const iframeReloadRevByFileRef = useRef<Map<string, number>>(new Map());
   const warmSrcDocProjectIdRef = useRef<string>(project.id);
   const warmSrcDocPopstateRef = useRef<number>(popstateEpoch);
   useEffect(() => {
-    if (stage !== 'prototype' || isPreviewCanvasHidden) {
+    if (!keepWarmPreviewPoolMounted) {
       inPlaceSyncedByFileRef.current.clear();
     }
-  }, [stage, isPreviewCanvasHidden]);
+  }, [keepWarmPreviewPoolMounted]);
   const warmSrcDocs = useMemo(() => {
     const out: Record<string, { srcDoc: string; hash: string; reloadRev: number }> = {};
     const cache = warmSrcDocCacheRef.current;
@@ -3122,7 +3152,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       cache.clear();
       inPlaceMap.clear();
     }
-    if (stage !== 'prototype' || isPreviewCanvasHidden) {
+    if (!keepWarmPreviewPoolMounted) {
       cache.clear();
       inPlaceMap.clear();
       return out;
@@ -3168,7 +3198,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
         !isCurrentActive ||
         (entry.storeRev === curStoreRev && entry.query === curQuery && entry.hashFrag === curHash);
 
-      const inPlace = !isPreviewCanvasHidden ? inPlaceMap.get(fp) : undefined;
+      const inPlace = keepWarmPreviewPoolMounted ? inPlaceMap.get(fp) : undefined;
       if (inPlace) {
         if (inPlace.html === html && iframeMapRef.current.has(fp) && isEnvFresh(inPlace)) {
           out[fp] = { srcDoc: inPlace.srcDoc, hash: inPlace.hash, reloadRev: inPlace.reloadRev };
@@ -3250,7 +3280,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     project.files,
     rawHtml,
     stampedHtml,
-    isPreviewCanvasHidden,
+    keepWarmPreviewPoolMounted,
     deckMode,
     tokensPending,
     agentBusy,
@@ -5375,6 +5405,11 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
         ? 'max-w-[768px]'
         : 'max-w-full';
   const isDeviceFramedView = !showCode && !inspectMetaFile && !flowCanvasMode && hasPrototypeFiles;
+  const wasDeviceFramedViewRef = useRef(isDeviceFramedView);
+  const allowFrameWidthTransition = isDeviceFramedView && wasDeviceFramedViewRef.current;
+  useIsomorphicWorkspaceLayoutEffect(() => {
+    wasDeviceFramedViewRef.current = isDeviceFramedView;
+  }, [isDeviceFramedView]);
   const effectiveFrameWidthClass = isDeviceFramedView ? frameWidthClass : 'max-w-full';
   const naturalFlowDevice = useMemo(
     () => (flowCanvasMode ? detectPrototypeNaturalViewport(project).device : 'desktop'),
@@ -5387,6 +5422,46 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     () => (flowCanvasMode ? { ...sharedStoreRef.current } : undefined),
     [flowCanvasMode, project.id, navEnvRev]
   );
+  useEffect(() => {
+    if (
+      stage !== 'prototype' ||
+      !hasPrototypeFiles ||
+      flowCanvasMode ||
+      agentBusy ||
+      tokensPending ||
+      screens.length < 1
+    ) {
+      return;
+    }
+    return schedulePrototypeFlowCanvasPrewarm({
+      project,
+      tokensCss: rawTokensCssProp,
+      brandFontCss,
+      brandAssets,
+      tweaks,
+      themePolarity,
+      viewState,
+      viewportPreset: flowViewportPreset,
+      initialStore: sharedStoreRef.current,
+      locale: isEn ? 'en' : 'zh',
+    });
+  }, [
+    stage,
+    hasPrototypeFiles,
+    flowCanvasMode,
+    agentBusy,
+    tokensPending,
+    screens.length,
+    project,
+    rawTokensCssProp,
+    brandFontCss,
+    brandAssets,
+    tweaks,
+    themePolarity,
+    viewState,
+    flowViewportPreset,
+    isEn,
+  ]);
   const hasAnySideDrawerOpen = showFiles || (canWriteProject && (showTweaks || editMode));
   const drawerLayoutKey = `${stage}:${showFiles ? 1 : 0}:${showTweaks ? 1 : 0}:${editMode ? 1 : 0}:${selectedEditTarget ? 1 : 0}:${showCode ? 1 : 0}:${inspectMetaFile ? 1 : 0}`;
   const overlayDrawerInsets = useOverlayDrawerInsets(
@@ -10000,7 +10075,9 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                     onSendCollabCursor(null);
                   }
                 }}
-                className={`relative flex min-h-0 w-full flex-1 flex-col overflow-hidden rounded-[8px] border border-black/[0.08] shadow-[0_1px_3px_rgba(20,20,19,0.04)] transition-[max-width] ${
+                className={`relative flex min-h-0 w-full flex-1 flex-col overflow-hidden rounded-[8px] border border-black/[0.08] shadow-[0_1px_3px_rgba(20,20,19,0.04)] ${
+                  allowFrameWidthTransition ? 'transition-[max-width]' : ''
+                } ${
                   !inspectMetaFile && !(flowCanvasMode && hasPrototypeFiles) && hasPrototypeFiles
                     ? previewSurfaceBgClass
                     : 'bg-white'
@@ -10063,39 +10140,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                     </code>
                   </pre>
                 </div>
-              ) : flowCanvasMode && hasPrototypeFiles ? (
-                <React.Suspense
-                  fallback={
-                    <div className="flex h-full min-h-0 flex-1 items-center justify-center bg-[#f6f5f2] text-[12.5px] text-[#68665f]">
-                      {t('正在载入全景交互流画布...')}
-                    </div>
-                  }
-                >
-                  <LazyPrototypeFlowCanvas
-                    project={project}
-                    activeFilePath={activeFilePath}
-                    tokensCss={rawTokensCssProp}
-                    brandFontCss={brandFontCss}
-                    brandAssets={brandAssets}
-                    tweaks={tweaks}
-                    themePolarity={themePolarity}
-                    viewState={viewState}
-                    viewportPreset={flowViewportPreset}
-                    initialStore={flowInitialStore}
-                    canWriteProject={canWriteProject}
-                    isLiveModel={isLiveModel}
-                    agentBusy={agentBusy}
-                    onSelectScreen={(fp, openEdit) => {
-                      setFlowCanvasMode(false);
-                      requestSwitchScreenFile(fp);
-                      if (openEdit && canWriteProject) {
-                        setEditMode(true);
-                      }
-                    }}
-                    onCreateBrokenLinkScreen={onCreateBrokenLinkScreen}
-                  />
-                </React.Suspense>
-              ) : isHydratingTargetScreen ? (
+              ) : !flowCanvasMode && isHydratingTargetScreen ? (
                 <div className="flex h-full min-h-0 flex-1 flex-col items-center justify-center bg-[#fafaf9] px-8 text-center">
                   <div className="inline-flex items-center gap-2 text-[12.5px] text-[#68665f]">
                     <Loader2 className="h-3.5 w-3.5 animate-spin text-[#57554e]" />
@@ -10360,10 +10405,42 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                   </div>
                 </div>
               ) : (
-                <div
-                  data-hidesign-code-canvas-stage="true"
-                  className="relative flex h-full w-full min-h-0 flex-1 flex-col lg:flex-row"
-                >
+                <>
+                  {flowCanvasMode && (
+                    <PrototypeFlowCanvas
+                      project={project}
+                      activeFilePath={activeFilePath}
+                      tokensCss={rawTokensCssProp}
+                      brandFontCss={brandFontCss}
+                      brandAssets={brandAssets}
+                      tweaks={tweaks}
+                      themePolarity={themePolarity}
+                      viewState={viewState}
+                      viewportPreset={flowViewportPreset}
+                      initialStore={flowInitialStore}
+                      canWriteProject={canWriteProject}
+                      isLiveModel={isLiveModel}
+                      agentBusy={agentBusy}
+                      onSelectScreen={(fp, openEdit) => {
+                        setFlowCanvasMode(false);
+                        requestSwitchScreenFile(fp);
+                        if (openEdit && canWriteProject) {
+                          setEditMode(true);
+                        }
+                      }}
+                      onCreateBrokenLinkScreen={onCreateBrokenLinkScreen}
+                      onExitFlowCanvas={() => setFlowCanvasMode(false)}
+                    />
+                  )}
+                  {(!flowCanvasMode || keepWarmPreviewPoolMounted) && (
+                    <div
+                      data-hidesign-code-canvas-stage="true"
+                      className={
+                        flowCanvasMode
+                          ? 'hidden'
+                          : 'relative flex h-full w-full min-h-0 flex-1 flex-col lg:flex-row'
+                      }
+                    >
                   {showCode && (
                     <div
                       data-hidesign-code-split-pane="true"
@@ -10711,7 +10788,9 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                 </PreviewDrawOverlay>
                   </div>
                   </div>
-                </div>
+                    </div>
+                  )}
+                </>
               )}
               </div>
 

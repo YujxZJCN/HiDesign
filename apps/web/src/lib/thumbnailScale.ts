@@ -1017,6 +1017,12 @@ export interface BuildPrototypeThumbnailSrcDocOptions {
   designSystemOverride?: boolean;
   extraCspOrigins?: readonly string[];
   extraCss?: string;
+  /**
+   * When explicitly set to `false` (e.g. Multi-Page Flow Canvas cards), skips the `<head>`
+   * `data-hd-fonts-loading="1"` body-opacity gate so multi-screen cards paint immediately on
+   * Frame 0 while cached parent fonts inject in <5ms and uncached remote fonts swap smoothly.
+   */
+  awaitInitialFonts?: boolean;
 }
 
 /**
@@ -1054,9 +1060,10 @@ export function buildPrototypeThumbnailSrcDoc(opts: BuildPrototypeThumbnailSrcDo
     opts.initialStore && Object.keys(opts.initialStore).length > 0
       ? JSON.stringify(opts.initialStore)
       : '';
+  const fontGateModeKey = opts.awaitInitialFonts === false ? 'fg:0' : '';
   const extraVariantKey = `${filePath}|${viewState}|${opts.themePolarity || ''}|${locale}|${
     opts.extraCspOrigins?.join(',') || ''
-  }|${opts.extraCss || ''}|${storeKey}`;
+  }|${opts.extraCss || ''}|${storeKey}${fontGateModeKey ? `|${fontGateModeKey}` : ''}`;
 
   const existingVariants = protoSrcDocCache.get(source);
   if (existingVariants) {
@@ -1102,11 +1109,10 @@ export function buildPrototypeThumbnailSrcDoc(opts: BuildPrototypeThumbnailSrcDo
       : '';
   const autoFontResolution = resolveAutoGoogleFontResolution(doc, [explicitTweaks, normTokens]);
   const autoWebFontLink = resolveAutoGoogleFontLinkTag(doc, [explicitTweaks, normTokens]);
-  const awaitInitialFonts = hasInitialWebFontsToAwait(
-    doc,
-    [explicitTweaks, normTokens],
-    autoWebFontLink
-  );
+  const awaitInitialFonts =
+    opts.awaitInitialFonts === false
+      ? false
+      : hasInitialWebFontsToAwait(doc, [explicitTweaks, normTokens], autoWebFontLink);
   const shimScript = buildThumbnailReadonlyShimScript({
     filePath,
     initialStore: opts.initialStore,
