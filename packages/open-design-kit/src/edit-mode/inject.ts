@@ -16,34 +16,50 @@ import type {
 } from './types';
 import {
   buildRuntimeDynamicWebFontLoaderJs,
+  bumpSynchronousWebFontCacheEpoch,
   CURATED_GOOGLE_FONT_MAP,
+  extractDeclaredCssFontFaceFamilies,
+  getSynchronousWebFontCacheEpoch,
   hasInitialWebFontsToAwait,
   HIDESIGN_FONT_GATE_CSS,
   hoistCssImportsInHtmlStyles,
   hoistCssImportsInStyleText,
+  registerSynchronousWebFontResolver,
   resolveAutoGoogleFontLinkTag,
   resolveAutoGoogleFontResolution,
   resolveAutoGoogleFontsHref,
+  resolveSynchronousWebFontHeadBlock,
   type AutoGoogleFontResolution,
   type GoogleFontEntry,
   type RuntimeDynamicWebFontLoaderOptions,
+  type SynchronousWebFontResolveInput,
+  type SynchronousWebFontResolver,
+  type SynchronousWebFontResolveResult,
 } from './fontRuntime';
 import { buildPrototypeDesignSystemCompatCss } from './dsOverrideCompat';
 
 export {
   buildPrototypeDesignSystemCompatCss,
   buildRuntimeDynamicWebFontLoaderJs,
+  bumpSynchronousWebFontCacheEpoch,
   CURATED_GOOGLE_FONT_MAP,
+  extractDeclaredCssFontFaceFamilies,
+  getSynchronousWebFontCacheEpoch,
   hasInitialWebFontsToAwait,
   HIDESIGN_FONT_GATE_CSS,
   hoistCssImportsInHtmlStyles,
   hoistCssImportsInStyleText,
+  registerSynchronousWebFontResolver,
   resolveAutoGoogleFontLinkTag,
   resolveAutoGoogleFontResolution,
   resolveAutoGoogleFontsHref,
+  resolveSynchronousWebFontHeadBlock,
   type AutoGoogleFontResolution,
   type GoogleFontEntry,
   type RuntimeDynamicWebFontLoaderOptions,
+  type SynchronousWebFontResolveInput,
+  type SynchronousWebFontResolver,
+  type SynchronousWebFontResolveResult,
 };
 
 export type { ManualEditInjectorHooks };
@@ -77,6 +93,8 @@ export interface InjectPreviewRuntimeOptions {
   allowExternalAssets?: boolean;
   /** True when the project's Design System was switched or edited after the prototype HTML was built */
   designSystemOverride?: boolean;
+  /** Disable browser RAM synchronous base64 `@font-face` inlining (e.g. for downloadable standalone HTML bundle exports) */
+  disableSyncFontInlining?: boolean;
 }
 
 export const ALLOWED_PROTOTYPE_FONT_STYLE_ORIGINS: readonly string[] = [
@@ -4372,12 +4390,35 @@ function sanitizePrototypeMarkupOutsideRaw(html: string): string {
           ) {
             return full;
           }
-          if (/\b(?:media|onload)\s*=/i.test(attrs)) return full;
           const trimmed = attrs.replace(/\s*\/\s*$/, '');
           const corsAttr = /\bcrossorigin\b/i.test(trimmed) ? '' : ' crossorigin="anonymous"';
           const selfClosing = /\/\s*$/.test(attrs) ? ' /' : '';
+          if (/\b(?:media|onload)\s*=/i.test(trimmed)) {
+            if (corsAttr && /\bonload\s*=/i.test(trimmed)) {
+              return `<link${trimmed}${corsAttr}${selfClosing}>`;
+            }
+            return full;
+          }
           return `<link${trimmed}${corsAttr} media="print" onload="this.media='all'"${selfClosing}>`;
         });
+    })
+    .join('');
+}
+
+function mutePreInlinedFontLinksOutsideRaw(
+  html: string,
+  inlinedHrefs?: ReadonlySet<string>
+): string {
+  if (!inlinedHrefs || inlinedHrefs.size === 0) return html;
+  return splitInjectRawBlocks(html)
+    .map((seg) => {
+      if (seg.isRaw) return seg.text;
+      return seg.text.replace(/<link\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/gi, (full, attrs: string) => {
+        const hm = /\bhref\s*=\s*(?:"([^"]+)"|'([^']+)')/i.exec(attrs);
+        const decodedHref = (hm?.[1] || hm?.[2] || '').replace(/&amp;/gi, '&').trim();
+        if (!decodedHref || !inlinedHrefs.has(decodedHref)) return full;
+        return full.replace(/\s+onload="this\.media='all'"/i, '');
+      });
     })
     .join('');
 }
@@ -4494,6 +4535,7 @@ export function injectPreviewBridgesWithHooks(
     locale = 'zh',
     allowExternalAssets = false,
     designSystemOverride = false,
+    disableSyncFontInlining = false,
   } = options;
 
   // Backward compatibility: legacy `stateMode: 'dark'` maps to view state 'populated' + themePolarity 'dark'
@@ -4526,10 +4568,29 @@ export function injectPreviewBridgesWithHooks(
     explicitTweaksCss,
     designTokensCss,
   ]);
-  const autoWebFontLink = resolveAutoGoogleFontLinkTag(html, [
-    explicitTweaksCss,
-    designTokensCss,
-  ]);
+  const extraStoreSample =
+    initialStore && Object.keys(initialStore).length > 0 ? JSON.stringify(initialStore) : '';
+  const syncWebFonts = disableSyncFontInlining
+    ? null
+    : resolveSynchronousWebFontHeadBlock({
+        html,
+        extraCssList: [explicitTweaksCss, designTokensCss],
+        extraSampleText: extraStoreSample,
+        autoResolution: autoFontResolution,
+      });
+  if (syncWebFonts && syncWebFonts.inlinedHrefs.size > 0) {
+    html = mutePreInlinedFontLinksOutsideRaw(html, syncWebFonts.inlinedHrefs);
+  }
+  const autoWebFontLink = resolveAutoGoogleFontLinkTag(
+    html,
+    [explicitTweaksCss, designTokensCss],
+    {
+      preInlined: Boolean(
+        autoFontResolution.href && syncWebFonts?.inlinedHrefs.has(autoFontResolution.href)
+      ),
+      preResolved: autoFontResolution,
+    }
+  );
   const shouldAwaitInitialFonts = hasInitialWebFontsToAwait(
     html,
     [explicitTweaksCss, designTokensCss],
@@ -4579,6 +4640,7 @@ export function injectPreviewBridgesWithHooks(
     cspMetaTag,
     htmlLessAttrSyncScript,
     autoWebFontLink,
+    syncWebFonts?.styleTagsHtml || '',
     tokenTag,
     HIDESIGN_TOKEN_ALIASES_STYLE,
     preAuthorScripts,
@@ -4961,10 +5023,21 @@ export function buildStreamingPreviewShellHtml(
     explicitTweaksCss,
     designTokensCss,
   ]);
-  const autoStreamFontLink = resolveAutoGoogleFontLinkTag(sanitizedInitial, [
-    explicitTweaksCss,
-    designTokensCss,
-  ]);
+  const syncStreamWebFonts = resolveSynchronousWebFontHeadBlock({
+    html: sanitizedInitial,
+    extraCssList: [explicitTweaksCss, designTokensCss],
+    autoResolution: streamFontResolution,
+  });
+  const autoStreamFontLink = resolveAutoGoogleFontLinkTag(
+    sanitizedInitial,
+    [explicitTweaksCss, designTokensCss],
+    {
+      preInlined: Boolean(
+        streamFontResolution.href && syncStreamWebFonts?.inlinedHrefs.has(streamFontResolution.href)
+      ),
+      preResolved: streamFontResolution,
+    }
+  );
 
   // Extract initial author <style> blocks, allowed font <link> tags, and <body> content if present
   const authorStyles: string[] = [];
@@ -4993,10 +5066,17 @@ export function buildStreamingPreviewShellHtml(
       continue;
     }
     seenInitialFontHrefs.add(href);
+    const decodedHref = href.replace(/&amp;/gi, '&');
     const escHref = href.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
-    initialFontLinkTags.push(
-      `<link rel="stylesheet" crossorigin="anonymous" href="${escHref}" data-hidesign-stream-font="${escHref}" onload="window.__hdSyncFontAliases&&window.__hdSyncFontAliases(this)">`
-    );
+    if (syncStreamWebFonts?.inlinedHrefs.has(decodedHref)) {
+      initialFontLinkTags.push(
+        `<link rel="stylesheet" crossorigin="anonymous" href="${escHref}" data-hidesign-stream-font="${escHref}" data-hd-font-inlined="1" media="print">`
+      );
+    } else {
+      initialFontLinkTags.push(
+        `<link rel="stylesheet" crossorigin="anonymous" href="${escHref}" data-hidesign-stream-font="${escHref}" onload="window.__hdSyncFontAliases&&window.__hdSyncFontAliases(this)">`
+      );
+    }
   }
 
   const htmlOpen = findFirstTagOutsideRaw(
@@ -5217,6 +5297,7 @@ export function buildStreamingPreviewShellHtml(
     cspMetaTag,
     autoStreamFontLink,
     ...initialFontLinkTags,
+    syncStreamWebFonts?.styleTagsHtml || '',
     `<style data-od-sandbox-shim id="hidesign-design-tokens">\n${safeTokensCss}\n</style>`,
     HIDESIGN_TOKEN_ALIASES_STYLE,
     `<style data-od-sandbox-shim id="hidesign-stream-author-styles">\n${hoistCssImportsInStyleText(authorStyles.join('\n'))}\n</style>`,

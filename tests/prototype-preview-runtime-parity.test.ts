@@ -18,16 +18,26 @@ import {
   type ProjectRecord,
 } from '../packages/shared/src/index.ts';
 import {
+  buildStreamingPreviewShellHtml,
   injectHiDesignPreviewBridges,
   rewriteInlineScriptForSandboxLocation,
   stampSourceIds,
 } from '../packages/open-design-kit/src/edit-mode/inject.ts';
 import { I18nProvider } from '../apps/web/src/lib/i18n.tsx';
-import { buildPrototypeThumbnailSrcDoc } from '../apps/web/src/lib/thumbnailScale.ts';
+import {
+  buildPrototypeThumbnailSrcDoc,
+  buildThumbnailLiveEnvSyncPayload,
+} from '../apps/web/src/lib/thumbnailScale.ts';
 import {
   buildVersionPreviewSrcDoc,
+  makeExternalFontLinksNonBlocking,
   wrapDesignSystemSpecimenSrcDoc,
 } from '../apps/web/src/lib/versionPreviewDoc.ts';
+import {
+  extractStaticWebFontSampleText,
+  prewarmWebFontsForHtml,
+  resetInMemoryParentFontCacheForTests,
+} from '../apps/web/src/lib/parentFontCache.ts';
 import {
   buildInteractiveMultiPageBundleHtml,
   buildStandaloneInlinedHtml,
@@ -941,7 +951,9 @@ test('PrototypeFlowCanvas & ProductSpecExporter runtime parity: JS-rendered scre
       head: { appendChild() {} },
       querySelector() { return null; },
       querySelectorAll() { return []; },
-      getElementById() { return null; },
+      getElementById(id: string) {
+        return id === 'content' ? { textContent: '' } : null;
+      },
       createElement() { return { id: '', style: {}, setAttribute() {} }; },
       addEventListener() {},
     };
@@ -2815,10 +2827,28 @@ test('Flow Canvas optimization & transition hardening: instant non-gated card fi
       })
     )
   );
-  assert.doesNotMatch(
+  assert.match(
     flowEnMarkup,
     /var __hdShouldGateInitial = true/,
-    'PrototypeFlowCanvas screen card srcDocs must render immediately without font-gate body blocking'
+    'Cold PrototypeFlowCanvas screen card srcDocs must activate Zero-FOUT font gate when web fonts are not yet synchronously inlined'
+  );
+  const pendingFlowMarkup = renderToStaticMarkup(
+    React.createElement(
+      I18nProvider,
+      { initialLocale: 'zh' },
+      React.createElement(PrototypeFlowCanvas, {
+        project: podcastLikeProject,
+        activeFilePath: 'library.html',
+        tokensCss: '',
+        tokensPending: true,
+        onSelectScreen: () => {},
+      })
+    )
+  );
+  assert.equal(
+    pendingFlowMarkup.includes('<iframe'),
+    false,
+    'PrototypeFlowCanvas must hold off mounting card OOPIFs while tokensPending is true to prevent token-less double-reloads'
   );
   assert.match(
     flowEnMarkup,
@@ -2896,4 +2926,368 @@ test('Flow Canvas optimization & transition hardening: instant non-gated card fi
     /schedulePrototypeFlowCanvasPrewarm\(/,
     'ProjectRightWorkspace must prewarm Flow Canvas graph and srcDoc LRU entries during Stage 3 idle time'
   );
+});
+
+test('Zero-FOUT synchronous <head> @font-face inlining across all hosts, JS-rendered CJK sample extraction, non-gated parent cache requests, crossorigin enforcement, and 0ms HIDESIGN_THUMB_SYNC_ENV live sync', async () => {
+  resetInMemoryParentFontCacheForTests();
+  const origFetch = globalThis.fetch;
+  let fontFetchCalls = 0;
+
+  try {
+    // 1. Static sample extractor captures both HTML markup/attributes AND non-ASCII glyphs inside <script> string literals
+    const jsRenderedBakeryHtml = `<!doctype html><html><head><style>
+      :root { --font-display: "Feather Bold", "PingFang SC", sans-serif; --font-body: "Mona Sans", "PingFang SC", sans-serif; }
+      body { font-family: var(--font-body); }
+      h1 { font-family: var(--font-display); }
+    </style></head><body><div id="content"></div><script>
+      const previous = { lines: [{ name: '原味可颂' }, { name: '肉桂卷' }], cta: '再次购买 ›' };
+      document.getElementById('content').textContent = previous.lines[0].name + ' ' + previous.cta;
+    </script></body></html>`;
+    const sample = extractStaticWebFontSampleText(jsRenderedBakeryHtml);
+    assert.ok(
+      sample.includes('原') && sample.includes('颂') && sample.includes('桂') && sample.includes('›'),
+      `extractStaticWebFontSampleText must capture JS-rendered CJK & symbols inside <script> (got ${sample})`
+    );
+
+    // 2. Cold build before RAM warm -> gated without inline <style id="hidesign-cached-webfonts">
+    const coldThumbDoc = buildPrototypeThumbnailSrcDoc({
+      html: jsRenderedBakeryHtml,
+      filePath: 'history.html',
+    });
+    assert.equal(coldThumbDoc.includes('id="hidesign-cached-webfonts"'), false);
+
+    // 3. Even when awaitInitialFonts: false is explicitly used, __hdRunDomFontSettlement STILL requests HIDESIGN_REQUEST_FONT_CACHE!
+    const nonGatedDoc = buildPrototypeThumbnailSrcDoc({
+      html: jsRenderedBakeryHtml,
+      filePath: 'history.html',
+      awaitInitialFonts: false,
+    });
+    const postedFromNonGated: Array<Record<string, unknown>> = [];
+    const autoLinkMatch = nonGatedDoc.match(/<link\b[^>]*id="hidesign-auto-webfonts"[^>]*href="([^"]+)"/i);
+    assert.ok(autoLinkMatch?.[1], 'Expected auto-resolved Google Font link');
+    const resolvedHref = autoLinkMatch![1].replace(/&amp;/g, '&');
+    const mockLinkEl = {
+      tagName: 'LINK',
+      media: 'print',
+      crossOrigin: 'anonymous',
+      onload: null as null | (() => void),
+      onerror: null as null | (() => void),
+      getAttribute(k: string) {
+        if (k === 'href') return resolvedHref;
+        if (k === 'data-hd-font-aliases') return 'Feather Bold=Nunito';
+        return null;
+      },
+      addEventListener() {},
+    };
+    const mockNonGatedWin: Record<string, unknown> = {
+      origin: 'null',
+      location: { href: 'about:srcdoc', protocol: 'about:', search: '', hash: '' },
+      navigator: { onLine: true },
+      parent: {
+        postMessage(msg: Record<string, unknown>) {
+          postedFromNonGated.push(msg);
+        },
+      },
+      history: { pushState() {}, replaceState() {} },
+      addEventListener() {},
+      removeEventListener() {},
+      setTimeout() { return 1; },
+      clearTimeout() {},
+      setInterval() { return 1; },
+      clearInterval() {},
+    };
+    const mockNonGatedDoc: Record<string, unknown> = {
+      readyState: 'complete',
+      documentElement: { setAttribute() {}, removeAttribute() {}, getAttribute() { return null; }, style: {} },
+      head: {
+        appendChild() {},
+        querySelectorAll(sel: string) {
+          if (sel.includes('link[rel="stylesheet"]')) return [mockLinkEl];
+          return [];
+        },
+      },
+      body: { textContent: '买单记录 再次购买 ›', children: [], appendChild() {} },
+      querySelector() { return null; },
+      querySelectorAll(sel: string) {
+        if (sel.includes('link[rel="stylesheet"]')) return [mockLinkEl];
+        return [];
+      },
+      getElementById(id: string) {
+        return id === 'content' ? { textContent: '' } : null;
+      },
+      createElement() { return { id: '', style: {}, setAttribute() {} }; },
+      addEventListener() {},
+    };
+    const ngCtx = vm.createContext({
+      window: mockNonGatedWin,
+      self: mockNonGatedWin,
+      document: mockNonGatedDoc,
+      navigator: mockNonGatedWin.navigator,
+      history: mockNonGatedWin.history,
+      location: mockNonGatedWin.location,
+      Promise, Object, Array, String, Number, Boolean, Math, Date, RegExp, JSON, Error,
+      setTimeout: () => 1,
+      clearTimeout: () => {},
+    });
+    for (const sc of extractAllInlineScripts(nonGatedDoc)) {
+      vm.runInContext(sc, ngCtx);
+    }
+    assert.ok(
+      postedFromNonGated.some((m) => m.type === 'HIDESIGN_REQUEST_FONT_CACHE'),
+      'awaitInitialFonts: false must STILL request HIDESIGN_REQUEST_FONT_CACHE from parentFontCache instead of returning early!'
+    );
+
+    // 4. Warm parentFontCache RAM via prewarmWebFontsForHtml -> ALL 5 preview hosts synchronously inline
+    //    `data:font/woff2;base64,...` @font-face + "Feather Bold" alias rules into <head> and auto-upgrade LRU!
+    const fakeWoff2Bytes = new Uint8Array([0x77, 0x4f, 0x46, 0x32, 0x00, 0x01, 0x02, 0x03]);
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      fontFetchCalls += 1;
+      const u = String(input);
+      if (u.includes('fonts.googleapis.com/css2')) {
+        const css = [
+          `@font-face { font-family: 'Nunito'; font-style: normal; font-weight: 600 900; font-display: swap; src: url(https://fonts.gstatic.com/s/nunito/v26/latin.woff2) format('woff2'); unicode-range: U+0000-00FF, U+2039-203A; }`,
+          `@font-face { font-family: 'Mona Sans'; font-style: normal; font-weight: 400 800; font-display: swap; src: url(https://fonts.gstatic.com/s/monasans/v3/latin.woff2) format('woff2'); unicode-range: U+0000-00FF, U+2039-203A; }`,
+        ].join('\n');
+        return new Response(css, { status: 200, headers: { 'Content-Type': 'text/css' } });
+      }
+      if (u.includes('fonts.gstatic.com/')) {
+        return new Response(fakeWoff2Bytes.buffer.slice(0), {
+          status: 200,
+          headers: { 'Content-Type': 'font/woff2' },
+        });
+      }
+      throw new Error(`Unexpected fetch URL in unit test: ${u}`);
+    }) as typeof fetch;
+
+    await prewarmWebFontsForHtml([{ html: jsRenderedBakeryHtml }]);
+    assert.ok(fontFetchCalls >= 3, 'Expected prewarmWebFontsForHtml to fetch stylesheet + woff2 slices once');
+
+    // Calling buildPrototypeThumbnailSrcDoc again on the exact same input MUST auto-upgrade the cold LRU entry!
+    const warmThumbDoc = buildPrototypeThumbnailSrcDoc({
+      html: jsRenderedBakeryHtml,
+      filePath: 'history.html',
+    });
+    assert.ok(
+      warmThumbDoc.includes('id="hidesign-cached-webfonts"') &&
+        warmThumbDoc.includes('data:font/woff2;base64,'),
+      'Warm buildPrototypeThumbnailSrcDoc must auto-upgrade LRU and inline data:font/woff2 @font-face in <head>'
+    );
+    assert.ok(
+      warmThumbDoc.includes('id="hidesign-webfont-aliases"') &&
+        warmThumbDoc.includes('font-family: "Feather Bold";'),
+      'Warm buildPrototypeThumbnailSrcDoc must synchronously inline "Feather Bold" @font-face alias in <head>'
+    );
+    assert.equal(
+      warmThumbDoc.includes('id="hidesign-auto-webfonts-preload"'),
+      false,
+      'Pre-inlined srcDoc must omit redundant <link rel="preload"> network fetch'
+    );
+    assert.match(
+      warmThumbDoc,
+      /id="hidesign-auto-webfonts"[^>]*data-hd-font-inlined="1" media="print"/,
+      'Pre-inlined auto webfont link must stay inert media="print" without network onload swap'
+    );
+
+    // Check Normal View / Share (`injectHiDesignPreviewBridges`), Version Studio (`buildVersionPreviewSrcDoc`),
+    // Design System Specimen (`wrapDesignSystemSpecimenSrcDoc`), and Streaming Preview (`buildStreamingPreviewShellHtml`)!
+    const warmNormalDoc = injectHiDesignPreviewBridges(jsRenderedBakeryHtml, { filePath: 'history.html' });
+    assert.ok(
+      warmNormalDoc.includes('id="hidesign-cached-webfonts"') &&
+        warmNormalDoc.includes('font-family: "Feather Bold";'),
+      'injectHiDesignPreviewBridges must synchronously inline cached @font-face + aliases in <head>'
+    );
+
+    const warmVersionDoc = buildVersionPreviewSrcDoc(
+      jsRenderedBakeryHtml,
+      '',
+      { densityScale: 1, fontMood: 'design-system', darkMode: false },
+      'preview'
+    );
+    assert.ok(
+      warmVersionDoc.includes('id="hidesign-cached-webfonts"') &&
+        warmVersionDoc.includes('font-family: "Feather Bold";'),
+      'buildVersionPreviewSrcDoc must synchronously inline cached @font-face + aliases in <head>'
+    );
+
+    const warmSpecimenDoc = wrapDesignSystemSpecimenSrcDoc(jsRenderedBakeryHtml);
+    assert.ok(
+      warmSpecimenDoc.includes('id="hidesign-cached-webfonts"') &&
+        warmSpecimenDoc.includes('font-family: "Feather Bold";'),
+      'wrapDesignSystemSpecimenSrcDoc must synchronously inline cached @font-face + aliases in <head>'
+    );
+
+    const warmStreamDoc = buildStreamingPreviewShellHtml(jsRenderedBakeryHtml);
+    assert.ok(
+      warmStreamDoc.includes('id="hidesign-cached-webfonts"') &&
+        warmStreamDoc.includes('font-family: "Feather Bold";'),
+      'buildStreamingPreviewShellHtml must synchronously inline cached @font-face + aliases in <head>'
+    );
+
+    // Standalone downloadable multi-page HTML bundle export MUST disable base64 RAM font inlining
+    const exportedBundleProject: ProjectRecord = {
+      id: 'proj-export-clean',
+      workspaceId: 'ws-demo',
+      name: 'Clean Bundle',
+      slug: 'clean-bundle',
+      activeStage: 'prototype',
+      activeScreenFilePath: 'history.html',
+      files: { 'history.html': jsRenderedBakeryHtml },
+      productGraph: {
+        brief: 'Bakery',
+        wireframeTemplateSlug: 'wireframe-sketch',
+        prototypeTemplateSlug: 'web-prototype',
+        activeTensionId: '',
+        tensionCards: [],
+        genuiSurfaces: [],
+        tweaks: { densityScale: 1, fontMood: 'design-system', darkMode: false },
+        screens: [{ id: 's1', code: '01', title: '买单记录', route: '/history', filePath: 'history.html' }],
+      },
+      versions: [],
+      comments: [],
+      critiques: [],
+      messages: [],
+      createdAt: '2026-12-29T00:00:00.000Z',
+      updatedAt: '2026-12-29T00:00:00.000Z',
+    };
+    const bundleExportHtml = buildInteractiveMultiPageBundleHtml(exportedBundleProject, '');
+    assert.equal(
+      bundleExportHtml.includes('data:font/woff2;base64,'),
+      false,
+      'Downloadable standalone multi-page HTML bundle must stay compact without browser RAM base64 font blobs'
+    );
+
+    // 5. External font <link> tags receive crossorigin="anonymous" for CSSOM alias bridging while explicit media="screen" links stay intact
+    const rawAuthorLink = `<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Nunito:wght@600;800&display=swap" media="print" onload="this.media='all'">`;
+    const aliasHtmlWithPreMedia = `<!doctype html><html><head>${rawAuthorLink}<style>h1{font-family:"Feather Bold",sans-serif;}</style></head><body><h1>Hi</h1></body></html>`;
+    assert.match(
+      buildVersionPreviewSrcDoc(
+        aliasHtmlWithPreMedia,
+        '',
+        { densityScale: 1, fontMood: 'design-system', darkMode: false },
+        'preview'
+      ),
+      /crossorigin="anonymous"/
+    );
+    assert.match(injectHiDesignPreviewBridges(aliasHtmlWithPreMedia), /crossorigin="anonymous"/);
+
+    // 6. Live 0ms HIDESIGN_THUMB_SYNC_ENV updates HiDesignStore + localStorage + theme + tweaks inside Flow card without reloading srcDoc
+    const syncTestHtml = `<!doctype html><html><head></head><body><script>
+      window.__SYNC_SNAPSHOT__ = () => ({
+        orderCode: (window.HiDesignStore.get('order') || {}).code || 'none',
+        note: localStorage.getItem('note') || 'none',
+      });
+      window.addEventListener('hidesign:navchange', () => {
+        window.__LAST_NAVCHANGE_ORDER__ = (window.HiDesignStore.get('order') || {}).code || 'none';
+      });
+    </script></body></html>`;
+    const syncCardDoc = buildPrototypeThumbnailSrcDoc({
+      html: syncTestHtml,
+      filePath: 'pickup.html',
+      initialStore: { order: { code: 'A101' }, '__hd_ls__:note': '初版备注' },
+    });
+    const msgListeners: Array<(ev: unknown) => void> = [];
+    const navChangeListeners: Array<() => void> = [];
+    const docAttrs = new Map<string, string>();
+    const docClasses = new Set<string>();
+    const styleEls = new Map<string, { id: string; textContent: string; parentNode: null }>([
+      ['hidesign-design-tokens', { id: 'hidesign-design-tokens', textContent: '', parentNode: null }],
+    ]);
+    const parentProxy = {};
+    const syncMockWin: Record<string, unknown> = {
+      origin: 'null',
+      parent: parentProxy,
+      location: { href: 'about:srcdoc', protocol: 'about:', search: '', hash: '' },
+      navigator: { onLine: true },
+      history: { pushState() {}, replaceState() {} },
+      Event: class { type: string; constructor(t: string) { this.type = t; } },
+      CustomEvent: class { type: string; detail: unknown; constructor(t: string, i?: { detail?: unknown }) { this.type = t; this.detail = i?.detail; } },
+      dispatchEvent(ev: { type: string }) {
+        if (ev?.type === 'hidesign:navchange') {
+          for (const fn of navChangeListeners) fn();
+        }
+      },
+      addEventListener(type: string, fn: (ev: unknown) => void) {
+        if (type === 'message') msgListeners.push(fn);
+        if (type === 'hidesign:navchange') navChangeListeners.push(fn as () => void);
+      },
+      removeEventListener() {},
+      setTimeout() { return 1; },
+      clearTimeout() {},
+      setInterval() { return 1; },
+      clearInterval() {},
+    };
+    const syncMockDoc: Record<string, unknown> = {
+      readyState: 'complete',
+      documentElement: {
+        setAttribute(k: string, v: string) { docAttrs.set(k, v); },
+        removeAttribute(k: string) { docAttrs.delete(k); },
+        getAttribute(k: string) { return docAttrs.get(k) ?? null; },
+        classList: {
+          add(c: string) { docClasses.add(c); },
+          remove(c: string) { docClasses.delete(c); },
+        },
+        appendChild(el: { id: string; textContent: string; parentNode: null }) {
+          if (el?.id) styleEls.set(el.id, el);
+        },
+      },
+      head: {
+        appendChild(el: { id: string; textContent: string; parentNode: null }) {
+          if (el?.id) styleEls.set(el.id, el);
+        },
+        querySelectorAll() { return []; },
+      },
+      body: { children: [], appendChild() {} },
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+      getElementById(id: string) { return styleEls.get(id) ?? null; },
+      createElement() { return { id: '', textContent: '', style: {}, parentNode: null, setAttribute() {} }; },
+      addEventListener() {},
+    };
+    const syncCtx = vm.createContext({
+      window: syncMockWin,
+      self: syncMockWin,
+      document: syncMockDoc,
+      navigator: syncMockWin.navigator,
+      history: syncMockWin.history,
+      location: syncMockWin.location,
+      Promise, Object, Array, String, Number, Boolean, Math, Date, RegExp, JSON, Error,
+      setTimeout: () => 1,
+      clearTimeout: () => {},
+    });
+    vm.runInContext(
+      `Object.defineProperty(globalThis, 'localStorage', { configurable: true, get: () => window.localStorage });
+       Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, get: () => window.sessionStorage });`,
+      syncCtx
+    );
+    for (const sc of extractAllInlineScripts(syncCardDoc)) {
+      vm.runInContext(sc, syncCtx);
+    }
+    const snapFn = syncMockWin.__SYNC_SNAPSHOT__ as () => { orderCode: string; note: string };
+    assert.deepEqual({ ...snapFn() }, { orderCode: 'A101', note: '初版备注' });
+
+    const livePayload = buildThumbnailLiveEnvSyncPayload({
+      html: syncTestHtml,
+      tokensCss: ':root { --bg: #111111; }',
+      tweaks: { densityScale: 1.1, fontMood: 'design-system', darkMode: true, themePolarity: 'dark' },
+      themePolarity: 'dark',
+      viewState: 'empty',
+      initialStore: { order: { code: 'B208' }, '__hd_ls__:note': '热美式少冰' },
+      locale: 'zh',
+    });
+    for (const fn of msgListeners) {
+      fn({ source: parentProxy, data: livePayload });
+    }
+    assert.deepEqual(
+      { ...snapFn() },
+      { orderCode: 'B208', note: '热美式少冰' },
+      'HIDESIGN_THUMB_SYNC_ENV must hot-update HiDesignStore & localStorage in 0ms without reloading OOPIF'
+    );
+    assert.equal(syncMockWin.__LAST_NAVCHANGE_ORDER__, 'B208', 'Must fire hidesign:navchange so JS-rendered screens re-render');
+    assert.equal(docAttrs.get('data-theme'), 'dark');
+    assert.equal(docClasses.has('dark'), true);
+    assert.equal(docAttrs.get('data-hidesign-state'), 'empty');
+  } finally {
+    globalThis.fetch = origFetch;
+    resetInMemoryParentFontCacheForTests();
+  }
 });

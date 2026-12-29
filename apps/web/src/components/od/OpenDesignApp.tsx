@@ -11229,6 +11229,7 @@ export const OpenDesignApp: React.FC<{
                 }
                 activeVersionByKey={activeProject.activeVersionByKey}
                 tokensCss={versionPreviewTokensCss}
+                tokensPending={activeTokensPending}
                 tweaks={activeProject.productGraph.tweaks}
                 allowExternalAssets={Boolean(
                   activeProject.productGraph.prototypeConfig?.allowExternalAssets
