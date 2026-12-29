@@ -3,6 +3,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { compressImageFileToDataUrl } from '../../lib/imageUtils';
 import { copyTextToClipboard } from '../../lib/clipboard';
+import {
+  hydrateMemoryFontCacheFromStorage,
+  prewarmWebFontsForHtml,
+} from '../../lib/parentFontCache';
 import { wrapDesignSystemSpecimenSrcDoc } from '../../lib/versionPreviewDoc';
 import { RawText, useI18n } from '../../lib/i18n';
 import { InfoTip } from './InfoTip';
@@ -385,13 +389,15 @@ export const DesignSystemPreviewModal: React.FC<{
       if (!opts?.preserveEditIframe) {
         setEditIframeKeyRev((v) => v + 1);
         setEditIframeSeedDoc(
-          buildCustomSpecimenHtml({
-            name: extracted.name || targetItem.name,
-            category: extracted.category || targetItem.category,
-            description: extracted.description,
-            tokensCss: loaded.tokensCss,
-            locale,
-          })
+          wrapDesignSystemSpecimenSrcDoc(
+            buildCustomSpecimenHtml({
+              name: extracted.name || targetItem.name,
+              category: extracted.category || targetItem.category,
+              description: extracted.description,
+              tokensCss: loaded.tokensCss,
+              locale,
+            })
+          )
         );
       }
       setConfirmClose(false);
@@ -447,8 +453,11 @@ export const DesignSystemPreviewModal: React.FC<{
       return;
     }
     let cancelled = false;
-    fetch(`/api/assets?designSystem=${encodeURIComponent(item.slug)}`, { cache: 'no-store' })
-      .then(async (r) => {
+    Promise.all([
+      fetch(`/api/assets?designSystem=${encodeURIComponent(item.slug)}`, { cache: 'no-store' }),
+      hydrateMemoryFontCacheFromStorage(),
+    ])
+      .then(async ([r]) => {
         const json = (await r.json().catch(() => null)) as {
           designSystem?: LoadedDesignSystemBundle;
           error?: string;
@@ -461,6 +470,12 @@ export const DesignSystemPreviewModal: React.FC<{
       .then((loaded) => {
         if (cancelled) return;
         if (!isNewTarget && isDirtyRef.current) return;
+        void prewarmWebFontsForHtml([
+          {
+            html: loaded.componentsHtml || '',
+            extraCssList: [loaded.tokensCss || ''],
+          },
+        ]);
         hydrateFromLoaded(item, loaded);
       })
       .catch((err) => {

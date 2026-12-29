@@ -38,6 +38,8 @@ import {
   resolveAutoGoogleFontResolution,
   resolveSynchronousWebFontHeadBlock,
   rewriteHtmlScriptsForSandboxLocation,
+  stripPreInlinedCssImportsInHtmlStyles,
+  stripPreInlinedCssImportsInStyleText,
 } from '@hidesign/open-design-kit/preview-runtime';
 
 export const THUMBNAIL_VIRTUAL_WIDTH = 1280;
@@ -979,8 +981,7 @@ function buildThumbnailReadonlyShimScript(opts: {
         var nextCompatCss = typeof msg.dsCompatCss === 'string' ? msg.dsCompatCss : '';
         var nextTweaksCss = typeof msg.tweaksCss === 'string' ? msg.tweaksCss : '';
         var rawTokensForFonts = typeof msg.rawTokensCss === 'string' ? msg.rawTokensCss : '';
-        var commitStylesAndTheme = function(){
-          if (curSeq !== __hdThumbSyncSeq) return;
+        var applyThemeAndCompatImmediate = function(){
           var d = document.documentElement;
           if (d && msg.themeAttrs && typeof msg.themeAttrs === 'object') {
             var ta = msg.themeAttrs;
@@ -1005,10 +1006,6 @@ function buildThumbnailReadonlyShimScript(opts: {
               }
             }
           }
-          if (nextTokensBody !== null) {
-            var tokEl = document.getElementById('hidesign-design-tokens');
-            if (tokEl && tokEl.textContent !== nextTokensBody) tokEl.textContent = nextTokensBody;
-          }
           var cmpEl = document.getElementById('hidesign-ds-compat');
           if (nextCompatCss) {
             if (!cmpEl) {
@@ -1021,6 +1018,20 @@ function buildThumbnailReadonlyShimScript(opts: {
             if (cmpEl.textContent !== nextCompatCss) cmpEl.textContent = nextCompatCss;
           } else if (cmpEl && cmpEl.textContent) {
             cmpEl.textContent = '';
+          }
+        };
+        var tokElCur = document.getElementById('hidesign-design-tokens');
+        var twElCur = document.getElementById('hidesign-user-tweaks');
+        var tokensChanged = nextTokensBody !== null && (!tokElCur || tokElCur.textContent !== nextTokensBody);
+        var prevTwCss = twElCur ? (twElCur.textContent || '') : '';
+        var tweaksChanged = prevTwCss !== nextTweaksCss;
+        var tweaksHasNewFont = tweaksChanged && /--(?:font(?:-[a-z0-9_-]+)?|mono)\s*:/i.test(nextTweaksCss);
+        var commitTokenAndTweaksStyles = function(){
+          if (curSeq !== __hdThumbSyncSeq) return;
+          applyThemeAndCompatImmediate();
+          if (nextTokensBody !== null) {
+            var tokEl = document.getElementById('hidesign-design-tokens');
+            if (tokEl && tokEl.textContent !== nextTokensBody) tokEl.textContent = nextTokensBody;
           }
           var twEl = document.getElementById('hidesign-user-tweaks');
           if (nextTweaksCss) {
@@ -1036,11 +1047,15 @@ function buildThumbnailReadonlyShimScript(opts: {
             twEl.textContent = '';
           }
         };
-        var fontCssSample = [nextTweaksCss, rawTokensForFonts].filter(Boolean).join('\\n');
+        var fontCssSample = [
+          tweaksHasNewFont ? nextTweaksCss : '',
+          tokensChanged ? rawTokensForFonts : '',
+        ].filter(Boolean).join('\\n');
         if (typeof ensureDynamicGoogleFonts === 'function' && fontCssSample) {
-          ensureDynamicGoogleFonts(fontCssSample, commitStylesAndTheme);
+          if (!tokensChanged) applyThemeAndCompatImmediate();
+          ensureDynamicGoogleFonts(fontCssSample, commitTokenAndTweaksStyles);
         } else {
-          commitStylesAndTheme();
+          commitTokenAndTweaksStyles();
         }
       } catch (_) {}
     });
@@ -1359,6 +1374,9 @@ export function buildPrototypeThumbnailSrcDoc(opts: BuildPrototypeThumbnailSrcDo
       requireCorsForAliases: autoFontResolution.aliases.length > 0,
     });
   }
+  if (syncWebFonts?.inlinedHrefs.size) {
+    doc = stripPreInlinedCssImportsInHtmlStyles(doc, syncWebFonts.inlinedHrefs);
+  }
   const autoWebFontLink = resolveAutoGoogleFontLinkTag(doc, [explicitTweaks, normTokens], {
     preInlined: Boolean(
       autoFontResolution.href && syncWebFonts?.inlinedHrefs.has(autoFontResolution.href)
@@ -1406,7 +1424,7 @@ export function buildPrototypeThumbnailSrcDoc(opts: BuildPrototypeThumbnailSrcDo
     htmlLessThumbAttrScript,
     autoWebFontLink,
     syncWebFonts?.styleTagsHtml || '',
-    `<style id="hidesign-design-tokens">${safeTokensCss}\n${BASE_TOKEN_ALIASES_CSS}\n${HIDESIGN_FONT_GATE_CSS}\nhtml{height:100%;}body{min-height:100%;}</style>`,
+    `<style id="hidesign-design-tokens">${stripPreInlinedCssImportsInStyleText(safeTokensCss, syncWebFonts?.inlinedHrefs)}\n${BASE_TOKEN_ALIASES_CSS}\n${HIDESIGN_FONT_GATE_CSS}\nhtml{height:100%;}body{min-height:100%;}</style>`,
     shimScript,
   ]
     .filter(Boolean)

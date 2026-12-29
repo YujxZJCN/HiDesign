@@ -29,6 +29,8 @@ import {
   resolveAutoGoogleFontResolution,
   resolveAutoGoogleFontsHref,
   resolveSynchronousWebFontHeadBlock,
+  stripPreInlinedCssImportsInHtmlStyles,
+  stripPreInlinedCssImportsInStyleText,
   type AutoGoogleFontResolution,
   type GoogleFontEntry,
   type RuntimeDynamicWebFontLoaderOptions,
@@ -54,6 +56,8 @@ export {
   resolveAutoGoogleFontResolution,
   resolveAutoGoogleFontsHref,
   resolveSynchronousWebFontHeadBlock,
+  stripPreInlinedCssImportsInHtmlStyles,
+  stripPreInlinedCssImportsInStyleText,
   type AutoGoogleFontResolution,
   type GoogleFontEntry,
   type RuntimeDynamicWebFontLoaderOptions,
@@ -1969,10 +1973,23 @@ function buildHiDesignRuntimeBridgeScript(
       });
     }
     if (msg.type === 'HIDESIGN_UPDATE_TOKENS' && msg.cssVars) {
-      // Clear initial static tweaks style block so removed properties truly revert
-      // to the Design System + prototype defaults instead of being shadowed by initial mount tweaks.
+      // Seed currently active initial font vars onto documentElement.style before clearing
+      // static #hidesign-user-tweaks so deferred ensureDynamicGoogleFonts swaps atomically
+      // without flashing base/system fallback fonts while the new typeface downloads.
       var tweaksEl = document.getElementById('hidesign-user-tweaks');
-      if (tweaksEl) tweaksEl.textContent = '';
+      if (tweaksEl && tweaksEl.textContent) {
+        var initFontRe = /(?:^|[;{]\s*)(--(?:font(?:-[a-z0-9_-]+)?|mono))\s*:\s*([^;{}]+)/gi;
+        var ifm;
+        while ((ifm = initFontRe.exec(tweaksEl.textContent)) !== null) {
+          var initFk = ifm[1].trim();
+          var initFv = ifm[2].replace(/\s*!important\s*$/i, '').trim();
+          if (initFk && initFv && !document.documentElement.style.getPropertyValue(initFk)) {
+            document.documentElement.style.setProperty(initFk, initFv);
+            dynamicAppliedTokenKeys[initFk] = true;
+          }
+        }
+        tweaksEl.textContent = '';
+      }
       var fontSamples = [];
       var deferredFontProps = [];
       var curFontSeq = ++fontTokenUpdateSeq;
@@ -4394,8 +4411,14 @@ function sanitizePrototypeMarkupOutsideRaw(html: string): string {
           const corsAttr = /\bcrossorigin\b/i.test(trimmed) ? '' : ' crossorigin="anonymous"';
           const selfClosing = /\/\s*$/.test(attrs) ? ' /' : '';
           if (/\b(?:media|onload)\s*=/i.test(trimmed)) {
-            if (corsAttr && /\bonload\s*=/i.test(trimmed)) {
-              return `<link${trimmed}${corsAttr}${selfClosing}>`;
+            if (corsAttr) {
+              const mediaMatch = /\bmedia\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(trimmed);
+              const mediaVal = (mediaMatch?.[1] ?? mediaMatch?.[2] ?? mediaMatch?.[3] ?? '')
+                .trim()
+                .toLowerCase();
+              if (!mediaVal || mediaVal === 'all' || /\bonload\s*=/i.test(trimmed)) {
+                return `<link${trimmed}${corsAttr}${selfClosing}>`;
+              }
             }
             return full;
           }
@@ -4414,10 +4437,18 @@ function mutePreInlinedFontLinksOutsideRaw(
     .map((seg) => {
       if (seg.isRaw) return seg.text;
       return seg.text.replace(/<link\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/gi, (full, attrs: string) => {
+        if (!/\brel\s*=\s*(?:"stylesheet"|'stylesheet'|stylesheet\b)/i.test(attrs)) return full;
         const hm = /\bhref\s*=\s*(?:"([^"]+)"|'([^']+)')/i.exec(attrs);
         const decodedHref = (hm?.[1] || hm?.[2] || '').replace(/&amp;/gi, '&').trim();
         if (!decodedHref || !inlinedHrefs.has(decodedHref)) return full;
-        return full.replace(/\s+onload="this\.media='all'"/i, '');
+        const trimmed = attrs.replace(/\s*\/\s*$/, '');
+        const selfClosing = /\/\s*$/.test(attrs) ? ' /' : '';
+        const corsAttr = /\bcrossorigin\b/i.test(trimmed) ? '' : ' crossorigin="anonymous"';
+        const cleaned = trimmed
+          .replace(/\s+onload\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
+          .replace(/\s+onerror\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
+          .replace(/\s+media\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+        return `<link${cleaned}${corsAttr} data-hd-font-inlined="1" media="print"${selfClosing}>`;
       });
     })
     .join('');
@@ -4579,7 +4610,10 @@ export function injectPreviewBridgesWithHooks(
         autoResolution: autoFontResolution,
       });
   if (syncWebFonts && syncWebFonts.inlinedHrefs.size > 0) {
-    html = mutePreInlinedFontLinksOutsideRaw(html, syncWebFonts.inlinedHrefs);
+    html = stripPreInlinedCssImportsInHtmlStyles(
+      mutePreInlinedFontLinksOutsideRaw(html, syncWebFonts.inlinedHrefs),
+      syncWebFonts.inlinedHrefs
+    );
   }
   const autoWebFontLink = resolveAutoGoogleFontLinkTag(
     html,
@@ -4596,7 +4630,10 @@ export function injectPreviewBridgesWithHooks(
     [explicitTweaksCss, designTokensCss],
     autoWebFontLink
   );
-  const safeTokensCss = hoistCssImportsInStyleText(escapeInjectCssStyleClose(designTokensCss));
+  const safeTokensCss = stripPreInlinedCssImportsInStyleText(
+    hoistCssImportsInStyleText(escapeInjectCssStyleClose(designTokensCss)),
+    syncWebFonts?.inlinedHrefs
+  );
   const tokenTag = `<style data-od-sandbox-shim id="hidesign-design-tokens">\n${safeTokensCss}\n</style>`;
   const preAuthorBootstrap = buildHiDesignPreAuthorBootstrapScript(
     filePath,
@@ -5298,9 +5335,9 @@ export function buildStreamingPreviewShellHtml(
     autoStreamFontLink,
     ...initialFontLinkTags,
     syncStreamWebFonts?.styleTagsHtml || '',
-    `<style data-od-sandbox-shim id="hidesign-design-tokens">\n${safeTokensCss}\n</style>`,
+    `<style data-od-sandbox-shim id="hidesign-design-tokens">\n${stripPreInlinedCssImportsInStyleText(safeTokensCss, syncStreamWebFonts?.inlinedHrefs)}\n</style>`,
     HIDESIGN_TOKEN_ALIASES_STYLE,
-    `<style data-od-sandbox-shim id="hidesign-stream-author-styles">\n${hoistCssImportsInStyleText(authorStyles.join('\n'))}\n</style>`,
+    `<style data-od-sandbox-shim id="hidesign-stream-author-styles">\n${stripPreInlinedCssImportsInStyleText(hoistCssImportsInStyleText(authorStyles.join('\n')), syncStreamWebFonts?.inlinedHrefs)}\n</style>`,
     `<style data-od-sandbox-shim id="hidesign-ds-compat">\n${safeStreamCompatCss}\n</style>`,
     safeTweaksCss.trim()
       ? `<style data-od-sandbox-shim id="hidesign-user-tweaks">\n${safeTweaksCss}\n</style>`

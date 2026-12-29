@@ -25,6 +25,7 @@ import {
 } from '@hidesign/open-design-kit/preview-runtime';
 
 const FONT_CACHE_NAME = 'hidesign-webfont-v1';
+const FONT_CACHE_STORAGE_MARKER_KEY = 'hidesign:webfont-cache-v1';
 const ALLOWED_CSS_URL_RE = /^https:\/\/(?:fonts\.googleapis\.com|fonts\.bunny\.net)\/css2?\?/i;
 const EXTERNAL_NON_CACHEABLE_FONT_URL_RE =
   /^https:\/\/(?:use\.typekit\.net|fonts\.font\.im)\b/i;
@@ -41,6 +42,86 @@ const dataUriPromiseByBinaryUrl = new Map<string, Promise<string | null>>();
 const resolvedCssTextByHref = new Map<string, string>();
 const resolvedDataUriByBinaryUrl = new Map<string, string>();
 let storageHydrationPromise: Promise<void> | null = null;
+let storageHydrationSettled = false;
+const storageHydrationListeners = new Set<() => void>();
+
+function setPersistentFontCachePresenceMarker(present: boolean): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    if (present) {
+      window.localStorage.setItem(FONT_CACHE_STORAGE_MARKER_KEY, '1');
+    } else {
+      window.localStorage.removeItem(FONT_CACHE_STORAGE_MARKER_KEY);
+    }
+  } catch {
+    // ignore restricted storage environments
+  }
+}
+
+function hasPersistentFontCachePresenceMarker(): boolean {
+  try {
+    if (typeof window === 'undefined' || !('caches' in window) || !window.caches) {
+      return false;
+    }
+    return window.localStorage?.getItem(FONT_CACHE_STORAGE_MARKER_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function notifyStorageHydrationSettled(): void {
+  if (storageHydrationSettled) return;
+  storageHydrationSettled = true;
+  if (storageHydrationListeners.size === 0) return;
+  const copy = Array.from(storageHydrationListeners);
+  storageHydrationListeners.clear();
+  for (const listener of copy) {
+    try {
+      listener();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+/**
+ * Returns `true` on browser reload when persistent `CacheStorage` is known to hold cached webfont
+ * entries and `hydrateMemoryFontCacheFromStorage()` is still hydrating them into synchronous RAM
+ * (~5–15ms). Returns `false` on SSR, cold profiles, and once RAM hydration has settled.
+ */
+export function isParentFontCacheHydrating(): boolean {
+  if (storageHydrationSettled) return false;
+  return hasPersistentFontCachePresenceMarker();
+}
+
+/**
+ * Subscribes to completion of initial `CacheStorage` -> RAM font cache hydration (with a 150ms
+ * fail-safe cap so degraded browser storage backends can never stall preview mounting).
+ */
+export function subscribeParentFontCacheHydration(onSettled: () => void): () => void {
+  if (!isParentFontCacheHydrating()) {
+    onSettled();
+    return () => undefined;
+  }
+  void hydrateMemoryFontCacheFromStorage();
+  let fired = false;
+  const fire = () => {
+    if (fired) return;
+    fired = true;
+    clearTimeout(safetyTimer);
+    storageHydrationListeners.delete(fire);
+    onSettled();
+  };
+  const safetyTimer = setTimeout(() => {
+    notifyStorageHydrationSettled();
+    fire();
+  }, 150);
+  storageHydrationListeners.add(fire);
+  return () => {
+    clearTimeout(safetyTimer);
+    storageHydrationListeners.delete(fire);
+  };
+}
 
 function recordResolvedFontStylesheet(href: string, cssText: string): void {
   if (!href || !cssText) return;
@@ -71,7 +152,11 @@ function recordResolvedFontBinaryDataUri(binaryUrl: string, dataUri: string): vo
 const BASE_CODE_POINTS: readonly number[] = (() => {
   const pts: number[] = [];
   for (let cp = 0x20; cp <= 0x7e; cp += 1) pts.push(cp);
-  for (const ch of '−¥€£¢·•—–…‘’“”‹›«»°±×÷→←↑↓↗↘↙↖↔↕✓✔✕✖✗✘★☆♥♦⚡⚠⌘⌥⇧⏎↵⇥␣№℗™®©§¶†‡‰‱éĀ') {
+  // Keep unconditional base codepoints strictly within Google Fonts' `latin` unicode-range
+  // (U+0000-00FF, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212) so pure English/CJK pages
+  // never download unused `latin-ext` (U+0100+) or `cyrillic` (U+2116) .woff2 files unless the
+  // document's actual sampleText contains characters from those subsets.
+  for (const ch of '−¥€£¢·•—–…‘’“”‹›«»°±×÷↑↓™®©§¶‰é') {
     const cp = ch.codePointAt(0);
     if (cp !== undefined) pts.push(cp);
   }
@@ -186,6 +271,7 @@ async function fetchFontStylesheetCached(href: string): Promise<string | null> {
                 headers: { 'Content-Type': 'text/css; charset=utf-8' },
               })
             );
+            setPersistentFontCachePresenceMarker(true);
           } catch {
             // ignore quota failure
           }
@@ -265,6 +351,7 @@ async function fetchFontBinaryDataUriCached(binaryUrl: string): Promise<string |
                 headers: { 'Content-Type': mime },
               })
             );
+            setPersistentFontCachePresenceMarker(true);
           } catch {
             // ignore quota failure
           }
@@ -297,9 +384,9 @@ async function fetchFontBinaryDataUriCached(binaryUrl: string): Promise<string |
 export function hydrateMemoryFontCacheFromStorage(): Promise<void> {
   if (storageHydrationPromise) return storageHydrationPromise;
   storageHydrationPromise = (async () => {
-    const cache = await openFontCacheStorage();
-    if (!cache || typeof cache.keys !== 'function') return;
     try {
+      const cache = await openFontCacheStorage();
+      if (!cache || typeof cache.keys !== 'function') return;
       const keys = await cache.keys();
       const slice = keys.slice(0, MAX_IN_MEMORY_BINARIES + MAX_IN_MEMORY_STYLESHEETS);
       const stagedSheets: Array<[string, string]> = [];
@@ -345,11 +432,87 @@ export function hydrateMemoryFontCacheFromStorage(): Promise<void> {
       for (const [cssUrl, cssTxt] of stagedSheets) {
         recordResolvedFontStylesheet(cssUrl, cssTxt);
       }
+      if (resolvedCssTextByHref.size > 0 && resolvedDataUriByBinaryUrl.size > 0) {
+        setPersistentFontCachePresenceMarker(true);
+      } else if (keys.length === 0) {
+        setPersistentFontCachePresenceMarker(false);
+      }
     } catch {
       // ignore CacheStorage enumeration failure
+    } finally {
+      notifyStorageHydrationSettled();
     }
   })();
   return storageHydrationPromise;
+}
+
+interface CandidateFontFaceBlock {
+  body: string;
+  binaryUrl: string;
+}
+
+/**
+ * Collapses multi-weight `@font-face` blocks that share the exact same variable-font `binaryUrl`,
+ * `font-family`, `font-style`, `font-stretch`, and `unicode-range` into a single CSS Fonts Level 4
+ * weight-range `@font-face` rule (`font-weight: <min> <max>;`), eliminating 4x–10x duplicate base64
+ * `.woff2` strings per card while enabling true intermediate variable weights (e.g. `750`).
+ */
+function mergeVariableFontFaceCandidateBlocks(
+  blocks: readonly CandidateFontFaceBlock[]
+): CandidateFontFaceBlock[] {
+  if (blocks.length <= 1) return [...blocks];
+  const merged: Array<
+    CandidateFontFaceBlock & {
+      minWeight: number | null;
+      maxWeight: number | null;
+    }
+  > = [];
+  const indexByKey = new Map<string, number>();
+
+  for (const blk of blocks) {
+    const fam =
+      (/\bfont-family\s*:\s*["']?([^;"']+)["']?\s*;/i.exec(blk.body)?.[1] || '')
+        .trim()
+        .toLowerCase();
+    const style =
+      (/\bfont-style\s*:\s*([^;]+);/i.exec(blk.body)?.[1] || 'normal')
+        .trim()
+        .toLowerCase();
+    const stretch =
+      (/\bfont-stretch\s*:\s*([^;]+);/i.exec(blk.body)?.[1] || '100%')
+        .trim()
+        .toLowerCase();
+    const range = (/\bunicode-range\s*:\s*([^;]+);?/i.exec(blk.body)?.[1] || '').trim();
+    const weightMatch = /\bfont-weight\s*:\s*(\d{2,4})(?:\s+(\d{2,4}))?\s*;/i.exec(blk.body);
+
+    if (!fam || !weightMatch) {
+      merged.push({ ...blk, minWeight: null, maxWeight: null });
+      continue;
+    }
+    const w1 = Number(weightMatch[1]);
+    const w2 = weightMatch[2] ? Number(weightMatch[2]) : w1;
+    const minW = Math.min(w1, w2);
+    const maxW = Math.max(w1, w2);
+    const key = `${fam}|${style}|${stretch}|${range}|${blk.binaryUrl}`;
+    const existingIdx = indexByKey.get(key);
+    if (existingIdx === undefined) {
+      indexByKey.set(key, merged.length);
+      merged.push({ ...blk, minWeight: minW, maxWeight: maxW });
+    } else {
+      const target = merged[existingIdx];
+      target.minWeight = Math.min(target.minWeight ?? minW, minW);
+      target.maxWeight = Math.max(target.maxWeight ?? maxW, maxW);
+      const nextWeightStr =
+        target.minWeight === target.maxWeight
+          ? String(target.minWeight)
+          : `${target.minWeight} ${target.maxWeight}`;
+      target.body = target.body.replace(
+        /\bfont-weight\s*:\s*[^;]+;/i,
+        `font-weight: ${nextWeightStr};`
+      );
+    }
+  }
+  return merged.map(({ body, binaryUrl }) => ({ body, binaryUrl }));
 }
 
 /**
@@ -418,6 +581,7 @@ export async function resolveInlinedWebFontCssForSandbox(
   }
 
   if (candidateBlocks.length === 0) return null;
+  candidateBlocks = mergeVariableFontFaceCandidateBlocks(candidateBlocks);
 
   const resolvedBlocks = await Promise.all(
     candidateBlocks.map(async ({ body, binaryUrl }) => {
@@ -440,9 +604,109 @@ export async function resolveInlinedWebFontCssForSandbox(
 const STATIC_HTML_RAW_BLOCK_RE =
   /<!--[\s\S]*?(?:-->|$)|<script\b(?:"[^"]*"|'[^']*'|[^>"'])*>([\s\S]*?)(?:<\/script\s*>|$)|<style\b(?:"[^"]*"|'[^']*'|[^>"'])*>([\s\S]*?)(?:<\/style\s*>|$)/gi;
 
+const NAMED_HTML_ENTITIES: Readonly<Record<string, string>> = {
+  nbsp: ' ',
+  lsaquo: '‹',
+  rsaquo: '›',
+  laquo: '«',
+  raquo: '»',
+  times: '×',
+  divide: '÷',
+  middot: '·',
+  bull: '•',
+  ndash: '–',
+  mdash: '—',
+  hellip: '…',
+  lsquo: '‘',
+  rsquo: '’',
+  ldquo: '“',
+  rdquo: '”',
+  yen: '¥',
+  euro: '€',
+  pound: '£',
+  cent: '¢',
+  copy: '©',
+  reg: '®',
+  trade: '™',
+  deg: '°',
+  plusmn: '±',
+  minus: '−',
+  rarr: '→',
+  larr: '←',
+  uarr: '↑',
+  darr: '↓',
+  harr: '↔',
+  hearts: '♥',
+  diams: '♦',
+  eacute: 'é',
+  egrave: 'è',
+  ecirc: 'ê',
+  euml: 'ë',
+  aacute: 'á',
+  agrave: 'à',
+  acirc: 'â',
+  auml: 'ä',
+  atilde: 'ã',
+  aring: 'å',
+  iacute: 'í',
+  oacute: 'ó',
+  ouml: 'ö',
+  uacute: 'ú',
+  uuml: 'ü',
+  ntilde: 'ñ',
+  ccedil: 'ç',
+  szlig: 'ß',
+  oelig: 'œ',
+  aelig: 'æ',
+};
+
+function safeFromCodePoint(cp: number, fallback: string): string {
+  if (!Number.isFinite(cp) || cp <= 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
+    return fallback;
+  }
+  try {
+    return String.fromCodePoint(cp);
+  } catch {
+    return fallback;
+  }
+}
+
+function decodeHtmlEntitiesForFontSample(raw: string): string {
+  if (!raw || raw.indexOf('&') === -1) return raw;
+  return raw.replace(
+    /&(?:#(\d{1,7})|#x([0-9a-fA-F]{1,6})|([a-zA-Z]{2,10}));/g,
+    (full, dec?: string, hex?: string, named?: string) => {
+      if (dec) return safeFromCodePoint(parseInt(dec, 10), full);
+      if (hex) return safeFromCodePoint(parseInt(hex, 16), full);
+      if (named) {
+        const hit = NAMED_HTML_ENTITIES[named.toLowerCase()];
+        if (hit) return hit;
+      }
+      return full;
+    }
+  );
+}
+
+function decodeJsEscapesForFontSample(raw: string): string {
+  if (!raw || raw.indexOf('\\u') === -1) return raw;
+  return raw.replace(
+    /\\u(?:\{([0-9a-fA-F]{1,6})\}|([0-9a-fA-F]{4}))/g,
+    (full, braced?: string, fixed?: string) =>
+      safeFromCodePoint(parseInt(braced || fixed || '0', 16), full)
+  );
+}
+
+function decodeCssContentEscapesForFontSample(raw: string): string {
+  if (!raw || raw.indexOf('\\') === -1) return raw;
+  return raw.replace(/\\([0-9a-fA-F]{1,6})\s?/g, (full, hex: string) =>
+    safeFromCodePoint(parseInt(hex, 16), full)
+  );
+}
+
 /**
  * Extracts up to `MAX_SAMPLE_CHARS` unique visible characters from raw HTML (including attribute
- * labels and non-ASCII characters inside `<script>` string literals for JS-rendered prototypes).
+ * labels, decoded HTML entities, CSS `content: "..."` pseudo-element glyphs, and non-ASCII /
+ * `\uXXXX`-escaped glyphs inside `<script>` string literals for JS-rendered prototypes).
  */
 export function extractStaticWebFontSampleText(html: string, extraSampleText = ''): string {
   const seen = new Set<string>();
@@ -470,9 +734,9 @@ export function extractStaticWebFontSampleText(html: string, extraSampleText = '
       const attrRe = /\b(?:placeholder|aria-label|title|value)\s*=\s*(?:"([^"]+)"|'([^']+)')/gi;
       let am: RegExpExecArray | null;
       while ((am = attrRe.exec(chunk)) !== null && out.length < MAX_SAMPLE_CHARS) {
-        pushUnique(am[1] || am[2] || '');
+        pushUnique(decodeHtmlEntitiesForFontSample(am[1] || am[2] || ''));
       }
-      const textOnly = chunk.replace(/<[^>]+>/g, ' ');
+      const textOnly = decodeHtmlEntitiesForFontSample(chunk.replace(/<[^>]+>/g, ' '));
       pushUnique(textOnly);
     };
 
@@ -481,9 +745,16 @@ export function extractStaticWebFontSampleText(html: string, extraSampleText = '
         scanMarkupChunk(html.slice(lastIdx, m.index));
       }
       const scriptBody = m[1];
+      const styleBody = m[2];
       if (scriptBody) {
-        // Capture all CJK & typographic non-ASCII glyphs rendered dynamically by author <script>
-        pushUnique(scriptBody, true);
+        // Capture all CJK & typographic non-ASCII glyphs (including \uXXXX escapes) rendered dynamically by author <script>
+        pushUnique(decodeJsEscapesForFontSample(scriptBody), true);
+      } else if (styleBody && /\bcontent\s*:/i.test(styleBody)) {
+        const contentRe = /\bcontent\s*:\s*(?:"((?:\\.|[^"\\])+)"|'((?:\\.|[^'\\])+)')/gi;
+        let cm: RegExpExecArray | null;
+        while ((cm = contentRe.exec(styleBody)) !== null && out.length < MAX_SAMPLE_CHARS) {
+          pushUnique(decodeCssContentEscapesForFontSample(cm[1] || cm[2] || ''));
+        }
       }
       lastIdx = m.index + m[0].length;
       if (m[0].length === 0) STATIC_HTML_RAW_BLOCK_RE.lastIndex += 1;
@@ -494,7 +765,7 @@ export function extractStaticWebFontSampleText(html: string, extraSampleText = '
   }
 
   if (extraSampleText) {
-    pushUnique(extraSampleText);
+    pushUnique(decodeJsEscapesForFontSample(decodeHtmlEntitiesForFontSample(extraSampleText)));
   }
   return out;
 }
@@ -761,7 +1032,7 @@ function resolveSynchronousWebFontHeadBlockFromRam(
       continue;
     }
     const faceRe = /@font-face\s*\{([^}]*)\}/gi;
-    const matchingRulesForHref: string[] = [];
+    const rawCandidatesForHref: CandidateFontFaceBlock[] = [];
     let missingSlice = false;
     let sawCandidate = false;
     let m: RegExpExecArray | null;
@@ -782,11 +1053,26 @@ function resolveSynchronousWebFontHeadBlockFromRam(
       const binUrl = (urlMatch?.[1] || urlMatch?.[2] || urlMatch?.[3] || '').trim();
       if (!binUrl || !ALLOWED_BINARY_URL_RE.test(binUrl)) continue;
       sawCandidate = true;
-      const dataUri = resolvedDataUriByBinaryUrl.get(binUrl);
-      if (!dataUri) {
+      if (!resolvedDataUriByBinaryUrl.has(binUrl)) {
         missingSlice = true;
         break;
       }
+      rawCandidatesForHref.push({ body, binaryUrl: binUrl });
+      if (rawCandidatesForHref.length >= MAX_SLICES_PER_REQUEST) break;
+    }
+
+    if (missingSlice || !sawCandidate || rawCandidatesForHref.length === 0) {
+      if (isBrowser && missingSlice) {
+        void resolveInlinedWebFontCssForSandbox(href, sampleText, activeFamilyList);
+      }
+      continue;
+    }
+
+    const mergedCandidates = mergeVariableFontFaceCandidateBlocks(rawCandidatesForHref);
+    const matchingRulesForHref: string[] = [];
+    for (const { body, binaryUrl } of mergedCandidates) {
+      const dataUri = resolvedDataUriByBinaryUrl.get(binaryUrl);
+      if (!dataUri) continue;
       const inlinedBody = body
         .replace(/\burl\(\s*(?:"[^"]+"|'[^']+'|[^)\s'"]+)\s*\)/i, `url("${dataUri}")`)
         .replace(/\bfont-display\s*:\s*[^;]+;?/i, 'font-display: block;');
@@ -795,13 +1081,7 @@ function resolveSynchronousWebFontHeadBlockFromRam(
       );
       if (inlinedRules.length + matchingRulesForHref.length >= MAX_SLICES_PER_REQUEST) break;
     }
-
-    if (missingSlice || !sawCandidate || matchingRulesForHref.length === 0) {
-      if (isBrowser && missingSlice) {
-        void resolveInlinedWebFontCssForSandbox(href, sampleText, activeFamilyList);
-      }
-      continue;
-    }
+    if (matchingRulesForHref.length === 0) continue;
 
     inlinedHrefs.add(href);
     inlinedRules.push(...matchingRulesForHref);
@@ -923,6 +1203,9 @@ export function resetInMemoryParentFontCacheForTests(): void {
   resolvedCssTextByHref.clear();
   resolvedDataUriByBinaryUrl.clear();
   storageHydrationPromise = null;
+  storageHydrationSettled = false;
+  storageHydrationListeners.clear();
+  setPersistentFontCachePresenceMarker(false);
   bumpSynchronousWebFontCacheEpoch();
 }
 

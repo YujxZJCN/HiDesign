@@ -11,6 +11,10 @@ import {
   type WorkspaceBrandAssetRecord,
 } from '@hidesign/shared';
 import {
+  isParentFontCacheHydrating,
+  subscribeParentFontCacheHydration,
+} from '../../lib/parentFontCache';
+import {
   buildPrototypeThumbnailSrcDoc,
   buildSketchThumbnailPreview,
   computeThumbnailViewportScale,
@@ -390,6 +394,15 @@ export const ProjectThumbnailCover: React.FC<ProjectThumbnailCoverProps> = React
   }, [isPrototypeCover, isNearViewport]);
 
   const allowExternalAssets = Boolean(productGraph?.prototypeConfig?.allowExternalAssets);
+  const [fontCacheHydrating, setFontCacheHydrating] = useState(false);
+  useIsomorphicLayoutEffect(() => {
+    if (!isPrototypeCover || !isParentFontCacheHydrating()) return;
+    setFontCacheHydrating(true);
+    return subscribeParentFontCacheHydration(() => {
+      setFontCacheHydrating(false);
+    });
+  }, [isPrototypeCover]);
+  const effectiveTokensPending = tokensPending || fontCacheHydrating;
   const resolvedScreenFilePath =
     (filePath && filePath.trim()) ||
     productGraph?.prototypeConfig?.entryFilePath ||
@@ -399,9 +412,25 @@ export const ProjectThumbnailCover: React.FC<ProjectThumbnailCoverProps> = React
     () => [tokensCss, brandFontCss].filter(Boolean).join('\n'),
     [tokensCss, brandFontCss]
   );
+  const brandAssetsSig = useMemo(
+    () =>
+      brandAssets && brandAssets.length > 0 && html.includes('brand-asset://')
+        ? brandAssets.map((a) => `${a.slug}:${a.updatedAt}`).join('|')
+        : '',
+    [brandAssets, html]
+  );
+  const tweaksSig = useMemo(() => (tweaks ? JSON.stringify(tweaks) : ''), [tweaks]);
+  const mountedThumbDocRef = useRef<{ sig: string; srcDoc: string } | null>(null);
+  if (!isPrototypeCover || !isNearViewport) {
+    mountedThumbDocRef.current = null;
+  }
   const safeHtml = useMemo(() => {
-    if (!isPrototypeCover || !isNearViewport || tokensPending) return '';
-    return buildPrototypeThumbnailSrcDoc({
+    if (!isPrototypeCover || !isNearViewport || effectiveTokensPending) return '';
+    const sig = `${resolvedScreenFilePath}|${allowExternalAssets ? 1 : 0}|${designSystemOverride ? 1 : 0}|${isEn ? 'en' : 'zh'}|${tweaksSig}|${brandAssetsSig}|${combinedTokensCss}|${html}`;
+    if (mountedThumbDocRef.current && mountedThumbDocRef.current.sig === sig) {
+      return mountedThumbDocRef.current.srcDoc;
+    }
+    const built = buildPrototypeThumbnailSrcDoc({
       html,
       tokensCss: combinedTokensCss,
       tweaks,
@@ -411,15 +440,21 @@ export const ProjectThumbnailCover: React.FC<ProjectThumbnailCoverProps> = React
       allowExternalAssets,
       designSystemOverride,
     });
+    if (typeof window !== 'undefined' && built && !isParentFontCacheHydrating()) {
+      mountedThumbDocRef.current = { sig, srcDoc: built };
+    }
+    return built;
   }, [
     isPrototypeCover,
     isNearViewport,
-    tokensPending,
+    effectiveTokensPending,
     html,
     combinedTokensCss,
     tweaks,
+    tweaksSig,
     resolvedScreenFilePath,
     brandAssets,
+    brandAssetsSig,
     isEn,
     allowExternalAssets,
     designSystemOverride,
@@ -448,7 +483,7 @@ export const ProjectThumbnailCover: React.FC<ProjectThumbnailCoverProps> = React
           thumbDark ? 'bg-[#141413]' : 'bg-[#f8f8f7]'
         }`}
       >
-        {!tokensPending && safeHtml && (
+        {!effectiveTokensPending && safeHtml && (
           <div
             className="pointer-events-none absolute top-0 left-0 origin-top-left"
             style={{

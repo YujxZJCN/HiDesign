@@ -272,7 +272,11 @@ import {
   type ToastLayoutStyle,
   type ViewportRect,
 } from '../../lib/toastLayout';
-import { installParentWebFontCacheResponder } from '../../lib/parentFontCache';
+import {
+  installParentWebFontCacheResponder,
+  isParentFontCacheHydrating,
+  subscribeParentFontCacheHydration,
+} from '../../lib/parentFontCache';
 import {
   findDesignSystemBySlug,
   formatDesignSystemFullName,
@@ -1499,6 +1503,14 @@ export const OpenDesignApp: React.FC<{
     };
   }, [clearPendingDebouncedUrlSync]);
 
+  const [fontCacheHydrating, setFontCacheHydrating] = useState(false);
+  useIsomorphicLayoutEffect(() => {
+    if (!isParentFontCacheHydrating()) return;
+    setFontCacheHydrating(true);
+    return subscribeParentFontCacheHydration(() => {
+      setFontCacheHydrating(false);
+    });
+  }, []);
   useEffect(() => installParentWebFontCacheResponder(), []);
 
   const syncUrlPath = useCallback(
@@ -3116,13 +3128,15 @@ export const OpenDesignApp: React.FC<{
         ? designBundle.tokensCss
         : '';
   const activeProjectDesignMd = bundleMatchesActiveSlug ? designBundle.designMd : '';
-  const activeTokensPending = Boolean(
-    normalizedActiveDsSlug &&
-      !bundleMatchesActiveSlug &&
-      !hasCachedSlugTokens &&
-      !failedDesignBundleSlugs[normalizedActiveDsSlug] &&
-      !(legacyProjectBundleMatches && designBundle.tokensCss)
-  );
+  const activeTokensPending =
+    fontCacheHydrating ||
+    Boolean(
+      normalizedActiveDsSlug &&
+        !bundleMatchesActiveSlug &&
+        !hasCachedSlugTokens &&
+        !failedDesignBundleSlugs[normalizedActiveDsSlug] &&
+        !(legacyProjectBundleMatches && designBundle.tokensCss)
+    );
   const versionPreviewTokensCss = useMemo(
     () => [activeProjectTokensCss, brandFontCss].filter(Boolean).join('\n'),
     [activeProjectTokensCss, brandFontCss]

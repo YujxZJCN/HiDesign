@@ -175,6 +175,7 @@ import {
   matchesDesignSystemFilters,
 } from '../../lib/designSystemDisplay';
 import { RawText, translateUiText, useI18n } from '../../lib/i18n';
+import { isParentFontCacheHydrating } from '../../lib/parentFontCache';
 import { isDarkHtmlSrcDoc } from '../../lib/thumbnailScale';
 import type {
   ProjectRightWorkspaceUrlSnapshot,
@@ -3288,13 +3289,15 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       });
       const doc = reloadRev > 0 ? `${baseDoc}\n<!-- od-sync-rev:${reloadRev} -->` : baseDoc;
       const entry = { srcDoc: doc, hash: quickContentHash(doc), reloadRev };
-      cache.set(fp, {
-        rawHtml: html,
-        ...entry,
-        storeRev: curStoreRev,
-        query: entryQuery,
-        hashFrag: entryHash,
-      });
+      if (!isParentFontCacheHydrating()) {
+        cache.set(fp, {
+          rawHtml: html,
+          ...entry,
+          storeRev: curStoreRev,
+          query: entryQuery,
+          hashFrag: entryHash,
+        });
+      }
       out[fp] = entry;
     }
     return out;

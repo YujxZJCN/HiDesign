@@ -20,6 +20,7 @@ import {
 import {
   buildStreamingPreviewShellHtml,
   injectHiDesignPreviewBridges,
+  injectReadOnlyPreviewBridges,
   rewriteInlineScriptForSandboxLocation,
   stampSourceIds,
 } from '../packages/open-design-kit/src/edit-mode/inject.ts';
@@ -35,8 +36,11 @@ import {
 } from '../apps/web/src/lib/versionPreviewDoc.ts';
 import {
   extractStaticWebFontSampleText,
+  hydrateMemoryFontCacheFromStorage,
+  isParentFontCacheHydrating,
   prewarmWebFontsForHtml,
   resetInMemoryParentFontCacheForTests,
+  subscribeParentFontCacheHydration,
 } from '../apps/web/src/lib/parentFontCache.ts';
 import {
   buildInteractiveMultiPageBundleHtml,
@@ -3286,6 +3290,424 @@ test('Zero-FOUT synchronous <head> @font-face inlining across all hosts, JS-rend
     assert.equal(docAttrs.get('data-theme'), 'dark');
     assert.equal(docClasses.has('dark'), true);
     assert.equal(docAttrs.get('data-hidesign-state'), 'empty');
+  } finally {
+    globalThis.fetch = origFetch;
+    resetInMemoryParentFontCacheForTests();
+  }
+});
+
+test('Review hardening: variable-font @font-face deduplication, pre-inlined @import & media="all" muting, entity/escape/CSS-content sampling, A->B->A fontMood decode guard, zero double-jump tweaks, pre-DCL Typekit error capture, warm reload hydration gate & specimen/PDF contracts', async () => {
+  resetInMemoryParentFontCacheForTests();
+  const origFetch = globalThis.fetch;
+
+  try {
+    // 1. Static sample extraction decodes HTML entities, JS \uXXXX/\u{...} escapes, and CSS ::before/::after content strings
+    const encodedHtml = `<!doctype html><html><head><style>
+      .pill::before { content: "【特供】"; }
+      .crumb::after { content: "\\203a"; }
+    </style></head><body aria-label="Caf&eacute;">
+      <h1>&#20080;&#21333;&#x8bb0;&#x5f55; &lsaquo;</h1>
+      <script>const cta = "\\u518d\\u6b21\\u8d2d\\u4e70 \\u{70d8}";</script>
+    </body></html>`;
+    const decodedSample = extractStaticWebFontSampleText(encodedHtml);
+    for (const ch of ['【', '特', '供', '›', 'é', '买', '单', '记', '录', '‹', '再', '次', '购', '烘']) {
+      assert.ok(
+        decodedSample.includes(ch),
+        `extractStaticWebFontSampleText must decode '${ch}' from entities/escapes/CSS content (got ${decodedSample})`
+      );
+    }
+
+    // 2. Variable-font multi-weight @font-face blocks sharing identical binaryUrl collapse into 1 CSS Fonts L4 weight-range rule
+    //    while static fonts with distinct binaryUrls stay separate, AND pre-inlined @import + <link media="all"> are neutralized
+    const fakeVarWoff2 = new Uint8Array([0x77, 0x4f, 0x46, 0x32, 0x11, 0x22]);
+    const fetchedBinaryUrls: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const u = String(input);
+      if (u.includes('fonts.googleapis.com/css2')) {
+        const css = [
+          // 5 discrete weights pointing to the SAME variable .woff2 binary + unused latin-ext & cyrillic slices
+          ...[400, 500, 600, 700, 800].map(
+            (w) =>
+              `@font-face { font-family: 'Mona Sans'; font-style: normal; font-weight: ${w}; font-stretch: 100%; font-display: swap; src: url(https://fonts.gstatic.com/s/monasans/v4/var-latin.woff2) format('woff2'); unicode-range: U+0000-00FF, U+2000-206F; }`
+          ),
+          `@font-face { font-family: 'Mona Sans'; font-style: normal; font-weight: 400; font-display: swap; src: url(https://fonts.gstatic.com/s/monasans/v4/unused-cyrillic.woff2) format('woff2'); unicode-range: U+0400-045F, U+2116; }`,
+          `@font-face { font-family: 'Mona Sans'; font-style: normal; font-weight: 400; font-display: swap; src: url(https://fonts.gstatic.com/s/monasans/v4/unused-latin-ext.woff2) format('woff2'); unicode-range: U+0100-02BA, U+2020; }`,
+          // 2 static weights with DISTINCT binaryUrls must remain separate
+          `@font-face { font-family: 'Roboto'; font-style: normal; font-weight: 400; font-display: swap; src: url(https://fonts.gstatic.com/s/roboto/v30/static-400.woff2) format('woff2'); unicode-range: U+0000-00FF; }`,
+          `@font-face { font-family: 'Roboto'; font-style: normal; font-weight: 700; font-display: swap; src: url(https://fonts.gstatic.com/s/roboto/v30/static-700.woff2) format('woff2'); unicode-range: U+0000-00FF; }`,
+        ].join('\n');
+        return new Response(css, { status: 200, headers: { 'Content-Type': 'text/css' } });
+      }
+      if (u.includes('fonts.gstatic.com/')) {
+        fetchedBinaryUrls.push(u);
+        return new Response(fakeVarWoff2.buffer.slice(0), {
+          status: 200,
+          headers: { 'Content-Type': 'font/woff2' },
+        });
+      }
+      throw new Error(`Unexpected fetch in test: ${u}`);
+    }) as typeof fetch;
+
+    const gHref =
+      'https://fonts.googleapis.com/css2?family=Mona+Sans:wght@400;500;600;700;800&family=Roboto:wght@400;700&display=swap';
+    const importAndMediaAllHtml = `<!doctype html><html><head>
+      <link rel="stylesheet" href="${gHref}" media="all">
+      <style>
+        @import url("${gHref}");
+        body { font-family: "Mona Sans", "Roboto", sans-serif; }
+      </style>
+    </head><body><button>‹ 今日出炉 ¥16 ›</button></body></html>`;
+
+    await prewarmWebFontsForHtml([{ html: importAndMediaAllHtml }]);
+    assert.equal(
+      fetchedBinaryUrls.some((u) => u.includes('unused-cyrillic') || u.includes('unused-latin-ext')),
+      false,
+      `Pure English/CJK document must not download unused cyrillic or latin-ext .woff2 files (fetched: ${fetchedBinaryUrls.join(', ')})`
+    );
+
+    const warmThumb = buildPrototypeThumbnailSrcDoc({ html: importAndMediaAllHtml });
+    const warmInject = injectHiDesignPreviewBridges(importAndMediaAllHtml);
+    const warmVersion = buildVersionPreviewSrcDoc(
+      importAndMediaAllHtml,
+      `@import url('${gHref}'); :root { --bg: #fff; }`,
+      { densityScale: 1, fontMood: 'design-system', darkMode: false },
+      'preview'
+    );
+    const warmSpec = wrapDesignSystemSpecimenSrcDoc(importAndMediaAllHtml);
+    const warmStream = buildStreamingPreviewShellHtml(importAndMediaAllHtml, {
+      designTokensCss: `@import url("${gHref}");`,
+    });
+
+    for (const [label, doc] of [
+      ['thumb', warmThumb],
+      ['inject', warmInject],
+      ['version', warmVersion],
+      ['specimen', warmSpec],
+      ['stream', warmStream],
+    ] as const) {
+      assert.match(
+        doc,
+        /font-family:\s*'Mona Sans'[\s\S]*?font-weight:\s*400 800;/,
+        `${label} must merge 5 discrete variable-font weights into a single font-weight: 400 800 rule`
+      );
+      const monaMatches = doc.match(/font-family:\s*'Mona Sans'/g) || [];
+      assert.equal(
+        monaMatches.length,
+        1,
+        `${label} must emit only 1 base64 @font-face block for Mona Sans instead of 5 duplicates`
+      );
+      const robotoMatches = doc.match(/font-family:\s*'Roboto'/g) || [];
+      assert.equal(
+        robotoMatches.length,
+        2,
+        `${label} must keep static 400 & 700 @font-face blocks with distinct URLs separate`
+      );
+      assert.equal(
+        /@import\s+url\(/i.test(doc),
+        false,
+        `${label} must neutralize pre-inlined @import font rules so sandbox makes zero cold @import fetches`
+      );
+      assert.equal(
+        /<link\b[^>]*fonts\.googleapis\.com[^>]*media="all"/i.test(doc),
+        false,
+        `${label} must mute pre-inlined <link media="all"> to data-hd-font-inlined="1" media="print"`
+      );
+    }
+
+    // Non-cacheable external font CDN (Typekit / font.im) alongside cached Google Font keeps allExternalFontsInlined false
+    const mixedTypekitHtml = `<!doctype html><html><head>
+      <link rel="stylesheet" href="${gHref}">
+      <link rel="stylesheet" href="https://use.typekit.net/demokit.css">
+      <style>body { font-family: "Mona Sans", sans-serif; }</style>
+    </head><body>Hello</body></html>`;
+    const mixedDoc = buildPrototypeThumbnailSrcDoc({ html: mixedTypekitHtml });
+    assert.ok(
+      mixedDoc.includes('id="hidesign-cached-webfonts"') &&
+        /<link\b[^>]*use\.typekit\.net[^>]*media="print" onload="this\.media='all'"/i.test(mixedDoc),
+      'Mixed Google + Typekit document must pre-inline Google Font while keeping Typekit non-blocking link active'
+    );
+
+    // 3. Normal View (`injectHiDesignPreviewBridges`) HIDESIGN_UPDATE_TOKENS seeds initial font vars onto
+    //    documentElement.style before clearing #hidesign-user-tweaks (zero intermediate fallback font jump!)
+    {
+      const seededInlineProps = new Map<string, string>();
+      const pendingFontLoadResolvers: Array<() => void> = [];
+      const msgHandlers: Array<(ev: { data: unknown }) => void> = [];
+      const tweaksStyleEl = {
+        id: 'hidesign-user-tweaks',
+        textContent: ':root{--font-display:Nunito, sans-serif;--accent:#58cc02;}',
+      };
+      const liveDoc = injectReadOnlyPreviewBridges(
+        '<!doctype html><html><head></head><body><main><h1>Title</h1></main></body></html>',
+        {
+          explicitTweaksCss: tweaksStyleEl.textContent,
+        }
+      );
+      const mockWin: Record<string, unknown> = {
+        origin: 'null',
+        parent: { postMessage() {} },
+        location: { href: 'about:srcdoc', protocol: 'about:', search: '', hash: '' },
+        navigator: { onLine: true },
+        history: { pushState() {}, replaceState() {} },
+        getComputedStyle() { return { backgroundColor: 'rgb(255,255,255)' }; },
+        addEventListener(type: string, fn: (ev: { data: unknown }) => void) {
+          if (type === 'message') msgHandlers.push(fn);
+        },
+        removeEventListener() {},
+        requestAnimationFrame() { return 1; },
+        cancelAnimationFrame() {},
+        setTimeout() { return 1; },
+        clearTimeout() {},
+      };
+      const appendedLinks: Array<Record<string, unknown>> = [];
+      const mockDoc: Record<string, unknown> = {
+        readyState: 'complete',
+        documentElement: {
+          style: {
+            getPropertyValue(k: string) { return seededInlineProps.get(k) || ''; },
+            setProperty(k: string, v: string) { seededInlineProps.set(k, v); },
+            removeProperty(k: string) { seededInlineProps.delete(k); },
+          },
+          setAttribute() {},
+          removeAttribute() {},
+          toggleAttribute() {},
+          getAttribute() { return null; },
+          classList: { add() {}, remove() {} },
+        },
+        head: {
+          firstChild: null,
+          insertBefore() {},
+          appendChild(el: Record<string, unknown>) {
+            if (el.tagName === 'LINK') {
+              appendedLinks.push(el);
+              el.sheet = { cssRules: [] };
+              if (typeof el.onload === 'function') (el.onload as () => void)();
+            }
+          },
+          querySelectorAll() { return appendedLinks; },
+        },
+        body: { textContent: '标题', offsetWidth: 400, appendChild() {}, insertBefore() {}, querySelectorAll() { return []; }, children: [] },
+        querySelector() { return null; },
+        querySelectorAll() { return []; },
+        getElementById(id: string) { return id === 'hidesign-user-tweaks' ? tweaksStyleEl : null; },
+        createElement(tag: string) { return { tagName: tag.toUpperCase(), id: '', style: {}, setAttribute() {} }; },
+        addEventListener() {},
+        fonts: {
+          ready: Promise.resolve(),
+          load() {
+            return new Promise<void>((r) => {
+              pendingFontLoadResolvers.push(r);
+            });
+          },
+        },
+      };
+      const ctx = vm.createContext({
+        window: mockWin,
+        self: mockWin,
+        document: mockDoc,
+        navigator: mockWin.navigator,
+        history: mockWin.history,
+        location: mockWin.location,
+        Promise, Object, Array, String, Number, Boolean, Math, Date, RegExp, JSON, Error,
+        setTimeout,
+        clearTimeout,
+      });
+      for (const sc of extractAllInlineScripts(liveDoc)) {
+        if (sc.includes('HIDESIGN_UPDATE_TOKENS') || sc.includes('__HD_WEBFONT_RUNTIME__')) {
+          vm.runInContext(sc, ctx);
+        }
+      }
+      for (const h of msgHandlers) {
+        h({
+          data: {
+            type: 'HIDESIGN_UPDATE_TOKENS',
+            cssVars: {
+              '--font-display': 'Fraunces, "ZCOOL XiaoWei", serif',
+              '--accent': '#111111',
+            },
+          },
+        });
+      }
+      // While Fraunces/ZCOOL XiaoWei binary is still downloading, Nunito MUST remain locked on documentElement.style!
+      assert.equal(
+        seededInlineProps.get('--font-display'),
+        'Nunito, sans-serif',
+        'Previous font must remain locked while new font downloads (zero intermediate fallback jump)'
+      );
+      assert.equal(seededInlineProps.get('--accent'), '#111111', 'Non-font vars must apply in 0ms');
+      assert.ok(pendingFontLoadResolvers.length > 0, 'Expected font binary loads in flight');
+      for (const resolveFn of pendingFontLoadResolvers) resolveFn();
+      await new Promise((r) => setTimeout(r, 15));
+      assert.equal(
+        seededInlineProps.get('--font-display'),
+        'Fraunces, "ZCOOL XiaoWei", serif',
+        'New font must swap atomically as soon as binary decode settles'
+      );
+    }
+
+    // 4. Pre-DOMContentLoaded capture-phase <link> error (e.g. blocked Typekit / font.im) lifts gate in 0ms
+    {
+      const captureListeners = new Map<string, Array<(ev: unknown) => void>>();
+      const rootAttrs = new Map<string, string>();
+      const domListeners = new Map<string, Array<() => void>>();
+      const deadTypekitLink = {
+        tagName: 'LINK',
+        media: 'print',
+        sheet: null,
+        getAttribute(k: string) {
+          return k === 'href' ? 'https://use.typekit.net/dead-kit.css' : '';
+        },
+        addEventListener() {},
+      };
+      const tkDoc = buildPrototypeThumbnailSrcDoc({
+        html: '<!doctype html><html><head><link rel="stylesheet" href="https://use.typekit.net/dead-kit.css"></head><body>Typekit</body></html>',
+      });
+      const tkWin: Record<string, unknown> = {
+        origin: 'null',
+        location: { href: 'about:srcdoc', protocol: 'about:', search: '', hash: '' },
+        navigator: { onLine: true },
+        history: { pushState() {}, replaceState() {} },
+        addEventListener(type: string, fn: (ev: unknown) => void, capture?: boolean) {
+          if (capture) {
+            const arr = captureListeners.get(type) || [];
+            arr.push(fn);
+            captureListeners.set(type, arr);
+          }
+        },
+        removeEventListener() {},
+        setTimeout,
+        clearTimeout,
+        setInterval() { return 1; },
+        clearInterval() {},
+      };
+      const tkMockDoc: Record<string, unknown> = {
+        readyState: 'loading',
+        documentElement: {
+          style: { removeProperty() {} },
+          setAttribute(k: string, v: string) { rootAttrs.set(k, v); },
+          removeAttribute(k: string) { rootAttrs.delete(k); },
+          getAttribute(k: string) { return rootAttrs.get(k) ?? null; },
+        },
+        head: {
+          appendChild() {},
+          querySelectorAll(sel: string) {
+            return sel.includes('link[rel="stylesheet"]') ? [deadTypekitLink] : [];
+          },
+        },
+        body: { textContent: 'Typekit', offsetWidth: 300, children: [] },
+        querySelector() { return null; },
+        querySelectorAll(sel: string) {
+          return sel.includes('link[rel="stylesheet"]') ? [deadTypekitLink] : [];
+        },
+        getElementById() { return null; },
+        createElement() { return { id: '', style: {}, setAttribute() {} }; },
+        addEventListener(type: string, fn: () => void) {
+          const arr = domListeners.get(type) || [];
+          arr.push(fn);
+          domListeners.set(type, arr);
+        },
+      };
+      const tkCtx = vm.createContext({
+        window: tkWin,
+        self: tkWin,
+        document: tkMockDoc,
+        navigator: tkWin.navigator,
+        history: tkWin.history,
+        location: tkWin.location,
+        Promise, Object, Array, String, Number, Boolean, Math, Date, RegExp, JSON, Error,
+        setTimeout,
+        clearTimeout,
+      });
+      for (const sc of extractAllInlineScripts(tkDoc)) {
+        vm.runInContext(sc, tkCtx);
+      }
+      assert.equal(rootAttrs.get('data-hd-fonts-loading'), '1');
+      // Fire capture-phase link error BEFORE DOMContentLoaded!
+      for (const fn of captureListeners.get('error') || []) {
+        fn({ target: deadTypekitLink });
+      }
+      tkMockDoc.readyState = 'interactive';
+      for (const fn of domListeners.get('DOMContentLoaded') || []) {
+        fn();
+      }
+      assert.equal(
+        rootAttrs.has('data-hd-fonts-loading'),
+        false,
+        'Pre-DOMContentLoaded Typekit/font.im <link> error must reveal immediately in 0ms instead of hanging 2.2s'
+      );
+    }
+
+    // 5. Warm reload CacheStorage hydration gate + Specimen/PDF source contracts
+    {
+      resetInMemoryParentFontCacheForTests();
+      assert.equal(isParentFontCacheHydrating(), false, 'Cold profile must never pause on font cache hydration');
+      const prevWin = (globalThis as Record<string, unknown>).window;
+      const storeMap = new Map<string, string>([['hidesign:webfont-cache-v1', '1']]);
+      let resolveKeys: ((v: unknown[]) => void) | null = null;
+      try {
+        (globalThis as Record<string, unknown>).window = {
+          localStorage: {
+            getItem(k: string) { return storeMap.get(k) ?? null; },
+            setItem(k: string, v: string) { storeMap.set(k, v); },
+            removeItem(k: string) { storeMap.delete(k); },
+          },
+          caches: {
+            open: async () => ({
+              keys: () => new Promise<unknown[]>((r) => { resolveKeys = r; }),
+              match: async () => null,
+            }),
+          },
+        };
+        assert.equal(
+          isParentFontCacheHydrating(),
+          true,
+          'Warm reload with persistent cache marker must signal isParentFontCacheHydrating() === true until RAM hydrates'
+        );
+        let settledNotified = false;
+        subscribeParentFontCacheHydration(() => {
+          settledNotified = true;
+        });
+        assert.equal(settledNotified, false);
+        await Promise.resolve();
+        await Promise.resolve();
+        assert.ok(resolveKeys, 'Expected CacheStorage.keys() in flight');
+        resolveKeys!([]);
+        await hydrateMemoryFontCacheFromStorage();
+        assert.equal(settledNotified, true, 'subscribeParentFontCacheHydration must fire as soon as CacheStorage settles');
+        assert.equal(isParentFontCacheHydrating(), false);
+      } finally {
+        if (prevWin === undefined) delete (globalThis as Record<string, unknown>).window;
+        else (globalThis as Record<string, unknown>).window = prevWin;
+      }
+    }
+
+    const dsModalSrc = fs.readFileSync(
+      path.join(process.cwd(), 'apps/web/src/components/od/DesignSystemModals.tsx'),
+      'utf8'
+    );
+    assert.equal(
+      /setEditIframeSeedDoc\(\s*buildCustomSpecimenHtml\(/.test(dsModalSrc),
+      false,
+      'DesignSystemModals must always wrap editIframeSeedDoc in wrapDesignSystemSpecimenSrcDoc (including initialTab="edit")'
+    );
+    const acquireModalSrc = fs.readFileSync(
+      path.join(process.cwd(), 'apps/web/src/components/od/DesignSystemAcquireModals.tsx'),
+      'utf8'
+    );
+    assert.match(
+      acquireModalSrc,
+      /HIDESIGN_SPECIMEN_LIVE_UPDATE/,
+      'DesignSystemAcquireModals must live-sync extracted website edits via HIDESIGN_SPECIMEN_LIVE_UPDATE without reloading iframe'
+    );
+    const pdfRendererSrc = fs.readFileSync(
+      path.join(process.cwd(), 'packages/agent-core/src/pdfRenderer.ts'),
+      'utf8'
+    );
+    assert.match(
+      pdfRendererSrc,
+      /__hdPdfFontsReadyCount/,
+      'pdfRenderer.ts must track HIDESIGN_THUMB_FONTS_READY via Page.addScriptToEvaluateOnNewDocument before Page.navigate'
+    );
   } finally {
     globalThis.fetch = origFetch;
     resetInMemoryParentFontCacheForTests();

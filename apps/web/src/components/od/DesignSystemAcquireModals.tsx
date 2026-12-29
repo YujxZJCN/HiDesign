@@ -1,6 +1,10 @@
 'use client';
 
-import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import {
+  hydrateMemoryFontCacheFromStorage,
+  prewarmWebFontsForHtml,
+} from '../../lib/parentFontCache';
 import { wrapDesignSystemSpecimenSrcDoc } from '../../lib/versionPreviewDoc';
 import {
   AlertCircle,
@@ -32,6 +36,7 @@ import {
   isValidCssColorInput,
   localizeDesignSystemDescription,
   normalizeToHex6,
+  parseTokensCssVars,
   syncDesignMdAfterTokenPatch,
   type AssetCatalog,
   type ByokProviderConfig,
@@ -492,9 +497,22 @@ export const ExtractUrlDesignSystemModal: React.FC<{
     });
   }, [draft]);
 
+  const extractIframeRef = useRef<HTMLIFrameElement | null>(null);
+  const seededExtractPreviewRef = useRef<{
+    seed: WebsiteDesignExtractionDraft;
+    srcDoc: string;
+  } | null>(null);
+
   const previewHtml = useMemo(() => {
-    if (!draft) return '';
-    return wrapDesignSystemSpecimenSrcDoc(
+    if (!draft) {
+      seededExtractPreviewRef.current = null;
+      return '';
+    }
+    const seedKey = initialDraft || draft;
+    if (seededExtractPreviewRef.current && seededExtractPreviewRef.current.seed === seedKey) {
+      return seededExtractPreviewRef.current.srcDoc;
+    }
+    const built = wrapDesignSystemSpecimenSrcDoc(
       buildCustomSpecimenHtml({
         name: draft.name.trim() || (isEn ? 'Extracted Design System' : '网址提炼规范'),
         category: draft.category.trim() || '品牌定制',
@@ -503,7 +521,44 @@ export const ExtractUrlDesignSystemModal: React.FC<{
         locale,
       })
     );
-  }, [draft, liveTokensCss, locale, isEn]);
+    seededExtractPreviewRef.current = { seed: seedKey, srcDoc: built };
+    return built;
+  }, [draft, initialDraft, liveTokensCss, locale, isEn]);
+
+  const postExtractedSpecimenLiveUpdate = useCallback(() => {
+    const win = extractIframeRef.current?.contentWindow;
+    if (!draft || !win) return;
+    const activeCss = liveTokensCss || draft.tokensCss;
+    const vars = parseTokensCssVars(activeCss);
+    const rawCat = draft.category.trim() || '品牌定制';
+    try {
+      win.postMessage(
+        {
+          type: 'HIDESIGN_SPECIMEN_LIVE_UPDATE',
+          locale,
+          name: draft.name.trim() || (isEn ? 'Extracted Design System' : '网址提炼规范'),
+          category: isEn ? t(rawCat) : rawCat,
+          description: draft.description.trim(),
+          tokensCss: activeCss,
+          labels: {
+            bg: vars['--bg'] || draft.bgColor,
+            surface: vars['--surface'] || draft.surfaceColor,
+            fg: vars['--fg'] || vars['--ink'] || draft.inkColor,
+            accent: vars['--accent'] || draft.accentColor,
+            radius: vars['--radius-md'] || vars['--radius'] || `${draft.radiusPx}px`,
+          },
+        },
+        '*'
+      );
+    } catch {
+      // ignore detached frame
+    }
+  }, [draft, liveTokensCss, locale, isEn, t]);
+
+  useEffect(() => {
+    if (!open || !draft) return;
+    postExtractedSpecimenLiveUpdate();
+  }, [open, draft, postExtractedSpecimenLiveUpdate]);
 
   if (!open) return null;
 
@@ -513,19 +568,22 @@ export const ExtractUrlDesignSystemModal: React.FC<{
     setExtracting(true);
     setError(null);
     try {
-      const res = await fetch('/api/assets/extract-url', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          url: raw,
-          previewOnly: true,
-          useAiEnhancement: useAi,
-          byok:
-            useAi && byok && (byok.apiKey.trim() || isLocalCliProvider(byok.provider))
-              ? byok
-              : undefined,
+      const [res] = await Promise.all([
+        fetch('/api/assets/extract-url', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            url: raw,
+            previewOnly: true,
+            useAiEnhancement: useAi,
+            byok:
+              useAi && byok && (byok.apiKey.trim() || isLocalCliProvider(byok.provider))
+                ? byok
+                : undefined,
+          }),
         }),
-      });
+        hydrateMemoryFontCacheFromStorage(),
+      ]);
       const json = (await res.json().catch(() => null)) as
         | (ExtractWebsiteDesignSystemResponse & { error?: string })
         | null;
@@ -538,8 +596,19 @@ export const ExtractUrlDesignSystemModal: React.FC<{
         setError(json?.error || `网址解析失败 (HTTP ${res.status})`);
         return;
       }
-      setInitialDraft(json.draft);
-      setDraft(json.draft);
+      const extractedDraft = json.draft;
+      const specimenRawHtml = buildCustomSpecimenHtml({
+        name: extractedDraft.name.trim() || (isEn ? 'Extracted Design System' : '网址提炼规范'),
+        category: extractedDraft.category.trim() || '品牌定制',
+        description: extractedDraft.description,
+        tokensCss: extractedDraft.tokensCss,
+        locale,
+      });
+      await prewarmWebFontsForHtml([
+        { html: specimenRawHtml, extraCssList: [extractedDraft.tokensCss] },
+      ]).catch(() => undefined);
+      setInitialDraft(extractedDraft);
+      setDraft(extractedDraft);
       setEvidence(json.evidence);
     } catch (err) {
       setError(err instanceof Error ? err.message : '网络异常，网址解析失败');
@@ -1046,9 +1115,11 @@ export const ExtractUrlDesignSystemModal: React.FC<{
               </div>
               <div className="flex-1 min-h-0 p-3">
                 <iframe
+                  ref={extractIframeRef}
                   title="extracted-website-specimen"
                   srcDoc={previewHtml}
                   sandbox="allow-scripts"
+                  onLoad={postExtractedSpecimenLiveUpdate}
                   className={`h-full w-full rounded-[8px] border border-black/[0.08] ${
                     isDarkHexColor(draft.bgColor) ? 'bg-[#141413]' : 'bg-white'
                   }`}
