@@ -321,6 +321,24 @@ async function renderHtmlViaHeadlessChromiumPdf(
       void cdp?.send('Page.handleJavaScriptDialog', { accept: false }, sessionId, 1_500).catch(() => undefined);
     });
 
+    await cdp
+      .send(
+        'Page.addScriptToEvaluateOnNewDocument',
+        {
+          source: `
+            window.__hdPdfFontsReadyCount = 0;
+            window.addEventListener('message', function(ev) {
+              if (ev && ev.data && ev.data.type === 'HIDESIGN_THUMB_FONTS_READY') {
+                window.__hdPdfFontsReadyCount = (window.__hdPdfFontsReadyCount || 0) + 1;
+              }
+            });
+          `,
+        },
+        sessionId,
+        2_000
+      )
+      .catch(() => undefined);
+
     await cdp.send(
       'Page.navigate',
       { url: VIRTUAL_PDF_ROOT_DOC_URL },
@@ -348,14 +366,14 @@ async function renderHtmlViaHeadlessChromiumPdf(
               }
               const frames = Array.from(document.querySelectorAll('iframe'));
               if (frames.length > 0) {
-                let fontsReadyCount = 0;
+                let fontsReadyCount = Number(window.__hdPdfFontsReadyCount || 0);
                 let resolveAllFrameFonts = null;
                 const allFrameFontsPromise = new Promise(resolve => {
                   resolveAllFrameFonts = resolve;
                 });
                 const onFrameMsg = ev => {
                   if (ev && ev.data && ev.data.type === 'HIDESIGN_THUMB_FONTS_READY') {
-                    fontsReadyCount += 1;
+                    fontsReadyCount = Math.max(fontsReadyCount + 1, Number(window.__hdPdfFontsReadyCount || 0));
                     if (fontsReadyCount >= frames.length && resolveAllFrameFonts) {
                       resolveAllFrameFonts(true);
                     }
@@ -380,10 +398,11 @@ async function renderHtmlViaHeadlessChromiumPdf(
                     }))),
                     new Promise(r => setTimeout(r, 2200)),
                   ]);
+                  fontsReadyCount = Math.max(fontsReadyCount, Number(window.__hdPdfFontsReadyCount || 0));
                   if (fontsReadyCount < frames.length) {
                     await Promise.race([
                       allFrameFontsPromise,
-                      new Promise(r => setTimeout(r, 1500)),
+                      new Promise(r => setTimeout(r, 2200)),
                     ]);
                   }
                 } finally {
@@ -396,7 +415,7 @@ async function renderHtmlViaHeadlessChromiumPdf(
           })()`,
         },
         sessionId,
-        Math.min(5_000, remaining())
+        Math.min(6_000, remaining())
       )
       .catch(() => undefined);
 

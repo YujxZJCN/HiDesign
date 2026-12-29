@@ -32,7 +32,10 @@ import {
   type WorkspaceBrandAssetRecord,
 } from '@hidesign/shared';
 import { buildExplicitTweaksCss } from '../../lib/exporters';
-import { prewarmWebFontsForHtml } from '../../lib/parentFontCache';
+import {
+  isParentFontCacheHydrating,
+  prewarmWebFontsForHtml,
+} from '../../lib/parentFontCache';
 import {
   buildPrototypeThumbnailSrcDoc,
   buildThumbnailLiveEnvSyncPayload,
@@ -1893,7 +1896,14 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
         allowExternalAssets,
         designSystemOverride,
       });
-      if (typeof window !== 'undefined' && built) {
+      const isCardHydrated =
+        hydratedScreenSet === null || hydratedScreenSet.has(node.filePath);
+      if (
+        typeof window !== 'undefined' &&
+        built &&
+        isCardHydrated &&
+        !isParentFontCacheHydrating()
+      ) {
         seededDocsRef.current.set(node.filePath, {
           rawHtml: raw,
           allowExternalAssets,
@@ -1913,6 +1923,7 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
     graph.nodes,
     project.files,
     tokensPending,
+    hydratedScreenSet,
     combinedTokensCss,
     effectiveTweaks,
     themePolarity,

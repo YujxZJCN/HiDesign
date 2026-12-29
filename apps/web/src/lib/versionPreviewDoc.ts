@@ -21,6 +21,8 @@ import {
   resolveAutoGoogleFontResolution,
   resolveSynchronousWebFontHeadBlock,
   rewriteHtmlScriptsForSandboxLocation,
+  stripPreInlinedCssImportsInHtmlStyles,
+  stripPreInlinedCssImportsInStyleText,
 } from '@hidesign/open-design-kit/preview-runtime';
 
 export interface VersionPreviewOptions {
@@ -178,6 +180,7 @@ export function upgradeExternalFontLinksOutsideRawHtml(
           if (decodedHref && opts.inlinedHrefs.has(decodedHref)) {
             const cleaned = trimmed
               .replace(/\s+onload\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
+              .replace(/\s+onerror\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
               .replace(/\s+media\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
             return `<link${cleaned}${corsAttr} data-hd-font-inlined="1" media="print"${selfClosing}>`;
           }
@@ -402,6 +405,9 @@ html[data-hidesign-state="error"][data-hidesign-state-native="false"] #hidesign-
       requireCorsForAliases: autoFontResolution.aliases.length > 0,
     });
   }
+  if (syncWebFonts?.inlinedHrefs.size) {
+    doc = stripPreInlinedCssImportsInHtmlStyles(doc, syncWebFonts.inlinedHrefs);
+  }
   const autoWebFontLink = resolveAutoGoogleFontLinkTag(
     doc,
     [explicitTweaksCss, tokensCss || ''],
@@ -417,11 +423,15 @@ html[data-hidesign-state="error"][data-hidesign-state-native="false"] #hidesign-
     [explicitTweaksCss, tokensCss || ''],
     autoWebFontLink
   );
+  const safeVersionTokensCss = stripPreInlinedCssImportsInStyleText(
+    hoistCssImportsInStyleText(escapeVersionCssStyleClose(tokensCss || '')),
+    syncWebFonts?.inlinedHrefs
+  );
   const baseTokensBlock = [
     cspMetaTag,
     autoWebFontLink,
     syncWebFonts?.styleTagsHtml || '',
-    `<style id="hidesign-version-tokens">\n${hoistCssImportsInStyleText(escapeVersionCssStyleClose(tokensCss || ''))}\n:root { --ink: var(--fg, #141413); --radius: var(--radius-md, 6px); --font: var(--font-body); --font-sans: var(--font-body); --font-heading: var(--font-display); --mono: var(--font-mono); }\n${HIDESIGN_FONT_GATE_CSS}\n</style>`,
+    `<style id="hidesign-version-tokens">\n${safeVersionTokensCss}\n:root { --ink: var(--fg, #141413); --radius: var(--radius-md, 6px); --font: var(--font-body); --font-sans: var(--font-body); --font-heading: var(--font-display); --mono: var(--font-mono); }\n${HIDESIGN_FONT_GATE_CSS}\n</style>`,
   ]
     .filter(Boolean)
     .join('\n');
@@ -2111,6 +2121,9 @@ export function wrapDesignSystemSpecimenSrcDoc(rawHtml: string): string {
       inlinedHrefs: syncSpecimenWebFonts?.inlinedHrefs,
       requireCorsForAliases: specimenFontResolution.aliases.length > 0,
     });
+  }
+  if (syncSpecimenWebFonts?.inlinedHrefs.size) {
+    doc = stripPreInlinedCssImportsInHtmlStyles(doc, syncSpecimenWebFonts.inlinedHrefs);
   }
   const autoFontLink = resolveAutoGoogleFontLinkTag(doc, [], {
     preInlined: Boolean(

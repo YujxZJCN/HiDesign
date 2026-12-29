@@ -66,6 +66,7 @@ import {
   type PrototypeDeviceViewport,
 } from '../../../src/lib/studioRouting';
 import {
+  hydrateMemoryFontCacheFromStorage,
   installParentWebFontCacheResponder,
   prewarmWebFontsForHtml,
 } from '../../../src/lib/parentFontCache';
@@ -369,7 +370,10 @@ export default function PublicSharePage() {
     setRequiresPasscode(false);
     (async () => {
       try {
-        const res = await fetch(`/api/share/${encodeURIComponent(slug)}`);
+        const [res] = await Promise.all([
+          fetch(`/api/share/${encodeURIComponent(slug)}`),
+          hydrateMemoryFontCacheFromStorage(),
+        ]);
         if (!res.ok) {
           const errJson = (await res.json().catch(() => ({}))) as {
             error?: string;

@@ -2254,9 +2254,67 @@ test(
         assert.equal(sample.monaReady, true, `Warm Flow Canvas card ${scrId} must have Mona Sans ready on first visible frame`);
       }
 
-      // 3c. Cold direct ?view=flow navigation (after clearing CacheStorage!): EVERY card (including 04 买单记录 history.html)
+      // 3b-reload. Full browser reload directly onto ?view=flow with warm CacheStorage:
+      //            RAM font cache must hydrate from CacheStorage BEFORE card OOPIF srcDocs freeze,
+      //            synchronously inlining deduplicated variable-font @font-face rules with 0 external preloads!
+      await hub.send('Page.navigate', {
+        url: `http://127.0.0.1:${nextPort}/p/proj-1798444955767-6q5?view=flow`,
+      });
+      const reloadFlowFirstByScreen = new Map<string, ProbeSample>();
+      for (let i = 0; i < 160; i += 1) {
+        const samples = await hub.evalChildContexts<ProbeSample>(PROBE_JS);
+        for (const s of samples) {
+          if (s && s.isFlowCard && s.visible && s.metricWidth !== null && !reloadFlowFirstByScreen.has(s.screenId)) {
+            reloadFlowFirstByScreen.set(s.screenId, s);
+          }
+        }
+        if (reloadFlowFirstByScreen.size >= expectedScreenCount) break;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      assert.equal(
+        reloadFlowFirstByScreen.size,
+        expectedScreenCount,
+        `Warm direct ?view=flow reload must reveal all ${expectedScreenCount} Flow Canvas cards`
+      );
+      const reloadCardDiagnostics = await hub.evalMain<
+        Array<{ title: string; hasCachedStyle: boolean; hasPreloadLink: boolean; srcDocBytes: number }>
+      >(`Array.from(document.querySelectorAll('[data-hidesign-flow-canvas="true"] iframe')).map((f) => {
+        const sd = f.getAttribute('srcdoc') || '';
+        return {
+          title: f.title,
+          hasCachedStyle: sd.includes('id="hidesign-cached-webfonts"'),
+          hasPreloadLink: sd.includes('id="hidesign-auto-webfonts-preload"'),
+          srcDocBytes: sd.length,
+        };
+      })`);
+      assert.equal(reloadCardDiagnostics.length, expectedScreenCount);
+      for (const diag of reloadCardDiagnostics) {
+        assert.equal(
+          diag.hasCachedStyle,
+          true,
+          `Warm reload Flow Canvas card ${diag.title} must synchronously inline #hidesign-cached-webfonts in srcDoc`
+        );
+        assert.equal(
+          diag.hasPreloadLink,
+          false,
+          `Warm reload Flow Canvas card ${diag.title} must omit external #hidesign-auto-webfonts-preload network fetch`
+        );
+        assert.ok(
+          diag.srcDocBytes < 650_000,
+          `Warm reload Flow Canvas card ${diag.title} must deduplicate multi-weight variable @font-face rules (<650KB, got ${diag.srcDocBytes} bytes)`
+        );
+      }
+      for (const [scrId, sample] of reloadFlowFirstByScreen.entries()) {
+        assert.equal(sample.hasPreInlinedAttr, true, `Warm reload Flow Canvas card ${scrId} must be pre-inlined`);
+        assert.equal(sample.featherReady, true);
+        assert.equal(sample.monaReady, true);
+      }
+
+      // 3c. Cold direct ?view=flow navigation (after clearing CacheStorage + presence marker!): EVERY card (including 04 买单记录 history.html)
       //     must reveal on its VERY FIRST VISIBLE FRAME already in target fonts with 0.000px post-reveal glyph shift!
-      await hub.evalMain<boolean>(`(async () => caches.delete('hidesign-webfont-v1'))()`);
+      await hub.evalMain<boolean>(
+        `(async () => { try { localStorage.removeItem('hidesign:webfont-cache-v1'); } catch {} return caches.delete('hidesign-webfont-v1'); })()`
+      );
       await hub.send('Page.navigate', {
         url: `http://127.0.0.1:${nextPort}/p/proj-1798444955767-6q5?view=flow`,
       });
