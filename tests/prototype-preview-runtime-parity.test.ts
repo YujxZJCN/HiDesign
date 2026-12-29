@@ -2380,6 +2380,121 @@ test(
             true,
             'Returning from Flow Canvas to Normal View must preserve the live warm preview iframe with zero reload!'
           );
+
+          // 4g. Re-enter Flow Canvas (2nd toggle) and verify bidirectional warm Flow Canvas retention
+          //     (100% cards already hydrated on Frame 0), zero 22%-zoom pill-card collisions,
+          //     Cmd+0/Cmd+= browser shortcut pass-through, modal Escape isolation, and 2-finger touch pinch-zoom!
+          const reenterFlowAudit = await cdp.evalJson<{
+            allCardsHydratedFrame0: boolean;
+            cardCount: number;
+            cmd0Prevented: boolean;
+            cmdPlusPrevented: boolean;
+            escapedUnderDialog: boolean;
+            lowZoomText: string;
+            lowZoomPillCardOverlaps: number;
+            pinchZoomBefore: number;
+            pinchZoomAfter: number;
+          }>(`(async () => {
+            document.querySelector('[data-hidesign-flow-canvas-toggle="true"]').click();
+            await new Promise((r) => requestAnimationFrame(r));
+            const canvas = document.querySelector('[data-hidesign-flow-canvas="true"]');
+            const cardsFrame0 = Array.from(canvas.querySelectorAll('[data-flow-screen]'));
+            const allCardsHydratedFrame0 =
+              cardsFrame0.length > 0 && cardsFrame0.every((el) => Boolean(el.querySelector('iframe')));
+
+            // Browser zoom shortcuts Cmd+0 and Cmd+= must NOT be hijacked
+            const ev0 = new KeyboardEvent('keydown', { key: '0', metaKey: true, bubbles: true, cancelable: true });
+            const evPlus = new KeyboardEvent('keydown', { key: '=', metaKey: true, bubbles: true, cancelable: true });
+            window.dispatchEvent(ev0);
+            window.dispatchEvent(evPlus);
+
+            // Escape while a dialog is mounted must NOT exit Flow Canvas
+            const dummyDialog = document.createElement('div');
+            dummyDialog.setAttribute('role', 'dialog');
+            document.body.appendChild(dummyDialog);
+            const evEsc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+            window.dispatchEvent(evEsc);
+            dummyDialog.remove();
+            const escapedUnderDialog = !document.querySelector('[data-hidesign-flow-canvas="true"]');
+
+            // Zoom down to 22% and verify 0 pill-card overlaps
+            const minusBtn = canvas.querySelector('[data-flow-hud="true"] button[title="缩小画布"]');
+            for (let i = 0; i < 6; i++) minusBtn?.click();
+            await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+            const cr = canvas.getBoundingClientRect();
+            const getZoomPct = () => {
+              const txt = Array.from(canvas.querySelectorAll('[data-flow-hud="true"] button'))
+                .map((b) => (b.textContent || '').trim())
+                .find((t) => t.endsWith('%')) || '0%';
+              return parseInt(txt, 10) || 0;
+            };
+            const lowZoomPct = getZoomPct();
+            const cardRects = Array.from(canvas.querySelectorAll('[data-flow-screen]')).map((el) => el.getBoundingClientRect());
+            const pillRects = Array.from(canvas.querySelectorAll('[data-flow-edge-pill="true"]')).map((el) => el.getBoundingClientRect());
+            let lowZoomPillCardOverlaps = 0;
+            for (const p of pillRects) {
+              for (const c of cardRects) {
+                const ox = Math.max(0, Math.min(p.right, c.right) - Math.max(p.left, c.left));
+                const oy = Math.max(0, Math.min(p.bottom, c.bottom) - Math.max(p.top, c.top));
+                if (ox > 2 && oy > 2) lowZoomPillCardOverlaps += 1;
+              }
+            }
+
+            // Two-finger multi-touch pinch-to-zoom spread (100px -> 240px distance)
+            const cx = cr.left + cr.width / 2;
+            const cy = cr.top + cr.height / 2;
+            const fireTouch = (type, id, x, y) => {
+              canvas.dispatchEvent(new PointerEvent(type, {
+                pointerId: id,
+                pointerType: 'touch',
+                isPrimary: id === 11,
+                button: 0,
+                buttons: type === 'pointerup' ? 0 : 1,
+                clientX: x,
+                clientY: y,
+                bubbles: true,
+                cancelable: true,
+              }));
+            };
+            fireTouch('pointerdown', 11, cx - 50, cy);
+            fireTouch('pointerdown', 12, cx + 50, cy);
+            fireTouch('pointermove', 11, cx - 120, cy);
+            fireTouch('pointermove', 12, cx + 120, cy);
+            fireTouch('pointerup', 12, cx + 120, cy);
+            fireTouch('pointerup', 11, cx - 120, cy);
+            await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+            const pinchZoomAfter = getZoomPct();
+
+            return {
+              allCardsHydratedFrame0,
+              cardCount: cardsFrame0.length,
+              cmd0Prevented: ev0.defaultPrevented,
+              cmdPlusPrevented: evPlus.defaultPrevented,
+              escapedUnderDialog,
+              lowZoomText: lowZoomPct + '%',
+              lowZoomPillCardOverlaps,
+              pinchZoomBefore: lowZoomPct,
+              pinchZoomAfter,
+            };
+          })()`);
+          assert.equal(
+            reenterFlowAudit.allCardsHydratedFrame0,
+            true,
+            `Re-entering Flow Canvas must retain warm card OOPIFs on Frame 0 (got ${JSON.stringify(reenterFlowAudit)})`
+          );
+          assert.equal(reenterFlowAudit.cmd0Prevented, false, 'Cmd+0 browser zoom must not be hijacked');
+          assert.equal(reenterFlowAudit.cmdPlusPrevented, false, 'Cmd+= browser zoom must not be hijacked');
+          assert.equal(reenterFlowAudit.escapedUnderDialog, false, 'Escape while a dialog is open must not exit Flow Canvas');
+          assert.equal(reenterFlowAudit.lowZoomText, '22%');
+          assert.equal(
+            reenterFlowAudit.lowZoomPillCardOverlaps,
+            0,
+            `22% low-zoom corridor & arch pills must have 0 card overlaps (got ${JSON.stringify(reenterFlowAudit)})`
+          );
+          assert.ok(
+            reenterFlowAudit.pinchZoomAfter > reenterFlowAudit.pinchZoomBefore + 15,
+            `Two-finger touch pinch spread must zoom Flow Canvas smoothly (got ${JSON.stringify(reenterFlowAudit)})`
+          );
         } finally {
           nextProc?.kill('SIGKILL');
           fs.rmSync(tmpDataDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 80 });
@@ -2671,6 +2786,21 @@ test('Flow Canvas optimization & transition hardening: instant non-gated card fi
   const horizontalEdge = routed.find((r) => r.kind === 'horizontal-direct');
   assert.ok(horizontalEdge && horizontalEdge.corridorSpanX >= 140);
 
+  // Arch edges expose archCeilingY / archFloorY so low-zoom pill de-collision clamps outward away from cards
+  const archCheckNodes = [
+    { id: 'a.html', filePath: 'a.html', code: '01', title: 'A', route: '/a', x: 72, y: 128, width: 296, height: 576, virtualWidth: 390, virtualHeight: 709, isEntry: true, isBrokenGhost: false, outgoingCount: 2, incomingCount: 1, brokenOutgoingCount: 0 },
+    { id: 'b.html', filePath: 'b.html', code: '02', title: 'B', route: '/b', x: 528, y: 128, width: 296, height: 576, virtualWidth: 390, virtualHeight: 709, isEntry: false, isBrokenGhost: false, outgoingCount: 1, incomingCount: 1, brokenOutgoingCount: 0 },
+    { id: 'c.html', filePath: 'c.html', code: '03', title: 'C', route: '/c', x: 984, y: 128, width: 296, height: 576, virtualWidth: 390, virtualHeight: 709, isEntry: false, isBrokenGhost: false, outgoingCount: 1, incomingCount: 1, brokenOutgoingCount: 0 },
+  ];
+  const archRouted = computeRoutedFlowEdges(archCheckNodes, [
+    { id: 'a.html->c.html', fromFilePath: 'a.html', toFilePath: 'c.html', triggerLabels: ['Skip fwd'], broken: false },
+    { id: 'c.html->a.html', fromFilePath: 'c.html', toFilePath: 'a.html', triggerLabels: ['Skip back'], broken: false },
+  ]);
+  const topArch = archRouted.find((r) => r.kind === 'top-arch');
+  const bottomArch = archRouted.find((r) => r.kind === 'bottom-arch');
+  assert.equal(topArch?.archCeilingY, 128);
+  assert.equal(bottomArch?.archFloorY, 128 + 576);
+
   const flowEnMarkup = renderToStaticMarkup(
     React.createElement(
       I18nProvider,
@@ -2679,6 +2809,7 @@ test('Flow Canvas optimization & transition hardening: instant non-gated card fi
         project: podcastLikeProject,
         activeFilePath: 'library.html',
         tokensCss: ':root { --font-body: "Nunito", sans-serif; }',
+        safeInsets: { left: 220, right: 280 },
         onSelectScreen: () => {},
         onExitFlowCanvas: () => {},
       })
@@ -2689,13 +2820,48 @@ test('Flow Canvas optimization & transition hardening: instant non-gated card fi
     /var __hdShouldGateInitial = true/,
     'PrototypeFlowCanvas screen card srcDocs must render immediately without font-gate body blocking'
   );
+  assert.match(
+    flowEnMarkup,
+    /left:232px/,
+    'Top-left Flow Canvas HUD must shift clear of floating left File Explorer safeInsets'
+  );
+  assert.match(
+    flowEnMarkup,
+    /right:292px/,
+    'Bottom-right Flow Canvas HUD must shift clear of floating right Tweaks safeInsets'
+  );
+
+  // Warm hidden Flow Canvas (`active: false`) hides active query attributes so DOM tests see Normal View cleanly
+  const inactiveWarmMarkup = renderToStaticMarkup(
+    React.createElement(
+      I18nProvider,
+      { initialLocale: 'zh' },
+      React.createElement(PrototypeFlowCanvas, {
+        project: podcastLikeProject,
+        activeFilePath: 'library.html',
+        tokensCss: '',
+        active: false,
+        onSelectScreen: () => {},
+      })
+    )
+  );
+  assert.doesNotMatch(
+    inactiveWarmMarkup,
+    /data-hidesign-flow-canvas="true"/,
+    'Hidden warm Flow Canvas must not expose data-hidesign-flow-canvas="true"'
+  );
+  assert.match(
+    inactiveWarmMarkup,
+    /data-hidesign-flow-canvas-warm="true"/,
+    'Hidden warm Flow Canvas must mark data-hidesign-flow-canvas-warm="true" while keeping card OOPIFs mounted'
+  );
   assert.equal(translateUiText('重置布局', 'en'), 'Reset Layout');
   assert.equal(
     translateUiText('恢复默认自动排列并适配全景', 'en'),
     'Restore automatic layout and fit all screens'
   );
 
-  // 4. ProjectRightWorkspace structural guards against 390px transition-[max-width] clamping, Suspense cold flash, & warm-pool destruction
+  // 4. ProjectRightWorkspace structural guards against 390px transition-[max-width] clamping, Suspense cold flash, & bidirectional warm-pool destruction
   const wsSrc = fs.readFileSync(
     path.join(process.cwd(), 'apps/web/src/components/od/ProjectRightWorkspace.tsx'),
     'utf8'
@@ -2714,6 +2880,16 @@ test('Flow Canvas optimization & transition hardening: instant non-gated card fi
     wsSrc,
     /keepWarmPreviewPoolMounted/,
     'ProjectRightWorkspace must keep the Normal View warm iframe pool mounted (hidden) while Flow Canvas is open so returning is 0ms zero-reload instant'
+  );
+  assert.match(
+    wsSrc,
+    /keepWarmFlowCanvasMounted/,
+    'ProjectRightWorkspace must retain warm Flow Canvas OOPIFs across Normal View <-> Flow Canvas round-trips'
+  );
+  assert.match(
+    wsSrc,
+    /setFlowCanvasMode\(\(v\)\s*=>\s*\(returningFromMetaInspect\s*\?\s*true\s*:\s*!v\)\)/,
+    'Clicking Flow Canvas toolbar toggle while inspecting DESIGN.md/tokens.css must land directly in Flow Canvas'
   );
   assert.match(
     wsSrc,

@@ -3128,6 +3128,32 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     hasPrototypeFiles &&
     !isPreviewCanvasUnmounted &&
     (!flowCanvasMode || hasActivatedNormalPreviewRef.current);
+  const FLOW_WARM_RETENTION_MAX_SCREENS = 10;
+  const flowWarmProjectIdRef = useRef<string>(project.id);
+  const hasActivatedFlowCanvasRef = useRef<boolean>(false);
+  if (
+    flowWarmProjectIdRef.current !== project.id ||
+    isPreviewCanvasUnmounted ||
+    !hasPrototypeFiles ||
+    deckMode ||
+    agentBusy ||
+    screens.length > FLOW_WARM_RETENTION_MAX_SCREENS
+  ) {
+    flowWarmProjectIdRef.current = project.id;
+    hasActivatedFlowCanvasRef.current = false;
+  }
+  if (stage === 'prototype' && hasPrototypeFiles && flowCanvasMode && !inspectMetaFile) {
+    hasActivatedFlowCanvasRef.current = true;
+  }
+  const keepWarmFlowCanvasMounted =
+    stage === 'prototype' &&
+    hasPrototypeFiles &&
+    !isPreviewCanvasUnmounted &&
+    (flowCanvasMode ||
+      (hasActivatedFlowCanvasRef.current &&
+        !deckMode &&
+        !agentBusy &&
+        screens.length <= FLOW_WARM_RETENTION_MAX_SCREENS));
   const iframeReloadRevByFileRef = useRef<Map<string, number>>(new Map());
   const warmSrcDocProjectIdRef = useRef<string>(project.id);
   const warmSrcDocPopstateRef = useRef<number>(popstateEpoch);
@@ -5419,8 +5445,9 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     ? viewport
     : 'auto';
   const flowInitialStore = useMemo(
-    () => (flowCanvasMode ? { ...sharedStoreRef.current } : undefined),
-    [flowCanvasMode, project.id, navEnvRev]
+    () =>
+      flowCanvasMode || keepWarmFlowCanvasMounted ? { ...sharedStoreRef.current } : undefined,
+    [flowCanvasMode, keepWarmFlowCanvasMounted, project.id, navEnvRev]
   );
   useEffect(() => {
     if (
@@ -8353,7 +8380,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
 
               <button
                 type="button"
-                aria-pressed={flowCanvasMode}
+                aria-pressed={flowCanvasMode && !inspectMetaFile}
                 data-hidesign-flow-canvas-toggle="true"
                 disabled={!hasPrototypeFiles}
                 onClick={() => {
@@ -8361,6 +8388,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                     setPendingCodeLeave({ kind: 'close-code' });
                     return;
                   }
+                  const returningFromMetaInspect = Boolean(inspectMetaFile);
                   if (editMode) flushPendingManualEdit();
                   setEditMode(false);
                   setDrawOverlayOpen(false);
@@ -8370,11 +8398,11 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                   setShowTweaks(false);
                   setShowCode(false);
                   setInspectMetaFile(null);
-                  setFlowCanvasMode((v) => !v);
+                  setFlowCanvasMode((v) => (returningFromMetaInspect ? true : !v));
                 }}
                 title="多页无限缩放全景交互流画布（自动绘制跨页跳转连线与断链高亮）"
                 className={`inline-flex h-6 items-center gap-1 rounded-[5px] px-2 text-[11.5px] transition disabled:opacity-35 ${
-                  flowCanvasMode
+                  flowCanvasMode && !inspectMetaFile
                     ? 'bg-[#141413] font-medium text-white'
                     : 'text-[#575652] hover:bg-black/[0.05] hover:text-[#141413]'
                 }`}
@@ -8384,7 +8412,9 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                 {linkScan && linkScan.brokenLinks.length > 0 && (
                   <span
                     className={`rounded px-1 font-mono text-[9.5px] ${
-                      flowCanvasMode ? 'bg-orange-500 text-white' : 'bg-orange-100 text-orange-900'
+                      flowCanvasMode && !inspectMetaFile
+                        ? 'bg-orange-500 text-white'
+                        : 'bg-orange-100 text-orange-900'
                     }`}
                   >
                     !{linkScan.brokenLinks.length}
@@ -10406,32 +10436,6 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                 </div>
               ) : (
                 <>
-                  {flowCanvasMode && (
-                    <PrototypeFlowCanvas
-                      project={project}
-                      activeFilePath={activeFilePath}
-                      tokensCss={rawTokensCssProp}
-                      brandFontCss={brandFontCss}
-                      brandAssets={brandAssets}
-                      tweaks={tweaks}
-                      themePolarity={themePolarity}
-                      viewState={viewState}
-                      viewportPreset={flowViewportPreset}
-                      initialStore={flowInitialStore}
-                      canWriteProject={canWriteProject}
-                      isLiveModel={isLiveModel}
-                      agentBusy={agentBusy}
-                      onSelectScreen={(fp, openEdit) => {
-                        setFlowCanvasMode(false);
-                        requestSwitchScreenFile(fp);
-                        if (openEdit && canWriteProject) {
-                          setEditMode(true);
-                        }
-                      }}
-                      onCreateBrokenLinkScreen={onCreateBrokenLinkScreen}
-                      onExitFlowCanvas={() => setFlowCanvasMode(false)}
-                    />
-                  )}
                   {(!flowCanvasMode || keepWarmPreviewPoolMounted) && (
                     <div
                       data-hidesign-code-canvas-stage="true"
@@ -10789,6 +10793,50 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                   </div>
                   </div>
                     </div>
+                  )}
+                  {keepWarmFlowCanvasMounted && (
+                    <PrototypeFlowCanvas
+                      project={project}
+                      activeFilePath={activeFilePath}
+                      tokensCss={rawTokensCssProp}
+                      brandFontCss={brandFontCss}
+                      brandAssets={brandAssets}
+                      tweaks={tweaks}
+                      themePolarity={themePolarity}
+                      viewState={viewState}
+                      viewportPreset={flowViewportPreset}
+                      initialStore={flowInitialStore}
+                      canWriteProject={canWriteProject}
+                      isLiveModel={isLiveModel}
+                      agentBusy={agentBusy}
+                      active={flowCanvasMode}
+                      safeInsets={overlayDrawerInsets}
+                      suspendGlobalShortcuts={Boolean(
+                        externalOverlayOpen ||
+                          deckMode ||
+                          stateMenuOpen ||
+                          presenceMenuOpen ||
+                          addingScreen ||
+                          renamingScreenFp ||
+                          confirmDeleteScreenFp ||
+                          confirmCollapseSingle
+                      )}
+                      onSelectScreen={(fp, openEdit) => {
+                        setFlowCanvasMode(false);
+                        requestSwitchScreenFile(fp);
+                        if (openEdit && canWriteProject) {
+                          setEditMode(true);
+                        }
+                      }}
+                      onCreateBrokenLinkScreen={onCreateBrokenLinkScreen}
+                      onExitFlowCanvas={() => {
+                        if (showTweaks) {
+                          setShowTweaks(false);
+                          return;
+                        }
+                        setFlowCanvasMode(false);
+                      }}
+                    />
                   )}
                 </>
               )}
