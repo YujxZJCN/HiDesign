@@ -14,17 +14,59 @@
  * view renders in ~5–15ms directly in the target typeface with zero FOUT and zero CSP relaxation.
  */
 
+import {
+  bumpSynchronousWebFontCacheEpoch,
+  extractDeclaredCssFontFaceFamilies,
+  registerSynchronousWebFontResolver,
+  resolveAutoGoogleFontResolution,
+  type AutoGoogleFontResolution,
+  type SynchronousWebFontResolveInput,
+  type SynchronousWebFontResolveResult,
+} from '@hidesign/open-design-kit/preview-runtime';
+
 const FONT_CACHE_NAME = 'hidesign-webfont-v1';
 const ALLOWED_CSS_URL_RE = /^https:\/\/(?:fonts\.googleapis\.com|fonts\.bunny\.net)\/css2?\?/i;
+const EXTERNAL_NON_CACHEABLE_FONT_URL_RE =
+  /^https:\/\/(?:use\.typekit\.net|fonts\.font\.im)\b/i;
 const ALLOWED_BINARY_URL_RE =
   /^https:\/\/(?:fonts\.gstatic\.com|fonts\.bunny\.net|fonts\.googleapis\.com)\//i;
 
 const MAX_SLICES_PER_REQUEST = 240;
+const MAX_IN_MEMORY_STYLESHEETS = 64;
 const MAX_IN_MEMORY_BINARIES = 240;
 const MAX_SAMPLE_CHARS = 1600;
 
 const cssTextPromiseByHref = new Map<string, Promise<string | null>>();
 const dataUriPromiseByBinaryUrl = new Map<string, Promise<string | null>>();
+const resolvedCssTextByHref = new Map<string, string>();
+const resolvedDataUriByBinaryUrl = new Map<string, string>();
+let storageHydrationPromise: Promise<void> | null = null;
+
+function recordResolvedFontStylesheet(href: string, cssText: string): void {
+  if (!href || !cssText) return;
+  const had = resolvedCssTextByHref.get(href) === cssText;
+  if (resolvedCssTextByHref.has(href)) {
+    resolvedCssTextByHref.delete(href);
+  } else if (resolvedCssTextByHref.size >= MAX_IN_MEMORY_STYLESHEETS) {
+    const oldest = resolvedCssTextByHref.keys().next().value;
+    if (oldest !== undefined) resolvedCssTextByHref.delete(oldest);
+  }
+  resolvedCssTextByHref.set(href, cssText);
+  if (!had) bumpSynchronousWebFontCacheEpoch();
+}
+
+function recordResolvedFontBinaryDataUri(binaryUrl: string, dataUri: string): void {
+  if (!binaryUrl || !dataUri) return;
+  const had = resolvedDataUriByBinaryUrl.get(binaryUrl) === dataUri;
+  if (resolvedDataUriByBinaryUrl.has(binaryUrl)) {
+    resolvedDataUriByBinaryUrl.delete(binaryUrl);
+  } else if (resolvedDataUriByBinaryUrl.size >= MAX_IN_MEMORY_BINARIES) {
+    const oldest = resolvedDataUriByBinaryUrl.keys().next().value;
+    if (oldest !== undefined) resolvedDataUriByBinaryUrl.delete(oldest);
+  }
+  resolvedDataUriByBinaryUrl.set(binaryUrl, dataUri);
+  if (!had) bumpSynchronousWebFontCacheEpoch();
+}
 
 const BASE_CODE_POINTS: readonly number[] = (() => {
   const pts: number[] = [];
@@ -103,6 +145,8 @@ function arrayBufferToBase64(buf: ArrayBuffer): string {
 
 async function fetchFontStylesheetCached(href: string): Promise<string | null> {
   if (!ALLOWED_CSS_URL_RE.test(href)) return null;
+  const memCss = resolvedCssTextByHref.get(href);
+  if (memCss) return memCss;
   const existing = cssTextPromiseByHref.get(href);
   if (existing) return existing;
 
@@ -113,7 +157,10 @@ async function fetchFontStylesheetCached(href: string): Promise<string | null> {
         const hit = await cache.match(href);
         if (hit && hit.ok) {
           const txt = await hit.text();
-          if (txt.includes('@font-face')) return txt;
+          if (txt.includes('@font-face')) {
+            recordResolvedFontStylesheet(href, txt);
+            return txt;
+          }
         }
       } catch {
         // ignore cache read failure
@@ -143,6 +190,7 @@ async function fetchFontStylesheetCached(href: string): Promise<string | null> {
             // ignore quota failure
           }
         }
+        recordResolvedFontStylesheet(href, txt);
         return txt;
       } finally {
         if (timer) clearTimeout(timer);
@@ -161,6 +209,8 @@ async function fetchFontStylesheetCached(href: string): Promise<string | null> {
 
 async function fetchFontBinaryDataUriCached(binaryUrl: string): Promise<string | null> {
   if (!ALLOWED_BINARY_URL_RE.test(binaryUrl)) return null;
+  const memUri = resolvedDataUriByBinaryUrl.get(binaryUrl);
+  if (memUri) return memUri;
   const existing = dataUriPromiseByBinaryUrl.get(binaryUrl);
   if (existing) return existing;
 
@@ -181,7 +231,11 @@ async function fetchFontBinaryDataUriCached(binaryUrl: string): Promise<string |
               ? 'font/woff2'
               : hit.headers.get('Content-Type') || 'font/woff2';
             const b64 = arrayBufferToBase64(buf);
-            if (b64) return `data:${mime};base64,${b64}`;
+            if (b64) {
+              const uri = `data:${mime};base64,${b64}`;
+              recordResolvedFontBinaryDataUri(binaryUrl, uri);
+              return uri;
+            }
           }
         }
       } catch {
@@ -216,7 +270,10 @@ async function fetchFontBinaryDataUriCached(binaryUrl: string): Promise<string |
           }
         }
         const b64 = arrayBufferToBase64(buf);
-        return b64 ? `data:${mime};base64,${b64}` : null;
+        if (!b64) return null;
+        const uri = `data:${mime};base64,${b64}`;
+        recordResolvedFontBinaryDataUri(binaryUrl, uri);
+        return uri;
       } finally {
         if (timer) clearTimeout(timer);
       }
@@ -230,6 +287,69 @@ async function fetchFontBinaryDataUriCached(binaryUrl: string): Promise<string |
     if (!res) dataUriPromiseByBinaryUrl.delete(binaryUrl);
   });
   return task;
+}
+
+/**
+ * Hydrates synchronous in-memory font stylesheet & binary maps from persistent `CacheStorage`
+ * on studio/share boot so even after a full browser reload, `srcDoc` builders can inline
+ * `@font-face` (`data:font/woff2;base64,...`) rules synchronously in <1ms on Frame 0.
+ */
+export function hydrateMemoryFontCacheFromStorage(): Promise<void> {
+  if (storageHydrationPromise) return storageHydrationPromise;
+  storageHydrationPromise = (async () => {
+    const cache = await openFontCacheStorage();
+    if (!cache || typeof cache.keys !== 'function') return;
+    try {
+      const keys = await cache.keys();
+      const slice = keys.slice(0, MAX_IN_MEMORY_BINARIES + MAX_IN_MEMORY_STYLESHEETS);
+      const stagedSheets: Array<[string, string]> = [];
+      const stagedBinaries: Array<[string, string]> = [];
+      await Promise.all(
+        slice.map(async (req) => {
+          const url = req?.url || '';
+          if (!url) return;
+          try {
+            if (ALLOWED_CSS_URL_RE.test(url)) {
+              if (resolvedCssTextByHref.has(url)) return;
+              const hit = await cache.match(req);
+              if (hit && hit.ok) {
+                const txt = await hit.text();
+                if (txt.includes('@font-face')) {
+                  stagedSheets.push([url, txt]);
+                }
+              }
+            } else if (ALLOWED_BINARY_URL_RE.test(url)) {
+              if (resolvedDataUriByBinaryUrl.has(url)) return;
+              const hit = await cache.match(req);
+              if (hit && hit.ok) {
+                const buf = await hit.arrayBuffer();
+                if (buf.byteLength > 0 && buf.byteLength <= 1_500_000) {
+                  const mime = url.includes('.woff2')
+                    ? 'font/woff2'
+                    : hit.headers.get('Content-Type') || 'font/woff2';
+                  const b64 = arrayBufferToBase64(buf);
+                  if (b64) {
+                    stagedBinaries.push([url, `data:${mime};base64,${b64}`]);
+                  }
+                }
+              }
+            }
+          } catch {
+            // ignore corrupted entry
+          }
+        })
+      );
+      for (const [binUrl, dataUri] of stagedBinaries) {
+        recordResolvedFontBinaryDataUri(binUrl, dataUri);
+      }
+      for (const [cssUrl, cssTxt] of stagedSheets) {
+        recordResolvedFontStylesheet(cssUrl, cssTxt);
+      }
+    } catch {
+      // ignore CacheStorage enumeration failure
+    }
+  })();
+  return storageHydrationPromise;
 }
 
 /**
@@ -317,6 +437,495 @@ export async function resolveInlinedWebFontCssForSandbox(
   return validRules.length > 0 ? validRules.join('\n') : null;
 }
 
+const STATIC_HTML_RAW_BLOCK_RE =
+  /<!--[\s\S]*?(?:-->|$)|<script\b(?:"[^"]*"|'[^']*'|[^>"'])*>([\s\S]*?)(?:<\/script\s*>|$)|<style\b(?:"[^"]*"|'[^']*'|[^>"'])*>([\s\S]*?)(?:<\/style\s*>|$)/gi;
+
+/**
+ * Extracts up to `MAX_SAMPLE_CHARS` unique visible characters from raw HTML (including attribute
+ * labels and non-ASCII characters inside `<script>` string literals for JS-rendered prototypes).
+ */
+export function extractStaticWebFontSampleText(html: string, extraSampleText = ''): string {
+  const seen = new Set<string>();
+  let out = '';
+  const pushUnique = (str: string, nonAsciiOnly = false) => {
+    if (!str || out.length >= MAX_SAMPLE_CHARS) return;
+    for (const ch of str) {
+      if (out.length >= MAX_SAMPLE_CHARS) break;
+      const cp = ch.codePointAt(0);
+      if (cp === undefined || cp <= 0x20) continue;
+      if (nonAsciiOnly && cp <= 0x7e) continue;
+      if (!seen.has(ch)) {
+        seen.add(ch);
+        out += ch;
+      }
+    }
+  };
+
+  if (html) {
+    STATIC_HTML_RAW_BLOCK_RE.lastIndex = 0;
+    let lastIdx = 0;
+    let m: RegExpExecArray | null;
+    const scanMarkupChunk = (chunk: string) => {
+      if (!chunk || out.length >= MAX_SAMPLE_CHARS) return;
+      const attrRe = /\b(?:placeholder|aria-label|title|value)\s*=\s*(?:"([^"]+)"|'([^']+)')/gi;
+      let am: RegExpExecArray | null;
+      while ((am = attrRe.exec(chunk)) !== null && out.length < MAX_SAMPLE_CHARS) {
+        pushUnique(am[1] || am[2] || '');
+      }
+      const textOnly = chunk.replace(/<[^>]+>/g, ' ');
+      pushUnique(textOnly);
+    };
+
+    while ((m = STATIC_HTML_RAW_BLOCK_RE.exec(html)) !== null && out.length < MAX_SAMPLE_CHARS) {
+      if (m.index > lastIdx) {
+        scanMarkupChunk(html.slice(lastIdx, m.index));
+      }
+      const scriptBody = m[1];
+      if (scriptBody) {
+        // Capture all CJK & typographic non-ASCII glyphs rendered dynamically by author <script>
+        pushUnique(scriptBody, true);
+      }
+      lastIdx = m.index + m[0].length;
+      if (m[0].length === 0) STATIC_HTML_RAW_BLOCK_RE.lastIndex += 1;
+    }
+    if (lastIdx < html.length && out.length < MAX_SAMPLE_CHARS) {
+      scanMarkupChunk(html.slice(lastIdx));
+    }
+  }
+
+  if (extraSampleText) {
+    pushUnique(extraSampleText);
+  }
+  return out;
+}
+
+function escapeAttrForHeadStyle(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function collectDocumentFontHrefsAndAliases(
+  html: string,
+  extraCssList: readonly string[] = [],
+  preAutoResolution?: AutoGoogleFontResolution
+): {
+  cacheableHrefs: string[];
+  nonCacheableExternalCount: number;
+  aliases: Array<[string, string]>;
+} {
+  const autoRes = preAutoResolution ?? resolveAutoGoogleFontResolution(html, extraCssList);
+  const cacheableHrefs: string[] = [];
+  let nonCacheableExternalCount = 0;
+  const aliasMap = new Map<string, [string, string]>();
+
+  for (const pair of autoRes.aliases) {
+    if (pair[0] && pair[1]) {
+      aliasMap.set(pair[0].toLowerCase(), [pair[0], pair[1]]);
+    }
+  }
+
+  const addHref = (rawHref: string) => {
+    const decoded = rawHref.replace(/&amp;/gi, '&').trim();
+    if (!decoded) return;
+    if (ALLOWED_CSS_URL_RE.test(decoded)) {
+      if (!cacheableHrefs.includes(decoded)) cacheableHrefs.push(decoded);
+    } else if (EXTERNAL_NON_CACHEABLE_FONT_URL_RE.test(decoded)) {
+      nonCacheableExternalCount += 1;
+    }
+  };
+
+  if (autoRes.href) {
+    addHref(autoRes.href);
+  }
+
+  const styleChunks: string[] = [...extraCssList.filter(Boolean)];
+  if (html) {
+    STATIC_HTML_RAW_BLOCK_RE.lastIndex = 0;
+    let lastIdx = 0;
+    let m: RegExpExecArray | null;
+    const scanMarkupLinks = (chunk: string) => {
+      if (!chunk || chunk.indexOf('<link') === -1) return;
+      const linkRe = /<link\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/gi;
+      let lm: RegExpExecArray | null;
+      while ((lm = linkRe.exec(chunk)) !== null) {
+        const attrs = lm[1] || '';
+        if (!/\brel\s*=\s*(?:"stylesheet"|'stylesheet'|stylesheet\b)/i.test(attrs)) continue;
+        const hm = /\bhref\s*=\s*(?:"([^"]+)"|'([^']+)')/i.exec(attrs);
+        if (hm) addHref(hm[1] || hm[2] || '');
+        const am = /\bdata-hd-font-aliases\s*=\s*(?:"([^"]+)"|'([^']+)')/i.exec(attrs);
+        const aliasRaw = (am?.[1] || am?.[2] || '').trim();
+        if (aliasRaw) {
+          for (const part of aliasRaw.split('|')) {
+            const eq = part.indexOf('=');
+            if (eq > 0) {
+              const aName = part.slice(0, eq).trim();
+              const cName = part.slice(eq + 1).trim();
+              if (aName && cName && !aliasMap.has(aName.toLowerCase())) {
+                aliasMap.set(aName.toLowerCase(), [aName, cName]);
+              }
+            }
+          }
+        }
+      }
+    };
+
+    while ((m = STATIC_HTML_RAW_BLOCK_RE.exec(html)) !== null) {
+      if (m.index > lastIdx) {
+        scanMarkupLinks(html.slice(lastIdx, m.index));
+      }
+      if (m[2]) {
+        styleChunks.push(m[2]);
+      }
+      lastIdx = m.index + m[0].length;
+      if (m[0].length === 0) STATIC_HTML_RAW_BLOCK_RE.lastIndex += 1;
+    }
+    if (lastIdx < html.length) {
+      scanMarkupLinks(html.slice(lastIdx));
+    }
+  }
+
+  const importRe =
+    /@import\s+(?:url\(\s*(?:"([^"]+)"|'([^']+)'|([^)\s'"]+))\s*\)|"([^"]+)"|'([^']+)')/gi;
+  for (const css of styleChunks) {
+    if (!css || css.indexOf('@import') === -1) continue;
+    importRe.lastIndex = 0;
+    let im: RegExpExecArray | null;
+    while ((im = importRe.exec(css)) !== null) {
+      addHref(im[1] || im[2] || im[3] || im[4] || im[5] || '');
+    }
+  }
+
+  return {
+    cacheableHrefs,
+    nonCacheableExternalCount,
+    aliases: Array.from(aliasMap.values()),
+  };
+}
+
+const TOKEN_ALIAS_DEPS: Readonly<Record<string, string>> = {
+  '--font': '--font-body',
+  '--font-sans': '--font-body',
+  '--font-heading': '--font-display',
+  '--mono': '--font-mono',
+};
+
+/**
+ * Filters base `tokens.css` custom-property declarations down to only those NOT shadowed by
+ * author `<style>` / explicit Tweaks AND actually referenced by the document, preventing unused
+ * base tokens (such as `:root { --font-mono: "JetBrains Mono" }` on a prototype that overrides
+ * `--font-mono: ui-monospace` or never uses monospace) from blocking synchronous RAM font hits
+ * or triggering unnecessary `.woff2` binary downloads.
+ */
+function filterActiveExtraCssForDocument(
+  html: string,
+  extraCssList: readonly string[]
+): string[] {
+  if (extraCssList.length === 0) return [];
+  const tweaksCss = extraCssList[0] || '';
+  const baseTokensList = extraCssList.slice(1).filter(Boolean);
+  if (baseTokensList.length === 0) return tweaksCss ? [tweaksCss] : [];
+
+  const authorCssChunks: string[] = tweaksCss ? [tweaksCss] : [];
+  if (html) {
+    STATIC_HTML_RAW_BLOCK_RE.lastIndex = 0;
+    let lastIdx = 0;
+    let m: RegExpExecArray | null;
+    const collectInlineStyles = (seg: string) => {
+      const inlineRe = /\bstyle\s*=\s*(?:"([^"]+)"|'([^']+)')/gi;
+      let sm: RegExpExecArray | null;
+      while ((sm = inlineRe.exec(seg)) !== null) {
+        const sv = sm[1] || sm[2] || '';
+        if (sv) authorCssChunks.push(sv);
+      }
+    };
+    while ((m = STATIC_HTML_RAW_BLOCK_RE.exec(html)) !== null) {
+      if (m.index > lastIdx) collectInlineStyles(html.slice(lastIdx, m.index));
+      if (m[2]) authorCssChunks.push(m[2]);
+      lastIdx = m.index + m[0].length;
+      if (m[0].length === 0) STATIC_HTML_RAW_BLOCK_RE.lastIndex += 1;
+    }
+    if (lastIdx < html.length) collectInlineStyles(html.slice(lastIdx));
+  }
+
+  const authorCombined = authorCssChunks.join('\n');
+  const overriddenVars = new Set<string>();
+  const varDefRe = /(?:^|[;{]\s*)(--[a-z0-9_-]+)\s*:/gi;
+  let dm: RegExpExecArray | null;
+  while ((dm = varDefRe.exec(authorCombined)) !== null) {
+    overriddenVars.add(dm[1].toLowerCase());
+  }
+
+  const referencedVars = new Set<string>();
+  const varRefRe = /\bvar\(\s*(--[a-z0-9_-]+)/gi;
+  let rm: RegExpExecArray | null;
+  while ((rm = varRefRe.exec(authorCombined)) !== null) {
+    const v = rm[1].toLowerCase();
+    referencedVars.add(v);
+    const mapped = TOKEN_ALIAS_DEPS[v];
+    if (mapped && !overriddenVars.has(v)) {
+      referencedVars.add(mapped);
+    }
+  }
+  const baseCombined = baseTokensList.join('\n');
+  // Also preserve vars referenced by non-:root element rules inside tokens.css itself
+  const nonRootBase = baseCombined.replace(/:root\s*\{[^}]*\}/gi, ' ');
+  while ((rm = varRefRe.exec(nonRootBase)) !== null) {
+    const v = rm[1].toLowerCase();
+    referencedVars.add(v);
+    const mapped = TOKEN_ALIAS_DEPS[v];
+    if (mapped) referencedVars.add(mapped);
+  }
+  // If author HTML has no explicit font-family declarations at all, keep --font-body & --font-display active
+  if (!/\bfont(?:-family)?\s*:/i.test(authorCombined)) {
+    referencedVars.add('--font-body');
+    referencedVars.add('--font-display');
+  }
+
+  const filteredBase = baseTokensList.map((css) =>
+    css.replace(
+      /(--(?:font(?:-[a-z0-9_-]+)?|[a-z0-9_-]+-font|ff-[a-z0-9_-]+|mono|sans|serif))\s*:\s*[^;{}]+;?/gi,
+      (full, rawVar: string) => {
+        const v = rawVar.toLowerCase();
+        if (overriddenVars.has(v)) return '';
+        if (!referencedVars.has(v)) return '';
+        return full;
+      }
+    )
+  );
+  return [tweaksCss, ...filteredBase].filter(Boolean);
+}
+
+function collectActiveCanonicalFamilies(
+  html: string,
+  activeExtraCss: readonly string[]
+): Set<string> | null {
+  const res = resolveAutoGoogleFontResolution(html, activeExtraCss);
+  const fams = new Set<string>();
+  for (const [, canon] of res.aliases) {
+    if (canon) fams.add(canon.trim().toLowerCase());
+  }
+  const addFromHref = (href: string) => {
+    const re = /[?&]family=([^&#"'\s)]+)/gi;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(href)) !== null) {
+      for (const seg of m[1].split('|')) {
+        const base = decodeURIComponent(seg.split(':')[0].replace(/\+/g, ' '))
+          .replace(/\s+/g, ' ')
+          .trim()
+          .toLowerCase();
+        if (base) fams.add(base);
+      }
+    }
+  };
+  if (res.href) addFromHref(res.href);
+  const { cacheableHrefs } = collectDocumentFontHrefsAndAliases(html, activeExtraCss, res);
+  for (const h of cacheableHrefs) {
+    if (h !== res.href) addFromHref(h);
+  }
+  return fams.size > 0 ? fams : null;
+}
+
+function resolveSynchronousWebFontHeadBlockFromRam(
+  input: SynchronousWebFontResolveInput
+): SynchronousWebFontResolveResult | null {
+  const isBrowser = typeof window !== 'undefined';
+  if (!isBrowser && resolvedCssTextByHref.size === 0) return null;
+
+  const extraCssList = input.extraCssList || [];
+  const { cacheableHrefs, nonCacheableExternalCount, aliases } = collectDocumentFontHrefsAndAliases(
+    input.html,
+    extraCssList,
+    input.autoResolution
+  );
+  if (cacheableHrefs.length === 0) return null;
+
+  const activeExtraCss = filterActiveExtraCssForDocument(input.html, extraCssList);
+  const activeCanonicalSet = collectActiveCanonicalFamilies(input.html, activeExtraCss);
+  const activeFamilyList = activeCanonicalSet ? Array.from(activeCanonicalSet) : undefined;
+
+  const sampleText = extractStaticWebFontSampleText(input.html, input.extraSampleText || '');
+  const codePoints = buildSampleCodePointSet(sampleText, true);
+
+  const inlinedHrefs = new Set<string>();
+  const inlinedRules: string[] = [];
+
+  for (const href of cacheableHrefs) {
+    const rawCss = resolvedCssTextByHref.get(href);
+    if (!rawCss) {
+      if (isBrowser) {
+        void resolveInlinedWebFontCssForSandbox(href, sampleText, activeFamilyList);
+      }
+      continue;
+    }
+    const faceRe = /@font-face\s*\{([^}]*)\}/gi;
+    const matchingRulesForHref: string[] = [];
+    let missingSlice = false;
+    let sawCandidate = false;
+    let m: RegExpExecArray | null;
+    while ((m = faceRe.exec(rawCss)) !== null) {
+      const body = m[1] || '';
+      if (activeCanonicalSet && activeCanonicalSet.size > 0) {
+        const famMatch = /\bfont-family\s*:\s*["']?([^;"']+)["']?\s*;/i.exec(body);
+        const famName = famMatch?.[1]?.trim().toLowerCase() || '';
+        if (famName && !activeCanonicalSet.has(famName)) {
+          continue;
+        }
+      }
+      const rangeMatch = /\bunicode-range\s*:\s*([^;]+)/i.exec(body);
+      if (rangeMatch && !doesUnicodeRangeIntersectCodePoints(rangeMatch[1], codePoints)) {
+        continue;
+      }
+      const urlMatch = /\burl\(\s*(?:"([^"]+)"|'([^']+)'|([^)\s'"]+))\s*\)/i.exec(body);
+      const binUrl = (urlMatch?.[1] || urlMatch?.[2] || urlMatch?.[3] || '').trim();
+      if (!binUrl || !ALLOWED_BINARY_URL_RE.test(binUrl)) continue;
+      sawCandidate = true;
+      const dataUri = resolvedDataUriByBinaryUrl.get(binUrl);
+      if (!dataUri) {
+        missingSlice = true;
+        break;
+      }
+      const inlinedBody = body
+        .replace(/\burl\(\s*(?:"[^"]+"|'[^']+'|[^)\s'"]+)\s*\)/i, `url("${dataUri}")`)
+        .replace(/\bfont-display\s*:\s*[^;]+;?/i, 'font-display: block;');
+      matchingRulesForHref.push(
+        `@font-face {${inlinedBody}}`.replace(/<\/(style)/gi, '<\\/$1')
+      );
+      if (inlinedRules.length + matchingRulesForHref.length >= MAX_SLICES_PER_REQUEST) break;
+    }
+
+    if (missingSlice || !sawCandidate || matchingRulesForHref.length === 0) {
+      if (isBrowser && missingSlice) {
+        void resolveInlinedWebFontCssForSandbox(href, sampleText, activeFamilyList);
+      }
+      continue;
+    }
+
+    inlinedHrefs.add(href);
+    inlinedRules.push(...matchingRulesForHref);
+  }
+
+  if (inlinedHrefs.size === 0 || inlinedRules.length === 0) return null;
+
+  const useShimAttr = input.includeSandboxShimAttr !== false;
+  const shimAttr = useShimAttr ? ' data-od-sandbox-shim' : '';
+  let nonAsciiSample = '';
+  for (const ch of sampleText) {
+    if ((ch.codePointAt(0) ?? 0) > 127) nonAsciiSample += ch;
+  }
+  const hrefsAttr = escapeAttrForHeadStyle(Array.from(inlinedHrefs).join(' '));
+  const sampleAttr = nonAsciiSample
+    ? ` data-hd-inlined-sample="${escapeAttrForHeadStyle(nonAsciiSample)}"`
+    : '';
+  const cachedStyleTag = `<style${shimAttr} id="hidesign-cached-webfonts" data-hd-inlined-hrefs="${hrefsAttr}"${sampleAttr}>\n${inlinedRules.join('\n')}\n</style>`;
+
+  let aliasStyleTag = '';
+  if (aliases.length > 0) {
+    const authorDeclaredFaces = extractDeclaredCssFontFaceFamilies(input.html, extraCssList);
+    const aliasRules: string[] = [];
+    const appliedAliasKeys: string[] = [];
+    for (const [aliasFam, canonFam] of aliases) {
+      const lowerAlias = aliasFam.trim().toLowerCase();
+      const lowerCanon = canonFam.trim().toLowerCase();
+      if (!lowerAlias || !lowerCanon || authorDeclaredFaces.has(lowerAlias)) continue;
+      const safeAlias = aliasFam.replace(/["\\]/g, '').trim();
+      if (!safeAlias) continue;
+      let matched = false;
+      for (const ruleStr of inlinedRules) {
+        const fm = /\bfont-family\s*:\s*["']?([^;"']+)["']?\s*;/i.exec(ruleStr);
+        if (fm?.[1]?.trim().toLowerCase() === lowerCanon) {
+          aliasRules.push(
+            ruleStr.replace(/\bfont-family\s*:\s*[^;]+;/i, `font-family: "${safeAlias}";`)
+          );
+          matched = true;
+        }
+      }
+      if (matched) appliedAliasKeys.push(lowerAlias);
+    }
+    if (aliasRules.length > 0) {
+      const appliedAttr = escapeAttrForHeadStyle(appliedAliasKeys.join('|'));
+      aliasStyleTag = `\n<style${shimAttr} id="hidesign-webfont-aliases" data-hd-applied-aliases="${appliedAttr}">\n${aliasRules.join('\n')}\n</style>`;
+    }
+  }
+
+  return {
+    styleTagsHtml: `${cachedStyleTag}${aliasStyleTag}`,
+    inlinedHrefs,
+    allExternalFontsInlined:
+      inlinedHrefs.size === cacheableHrefs.length && nonCacheableExternalCount === 0,
+  };
+}
+
+registerSynchronousWebFontResolver(resolveSynchronousWebFontHeadBlockFromRam);
+
+export interface PrewarmWebFontDocumentInput {
+  html: string;
+  extraCssList?: readonly string[];
+  extraSampleText?: string;
+}
+
+/**
+ * Proactively deduplicates and warms allowlisted Google / Bunny Font stylesheets + active `.woff2`
+ * subset binaries across one or more prototype HTML screens into both `CacheStorage` and
+ * synchronous in-memory maps (`resolvedCssTextByHref` + `resolvedDataUriByBinaryUrl`).
+ */
+export async function prewarmWebFontsForHtml(
+  documents: readonly PrewarmWebFontDocumentInput[]
+): Promise<void> {
+  if (!documents || documents.length === 0) return;
+  const entryByHref = new Map<string, { sample: string; families: Set<string> | null }>();
+  for (const doc of documents) {
+    if (!doc || !doc.html) continue;
+    const extraCss = doc.extraCssList || [];
+    const { cacheableHrefs } = collectDocumentFontHrefsAndAliases(doc.html, extraCss);
+    if (cacheableHrefs.length === 0) continue;
+    const activeExtra = filterActiveExtraCssForDocument(doc.html, extraCss);
+    const activeFams = collectActiveCanonicalFamilies(doc.html, activeExtra);
+    const sample = extractStaticWebFontSampleText(doc.html, doc.extraSampleText || '');
+    for (const href of cacheableHrefs) {
+      const prev = entryByHref.get(href);
+      const mergedSample =
+        prev && prev.sample.length >= MAX_SAMPLE_CHARS
+          ? prev.sample
+          : extractStaticWebFontSampleText('', `${prev?.sample || ''}${sample}`);
+      let mergedFams: Set<string> | null = null;
+      if (prev && prev.families === null) {
+        mergedFams = null;
+      } else if (activeFams === null) {
+        mergedFams = null;
+      } else {
+        mergedFams = new Set<string>(prev?.families || []);
+        for (const f of activeFams) mergedFams.add(f);
+      }
+      entryByHref.set(href, { sample: mergedSample, families: mergedFams });
+    }
+  }
+  if (entryByHref.size === 0) return;
+  await Promise.all(
+    Array.from(entryByHref.entries()).map(async ([href, { sample, families }]) => {
+      await resolveInlinedWebFontCssForSandbox(
+        href,
+        sample,
+        families && families.size > 0 ? Array.from(families) : undefined
+      );
+    })
+  );
+}
+
+/**
+ * Test/diagnostic helper allowing isolated unit tests to clear or seed in-memory cached fonts.
+ */
+export function resetInMemoryParentFontCacheForTests(): void {
+  cssTextPromiseByHref.clear();
+  dataUriPromiseByBinaryUrl.clear();
+  resolvedCssTextByHref.clear();
+  resolvedDataUriByBinaryUrl.clear();
+  storageHydrationPromise = null;
+  bumpSynchronousWebFontCacheEpoch();
+}
+
 let responderRefCount = 0;
 let activeCleanup: (() => void) | null = null;
 
@@ -386,8 +995,18 @@ export function installParentWebFontCacheResponder(): () => void {
         const hits = entries.filter(
           (e): e is { href: string; cssText: string } => e !== null
         );
-        if (hits.length === 0) return;
         try {
+          if (hits.length === 0) {
+            sourceWin.postMessage(
+              {
+                type: 'HIDESIGN_FONT_CACHE_MISS',
+                hrefs,
+                isDelta,
+              },
+              '*'
+            );
+            return;
+          }
           sourceWin.postMessage(
             {
               type: 'HIDESIGN_FONT_CACHE_HIT',
@@ -407,6 +1026,8 @@ export function installParentWebFontCacheResponder(): () => void {
       activeCleanup = null;
     };
   }
+
+  void hydrateMemoryFontCacheFromStorage();
 
   // Handshake with any SSR-rendered <iframe srcdoc> that booted before React hydration finished
   notifyMountedSandboxFramesHostReady();

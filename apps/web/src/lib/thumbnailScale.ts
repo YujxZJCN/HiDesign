@@ -21,17 +21,22 @@ import {
   buildExplicitTweaksCss,
   DECLARATIVE_STATE_DEFAULT_CSS,
 } from './exporters';
-import { makeExternalFontLinksNonBlocking } from './versionPreviewDoc';
+import {
+  makeExternalFontLinksNonBlocking,
+  upgradeExternalFontLinksOutsideRawHtml,
+} from './versionPreviewDoc';
 import {
   buildOpaqueOriginBrowserApiShimsJs,
   buildPrototypeSandboxCspMetaTag,
   buildRuntimeDynamicWebFontLoaderJs,
+  getSynchronousWebFontCacheEpoch,
   hasInitialWebFontsToAwait,
   HIDESIGN_FONT_GATE_CSS,
   hoistCssImportsInHtmlStyles,
   hoistCssImportsInStyleText,
   resolveAutoGoogleFontLinkTag,
   resolveAutoGoogleFontResolution,
+  resolveSynchronousWebFontHeadBlock,
   rewriteHtmlScriptsForSandboxLocation,
 } from '@hidesign/open-design-kit/preview-runtime';
 
@@ -382,6 +387,9 @@ function buildThumbnailReadonlyShimScript(opts: {
   locale: UiLocale;
   awaitInitialFonts?: boolean;
   initialAliases?: ReadonlyArray<readonly [string, string]>;
+  origThemeAttr?: string;
+  origModeAttr?: string;
+  origHasDarkClass?: boolean;
 }): string {
   const cleanScreen = (opts.filePath || 'index.html').trim().replace(/^\/+/, '') || 'index.html';
   const hasSeedStore =
@@ -392,6 +400,9 @@ function buildThumbnailReadonlyShimScript(opts: {
     viewState: opts.viewState,
     stateIsNative: opts.stateIsNative,
     locale: opts.locale,
+    origTheme: opts.origThemeAttr || '',
+    origMode: opts.origModeAttr || '',
+    origDark: Boolean(opts.origHasDarkClass),
   });
 
   return `<script data-hidesign-thumb-shim="true">
@@ -401,19 +412,26 @@ function buildThumbnailReadonlyShimScript(opts: {
   var SEED = (ENV && ENV.store && typeof ENV.store === 'object') ? ENV.store : null;
   var LS_PREFIX = '__hd_ls__:';
   var SS_PREFIX = '__hd_ss__:';
+  var __hdShimmedStorages = [];
+  var __hdReplaceSharedStore = null;
   try {
     function makeMemStorage(prefix){
       var store = Object.create(null);
-      if (SEED && prefix) {
-        var sks = Object.keys(SEED);
-        for (var i = 0; i < sks.length; i++) {
-          var ik = sks[i];
-          if (ik.indexOf(prefix) === 0 && SEED[ik] !== undefined && SEED[ik] !== null) {
-            store[ik.slice(prefix.length)] = String(SEED[ik]);
+      function hydrateSeed(nextSeed){
+        store = Object.create(null);
+        if (nextSeed && prefix && typeof nextSeed === 'object') {
+          var sks = Object.keys(nextSeed);
+          for (var i = 0; i < sks.length; i++) {
+            var ik = sks[i];
+            if (ik.indexOf(prefix) === 0 && nextSeed[ik] !== undefined && nextSeed[ik] !== null) {
+              store[ik.slice(prefix.length)] = String(nextSeed[ik]);
+            }
           }
         }
       }
-      return {
+      hydrateSeed(SEED);
+      var api = {
+        __hdHydrateSeed: hydrateSeed,
         getItem: function(k){ k = String(k); return Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null; },
         setItem: function(k, v){ store[String(k)] = String(v); },
         removeItem: function(k){ delete store[String(k)]; },
@@ -421,18 +439,14 @@ function buildThumbnailReadonlyShimScript(opts: {
         key: function(i){ return Object.keys(store)[i] || null; },
         get length(){ return Object.keys(store).length; }
       };
+      __hdShimmedStorages.push(api);
+      return api;
     }
     [['localStorage', LS_PREFIX], ['sessionStorage', SS_PREFIX]].forEach(function(pair){
-      var name = pair[0], pfx = pair[1], ok = false;
+      var name = pair[0], pfx = pair[1];
       try {
-        var s = window[name];
-        if (s) { s.getItem('__hd_thumb_probe__'); ok = true; }
-      } catch (e) { ok = false; }
-      if (!ok || SEED) {
-        try {
-          Object.defineProperty(window, name, { configurable: true, value: makeMemStorage(pfx) });
-        } catch (_) {}
-      }
+        Object.defineProperty(window, name, { configurable: true, value: makeMemStorage(pfx) });
+      } catch (_) {}
     });
     try {
       void document.cookie;
@@ -494,16 +508,29 @@ function buildThumbnailReadonlyShimScript(opts: {
     }
     if (!window.HiDesignStore) {
       var thumbMemStore = Object.create(null);
-      if (SEED) {
-        var initKeys = Object.keys(SEED);
-        for (var si = 0; si < initKeys.length; si++) {
-          var sik = initKeys[si];
-          if (sik.indexOf(LS_PREFIX) !== 0 && sik.indexOf(SS_PREFIX) !== 0 && SEED[sik] !== undefined) {
-            thumbMemStore[sik] = SEED[sik];
+      function hydrateThumbMemStore(nextSeed){
+        thumbMemStore = Object.create(null);
+        if (nextSeed && typeof nextSeed === 'object') {
+          var initKeys = Object.keys(nextSeed);
+          for (var si = 0; si < initKeys.length; si++) {
+            var sik = initKeys[si];
+            if (sik.indexOf(LS_PREFIX) !== 0 && sik.indexOf(SS_PREFIX) !== 0 && nextSeed[sik] !== undefined) {
+              thumbMemStore[sik] = nextSeed[sik];
+            }
           }
         }
       }
+      hydrateThumbMemStore(SEED);
       var thumbListeners = [];
+      __hdReplaceSharedStore = function(nextSeed){
+        hydrateThumbMemStore(nextSeed);
+        for (var i = 0; i < __hdShimmedStorages.length; i++) {
+          try { __hdShimmedStorages[i].__hdHydrateSeed(nextSeed); } catch (_) {}
+        }
+        for (var li = 0; li < thumbListeners.length; li++) {
+          try { thumbListeners[li](thumbMemStore, '*'); } catch (_) {}
+        }
+      };
       window.HiDesignStore = {
         get: function(k, fb){ return Object.prototype.hasOwnProperty.call(thumbMemStore, k) ? thumbMemStore[k] : fb; },
         set: function(k, v){
@@ -715,11 +742,26 @@ function buildThumbnailReadonlyShimScript(opts: {
     } catch (_) {}
   } catch (e) {}
 
-  function applyThumbViewState(){
+  function applyThumbViewState(explicitChanged){
     var mode = (ENV && ENV.viewState) || 'populated';
-    if (!mode || mode === 'populated') return;
     try {
       var hasHook = typeof window.__HIDESIGN_SET_STATE__ === 'function';
+      if (!mode || mode === 'populated') {
+        if (!explicitChanged) return;
+        if (document.documentElement && typeof document.documentElement.removeAttribute === 'function') {
+          document.documentElement.removeAttribute('data-hidesign-state');
+          document.documentElement.removeAttribute('data-hidesign-state-native');
+        }
+        var oldBox = document.getElementById ? document.getElementById('hidesign-thumb-state-overlay') : null;
+        if (oldBox && oldBox.parentNode) oldBox.parentNode.removeChild(oldBox);
+        if (hasHook) {
+          try { window.__HIDESIGN_SET_STATE__('populated'); } catch (_) {}
+        }
+        if (typeof window.dispatchEvent === 'function' && typeof window.CustomEvent === 'function') {
+          window.dispatchEvent(new window.CustomEvent('hidesign:statechange', { detail: { mode: 'populated', state: 'populated' } }));
+        }
+        return;
+      }
       var nativeSlots = document.querySelectorAll('[data-hidesign-state-view="' + mode + '"]');
       var isNative = Boolean(hasHook || (nativeSlots && nativeSlots.length > 0) || (ENV && ENV.stateIsNative));
       document.documentElement.setAttribute('data-hidesign-state', mode);
@@ -748,19 +790,20 @@ function buildThumbnailReadonlyShimScript(opts: {
           }
         }
         if (mainEl) mainEl.setAttribute('data-hidesign-main', 'true');
-        if (!document.getElementById('hidesign-thumb-state-overlay')) {
-          var box = document.createElement('div');
+        var box = document.getElementById('hidesign-thumb-state-overlay');
+        if (!box) {
+          box = document.createElement('div');
           box.id = 'hidesign-thumb-state-overlay';
-          var isEn = ENV && ENV.locale === 'en';
-          if (mode === 'loading') {
-            box.innerHTML = '<div style="display:grid;gap:12px"><div style="height:22px;width:48%;border-radius:6px;background:rgba(128,128,128,0.16)"></div><div style="height:68px;border-radius:10px;background:rgba(128,128,128,0.12)"></div><div style="height:68px;border-radius:10px;background:rgba(128,128,128,0.12)"></div></div>';
-          } else if (mode === 'error') {
-            box.innerHTML = '<strong style="display:block;font-size:15px;margin-bottom:6px">' + (isEn ? 'Unable to load content' : '内容暂时无法加载') + '</strong><p style="margin:0;font-size:13px;opacity:0.72">' + (isEn ? 'Fallback error state preview' : '系统兜底异常态预览') + '</p>';
-          } else {
-            box.innerHTML = '<strong style="display:block;font-size:15px;margin-bottom:6px">' + (isEn ? 'No items yet' : '当前暂无内容') + '</strong><p style="margin:0;font-size:13px;opacity:0.72">' + (isEn ? 'Fallback empty state preview' : '系统兜底空状态预览') + '</p>';
-          }
           if (mainEl && mainEl.parentNode) mainEl.parentNode.insertBefore(box, mainEl.nextSibling);
           else document.body.appendChild(box);
+        }
+        var isEn = ENV && ENV.locale === 'en';
+        if (mode === 'loading') {
+          box.innerHTML = '<div style="display:grid;gap:12px"><div style="height:22px;width:48%;border-radius:6px;background:rgba(128,128,128,0.16)"></div><div style="height:68px;border-radius:10px;background:rgba(128,128,128,0.12)"></div><div style="height:68px;border-radius:10px;background:rgba(128,128,128,0.12)"></div></div>';
+        } else if (mode === 'error') {
+          box.innerHTML = '<strong style="display:block;font-size:15px;margin-bottom:6px">' + (isEn ? 'Unable to load content' : '内容暂时无法加载') + '</strong><p style="margin:0;font-size:13px;opacity:0.72">' + (isEn ? 'Fallback error state preview' : '系统兜底异常态预览') + '</p>';
+        } else {
+          box.innerHTML = '<strong style="display:block;font-size:15px;margin-bottom:6px">' + (isEn ? 'No items yet' : '当前暂无内容') + '</strong><p style="margin:0;font-size:13px;opacity:0.72">' + (isEn ? 'Fallback empty state preview' : '系统兜底空状态预览') + '</p>';
         }
       }
     } catch (_) {}
@@ -876,6 +919,131 @@ function buildThumbnailReadonlyShimScript(opts: {
         origSetTimeout(freezeIdleTimers, 600);
       }
     }, { once: true });
+
+    var __hdThumbSyncSeq = 0;
+    var __hdLastStoreSig = SEED ? JSON.stringify(SEED) : '';
+    window.addEventListener('message', function(ev){
+      if (!window.parent || window.parent === window || ev.source !== window.parent) return;
+      var msg = ev && ev.data;
+      if (!msg || typeof msg !== 'object' || msg.type !== 'HIDESIGN_THUMB_SYNC_ENV') return;
+      try {
+        var didMutateDomOrStore = false;
+        if (typeof msg.locale === 'string' && ENV.locale !== msg.locale) {
+          ENV.locale = msg.locale;
+          didMutateDomOrStore = true;
+        }
+        var nextStore = (msg.store && typeof msg.store === 'object') ? msg.store : null;
+        var nextStoreSig = nextStore ? JSON.stringify(nextStore) : '';
+        if (nextStoreSig !== __hdLastStoreSig) {
+          __hdLastStoreSig = nextStoreSig;
+          SEED = nextStore;
+          if (__hdReplaceSharedStore) __hdReplaceSharedStore(nextStore);
+          didMutateDomOrStore = true;
+        }
+        if (typeof msg.stateExtraCss === 'string') {
+          var stStyle = document.getElementById('hidesign-thumb-state-css');
+          if (msg.stateExtraCss) {
+            if (!stStyle) {
+              stStyle = document.createElement('style');
+              stStyle.id = 'hidesign-thumb-state-css';
+              (document.head || document.documentElement).appendChild(stStyle);
+            }
+            if (stStyle.textContent !== msg.stateExtraCss) stStyle.textContent = msg.stateExtraCss;
+          } else if (stStyle && stStyle.textContent) {
+            stStyle.textContent = '';
+          }
+        }
+        if (typeof msg.viewState === 'string' && msg.viewState) {
+          var prevMode = ENV.viewState || 'populated';
+          ENV.viewState = msg.viewState;
+          if (prevMode !== msg.viewState || didMutateDomOrStore) {
+            applyThumbViewState(prevMode !== msg.viewState);
+            didMutateDomOrStore = true;
+          }
+        }
+        if (didMutateDomOrStore) {
+          var settledEl = document.getElementById('hidesign-thumb-settled');
+          if (settledEl && settledEl.parentNode) settledEl.parentNode.removeChild(settledEl);
+          frozen = false;
+          rafCount = 0;
+          try {
+            if (typeof window.dispatchEvent === 'function' && typeof window.Event === 'function') {
+              window.dispatchEvent(new window.Event('hidesign:navchange'));
+            }
+          } catch (_) {}
+          origSetTimeout(freezeIdleTimers, 180);
+        }
+
+        var curSeq = ++__hdThumbSyncSeq;
+        var nextTokensBody = typeof msg.designTokensStyleBody === 'string' ? msg.designTokensStyleBody : null;
+        var nextCompatCss = typeof msg.dsCompatCss === 'string' ? msg.dsCompatCss : '';
+        var nextTweaksCss = typeof msg.tweaksCss === 'string' ? msg.tweaksCss : '';
+        var rawTokensForFonts = typeof msg.rawTokensCss === 'string' ? msg.rawTokensCss : '';
+        var commitStylesAndTheme = function(){
+          if (curSeq !== __hdThumbSyncSeq) return;
+          var d = document.documentElement;
+          if (d && msg.themeAttrs && typeof msg.themeAttrs === 'object') {
+            var ta = msg.themeAttrs;
+            if (ta.designSystemOverride) d.setAttribute('data-hidesign-ds-override', 'true');
+            else if (d.removeAttribute) d.removeAttribute('data-hidesign-ds-override');
+            if (ta.isOverridingPolarity) {
+              var ep = ta.effectivePolarity === 'dark' ? 'dark' : 'light';
+              d.setAttribute('data-theme', ep);
+              d.setAttribute('data-mode', ep);
+              if (d.classList) {
+                if (ep === 'dark') d.classList.add('dark');
+                else d.classList.remove('dark');
+              }
+            } else {
+              if (ENV.origTheme) d.setAttribute('data-theme', ENV.origTheme);
+              else if (d.removeAttribute) d.removeAttribute('data-theme');
+              if (ENV.origMode) d.setAttribute('data-mode', ENV.origMode);
+              else if (d.removeAttribute) d.removeAttribute('data-mode');
+              if (d.classList) {
+                if (ENV.origDark || ta.hasDarkClass) d.classList.add('dark');
+                else d.classList.remove('dark');
+              }
+            }
+          }
+          if (nextTokensBody !== null) {
+            var tokEl = document.getElementById('hidesign-design-tokens');
+            if (tokEl && tokEl.textContent !== nextTokensBody) tokEl.textContent = nextTokensBody;
+          }
+          var cmpEl = document.getElementById('hidesign-ds-compat');
+          if (nextCompatCss) {
+            if (!cmpEl) {
+              cmpEl = document.createElement('style');
+              cmpEl.id = 'hidesign-ds-compat';
+              var layoutEl = document.getElementById('hidesign-thumb-layout');
+              if (layoutEl && layoutEl.parentNode) layoutEl.parentNode.insertBefore(cmpEl, layoutEl);
+              else (document.head || document.documentElement).appendChild(cmpEl);
+            }
+            if (cmpEl.textContent !== nextCompatCss) cmpEl.textContent = nextCompatCss;
+          } else if (cmpEl && cmpEl.textContent) {
+            cmpEl.textContent = '';
+          }
+          var twEl = document.getElementById('hidesign-user-tweaks');
+          if (nextTweaksCss) {
+            if (!twEl) {
+              twEl = document.createElement('style');
+              twEl.id = 'hidesign-user-tweaks';
+              var layoutEl2 = document.getElementById('hidesign-thumb-layout');
+              if (layoutEl2 && layoutEl2.parentNode) layoutEl2.parentNode.insertBefore(twEl, layoutEl2);
+              else (document.head || document.documentElement).appendChild(twEl);
+            }
+            if (twEl.textContent !== nextTweaksCss) twEl.textContent = nextTweaksCss;
+          } else if (twEl && twEl.textContent) {
+            twEl.textContent = '';
+          }
+        };
+        var fontCssSample = [nextTweaksCss, rawTokensForFonts].filter(Boolean).join('\\n');
+        if (typeof ensureDynamicGoogleFonts === 'function' && fontCssSample) {
+          ensureDynamicGoogleFonts(fontCssSample, commitStylesAndTheme);
+        } else {
+          commitStylesAndTheme();
+        }
+      } catch (_) {}
+    });
   } catch (e) {}
 })();
 </script>`;
@@ -984,7 +1152,60 @@ interface CachedProtoSrcDocVariant {
   tweaksKey: string;
   allowExternalAssets: boolean;
   extraVariantKey: string;
+  allFontsInlined: boolean;
+  fontCacheEpoch: number;
   srcDoc: string;
+}
+
+export interface ThumbnailLiveEnvSyncOptions {
+  html: string;
+  tokensCss?: string;
+  tweaks?: DesignTweaks;
+  themePolarity?: ThemePolarity;
+  viewState?: PrototypeViewState;
+  initialStore?: Record<string, unknown>;
+  locale?: UiLocale;
+  designSystemOverride?: boolean;
+}
+
+export function buildThumbnailLiveEnvSyncPayload(
+  opts: ThumbnailLiveEnvSyncOptions
+): Record<string, unknown> {
+  const normTokens = opts.tokensCss || '';
+  const dsOverride = Boolean(opts.designSystemOverride);
+  const viewState = normalizePrototypeViewState(opts.viewState);
+  const locale: UiLocale = opts.locale === 'en' ? 'en' : 'zh';
+  const themeAttrs = getHtmlThemeAttributes(opts.tweaks, normTokens, opts.themePolarity, {
+    designSystemOverride: dsOverride,
+  });
+  const safeTokensCss = hoistCssImportsInStyleText(normTokens);
+  const designTokensStyleBody = `${safeTokensCss}\n${BASE_TOKEN_ALIASES_CSS}\n${HIDESIGN_FONT_GATE_CSS}\nhtml{height:100%;}body{min-height:100%;}`;
+  const tweaksCss =
+    opts.tweaks || opts.themePolarity || dsOverride
+      ? buildExplicitTweaksCss(
+          opts.tweaks || { densityScale: 1, fontMood: 'design-system', darkMode: false },
+          normTokens,
+          opts.themePolarity,
+          { designSystemOverride: dsOverride }
+        )
+      : '';
+  const dsCompatCss = dsOverride
+    ? buildPrototypeDesignSystemCompatCss(opts.html || '')
+    : '';
+  const stateExtraCss = viewState !== 'populated' ? THUMBNAIL_NON_POPULATED_STATE_CSS : '';
+  return {
+    type: 'HIDESIGN_THUMB_SYNC_ENV',
+    locale,
+    viewState,
+    store:
+      opts.initialStore && Object.keys(opts.initialStore).length > 0 ? opts.initialStore : null,
+    themeAttrs,
+    rawTokensCss: normTokens,
+    designTokensStyleBody,
+    dsCompatCss,
+    tweaksCss,
+    stateExtraCss,
+  };
 }
 
 const protoSrcDocCache = new Map<string, CachedProtoSrcDocVariant[]>();
@@ -1065,6 +1286,7 @@ export function buildPrototypeThumbnailSrcDoc(opts: BuildPrototypeThumbnailSrcDo
     opts.extraCspOrigins?.join(',') || ''
   }|${opts.extraCss || ''}|${storeKey}${fontGateModeKey ? `|${fontGateModeKey}` : ''}`;
 
+  const curFontEpoch = getSynchronousWebFontCacheEpoch();
   const existingVariants = protoSrcDocCache.get(source);
   if (existingVariants) {
     protoSrcDocCache.delete(source);
@@ -1077,7 +1299,12 @@ export function buildPrototypeThumbnailSrcDoc(opts: BuildPrototypeThumbnailSrcDo
         entry.allowExternalAssets === allowExternalAssets &&
         entry.extraVariantKey === extraVariantKey
       ) {
-        return entry.srcDoc;
+        if (entry.allFontsInlined || entry.fontCacheEpoch === curFontEpoch) {
+          return entry.srcDoc;
+        }
+        // Font RAM cache warmed up since this entry was built cold -> rebuild once to inline fonts!
+        existingVariants.splice(i, 1);
+        break;
       }
     }
   }
@@ -1085,6 +1312,18 @@ export function buildPrototypeThumbnailSrcDoc(opts: BuildPrototypeThumbnailSrcDo
   let doc = hoistCssImportsInHtmlStyles(
     rewriteHtmlScriptsForSandboxLocation(transformHtmlOutsideRawText(source, sanitizeThumbnailHtmlChunk))
   );
+  const origHtmlTagMatch = findFirstMatchOutsideRawText(
+    doc,
+    /<html\b(?:"[^"]*"|'[^']*'|[^>"'])*>/i
+  );
+  const origHtmlOpenText = origHtmlTagMatch ? origHtmlTagMatch.text : '';
+  const origThemeMatch = origHtmlOpenText.match(/\bdata-theme\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+  const origThemeAttr = (origThemeMatch?.[1] ?? origThemeMatch?.[2] ?? '').trim();
+  const origModeMatch = origHtmlOpenText.match(/\bdata-mode\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+  const origModeAttr = (origModeMatch?.[1] ?? origModeMatch?.[2] ?? '').trim();
+  const origClassMatch = origHtmlOpenText.match(/\bclass\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+  const origHasDarkClass = /\bdark\b/.test(origClassMatch?.[1] ?? origClassMatch?.[2] ?? '');
+
   const stateIsNative = hasNativeThumbnailStateInMarkup(doc, viewState);
   const themeAttrs = getHtmlThemeAttributes(opts.tweaks, opts.tokensCss, opts.themePolarity, {
     designSystemOverride: dsOverride,
@@ -1108,7 +1347,24 @@ export function buildPrototypeThumbnailSrcDoc(opts: BuildPrototypeThumbnailSrcDo
         )
       : '';
   const autoFontResolution = resolveAutoGoogleFontResolution(doc, [explicitTweaks, normTokens]);
-  const autoWebFontLink = resolveAutoGoogleFontLinkTag(doc, [explicitTweaks, normTokens]);
+  const syncWebFonts = resolveSynchronousWebFontHeadBlock({
+    html: doc,
+    extraCssList: [explicitTweaks, normTokens],
+    extraSampleText: storeKey,
+    autoResolution: autoFontResolution,
+  });
+  if (syncWebFonts?.inlinedHrefs.size || autoFontResolution.aliases.length > 0) {
+    doc = upgradeExternalFontLinksOutsideRawHtml(doc, {
+      inlinedHrefs: syncWebFonts?.inlinedHrefs,
+      requireCorsForAliases: autoFontResolution.aliases.length > 0,
+    });
+  }
+  const autoWebFontLink = resolveAutoGoogleFontLinkTag(doc, [explicitTweaks, normTokens], {
+    preInlined: Boolean(
+      autoFontResolution.href && syncWebFonts?.inlinedHrefs.has(autoFontResolution.href)
+    ),
+    preResolved: autoFontResolution,
+  });
   const awaitInitialFonts =
     opts.awaitInitialFonts === false
       ? false
@@ -1121,10 +1377,11 @@ export function buildPrototypeThumbnailSrcDoc(opts: BuildPrototypeThumbnailSrcDo
     locale,
     awaitInitialFonts,
     initialAliases: autoFontResolution.aliases,
+    origThemeAttr,
+    origModeAttr,
+    origHasDarkClass,
   });
-  const hadHtmlOpenTag = Boolean(
-    findFirstMatchOutsideRawText(doc, /<html\b(?:"[^"]*"|'[^']*'|[^>"'])*>/i)
-  );
+  const hadHtmlOpenTag = Boolean(origHtmlTagMatch);
   const htmlLessThumbAttrScript =
     !hadHtmlOpenTag && (themeAttrs.isOverridingPolarity || themeAttrs.hasDarkClass || dsOverride)
       ? `<script>(function(){var d=document.documentElement;if(!d)return;${
@@ -1148,6 +1405,7 @@ export function buildPrototypeThumbnailSrcDoc(opts: BuildPrototypeThumbnailSrcDo
     cspMetaTag,
     htmlLessThumbAttrScript,
     autoWebFontLink,
+    syncWebFonts?.styleTagsHtml || '',
     `<style id="hidesign-design-tokens">${safeTokensCss}\n${BASE_TOKEN_ALIASES_CSS}\n${HIDESIGN_FONT_GATE_CSS}\nhtml{height:100%;}body{min-height:100%;}</style>`,
     shimScript,
   ]
@@ -1187,7 +1445,12 @@ export function buildPrototypeThumbnailSrcDoc(opts: BuildPrototypeThumbnailSrcDo
   for (const seg of rawSegments) {
     if (!seg.isRaw) continue;
     if (!/^<style\b/i.test(seg.text)) continue;
-    if (/^<style\b[^>]*id="hidesign-design-tokens"/i.test(seg.text)) continue;
+    if (
+      /^<style\b[^>]*id="hidesign-design-tokens"/i.test(seg.text) ||
+      /\bdata-od-sandbox-shim\b/i.test(seg.text)
+    ) {
+      continue;
+    }
     if (hadRealHead && closeHeadMatch && seg.start < closeHeadMatch.start) continue;
     lastAuthorStyleEnd = seg.end;
   }
@@ -1201,6 +1464,8 @@ export function buildPrototypeThumbnailSrcDoc(opts: BuildPrototypeThumbnailSrcDo
     built = `${doc}\n${tailBlock}`;
   }
 
+  const allFontsInlined = !awaitInitialFonts || Boolean(syncWebFonts?.allExternalFontsInlined);
+  const postBuildEpoch = getSynchronousWebFontCacheEpoch();
   if (existingVariants) {
     if (existingVariants.length >= MAX_VARIANTS_PER_PROTO_HTML) {
       existingVariants.shift();
@@ -1210,6 +1475,8 @@ export function buildPrototypeThumbnailSrcDoc(opts: BuildPrototypeThumbnailSrcDo
       tweaksKey,
       allowExternalAssets,
       extraVariantKey,
+      allFontsInlined,
+      fontCacheEpoch: postBuildEpoch,
       srcDoc: built,
     });
   } else {
@@ -1223,6 +1490,8 @@ export function buildPrototypeThumbnailSrcDoc(opts: BuildPrototypeThumbnailSrcDo
         tweaksKey,
         allowExternalAssets,
         extraVariantKey,
+        allFontsInlined,
+        fontCacheEpoch: postBuildEpoch,
         srcDoc: built,
       },
     ]);

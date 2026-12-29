@@ -18,7 +18,9 @@ import {
 } from 'lucide-react';
 import {
   analyzePrototypeFlowGraph,
+  getTweaksThemePolarity,
   isPrototypeDesignSystemOverridden,
+  resolveEffectiveThemePolarity,
   type DesignTweaks,
   type ProjectRecord,
   type PrototypeFlowEdge,
@@ -29,7 +31,13 @@ import {
   type ThemePolarity,
   type WorkspaceBrandAssetRecord,
 } from '@hidesign/shared';
-import { buildPrototypeThumbnailSrcDoc, isDarkHtmlSrcDoc } from '../../lib/thumbnailScale';
+import { buildExplicitTweaksCss } from '../../lib/exporters';
+import { prewarmWebFontsForHtml } from '../../lib/parentFontCache';
+import {
+  buildPrototypeThumbnailSrcDoc,
+  buildThumbnailLiveEnvSyncPayload,
+  isDarkHtmlSrcDoc,
+} from '../../lib/thumbnailScale';
 import { RawText, useI18n } from '../../lib/i18n';
 
 const useIsomorphicLayoutEffect =
@@ -41,6 +49,7 @@ export interface PrototypeFlowCanvasProps {
   tokensCss: string;
   brandFontCss?: string;
   brandAssets?: readonly WorkspaceBrandAssetRecord[];
+  tokensPending?: boolean;
   tweaks?: DesignTweaks;
   themePolarity?: ThemePolarity;
   viewState?: PrototypeViewState;
@@ -120,6 +129,7 @@ export interface PrewarmFlowCanvasOptions {
   tokensCss: string;
   brandFontCss?: string;
   brandAssets?: readonly WorkspaceBrandAssetRecord[];
+  tokensPending?: boolean;
   tweaks?: DesignTweaks;
   themePolarity?: ThemePolarity;
   viewState?: PrototypeViewState;
@@ -182,34 +192,60 @@ export function schedulePrototypeFlowCanvasPrewarm(opts: PrewarmFlowCanvasOption
     );
     const effectiveTweaks = opts.tweaks ?? opts.project.productGraph.tweaks;
     const designSystemOverride = isPrototypeDesignSystemOverridden(opts.project);
+    const explicitTweaksCss = buildExplicitTweaksCss(
+      effectiveTweaks || { densityScale: 1, fontMood: 'design-system', darkMode: false },
+      combinedTokensCss,
+      opts.themePolarity,
+      { designSystemOverride }
+    );
+    const storeSample =
+      opts.initialStore && Object.keys(opts.initialStore).length > 0
+        ? JSON.stringify(opts.initialStore)
+        : '';
 
-    let index = 0;
-    const warmNext = () => {
-      if (cancelled || index >= realNodes.length) return;
-      const node = realNodes[index];
-      index += 1;
-      const raw = opts.project.files[node.filePath] || '';
-      if (raw) {
-        buildPrototypeThumbnailSrcDoc({
-          html: raw,
-          tokensCss: combinedTokensCss,
-          tweaks: effectiveTweaks,
-          themePolarity: opts.themePolarity,
-          viewState: opts.viewState || 'populated',
-          filePath: node.filePath,
-          initialStore: opts.initialStore,
-          brandAssets: opts.brandAssets,
-          locale: opts.locale || 'zh',
-          allowExternalAssets,
-          designSystemOverride,
-          awaitInitialFonts: false,
-        });
-      }
-      if (index < realNodes.length) {
-        scheduleStep(warmNext, 24);
-      }
+    const runSrcDocWarmPass = () => {
+      if (cancelled) return;
+      let index = 0;
+      const warmNext = () => {
+        if (cancelled || index >= realNodes.length) return;
+        const node = realNodes[index];
+        index += 1;
+        const raw = opts.project.files[node.filePath] || '';
+        if (raw) {
+          buildPrototypeThumbnailSrcDoc({
+            html: raw,
+            tokensCss: combinedTokensCss,
+            tweaks: effectiveTweaks,
+            themePolarity: opts.themePolarity,
+            viewState: opts.viewState || 'populated',
+            filePath: node.filePath,
+            initialStore: opts.initialStore,
+            brandAssets: opts.brandAssets,
+            locale: opts.locale || 'zh',
+            allowExternalAssets,
+            designSystemOverride,
+          });
+        }
+        if (index < realNodes.length) {
+          scheduleStep(warmNext, 24);
+        }
+      };
+      scheduleStep(warmNext, 16);
     };
-    scheduleStep(warmNext, 16);
+
+    // Proactively warm & deduplicate all screen webfont subsets into synchronous parent RAM + CacheStorage first,
+    // then populate `buildPrototypeThumbnailSrcDoc` LRU entries with synchronously inlined `@font-face` rules.
+    void prewarmWebFontsForHtml(
+      realNodes.map((n) => ({
+        html: opts.project.files[n.filePath] || '',
+        extraCssList: [explicitTweaksCss, combinedTokensCss],
+        extraSampleText: storeSample,
+      }))
+    )
+      .catch(() => undefined)
+      .then(() => {
+        runSrcDocWarmPass();
+      });
   }, 160);
 
   return () => {
@@ -773,31 +809,59 @@ interface FlowCardIframeSurfaceProps {
   srcDoc: string;
   surfaceBgClass: string;
   hydrated: boolean;
+  onBindIframe?: (filePath: string, el: HTMLIFrameElement | null) => void;
+  onIframeLoad?: (filePath: string, el: HTMLIFrameElement) => void;
 }
 
 const FlowCardIframeSurface: React.FC<FlowCardIframeSurfaceProps> = React.memo(
-  ({ filePath, virtualWidth, virtualHeight, scale, srcDoc, surfaceBgClass, hydrated }) => (
-    <div
-      className="pointer-events-none absolute top-0 left-0 origin-top-left"
-      style={{
-        width: virtualWidth,
-        height: virtualHeight,
-        transform: `scale(${scale})`,
-      }}
-    >
-      {hydrated && srcDoc ? (
-        <iframe
-          title={`flow-${filePath}`}
-          sandbox="allow-scripts"
-          srcDoc={srcDoc}
-          tabIndex={-1}
-          className={`block h-full w-full border-0 ${surfaceBgClass}`}
-        />
-      ) : (
-        <div className={`h-full w-full ${surfaceBgClass}`} />
-      )}
-    </div>
-  )
+  ({
+    filePath,
+    virtualWidth,
+    virtualHeight,
+    scale,
+    srcDoc,
+    surfaceBgClass,
+    hydrated,
+    onBindIframe,
+    onIframeLoad,
+  }) => {
+    const setRef = useCallback(
+      (el: HTMLIFrameElement | null) => {
+        onBindIframe?.(filePath, el);
+      },
+      [filePath, onBindIframe]
+    );
+    const handleLoad = useCallback(
+      (e: React.SyntheticEvent<HTMLIFrameElement>) => {
+        onIframeLoad?.(filePath, e.currentTarget);
+      },
+      [filePath, onIframeLoad]
+    );
+    return (
+      <div
+        className="pointer-events-none absolute top-0 left-0 origin-top-left"
+        style={{
+          width: virtualWidth,
+          height: virtualHeight,
+          transform: `scale(${scale})`,
+        }}
+      >
+        {hydrated && srcDoc ? (
+          <iframe
+            ref={setRef}
+            title={`flow-${filePath}`}
+            sandbox="allow-scripts"
+            srcDoc={srcDoc}
+            tabIndex={-1}
+            onLoad={handleLoad}
+            className={`block h-full w-full border-0 ${surfaceBgClass}`}
+          />
+        ) : (
+          <div className={`h-full w-full ${surfaceBgClass}`} />
+        )}
+      </div>
+    );
+  }
 );
 FlowCardIframeSurface.displayName = 'FlowCardIframeSurface';
 
@@ -807,6 +871,7 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
   tokensCss,
   brandFontCss = '',
   brandAssets,
+  tokensPending = false,
   tweaks,
   themePolarity,
   viewState = 'populated',
@@ -1704,12 +1769,118 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
   const effectiveTweaks = tweaks ?? project.productGraph.tweaks;
   const designSystemOverride = isPrototypeDesignSystemOverridden(project);
 
+  // Keep already-mounted card OOPIF `srcDoc` strings referentially identical across store/tweaks/theme/state/token
+  // updates (hot-syncing live changes in 0ms via `HIDESIGN_THUMB_SYNC_ENV` without tearing down or reloading cards!)
+  const seededDocsProjectIdRef = useRef<string>(project.id);
+  const seededDocsRef = useRef<
+    Map<
+      string,
+      {
+        rawHtml: string;
+        allowExternalAssets: boolean;
+        brandSig: string;
+        srcDoc: string;
+      }
+    >
+  >(new Map());
+  const flowIframesRef = useRef<Map<string, HTMLIFrameElement>>(new Map());
+  if (seededDocsProjectIdRef.current !== project.id) {
+    seededDocsProjectIdRef.current = project.id;
+    seededDocsRef.current.clear();
+  }
+
+  const brandAssetsSig = useMemo(
+    () =>
+      brandAssets && brandAssets.length > 0
+        ? brandAssets.map((a) => `${a.slug}:${a.updatedAt}`).join('|')
+        : '',
+    [brandAssets]
+  );
+
+  const liveEnvRef = useRef({
+    files: project.files,
+    combinedTokensCss,
+    effectiveTweaks,
+    themePolarity,
+    viewState,
+    initialStore,
+    locale: (isEn ? 'en' : 'zh') as 'zh' | 'en',
+    designSystemOverride,
+  });
+  liveEnvRef.current = {
+    files: project.files,
+    combinedTokensCss,
+    effectiveTweaks,
+    themePolarity,
+    viewState,
+    initialStore,
+    locale: isEn ? 'en' : 'zh',
+    designSystemOverride,
+  };
+
+  const syncMountedFlowCardEnv = useCallback((filePath: string, el: HTMLIFrameElement | null) => {
+    const win = el?.contentWindow;
+    if (!win) return;
+    const env = liveEnvRef.current;
+    const payload = buildThumbnailLiveEnvSyncPayload({
+      html: env.files[filePath] || '',
+      tokensCss: env.combinedTokensCss,
+      tweaks: env.effectiveTweaks,
+      themePolarity: env.themePolarity,
+      viewState: env.viewState,
+      initialStore: env.initialStore,
+      locale: env.locale,
+      designSystemOverride: env.designSystemOverride,
+    });
+    try {
+      win.postMessage(payload, '*');
+    } catch {
+      // ignore detached frame
+    }
+  }, []);
+
+  const handleBindFlowIframe = useCallback(
+    (filePath: string, el: HTMLIFrameElement | null) => {
+      if (el) {
+        flowIframesRef.current.set(filePath, el);
+      } else {
+        flowIframesRef.current.delete(filePath);
+      }
+    },
+    []
+  );
+
+  const handleFlowIframeLoad = useCallback(
+    (filePath: string, el: HTMLIFrameElement) => {
+      flowIframesRef.current.set(filePath, el);
+      syncMountedFlowCardEnv(filePath, el);
+    },
+    [syncMountedFlowCardEnv]
+  );
+
   const screenPreviewDocs = useMemo(() => {
     const out: Record<string, string> = {};
+    const validFilePaths = new Set<string>();
     for (const node of graph.nodes) {
       if (node.isBrokenGhost) continue;
+      validFilePaths.add(node.filePath);
       const raw = project.files[node.filePath] || '';
-      out[node.filePath] = buildPrototypeThumbnailSrcDoc({
+      const nodeBrandSig = raw.includes('brand-asset://') ? brandAssetsSig : '';
+      const existing = seededDocsRef.current.get(node.filePath);
+      if (
+        existing &&
+        existing.rawHtml === raw &&
+        existing.allowExternalAssets === allowExternalAssets &&
+        existing.brandSig === nodeBrandSig
+      ) {
+        out[node.filePath] = existing.srcDoc;
+        continue;
+      }
+      if (tokensPending) {
+        out[node.filePath] = '';
+        continue;
+      }
+      const built = buildPrototypeThumbnailSrcDoc({
         html: raw,
         tokensCss: combinedTokensCss,
         tweaks: effectiveTweaks,
@@ -1721,21 +1892,80 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
         locale: isEn ? 'en' : 'zh',
         allowExternalAssets,
         designSystemOverride,
-        awaitInitialFonts: false,
       });
+      if (typeof window !== 'undefined' && built) {
+        seededDocsRef.current.set(node.filePath, {
+          rawHtml: raw,
+          allowExternalAssets,
+          brandSig: nodeBrandSig,
+          srcDoc: built,
+        });
+      }
+      out[node.filePath] = built;
+    }
+    for (const key of seededDocsRef.current.keys()) {
+      if (!validFilePaths.has(key)) {
+        seededDocsRef.current.delete(key);
+      }
     }
     return out;
   }, [
     graph.nodes,
     project.files,
+    tokensPending,
     combinedTokensCss,
     effectiveTweaks,
     themePolarity,
     viewState,
     initialStore,
     brandAssets,
+    brandAssetsSig,
     isEn,
     allowExternalAssets,
+    designSystemOverride,
+  ]);
+
+  useEffect(() => {
+    if (tokensPending) return;
+    for (const [fp, el] of flowIframesRef.current.entries()) {
+      syncMountedFlowCardEnv(fp, el);
+    }
+  }, [
+    tokensPending,
+    combinedTokensCss,
+    effectiveTweaks,
+    themePolarity,
+    viewState,
+    initialStore,
+    isEn,
+    designSystemOverride,
+    syncMountedFlowCardEnv,
+  ]);
+
+  const screenFilePathsKey = realScreenFilePaths.join('|');
+  useEffect(() => {
+    if (typeof window === 'undefined' || tokensPending || realScreenNodes.length === 0) return;
+    const explicitTweaksCss = buildExplicitTweaksCss(
+      effectiveTweaks || { densityScale: 1, fontMood: 'design-system', darkMode: false },
+      combinedTokensCss,
+      themePolarity,
+      { designSystemOverride }
+    );
+    void prewarmWebFontsForHtml(
+      realScreenNodes.map((n) => ({
+        html: project.files[n.filePath] || '',
+        extraCssList: [explicitTweaksCss, combinedTokensCss],
+      }))
+    );
+  }, [
+    project.id,
+    project.files,
+    tokensPending,
+    screenFilePathsKey,
+    realScreenNodes,
+    combinedTokensCss,
+    effectiveTweaks,
+    themePolarity,
     designSystemOverride,
   ]);
 
@@ -2357,7 +2587,20 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
           const scaledRadius = Math.max(6, Math.round(12 * zoom));
           const singleIframeScale = (node.width * zoom) / node.virtualWidth;
           const nodeDoc = screenPreviewDocs[node.filePath] || '';
-          const nodeSurfaceBg = isDarkHtmlSrcDoc(nodeDoc) ? 'bg-[#141413]' : 'bg-white';
+          const nodeRawHtml = project.files[node.filePath] || '';
+          const effectiveCardPol =
+            themePolarity ??
+            (effectiveTweaks ? getTweaksThemePolarity(effectiveTweaks) : 'auto');
+          const isDarkCardSurface =
+            resolveEffectiveThemePolarity(
+              effectiveTweaks || { densityScale: 1, fontMood: 'design-system', darkMode: false },
+              combinedTokensCss,
+              effectiveCardPol
+            ).effectivePolarity === 'dark' ||
+            (!designSystemOverride &&
+              effectiveCardPol !== 'light' &&
+              (isDarkHtmlSrcDoc(nodeDoc) || isDarkHtmlSrcDoc(nodeRawHtml)));
+          const nodeSurfaceBg = isDarkCardSurface ? 'bg-[#141413]' : 'bg-white';
           const isHydrated = hydratedScreenSet === null || hydratedScreenSet.has(node.filePath);
 
           return (
@@ -2475,6 +2718,8 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
                   srcDoc={nodeDoc}
                   surfaceBgClass={nodeSurfaceBg}
                   hydrated={isHydrated}
+                  onBindIframe={handleBindFlowIframe}
+                  onIframeLoad={handleFlowIframeLoad}
                 />
               </div>
             </div>

@@ -1358,6 +1358,7 @@ export function buildInteractiveMultiPageBundleHtml(
       locale,
       allowExternalAssets: Boolean(normalized.productGraph.prototypeConfig?.allowExternalAssets),
       designSystemOverride: dsOverride,
+      disableSyncFontInlining: true,
     });
     return {
       filePath: scr.filePath,

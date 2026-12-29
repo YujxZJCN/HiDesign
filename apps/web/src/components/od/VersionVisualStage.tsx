@@ -5349,6 +5349,7 @@ export interface VersionVisualStageProps {
   inspectedQuery?: string;
   inspectedHash?: string;
   tokensCss: string;
+  tokensPending?: boolean;
   tweaks: DesignTweaks;
   previewViewState?: PrototypeViewState;
   onPreviewViewStateChange?: (state: PrototypeViewState) => void;
@@ -5395,6 +5396,7 @@ export const VersionVisualStage: React.FC<VersionVisualStageProps> = React.memo(
   inspectedQuery,
   inspectedHash,
   tokensCss,
+  tokensPending = false,
   tweaks,
   previewViewState = 'populated',
   onPreviewViewStateChange,
@@ -5660,7 +5662,7 @@ export const VersionVisualStage: React.FC<VersionVisualStageProps> = React.memo(
   // Keep beforeSrcDoc / afterSrcDoc referentially identical across Split <-> Slider & live state/theme toggles
   const beforeSrcDoc = useMemo(
     () =>
-      isProtoCompareMode
+      isProtoCompareMode && !tokensPending
         ? buildVersionPreviewSrcDoc(beforeContent, safeTokensCss, safeTweaks, 'before', {
             viewState: latestPreviewEnvRef.current.viewState,
             themePolarity: latestPreviewEnvRef.current.themePolarity,
@@ -5670,12 +5672,12 @@ export const VersionVisualStage: React.FC<VersionVisualStageProps> = React.memo(
             parentOrigin: resolveStageParentOrigin(),
           })
         : '',
-    [isProtoCompareMode, beforeContent, safeTokensCss, safeTweaks, beforeFilePath, allowExternalAssets]
+    [isProtoCompareMode, tokensPending, beforeContent, safeTokensCss, safeTweaks, beforeFilePath, allowExternalAssets]
   );
 
   const afterSrcDoc = useMemo(
     () =>
-      isProtoCompareMode
+      isProtoCompareMode && !tokensPending
         ? buildVersionPreviewSrcDoc(afterContent, safeTokensCss, safeTweaks, 'after', {
             viewState: latestPreviewEnvRef.current.themePolarity ? latestPreviewEnvRef.current.viewState : latestPreviewEnvRef.current.viewState,
             themePolarity: latestPreviewEnvRef.current.themePolarity,
@@ -5685,11 +5687,11 @@ export const VersionVisualStage: React.FC<VersionVisualStageProps> = React.memo(
             parentOrigin: resolveStageParentOrigin(),
           })
         : '',
-    [isProtoCompareMode, afterContent, safeTokensCss, safeTweaks, afterFilePath, allowExternalAssets]
+    [isProtoCompareMode, tokensPending, afterContent, safeTokensCss, safeTweaks, afterFilePath, allowExternalAssets]
   );
 
   const previewSrcDoc = useMemo(() => {
-    if (kind !== 'prototype' || effectiveViewMode !== 'preview') return '';
+    if (kind !== 'prototype' || effectiveViewMode !== 'preview' || tokensPending) return '';
     const base = buildVersionPreviewSrcDoc(inspectedContent, safeTokensCss, safeTweaks, 'preview', {
       viewState: latestPreviewEnvRef.current.viewState,
       themePolarity: latestPreviewEnvRef.current.themePolarity,
@@ -5714,6 +5716,7 @@ export const VersionVisualStage: React.FC<VersionVisualStageProps> = React.memo(
     previewSessionKey,
     previewReloadRev,
     allowExternalAssets,
+    tokensPending,
   ]);
 
   // Synchronous declarative state coverage inspection for A / B / Preview

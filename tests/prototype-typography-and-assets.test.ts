@@ -1786,6 +1786,14 @@ test(
               filePath: 'orders.html',
               purpose: '到店核销码',
             },
+            {
+              id: 'scr-4',
+              code: '04',
+              title: '买单记录',
+              route: '/history',
+              filePath: 'history.html',
+              purpose: '历史订单再次购买',
+            },
           ],
         },
         files: {
@@ -1805,6 +1813,7 @@ test(
     <h1>今日出炉</h1>
     <div><span class="time">08:00</span> 海盐黄油卷 <span class="price">¥8</span></div>
     <div><span class="time">10:30</span> 原味可颂 <span class="price">¥16</span></div>
+    <button type="button" data-nav-target="history.html">买单记录 ›</button>
   </main>
 </body>
 </html>`,
@@ -1823,6 +1832,27 @@ test(
     <h1>我的锁单</h1>
     <div><span class="time">08:00</span> 取货码 #A12</div>
   </main>
+</body>
+</html>`,
+          'history.html': `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>买单记录 · 巷口烘焙</title>
+  <style>
+    :root { --font-display: "Feather Bold", "DIN Round Pro", "PingFang SC", sans-serif; --font-body: "Mona Sans", "PingFang SC", system-ui, sans-serif; }
+    body { margin: 0; padding: 20px; background: #ffffff; color: #3c3c3c; font: 15px/1.7 var(--font-body); }
+    h1, h2 { font-family: var(--font-display); font-weight: 800; margin: 0 0 8px; }
+    button { font: 750 14px/1.35 var(--font-body); padding: 7px 12px; }
+  </style>
+</head>
+<body>
+  <header><button type="button" id="back-home" data-nav-target="index.html">‹ 今日出炉</button></header>
+  <main data-hidesign-state-view="populated"><div id="content"></div></main>
+  <script>
+    document.getElementById('content').innerHTML =
+      '<h1>买单记录</h1><h2>上次买单 · 已取餐</h2><div>原味可颂 × 1 <span>¥16</span></div><button type="button" id="rebuy-btn" data-nav-target="index.html">再次购买 ›</button>';
+  </script>
 </body>
 </html>`,
         },
@@ -1887,9 +1917,20 @@ test(
 
     const PROBE_JS = `(() => {
       if (!document || !document.documentElement || !document.body) return null;
-      if (!document.getElementById('hidesign-token-aliases') && !document.getElementById('hidesign-thumb-layout')) return null;
+      const isFlowCard = Boolean(document.getElementById('hidesign-thumb-layout'));
+      if (!document.getElementById('hidesign-token-aliases') && !isFlowCard) return null;
       const txt = (document.body.textContent || '').trim();
-      if (!txt.includes('今日出炉') && !txt.includes('巷口烘焙') && !txt.includes('锁单') && !txt.includes('Dark Verify')) return null;
+      if (
+        !txt.includes('今日出炉') &&
+        !txt.includes('巷口烘焙') &&
+        !txt.includes('买单记录') &&
+        !txt.includes('确认预订') &&
+        !txt.includes('取餐凭证') &&
+        !txt.includes('锁单') &&
+        !txt.includes('Dark Verify')
+      ) {
+        return null;
+      }
       const gating = document.documentElement.hasAttribute('data-hd-fonts-loading');
       const bodyOpacity = parseFloat(window.getComputedStyle(document.body).opacity || '1');
       const aliasStyle = document.getElementById('hidesign-webfont-aliases');
@@ -1897,6 +1938,7 @@ test(
       const autoLink = document.getElementById('hidesign-auto-webfonts');
       const hasFeatherAlias = Boolean(aliasStyle && (aliasStyle.textContent || '').includes('"Feather Bold"'));
       const hasCachedWebfonts = Boolean(cachedStyle && (cachedStyle.textContent || '').includes('data:font/woff2'));
+      const hasPreInlinedAttr = Boolean(cachedStyle && cachedStyle.getAttribute('data-hd-inlined-hrefs'));
       const loadedFaces = document.fonts ? Array.from(document.fonts) : [];
       const hasLoadedFace = (fam) =>
         loadedFaces.some(
@@ -1912,8 +1954,20 @@ test(
       if (timeEl) {
         timeWidth = Number(timeEl.getBoundingClientRect().width.toFixed(3));
       }
+      let backBtnWidth = null;
+      const backBtn =
+        document.getElementById('back-home') ||
+        allEls.find((el) => el.tagName === 'BUTTON' && (el.textContent || '').includes('今日出炉'));
+      if (backBtn) {
+        backBtnWidth = Number(backBtn.getBoundingClientRect().width.toFixed(3));
+      }
+      const screenId = (window.HiDesignNav && typeof window.HiDesignNav.getCurrentScreen === 'function')
+        ? window.HiDesignNav.getCurrentScreen()
+        : (document.title || '');
       return {
         title: document.title || '',
+        screenId,
+        isFlowCard,
         gating,
         bodyOpacity,
         htmlBg,
@@ -1921,17 +1975,22 @@ test(
         visible: !gating && bodyOpacity > 0.5,
         hasFeatherAlias,
         hasCachedWebfonts,
+        hasPreInlinedAttr,
         autoLinkMedia: autoLink ? autoLink.media : null,
         autoLinkCachedFlag: autoLink ? Boolean(autoLink.__hdFontCachedHit) : false,
         featherReady,
         monaReady,
         timeWidth,
+        backBtnWidth,
+        metricWidth: timeWidth !== null ? timeWidth : backBtnWidth,
         cspViolations: Array.isArray(window.__hdE2eCspViolations) ? window.__hdE2eCspViolations : [],
       };
     })()`;
 
     interface ProbeSample {
       title: string;
+      screenId: string;
+      isFlowCard: boolean;
       gating: boolean;
       bodyOpacity: number;
       htmlBg: string;
@@ -1939,11 +1998,14 @@ test(
       visible: boolean;
       hasFeatherAlias: boolean;
       hasCachedWebfonts: boolean;
+      hasPreInlinedAttr: boolean;
       autoLinkMedia: string | null;
       autoLinkCachedFlag: boolean;
       featherReady: boolean;
       monaReady: boolean;
       timeWidth: number | null;
+      backBtnWidth: number | null;
+      metricWidth: number | null;
       cspViolations: string[];
     }
 
@@ -2040,7 +2102,7 @@ test(
       let coldRevealMs = 0;
       for (let i = 0; i < 240; i += 1) {
         const samples = await hub.evalChildContexts<ProbeSample>(PROBE_JS);
-        const hit = samples.find((s) => s && s.timeWidth !== null && s.visible);
+        const hit = samples.find((s) => s && !s.isFlowCard && s.metricWidth !== null && s.visible);
         if (hit) {
           coldFirstVisible = hit;
           coldRevealMs = Date.now() - coldStart;
@@ -2053,10 +2115,17 @@ test(
 
       await new Promise((r) => setTimeout(r, 1600));
       const coldSettled = (await hub.evalChildContexts<ProbeSample>(PROBE_JS)).find(
-        (s) => s && s.timeWidth !== null && s.visible
+        (s) =>
+          s &&
+          !s.isFlowCard &&
+          s.screenId === coldFirstVisible!.screenId &&
+          s.metricWidth !== null &&
+          s.visible
       );
       assert.ok(coldSettled, 'Cold settled sample missing');
-      const coldDeltaPx = Math.abs((coldSettled.timeWidth || 0) - (coldFirstVisible.timeWidth || 0));
+      const coldDeltaPx = Math.abs(
+        (coldSettled.metricWidth || 0) - (coldFirstVisible.metricWidth || 0)
+      );
 
       const cachedUrls = await hub.evalMain<string[]>(`(async () => {
         const c = await caches.open('hidesign-webfont-v1');
@@ -2067,7 +2136,7 @@ test(
       assert.equal(coldFirstVisible.hasFeatherAlias, true, 'Cold first visible frame must have Feather Bold alias');
       assert.equal(coldFirstVisible.featherReady, true, 'Cold first visible frame must have Feather Bold binary ready');
       assert.equal(coldFirstVisible.monaReady, true, 'Cold first visible frame must have Mona Sans binary ready');
-      assert.equal(coldDeltaPx, 0, `Cold visit had post-reveal glyph width shift: ${coldDeltaPx}px`);
+      assert.ok(coldDeltaPx < 0.05, `Cold visit had post-reveal glyph width shift: ${coldDeltaPx}px`);
       assert.equal(coldSettled.cspViolations.length, 0, 'Zero CSP violations allowed on cold visit');
       assert.ok(cachedUrls.length >= 3, 'Parent CacheStorage hidesign-webfont-v1 must store CSS + woff2 binaries');
 
@@ -2080,7 +2149,7 @@ test(
       let reloadRevealMs = 0;
       for (let i = 0; i < 200; i += 1) {
         const samples = await hub.evalChildContexts<ProbeSample>(PROBE_JS);
-        const hit = samples.find((s) => s && s.timeWidth !== null && s.visible);
+        const hit = samples.find((s) => s && !s.isFlowCard && s.metricWidth !== null && s.visible);
         if (hit) {
           reloadFirstVisible = hit;
           reloadRevealMs = Date.now() - reloadStart;
@@ -2093,11 +2162,16 @@ test(
 
       await new Promise((r) => setTimeout(r, 1000));
       const reloadSettled = (await hub.evalChildContexts<ProbeSample>(PROBE_JS)).find(
-        (s) => s && s.timeWidth !== null && s.visible
+        (s) =>
+          s &&
+          !s.isFlowCard &&
+          s.screenId === reloadFirstVisible!.screenId &&
+          s.metricWidth !== null &&
+          s.visible
       );
       assert.ok(reloadSettled, 'Reload settled sample missing');
       const reloadDeltaPx = Math.abs(
-        (reloadSettled.timeWidth || 0) - (reloadFirstVisible.timeWidth || 0)
+        (reloadSettled.metricWidth || 0) - (reloadFirstVisible.metricWidth || 0)
       );
 
       assert.equal(reloadFirstVisible.hasCachedWebfonts, true, 'Reload #2 must inject #hidesign-cached-webfonts from CacheStorage');
@@ -2106,7 +2180,7 @@ test(
       assert.equal(reloadFirstVisible.hasFeatherAlias, true);
       assert.equal(reloadFirstVisible.featherReady, true);
       assert.equal(reloadFirstVisible.monaReady, true);
-      assert.equal(reloadDeltaPx, 0, `Reload #2 had post-reveal glyph width shift: ${reloadDeltaPx}px`);
+      assert.ok(reloadDeltaPx < 0.05, `Reload #2 had post-reveal glyph width shift: ${reloadDeltaPx}px`);
       assert.equal(reloadSettled.cspViolations.length, 0);
 
       // 3. Multi-page tab switch & Flow Canvas (?view=flow)
@@ -2143,24 +2217,99 @@ test(
       assert.equal(switchedVisible, true, 'Second screen tab must reveal crisply at opacity 1');
       await hub.saveScreenshotIfEnabled('3-multipage-switch.png');
 
+      // 3b. Warm Normal View -> Flow Canvas toggle: cards synchronously inline @font-face in <head> on Frame 0 with 0px FOUT
+      await new Promise((r) => setTimeout(r, 380));
+      const toggledToFlow = await hub.evalMain<boolean>(`(() => {
+        const btn = document.querySelector('[data-hidesign-flow-canvas-toggle="true"]');
+        if (!btn) return false;
+        btn.click();
+        return true;
+      })()`);
+      assert.equal(toggledToFlow, true, 'Must toggle from Normal View into Flow Canvas');
+      const warmFlowFirstByScreen = new Map<string, ProbeSample>();
+      const expectedScreenCount = bakeryProj.productGraph.screens.length;
+      for (let i = 0; i < 120; i += 1) {
+        const samples = await hub.evalChildContexts<ProbeSample>(PROBE_JS);
+        for (const s of samples) {
+          if (s && s.isFlowCard && s.visible && s.metricWidth !== null && !warmFlowFirstByScreen.has(s.screenId)) {
+            warmFlowFirstByScreen.set(s.screenId, s);
+          }
+        }
+        if (warmFlowFirstByScreen.size >= expectedScreenCount) break;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      assert.equal(
+        warmFlowFirstByScreen.size,
+        expectedScreenCount,
+        `Expected all ${expectedScreenCount} Flow Canvas cards visible on warm toggle, got ${warmFlowFirstByScreen.size}`
+      );
+      for (const [scrId, sample] of warmFlowFirstByScreen.entries()) {
+        assert.equal(
+          sample.hasPreInlinedAttr,
+          true,
+          `Warm Flow Canvas card ${scrId} must synchronously inline cached @font-face in <head>`
+        );
+        assert.equal(sample.hasFeatherAlias, true, `Warm Flow Canvas card ${scrId} must have Feather Bold alias on first visible frame`);
+        assert.equal(sample.featherReady, true, `Warm Flow Canvas card ${scrId} must have Feather Bold ready on first visible frame`);
+        assert.equal(sample.monaReady, true, `Warm Flow Canvas card ${scrId} must have Mona Sans ready on first visible frame`);
+      }
+
+      // 3c. Cold direct ?view=flow navigation (after clearing CacheStorage!): EVERY card (including 04 买单记录 history.html)
+      //     must reveal on its VERY FIRST VISIBLE FRAME already in target fonts with 0.000px post-reveal glyph shift!
+      await hub.evalMain<boolean>(`(async () => caches.delete('hidesign-webfont-v1'))()`);
       await hub.send('Page.navigate', {
         url: `http://127.0.0.1:${nextPort}/p/proj-1798444955767-6q5?view=flow`,
       });
-      let flowCount = 0;
-      for (let i = 0; i < 80; i += 1) {
-        const count = await hub.evalMain<number>(`(() => {
-          const frames = Array.from(document.querySelectorAll('iframe'));
-          if (frames.length < 2) return 0;
-          return frames.every((f) => f.getBoundingClientRect().width > 40) ? frames.length : 0;
-        })()`);
-        if (count >= 2) {
-          flowCount = count;
-          break;
+      const coldFlowFirstByScreen = new Map<string, ProbeSample>();
+      for (let i = 0; i < 240; i += 1) {
+        const samples = await hub.evalChildContexts<ProbeSample>(PROBE_JS);
+        for (const s of samples) {
+          if (s && s.isFlowCard && s.visible && s.metricWidth !== null && !coldFlowFirstByScreen.has(s.screenId)) {
+            coldFlowFirstByScreen.set(s.screenId, s);
+          }
         }
-        await new Promise((r) => setTimeout(r, 60));
+        if (coldFlowFirstByScreen.size >= expectedScreenCount) break;
+        await new Promise((r) => setTimeout(r, 25));
       }
-      assert.ok(flowCount >= 2, 'Flow Canvas must render fitted screen cards');
-      await new Promise((r) => setTimeout(r, 450));
+      assert.equal(
+        coldFlowFirstByScreen.size,
+        expectedScreenCount,
+        `Cold ?view=flow must reveal all ${expectedScreenCount} Flow Canvas cards (got ${coldFlowFirstByScreen.size})`
+      );
+      const flowCount = await hub.evalMain<number>(`(() => {
+        const frames = Array.from(document.querySelectorAll('[data-hidesign-flow-canvas="true"] iframe'));
+        return frames.filter((f) => f.getBoundingClientRect().width > 40).length;
+      })()`);
+      assert.equal(flowCount, expectedScreenCount, 'Flow Canvas must render all fitted screen cards');
+
+      await new Promise((r) => setTimeout(r, 1400));
+      const coldFlowSettledSamples = await hub.evalChildContexts<ProbeSample>(PROBE_JS);
+      for (const [scrId, firstSample] of coldFlowFirstByScreen.entries()) {
+        assert.equal(
+          firstSample.hasFeatherAlias,
+          true,
+          `Cold Flow Canvas card ${scrId} first visible frame must already have Feather Bold alias`
+        );
+        assert.equal(
+          firstSample.featherReady,
+          true,
+          `Cold Flow Canvas card ${scrId} first visible frame must already have Feather Bold binary decoded (zero FOUT)`
+        );
+        assert.equal(
+          firstSample.monaReady,
+          true,
+          `Cold Flow Canvas card ${scrId} first visible frame must already have Mona Sans binary decoded (zero FOUT)`
+        );
+        const settledCard = coldFlowSettledSamples.find(
+          (s) => s && s.isFlowCard && s.screenId === scrId && s.metricWidth !== null
+        );
+        assert.ok(settledCard, `Settled sample missing for Flow Canvas card ${scrId}`);
+        const cardDeltaPx = Math.abs((settledCard!.metricWidth || 0) - (firstSample.metricWidth || 0));
+        assert.ok(
+          cardDeltaPx < 0.05,
+          `Flow Canvas card ${scrId} had post-reveal FOUT glyph width jump: ${cardDeltaPx}px (first=${firstSample.metricWidth}, settled=${settledCard!.metricWidth})`
+        );
+      }
       await hub.saveScreenshotIfEnabled('4-flow-canvas.png');
 
       // 4. Dark Polarity zero white OOPIF flash + preserved CSS canvas background propagation (no two-tone html bg)

@@ -2699,7 +2699,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     project.productGraph.prototypeConfig?.allowExternalAssets
   );
   const deckSrcDoc = useMemo(() => {
-    if (!deckMode) return '';
+    if (!deckMode || tokensPending) return '';
     const s = syncStateRef.current;
     const initPolarity = getTweaksThemePolarity(s.tweaks);
     const parentOrigin =
@@ -2728,7 +2728,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       allowExternalAssets: allowExternalPrototypeAssets,
       designSystemOverride: s.designSystemOverride,
     });
-  }, [deckMode, stampedHtml, activeFilePath, navEnvRev, allowExternalPrototypeAssets]);
+  }, [deckMode, tokensPending, stampedHtml, activeFilePath, navEnvRev, allowExternalPrototypeAssets]);
 
   const broadcastToPreviewFrames = useCallback((payload: unknown) => {
     iframeMapRef.current.forEach((el) => {
@@ -10801,6 +10801,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                       tokensCss={rawTokensCssProp}
                       brandFontCss={brandFontCss}
                       brandAssets={brandAssets}
+                      tokensPending={tokensPending}
                       tweaks={tweaks}
                       themePolarity={themePolarity}
                       viewState={viewState}

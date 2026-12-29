@@ -2672,7 +2672,10 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
                           tokensCss={dsSlug ? tokensBySlug[dsSlug] : undefined}
                           brandFontCss={brandFontCss}
                           brandAssets={brandAssets}
-                          tokensPending={false}
+                          tokensPending={
+                            Boolean(dsSlug) &&
+                            !Object.prototype.hasOwnProperty.call(tokensBySlug, dsSlug)
+                          }
                           tweaks={proj.productGraph.tweaks}
                           designSystemOverride={isPrototypeDesignSystemOverridden(proj)}
                         />

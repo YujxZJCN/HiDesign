@@ -65,7 +65,10 @@ import {
   normalizePrototypeDeviceViewport,
   type PrototypeDeviceViewport,
 } from '../../../src/lib/studioRouting';
-import { installParentWebFontCacheResponder } from '../../../src/lib/parentFontCache';
+import {
+  installParentWebFontCacheResponder,
+  prewarmWebFontsForHtml,
+} from '../../../src/lib/parentFontCache';
 import { isDarkHtmlSrcDoc } from '../../../src/lib/thumbnailScale';
 
 interface GuestPendingPin {
@@ -340,6 +343,21 @@ export default function PublicSharePage() {
         entries: [{ filePath: initialScreen, query: '', hash: '' }],
         index: 0,
       });
+
+      const shareTokens = json.tokensCss || '';
+      const shareDsOverride = isPrototypeDesignSystemOverridden(normalized);
+      const shareExplicitTweaks = buildExplicitTweaksCss(
+        normalized.productGraph.tweaks,
+        shareTokens,
+        initialTheme,
+        { designSystemOverride: shareDsOverride }
+      );
+      void prewarmWebFontsForHtml(
+        Object.values(normalized.files).map((html) => ({
+          html,
+          extraCssList: [shareExplicitTweaks, shareTokens],
+        }))
+      );
     },
     []
   );

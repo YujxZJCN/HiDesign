@@ -527,6 +527,7 @@ export interface VersionTreeModalProps {
   initialViewport?: VersionViewportPreset;
   activeVersionByKey?: Record<string, string>;
   tokensCss: string;
+  tokensPending?: boolean;
   tweaks: DesignTweaks;
   agentBusy?: boolean;
   canWriteProject?: boolean;
@@ -630,6 +631,7 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
   initialViewport = 'desktop',
   activeVersionByKey,
   tokensCss,
+  tokensPending = false,
   tweaks,
   allowExternalAssets = false,
   agentBusy = false,
@@ -4443,6 +4445,7 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
                           : undefined
                       }
                       tokensCss={tokensCss}
+                      tokensPending={tokensPending}
                       tweaks={tweaks}
                       previewViewState={previewViewState}
                       onPreviewViewStateChange={setPreviewViewState}
