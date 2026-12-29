@@ -11,6 +11,7 @@ import {
   Monitor,
   MousePointerClick,
   Plus,
+  RotateCcw,
   Smartphone,
   Tablet,
   Wand2,
@@ -54,14 +55,26 @@ export interface PrototypeFlowCanvasProps {
     fromFilePath: string,
     generateWithAi: boolean
   ) => void;
+  onExitFlowCanvas?: () => void;
 }
 
 const MIN_ZOOM = 0.22;
 const MAX_ZOOM = 1.6;
+const MAX_AUTO_FIT_ZOOM = 1.05;
 const CARD_HEADER_HEIGHT = 38;
+const FLOW_SESSION_CACHE_LIMIT = 24;
+
+export type RoutedFlowEdgeKind =
+  | 'vertical-adjacent'
+  | 'vertical-bypass'
+  | 'top-arch'
+  | 'bottom-arch'
+  | 'horizontal-direct';
 
 export interface RoutedFlowEdge {
   edge: PrototypeFlowEdge;
+  kind: RoutedFlowEdgeKind;
+  corridorSpanX: number;
   pathD: string;
   startX: number;
   startY: number;
@@ -74,8 +87,148 @@ export interface RoutedFlowEdge {
   boundsMaxY: number;
 }
 
+interface FlowScopeSession {
+  zoom: number;
+  pan: { x: number; y: number };
+  customPositions: Record<string, { x: number; y: number }>;
+  userAdjustedCamera: boolean;
+  containerW: number;
+  containerH: number;
+  lastActiveFilePath: string;
+}
+
+const flowSessionCache = new Map<string, FlowScopeSession>();
+
+function saveFlowScopeSession(scopeKey: string, session: FlowScopeSession): void {
+  if (flowSessionCache.has(scopeKey)) {
+    flowSessionCache.delete(scopeKey);
+  } else if (flowSessionCache.size >= FLOW_SESSION_CACHE_LIMIT) {
+    const oldest = flowSessionCache.keys().next().value;
+    if (oldest !== undefined) flowSessionCache.delete(oldest);
+  }
+  flowSessionCache.set(scopeKey, session);
+}
+
+export interface PrewarmFlowCanvasOptions {
+  project: ProjectRecord;
+  tokensCss: string;
+  brandFontCss?: string;
+  brandAssets?: readonly WorkspaceBrandAssetRecord[];
+  tweaks?: DesignTweaks;
+  themePolarity?: ThemePolarity;
+  viewState?: PrototypeViewState;
+  viewportPreset?: PrototypeFlowViewportPreset;
+  initialStore?: Record<string, unknown>;
+  locale?: 'zh' | 'en';
+}
+
+/**
+ * Low-priority idle pre-warmer for Stage 3 Normal View: pre-computes the flow graph and populates
+ * `buildPrototypeThumbnailSrcDoc` LRU entries 1 screen per idle slice so clicking `全景流` hits
+ * warm O(1) caches in <1ms without competing with active user interaction.
+ */
+export function schedulePrototypeFlowCanvasPrewarm(opts: PrewarmFlowCanvasOptions): () => void {
+  if (typeof window === 'undefined') return () => undefined;
+  let cancelled = false;
+  let timerId: ReturnType<typeof setTimeout> | null = null;
+  let idleId: number | null = null;
+
+  const ric = (
+    window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    }
+  ).requestIdleCallback;
+  const cic = (
+    window as Window & {
+      cancelIdleCallback?: (id: number) => void;
+    }
+  ).cancelIdleCallback;
+
+  const scheduleStep = (fn: () => void, delayMs: number) => {
+    if (cancelled) return;
+    timerId = setTimeout(() => {
+      timerId = null;
+      if (cancelled) return;
+      if (typeof ric === 'function') {
+        idleId = ric(
+          () => {
+            idleId = null;
+            if (!cancelled) fn();
+          },
+          { timeout: 600 }
+        );
+      } else {
+        fn();
+      }
+    }, delayMs);
+  };
+
+  scheduleStep(() => {
+    const graph = analyzePrototypeFlowGraph(opts.project, {
+      viewport: opts.viewportPreset || 'auto',
+    });
+    const realNodes = graph.nodes.filter((n) => !n.isBrokenGhost);
+    if (realNodes.length === 0) return;
+    const combinedTokensCss = [opts.tokensCss, opts.brandFontCss || ''].filter(Boolean).join('\n');
+    const allowExternalAssets = Boolean(
+      opts.project.productGraph.prototypeConfig?.allowExternalAssets
+    );
+    const effectiveTweaks = opts.tweaks ?? opts.project.productGraph.tweaks;
+    const designSystemOverride = isPrototypeDesignSystemOverridden(opts.project);
+
+    let index = 0;
+    const warmNext = () => {
+      if (cancelled || index >= realNodes.length) return;
+      const node = realNodes[index];
+      index += 1;
+      const raw = opts.project.files[node.filePath] || '';
+      if (raw) {
+        buildPrototypeThumbnailSrcDoc({
+          html: raw,
+          tokensCss: combinedTokensCss,
+          tweaks: effectiveTweaks,
+          themePolarity: opts.themePolarity,
+          viewState: opts.viewState || 'populated',
+          filePath: node.filePath,
+          initialStore: opts.initialStore,
+          brandAssets: opts.brandAssets,
+          locale: opts.locale || 'zh',
+          allowExternalAssets,
+          designSystemOverride,
+          awaitInitialFonts: false,
+        });
+      }
+      if (index < realNodes.length) {
+        scheduleStep(warmNext, 24);
+      }
+    };
+    scheduleStep(warmNext, 16);
+  }, 160);
+
+  return () => {
+    cancelled = true;
+    if (timerId !== null) {
+      clearTimeout(timerId);
+      timerId = null;
+    }
+    if (idleId !== null && typeof cic === 'function') {
+      cic(idleId);
+      idleId = null;
+    }
+  };
+}
+
 function evalCubicMidpoint(p0: number, p1: number, p2: number, p3: number): number {
   return 0.125 * p0 + 0.375 * p1 + 0.375 * p2 + 0.125 * p3;
+}
+
+function estimatePillTextPx(text: string): number {
+  let px = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    px += text.charCodeAt(i) > 255 ? 10.6 : 6.4;
+  }
+  return Math.ceil(px);
 }
 
 export function computeRoutedFlowEdges(
@@ -88,18 +241,11 @@ export function computeRoutedFlowEdges(
 
   const pairSet = new Set<string>(edges.map((e) => `${e.fromFilePath}->${e.toFilePath}`));
 
-  type EdgeKind =
-    | 'vertical-adjacent'
-    | 'vertical-bypass'
-    | 'top-arch'
-    | 'bottom-arch'
-    | 'horizontal-direct';
-
   interface ClassifiedEdge {
     edge: PrototypeFlowEdge;
     from: PrototypeFlowNode;
     to: PrototypeFlowNode;
-    kind: EdgeKind;
+    kind: RoutedFlowEdgeKind;
     fromCx: number;
     fromCy: number;
     toCx: number;
@@ -260,19 +406,29 @@ export function computeRoutedFlowEdges(
   const topArchLaneById = new Map<string, number>();
   classified
     .filter((c) => c.kind === 'top-arch')
-    .sort((a, b) => Math.abs(a.toCx - a.fromCx) - Math.abs(b.toCx - b.fromCx) || a.fromCx - b.fromCx)
+    .sort(
+      (a, b) =>
+        Math.abs(a.toCx - a.fromCx) - Math.abs(b.toCx - b.fromCx) || a.fromCx - b.fromCx
+    )
     .forEach((c, idx) => topArchLaneById.set(c.edge.id, idx));
 
   const bottomArchLaneById = new Map<string, number>();
   classified
     .filter((c) => c.kind === 'bottom-arch')
-    .sort((a, b) => Math.abs(a.fromCx - a.toCx) - Math.abs(b.fromCx - b.toCx) || b.toCx - a.toCx)
+    .sort(
+      (a, b) =>
+        Math.abs(a.fromCx - a.toCx) - Math.abs(b.fromCx - b.toCx) || b.toCx - a.toCx
+    )
     .forEach((c, idx) => bottomArchLaneById.set(c.edge.id, idx));
 
   const bypassLaneById = new Map<string, number>();
   classified
     .filter((c) => c.kind === 'vertical-bypass')
-    .sort((a, b) => Math.abs(a.toCy - a.fromCy) - Math.abs(b.toCy - b.fromCy) || a.edge.id.localeCompare(b.edge.id))
+    .sort(
+      (a, b) =>
+        Math.abs(a.toCy - a.fromCy) - Math.abs(b.toCy - b.fromCy) ||
+        a.edge.id.localeCompare(b.edge.id)
+    )
     .forEach((c, idx) => bypassLaneById.set(c.edge.id, idx));
 
   // Distribute side ports cleanly for horizontal-direct edges per (nodeId, side, isReturnBand)
@@ -314,7 +470,10 @@ export function computeRoutedFlowEdges(
     return Math.round(bandMin + (bandMax - bandMin) * t);
   };
 
-  const collectAllSpanNodes = (from: PrototypeFlowNode, to: PrototypeFlowNode): PrototypeFlowNode[] => {
+  const collectAllSpanNodes = (
+    from: PrototypeFlowNode,
+    to: PrototypeFlowNode
+  ): PrototypeFlowNode[] => {
     const minX = Math.min(from.x, to.x) - 24;
     const maxX = Math.max(from.x + from.width, to.x + to.width) + 24;
     return nodes.filter((n) => n.x + n.width > minX && n.x < maxX);
@@ -357,6 +516,8 @@ export function computeRoutedFlowEdges(
         (hasReverse ? (goingDown ? -10 : 10) : 0);
       routed.push({
         edge,
+        kind,
+        corridorSpanX: Math.max(from.width, to.width),
         pathD,
         startX,
         startY,
@@ -405,6 +566,8 @@ export function computeRoutedFlowEdges(
       const labelY = Math.round(evalCubicMidpoint(startY, c1y, c2y, endY));
       routed.push({
         edge,
+        kind,
+        corridorSpanX: 220,
         pathD,
         startX,
         startY,
@@ -463,6 +626,8 @@ export function computeRoutedFlowEdges(
       const labelY = Math.round(evalCubicMidpoint(startY, ctrlY, ctrlY, endY));
       routed.push({
         edge,
+        kind,
+        corridorSpanX: Math.max(200, Math.abs(endX - startX)),
         pathD,
         startX,
         startY,
@@ -523,6 +688,8 @@ export function computeRoutedFlowEdges(
       const labelY = Math.round(evalCubicMidpoint(startY, ctrlY, ctrlY, endY));
       routed.push({
         edge,
+        kind,
+        corridorSpanX: Math.max(200, Math.abs(endX - startX)),
         pathD,
         startX,
         startY,
@@ -543,7 +710,8 @@ export function computeRoutedFlowEdges(
     const endX = isBack ? to.x + to.width : to.x;
     const startY = resolveSidePortY(from, isBack ? 'L' : 'R', isBack, 'out', c);
     const endY = resolveSidePortY(to, isBack ? 'R' : 'L', isBack, 'in', c);
-    const dx = Math.max(64, Math.round(Math.abs(endX - startX) * 0.44));
+    const corridorSpan = Math.max(48, Math.abs(endX - startX));
+    const dx = Math.max(64, Math.round(corridorSpan * 0.44));
     const c1x = isBack ? startX - dx : startX + dx;
     const c2x = isBack ? endX + dx : endX - dx;
     const pathD = `M ${startX} ${startY} C ${c1x} ${startY}, ${c2x} ${endY}, ${endX} ${endY}`;
@@ -551,6 +719,8 @@ export function computeRoutedFlowEdges(
     const labelY = Math.round(evalCubicMidpoint(startY, startY, endY, endY));
     routed.push({
       edge,
+      kind,
+      corridorSpanX: corridorSpan,
       pathD,
       startX,
       startY,
@@ -564,7 +734,7 @@ export function computeRoutedFlowEdges(
     });
   }
 
-  // Deterministic label pill de-collision pass so adjacent edge pills remain cleanly separated even at overview zoom
+  // World-space baseline pill de-collision pass (screen-space zoom-proportional pass further refines at low zoom)
   for (let pass = 0; pass < 3; pass += 1) {
     for (let i = 0; i < routed.length; i += 1) {
       for (let j = i + 1; j < routed.length; j += 1) {
@@ -587,6 +757,42 @@ export function computeRoutedFlowEdges(
   return routed;
 }
 
+interface FlowCardIframeSurfaceProps {
+  filePath: string;
+  virtualWidth: number;
+  virtualHeight: number;
+  scale: number;
+  srcDoc: string;
+  surfaceBgClass: string;
+  hydrated: boolean;
+}
+
+const FlowCardIframeSurface: React.FC<FlowCardIframeSurfaceProps> = React.memo(
+  ({ filePath, virtualWidth, virtualHeight, scale, srcDoc, surfaceBgClass, hydrated }) => (
+    <div
+      className="pointer-events-none absolute top-0 left-0 origin-top-left"
+      style={{
+        width: virtualWidth,
+        height: virtualHeight,
+        transform: `scale(${scale})`,
+      }}
+    >
+      {hydrated && srcDoc ? (
+        <iframe
+          title={`flow-${filePath}`}
+          sandbox="allow-scripts"
+          srcDoc={srcDoc}
+          tabIndex={-1}
+          className={`block h-full w-full border-0 ${surfaceBgClass}`}
+        />
+      ) : (
+        <div className={`h-full w-full ${surfaceBgClass}`} />
+      )}
+    </div>
+  )
+);
+FlowCardIframeSurface.displayName = 'FlowCardIframeSurface';
+
 export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
   project,
   activeFilePath,
@@ -603,6 +809,7 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
   agentBusy = false,
   onSelectScreen,
   onCreateBrokenLinkScreen,
+  onExitFlowCanvas,
 }) => {
   const { isEn, localizeNode } = useI18n();
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -611,26 +818,207 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
     [project, viewportPreset]
   );
 
-  const [zoom, setZoom] = useState<number>(0.72);
-  const [pan, setPan] = useState<{ x: number; y: number }>({ x: 32, y: 28 });
+  const screenSignature = useMemo(
+    () => graph.nodes.map((n) => `${n.id}:${n.isBrokenGhost ? 1 : 0}`).join('|'),
+    [graph.nodes]
+  );
+  const currentScopeKey = `${project.id}:${graph.effectiveViewport}:${graph.virtualWidth}:${screenSignature}`;
+
+  const [zoom, setZoom] = useState<number>(() => {
+    const saved = flowSessionCache.get(currentScopeKey);
+    return saved ? saved.zoom : 0.72;
+  });
+  const [pan, setPan] = useState<{ x: number; y: number }>(() => {
+    const saved = flowSessionCache.get(currentScopeKey);
+    return saved ? saved.pan : { x: 32, y: 28 };
+  });
   const [customPositionState, setCustomPositionState] = useState<{
     scopeKey: string;
     byNodeId: Record<string, { x: number; y: number }>;
   }>(() => ({
-    scopeKey: `${project.id}:${graph.effectiveViewport}:${graph.virtualWidth}`,
-    byNodeId: {},
+    scopeKey: currentScopeKey,
+    byNodeId: flowSessionCache.get(currentScopeKey)?.customPositions || {},
   }));
-  const currentScopeKey = `${project.id}:${graph.effectiveViewport}:${graph.virtualWidth}`;
   const customPositions =
     customPositionState.scopeKey === currentScopeKey ? customPositionState.byNodeId : {};
+  const hasCustomNodePositions = Object.keys(customPositions).length > 0;
+
   const [spacePressed, setSpacePressed] = useState(false);
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null);
+
+  // Progressive rAF OOPIF hydration on browser mount: SSR renders all iframes synchronously,
+  // while browser mounts active + entry screen on Frame 0 (<8ms click response) and remaining
+  // screens 2-per-rAF so multi-page toggles never stall the main thread.
+  const realScreenFilePaths = useMemo(
+    () => graph.nodes.filter((n) => !n.isBrokenGhost).map((n) => n.filePath),
+    [graph.nodes]
+  );
+  const prioritizedScreens = useMemo(() => {
+    const entryNode = graph.nodes.find((n) => !n.isBrokenGhost && n.isEntry);
+    const ordered: string[] = [];
+    const pushUnique = (fp?: string) => {
+      if (fp && realScreenFilePaths.includes(fp) && !ordered.includes(fp)) {
+        ordered.push(fp);
+      }
+    };
+    pushUnique(activeFilePath);
+    pushUnique(entryNode?.filePath);
+    for (const fp of realScreenFilePaths) pushUnique(fp);
+    return ordered;
+  }, [graph.nodes, realScreenFilePaths, activeFilePath]);
+
+  const [hydratedIframeCount, setHydratedIframeCount] = useState<number>(() =>
+    typeof window === 'undefined' ? Infinity : Math.min(2, prioritizedScreens.length)
+  );
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (hydratedIframeCount >= prioritizedScreens.length) return;
+    const rafId = window.requestAnimationFrame(() => {
+      setHydratedIframeCount((prev) => Math.min(prioritizedScreens.length, prev + 2));
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [hydratedIframeCount, prioritizedScreens.length]);
+
+  const hydratedScreenSet = useMemo(() => {
+    if (typeof window === 'undefined' || hydratedIframeCount >= prioritizedScreens.length) {
+      return null;
+    }
+    return new Set(prioritizedScreens.slice(0, hydratedIframeCount));
+  }, [hydratedIframeCount, prioritizedScreens]);
 
   const zoomRef = useRef(zoom);
   zoomRef.current = zoom;
   const panRef = useRef(pan);
   panRef.current = pan;
+  const spacePressedRef = useRef(spacePressed);
+  spacePressedRef.current = spacePressed;
+  const customPositionsRef = useRef(customPositions);
+  customPositionsRef.current = customPositions;
+  const activeFilePathRef = useRef(activeFilePath);
+  activeFilePathRef.current = activeFilePath;
+
+  const userAdjustedCameraRef = useRef<boolean>(
+    Boolean(flowSessionCache.get(currentScopeKey)?.userAdjustedCamera)
+  );
+  const lastContainerSizeRef = useRef<{ width: number; height: number } | null>(null);
+  const didInitialCameraResolveRef = useRef(false);
+  const suppressClickUntilRef = useRef<number>(0);
+
+  // Coalesce high-frequency 120Hz+ trackpad wheel & pointermove updates to 1 commit per display vsync
+  const viewRafRef = useRef<number>(0);
+  const pendingCameraRef = useRef<{
+    zoom: number;
+    pan: { x: number; y: number };
+  } | null>(null);
+  const pendingNodeDragRef = useRef<{
+    scopeKey: string;
+    nodeId: string;
+    x: number;
+    y: number;
+  } | null>(null);
+
+  const persistCurrentSession = useCallback(
+    (
+      nextZoom: number,
+      nextPan: { x: number; y: number },
+      nextCustomPositions: Record<string, { x: number; y: number }>,
+      userAdjusted: boolean
+    ) => {
+      const measured = lastContainerSizeRef.current;
+      const el = containerRef.current;
+      const rect = el ? el.getBoundingClientRect() : null;
+      const cw = rect && rect.width > 80 ? rect.width : measured?.width || 0;
+      const ch = rect && rect.height > 80 ? rect.height : measured?.height || 0;
+      if (cw <= 80 || ch <= 80) return;
+      saveFlowScopeSession(currentScopeKey, {
+        zoom: nextZoom,
+        pan: nextPan,
+        customPositions: nextCustomPositions,
+        userAdjustedCamera: userAdjusted,
+        containerW: cw,
+        containerH: ch,
+        lastActiveFilePath: activeFilePathRef.current,
+      });
+    },
+    [currentScopeKey]
+  );
+
+  const flushScheduledFrame = useCallback(() => {
+    if (viewRafRef.current && typeof window !== 'undefined') {
+      window.cancelAnimationFrame(viewRafRef.current);
+      viewRafRef.current = 0;
+    }
+    const cam = pendingCameraRef.current;
+    if (cam) {
+      pendingCameraRef.current = null;
+      zoomRef.current = cam.zoom;
+      panRef.current = cam.pan;
+      setZoom(cam.zoom);
+      setPan(cam.pan);
+    }
+    const nd = pendingNodeDragRef.current;
+    let latestPositions = customPositionsRef.current;
+    if (nd) {
+      pendingNodeDragRef.current = null;
+      latestPositions = {
+        ...(nd.scopeKey === currentScopeKey ? customPositionsRef.current : {}),
+        [nd.nodeId]: { x: nd.x, y: nd.y },
+      };
+      customPositionsRef.current = latestPositions;
+      setCustomPositionState({
+        scopeKey: nd.scopeKey,
+        byNodeId: latestPositions,
+      });
+    }
+    if (cam || nd) {
+      persistCurrentSession(
+        zoomRef.current,
+        panRef.current,
+        latestPositions,
+        userAdjustedCameraRef.current
+      );
+    }
+  }, [currentScopeKey, persistCurrentSession]);
+
+  const scheduleFrameFlush = useCallback(() => {
+    if (typeof window === 'undefined') {
+      flushScheduledFrame();
+      return;
+    }
+    if (viewRafRef.current) return;
+    viewRafRef.current = window.requestAnimationFrame(() => {
+      viewRafRef.current = 0;
+      flushScheduledFrame();
+    });
+  }, [flushScheduledFrame]);
+
+  useEffect(
+    () => () => {
+      if (viewRafRef.current && typeof window !== 'undefined') {
+        window.cancelAnimationFrame(viewRafRef.current);
+        viewRafRef.current = 0;
+      }
+    },
+    []
+  );
+
+  const commitCameraImmediate = useCallback(
+    (nextZoom: number, nextPan: { x: number; y: number }, userAdjusted: boolean) => {
+      if (viewRafRef.current && typeof window !== 'undefined') {
+        window.cancelAnimationFrame(viewRafRef.current);
+        viewRafRef.current = 0;
+      }
+      pendingCameraRef.current = null;
+      userAdjustedCameraRef.current = userAdjusted;
+      zoomRef.current = nextZoom;
+      panRef.current = nextPan;
+      setZoom(nextZoom);
+      setPan(nextPan);
+      persistCurrentSession(nextZoom, nextPan, customPositionsRef.current, userAdjusted);
+    },
+    [persistCurrentSession]
+  );
 
   const dragStateRef = useRef<
     | {
@@ -640,6 +1028,17 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
         startClientY: number;
         startPanX: number;
         startPanY: number;
+        moved: boolean;
+      }
+    | {
+        mode: 'card-body-pan';
+        pointerId: number;
+        targetFilePath: string;
+        startClientX: number;
+        startClientY: number;
+        startPanX: number;
+        startPanY: number;
+        moved: boolean;
       }
     | {
         mode: 'node';
@@ -649,6 +1048,7 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
         startClientY: number;
         startNodeX: number;
         startNodeY: number;
+        moved: boolean;
       }
     | null
   >(null);
@@ -661,113 +1061,252 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
       }),
     [graph.nodes, customPositions]
   );
+  const resolvedNodesRef = useRef(resolvedNodes);
+  resolvedNodesRef.current = resolvedNodes;
 
   const routedEdges = useMemo(
     () => computeRoutedFlowEdges(resolvedNodes, graph.edges),
     [resolvedNodes, graph.edges]
   );
 
+  const computeFitForBounds = useCallback(
+    (
+      rectW: number,
+      rectH: number,
+      nodesToFit: readonly PrototypeFlowNode[],
+      edgesToFit: readonly RoutedFlowEdge[]
+    ): { zoom: number; pan: { x: number; y: number } } | null => {
+      if (nodesToFit.length === 0 || rectW <= 80 || rectH <= 80) return null;
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const n of nodesToFit) {
+        minX = Math.min(minX, n.x);
+        minY = Math.min(minY, n.y);
+        maxX = Math.max(maxX, n.x + n.width);
+        maxY = Math.max(maxY, n.y + n.height);
+      }
+      for (const re of edgesToFit) {
+        minX = Math.min(minX, re.boundsMinX);
+        minY = Math.min(minY, re.boundsMinY);
+        maxX = Math.max(maxX, re.boundsMaxX);
+        maxY = Math.max(maxY, re.boundsMaxY);
+      }
+      const contentW = Math.max(280, maxX - minX);
+      const contentH = Math.max(220, maxY - minY);
+      const padX = 44;
+      const padTop = 58;
+      const padBottom = 54;
+      const availW = Math.max(120, rectW - padX * 2);
+      const availH = Math.max(120, rectH - padTop - padBottom);
+      const scaleX = availW / contentW;
+      const scaleY = availH / contentH;
+      const nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_AUTO_FIT_ZOOM, Math.min(scaleX, scaleY)));
+      const nextPanX = Math.round(padX + (availW - contentW * nextZoom) / 2 - minX * nextZoom);
+      const nextPanY = Math.round(padTop + (availH - contentH * nextZoom) / 2 - minY * nextZoom);
+      return { zoom: nextZoom, pan: { x: nextPanX, y: nextPanY } };
+    },
+    []
+  );
+
   const fitAllToViewport = useCallback((): boolean => {
     const el = containerRef.current;
     if (!el || resolvedNodes.length === 0) return false;
     const rect = el.getBoundingClientRect();
-    if (rect.width <= 40 || rect.height <= 40) return false;
-    let minX = Infinity;
-    let minY = Infinity;
-    let maxX = -Infinity;
-    let maxY = -Infinity;
-    for (const n of resolvedNodes) {
-      minX = Math.min(minX, n.x);
-      minY = Math.min(minY, n.y);
-      maxX = Math.max(maxX, n.x + n.width);
-      maxY = Math.max(maxY, n.y + n.height);
-    }
-    for (const re of routedEdges) {
-      minX = Math.min(minX, re.boundsMinX);
-      minY = Math.min(minY, re.boundsMinY);
-      maxX = Math.max(maxX, re.boundsMaxX);
-      maxY = Math.max(maxY, re.boundsMaxY);
-    }
-    const contentW = Math.max(300, maxX - minX);
-    const contentH = Math.max(240, maxY - minY);
-    const padX = 56;
-    const padTop = 62;
-    const padBottom = 62;
-    const availW = Math.max(120, rect.width - padX * 2);
-    const availH = Math.max(120, rect.height - padTop - padBottom);
-    const scaleX = availW / contentW;
-    const scaleY = availH / contentH;
-    const nextZoom = Math.max(MIN_ZOOM, Math.min(1.05, Math.min(scaleX, scaleY)));
-    const nextPanX = Math.round(padX + (availW - contentW * nextZoom) / 2 - minX * nextZoom);
-    const nextPanY = Math.round(padTop + (availH - contentH * nextZoom) / 2 - minY * nextZoom);
-    setZoom(nextZoom);
-    setPan({ x: nextPanX, y: nextPanY });
+    const fit = computeFitForBounds(rect.width, rect.height, resolvedNodes, routedEdges);
+    if (!fit) return false;
+    lastContainerSizeRef.current = { width: rect.width, height: rect.height };
+    commitCameraImmediate(fit.zoom, fit.pan, false);
     return true;
-  }, [resolvedNodes, routedEdges]);
+  }, [computeFitForBounds, resolvedNodes, routedEdges, commitCameraImmediate]);
 
-  // Reset node overrides & camera fit state synchronously before paint whenever project or effective viewport geometry changes
+  const fitAllToViewportRef = useRef(fitAllToViewport);
+  fitAllToViewportRef.current = fitAllToViewport;
+
+  const resetCustomLayoutAndFit = useCallback(() => {
+    dragStateRef.current = null;
+    pendingNodeDragRef.current = null;
+    customPositionsRef.current = {};
+    setCustomPositionState({ scopeKey: currentScopeKey, byNodeId: {} });
+    const el = containerRef.current;
+    const baseEdges = computeRoutedFlowEdges(graph.nodes, graph.edges);
+    if (el) {
+      const rect = el.getBoundingClientRect();
+      const fit = computeFitForBounds(rect.width, rect.height, graph.nodes, baseEdges);
+      if (fit) {
+        lastContainerSizeRef.current = { width: rect.width, height: rect.height };
+        commitCameraImmediate(fit.zoom, fit.pan, false);
+        return;
+      }
+    }
+    userAdjustedCameraRef.current = false;
+  }, [currentScopeKey, graph.nodes, graph.edges, computeFitForBounds, commitCameraImmediate]);
+
+  const panNodeIntoViewIfNeeded = useCallback(
+    (
+      filePath: string,
+      rectW: number,
+      rectH: number,
+      curZ: number,
+      curPan: { x: number; y: number }
+    ): { x: number; y: number } | null => {
+      const targetNode = resolvedNodesRef.current.find(
+        (n) => !n.isBrokenGhost && n.filePath === filePath
+      );
+      if (!targetNode || rectW <= 80 || rectH <= 80) return null;
+      const left = curPan.x + targetNode.x * curZ;
+      const top = curPan.y + targetNode.y * curZ;
+      const right = left + targetNode.width * curZ;
+      const bottom = top + targetNode.height * curZ;
+      const margin = 36;
+      if (
+        left < margin ||
+        top < margin + 20 ||
+        right > rectW - margin ||
+        bottom > rectH - margin
+      ) {
+        return {
+          x: Math.round(rectW / 2 - (targetNode.x + targetNode.width / 2) * curZ),
+          y: Math.round(rectH / 2 - (targetNode.y + targetNode.height / 2) * curZ),
+        };
+      }
+      return null;
+    },
+    []
+  );
+
+  // Reset or restore node overrides & camera state synchronously before paint whenever project or effective viewport geometry changes
   const prevScopeKeyRef = useRef(currentScopeKey);
-  const didInitialFitRef = useRef(false);
   useIsomorphicLayoutEffect(() => {
     if (prevScopeKeyRef.current === currentScopeKey) return;
     prevScopeKeyRef.current = currentScopeKey;
     dragStateRef.current = null;
+    pendingCameraRef.current = null;
+    pendingNodeDragRef.current = null;
     setSpacePressed(false);
     setHoveredNodeId(null);
     setHoveredEdgeId(null);
-    setCustomPositionState({ scopeKey: currentScopeKey, byNodeId: {} });
-    didInitialFitRef.current = false;
-  }, [currentScopeKey]);
+    const saved = flowSessionCache.get(currentScopeKey);
+    const restoredCustom = saved?.customPositions || {};
+    customPositionsRef.current = restoredCustom;
+    setCustomPositionState({ scopeKey: currentScopeKey, byNodeId: restoredCustom });
+    userAdjustedCameraRef.current = Boolean(saved?.userAdjustedCamera);
+    didInitialCameraResolveRef.current = false;
+    setHydratedIframeCount(Math.min(2, prioritizedScreens.length));
+  }, [currentScopeKey, prioritizedScreens.length]);
 
-  // Fit synchronously before first browser paint (and retry via ResizeObserver if container starts at 0x0)
+  // Synchronous pre-paint panorama fit + persistent ResizeObserver so container width changes
+  // (e.g. exiting 390px mobile frame, toggling side drawers / chat panel, or resizing window)
+  // NEVER leave cards shrunken at 22% on the left!
   useIsomorphicLayoutEffect(() => {
-    if (didInitialFitRef.current || resolvedNodes.length === 0) return;
-    if (fitAllToViewport()) {
-      didInitialFitRef.current = true;
-      return;
-    }
     const el = containerRef.current;
-    if (!el || typeof ResizeObserver === 'undefined') return;
+    if (!el || resolvedNodes.length === 0) return;
+
+    const resolveInitialCamera = (): boolean => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 80 || rect.height <= 80) return false;
+      lastContainerSizeRef.current = { width: rect.width, height: rect.height };
+      const saved = flowSessionCache.get(currentScopeKey);
+      if (saved && saved.userAdjustedCamera && saved.containerW > 420 && rect.width > 420) {
+        const dx = Math.round((rect.width - saved.containerW) / 2);
+        const dy = Math.round((rect.height - saved.containerH) / 2);
+        let nextPan = { x: saved.pan.x + dx, y: saved.pan.y + dy };
+        if (saved.lastActiveFilePath !== activeFilePathRef.current) {
+          const broughtIntoView = panNodeIntoViewIfNeeded(
+            activeFilePathRef.current,
+            rect.width,
+            rect.height,
+            saved.zoom,
+            nextPan
+          );
+          if (broughtIntoView) nextPan = broughtIntoView;
+        }
+        commitCameraImmediate(saved.zoom, nextPan, true);
+        return true;
+      }
+      return fitAllToViewportRef.current();
+    };
+
+    if (!didInitialCameraResolveRef.current && resolveInitialCamera()) {
+      didInitialCameraResolveRef.current = true;
+    }
+
+    if (typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(() => {
-      if (!didInitialFitRef.current && fitAllToViewport()) {
-        didInitialFitRef.current = true;
-        ro.disconnect();
+      const curEl = containerRef.current;
+      if (!curEl) return;
+      const rect = curEl.getBoundingClientRect();
+      if (rect.width <= 80 || rect.height <= 80) return;
+      const prev = lastContainerSizeRef.current;
+      if (
+        didInitialCameraResolveRef.current &&
+        prev &&
+        Math.abs(rect.width - prev.width) < 2 &&
+        Math.abs(rect.height - prev.height) < 2
+      ) {
+        return;
+      }
+      lastContainerSizeRef.current = { width: rect.width, height: rect.height };
+      const recoveredFromNarrowFrame = Boolean(
+        prev && prev.width <= 420 && rect.width > prev.width + 80
+      );
+      if (
+        !didInitialCameraResolveRef.current ||
+        !userAdjustedCameraRef.current ||
+        recoveredFromNarrowFrame
+      ) {
+        if (fitAllToViewportRef.current()) {
+          didInitialCameraResolveRef.current = true;
+        }
+      } else if (prev) {
+        const curPan = panRef.current;
+        commitCameraImmediate(
+          zoomRef.current,
+          {
+            x: Math.round(curPan.x + (rect.width - prev.width) / 2),
+            y: Math.round(curPan.y + (rect.height - prev.height) / 2),
+          },
+          true
+        );
       }
     });
     ro.observe(el);
     return () => ro.disconnect();
-  }, [fitAllToViewport, resolvedNodes.length, currentScopeKey]);
+  }, [
+    currentScopeKey,
+    resolvedNodes.length,
+    commitCameraImmediate,
+    panNodeIntoViewIfNeeded,
+  ]);
 
   // When user clicks a top screen tab while already inside Flow Canvas, bring off-screen selected card into view
   const prevActiveFpRef = useRef(activeFilePath);
   useEffect(() => {
     if (prevActiveFpRef.current === activeFilePath) return;
     prevActiveFpRef.current = activeFilePath;
-    if (!didInitialFitRef.current) return;
+    if (!didInitialCameraResolveRef.current) return;
     const el = containerRef.current;
-    const targetNode = resolvedNodes.find((n) => !n.isBrokenGhost && n.filePath === activeFilePath);
-    if (!el || !targetNode) return;
+    if (!el) return;
     const rect = el.getBoundingClientRect();
-    if (rect.width <= 80 || rect.height <= 80) return;
-    const z = zoomRef.current;
-    const curPan = panRef.current;
-    const left = curPan.x + targetNode.x * z;
-    const top = curPan.y + targetNode.y * z;
-    const right = left + targetNode.width * z;
-    const bottom = top + targetNode.height * z;
-    const margin = 36;
-    if (
-      left < margin ||
-      top < margin + 20 ||
-      right > rect.width - margin ||
-      bottom > rect.height - margin
-    ) {
-      setPan({
-        x: Math.round(rect.width / 2 - (targetNode.x + targetNode.width / 2) * z),
-        y: Math.round(rect.height / 2 - (targetNode.y + targetNode.height / 2) * z),
-      });
+    const nextPan = panNodeIntoViewIfNeeded(
+      activeFilePath,
+      rect.width,
+      rect.height,
+      zoomRef.current,
+      panRef.current
+    );
+    if (nextPan) {
+      commitCameraImmediate(zoomRef.current, nextPan, true);
+    } else {
+      persistCurrentSession(
+        zoomRef.current,
+        panRef.current,
+        customPositionsRef.current,
+        userAdjustedCameraRef.current
+      );
     }
-  }, [activeFilePath, resolvedNodes]);
+  }, [activeFilePath, panNodeIntoViewIfNeeded, commitCameraImmediate, persistCurrentSession]);
 
   const svgWorldBounds = useMemo(() => {
     let minX = 0;
@@ -794,7 +1333,64 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
     return { left, top, width, height };
   }, [resolvedNodes, routedEdges]);
 
-  // Container-scoped non-passive wheel listener: pinch/Cmd+Wheel zooms around cursor, 2-finger scroll pans
+  const zoomToValue = useCallback(
+    (targetZ: number) => {
+      const el = containerRef.current;
+      const curZ = zoomRef.current;
+      const nextZ = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round(targetZ * 100) / 100));
+      if (!el) {
+        commitCameraImmediate(nextZ, panRef.current, true);
+        return;
+      }
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) {
+        commitCameraImmediate(nextZ, panRef.current, true);
+        return;
+      }
+      const cx = rect.width / 2;
+      const cy = rect.height / 2;
+      const curPan = panRef.current;
+      const worldX = (cx - curPan.x) / curZ;
+      const worldY = (cy - curPan.y) / curZ;
+      commitCameraImmediate(
+        nextZ,
+        { x: Math.round(cx - worldX * nextZ), y: Math.round(cy - worldY * nextZ) },
+        true
+      );
+    },
+    [commitCameraImmediate]
+  );
+
+  const stepZoom = useCallback(
+    (delta: number) => {
+      zoomToValue(zoomRef.current + delta);
+    },
+    [zoomToValue]
+  );
+
+  const focusNodeInCanvas = useCallback(
+    (targetFilePath: string) => {
+      const el = containerRef.current;
+      const targetNode = resolvedNodesRef.current.find((n) => n.filePath === targetFilePath);
+      if (!el || !targetNode) return;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 80 || rect.height <= 80) return;
+      const curZ = zoomRef.current;
+      const nextZ = curZ < 0.48 ? Math.min(0.72, Math.max(curZ, 0.56)) : curZ;
+      commitCameraImmediate(
+        nextZ,
+        {
+          x: Math.round(rect.width / 2 - (targetNode.x + targetNode.width / 2) * nextZ),
+          y: Math.round(rect.height / 2 - (targetNode.y + targetNode.height / 2) * nextZ),
+        },
+        true
+      );
+      setHoveredNodeId(targetNode.id);
+    },
+    [commitCameraImmediate]
+  );
+
+  // Container-scoped non-passive wheel listener: pinch/Cmd+Wheel zooms around cursor, 2-finger scroll pans (rAF-coalesced)
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
@@ -805,45 +1401,77 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
       const localX = e.clientX - rect.left;
       const localY = e.clientY - rect.top;
 
+      userAdjustedCameraRef.current = true;
+      const curZ = pendingCameraRef.current ? pendingCameraRef.current.zoom : zoomRef.current;
+      const curPan = pendingCameraRef.current ? pendingCameraRef.current.pan : panRef.current;
+
       if (e.ctrlKey || e.metaKey) {
-        const curZ = zoomRef.current;
         const factor = Math.exp(-e.deltaY * 0.0045);
         const nextZ = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, curZ * factor));
-        const curPan = panRef.current;
         const worldX = (localX - curPan.x) / curZ;
         const worldY = (localY - curPan.y) / curZ;
-        setZoom(nextZ);
-        setPan({
+        const nextPan = {
           x: localX - worldX * nextZ,
           y: localY - worldY * nextZ,
-        });
+        };
+        zoomRef.current = nextZ;
+        panRef.current = nextPan;
+        pendingCameraRef.current = { zoom: nextZ, pan: nextPan };
       } else {
-        setPan((prev) => ({
-          x: prev.x - e.deltaX,
-          y: prev.y - e.deltaY,
-        }));
+        const nextPan = {
+          x: curPan.x - e.deltaX,
+          y: curPan.y - e.deltaY,
+        };
+        panRef.current = nextPan;
+        pendingCameraRef.current = { zoom: curZ, pan: nextPan };
       }
+      scheduleFrameFlush();
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
-  }, []);
+  }, [scheduleFrameFlush]);
 
-  // Container-scoped Spacebar drag pan when canvas has focus or hover, releasing cleanly on window blur
+  const onExitFlowCanvasRef = useRef(onExitFlowCanvas);
+  onExitFlowCanvasRef.current = onExitFlowCanvas;
+
+  // Spacebar drag pan + zoom/fit/exit keyboard shortcuts when not focused in an input/editor
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.code === 'Space') {
-        const t = e.target as HTMLElement | null;
-        if (
-          t &&
+    const isEditableTarget = (t: HTMLElement | null): boolean =>
+      Boolean(
+        t &&
           (t.tagName === 'INPUT' ||
             t.tagName === 'TEXTAREA' ||
             t.tagName === 'SELECT' ||
-            t.tagName === 'BUTTON' ||
             t.isContentEditable)
-        ) {
-          return;
-        }
+      );
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (e.code === 'Space') {
+        if (isEditableTarget(t) || t?.tagName === 'BUTTON') return;
         setSpacePressed(true);
+        return;
+      }
+      if (isEditableTarget(t)) return;
+      if (e.key === 'Escape' && onExitFlowCanvasRef.current) {
+        if (document.querySelector('[data-hidesign-notifications-popover="true"]')) return;
+        e.preventDefault();
+        onExitFlowCanvasRef.current();
+        return;
+      }
+      if (e.altKey) return;
+      if (e.key === '=' || e.key === '+') {
+        e.preventDefault();
+        stepZoom(0.15);
+      } else if (e.key === '-' || e.key === '_') {
+        e.preventDefault();
+        stepZoom(-0.15);
+      } else if (e.key === '0') {
+        e.preventDefault();
+        fitAllToViewportRef.current();
+      } else if (e.key === '1' && !e.metaKey && !e.ctrlKey) {
+        e.preventDefault();
+        zoomToValue(1);
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
@@ -876,7 +1504,7 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
       window.removeEventListener('blur', releasePanState);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, []);
+  }, [stepZoom, zoomToValue]);
 
   const combinedTokensCss = useMemo(
     () => [tokensCss, brandFontCss].filter(Boolean).join('\n'),
@@ -904,6 +1532,7 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
         locale: isEn ? 'en' : 'zh',
         allowExternalAssets,
         designSystemOverride,
+        awaitInitialFonts: false,
       });
     }
     return out;
@@ -924,13 +1553,38 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 && e.button !== 1) return;
     const targetEl = e.target as HTMLElement | null;
-    if (
-      e.button === 0 &&
-      !spacePressed &&
-      targetEl?.closest?.('[data-flow-card="true"], [data-flow-hud="true"], [data-flow-edge-pill="true"]')
-    ) {
-      return;
+    const isSpaceOrMiddlePan = spacePressedRef.current || e.button === 1;
+
+    if (!isSpaceOrMiddlePan) {
+      if (
+        targetEl?.closest?.(
+          'button, [data-flow-hud="true"], [data-flow-edge-pill="true"], [data-flow-card-header="true"]'
+        )
+      ) {
+        return;
+      }
+      const cardBodyEl = targetEl?.closest?.('[data-flow-card-body]');
+      if (cardBodyEl) {
+        const fp = cardBodyEl.getAttribute('data-flow-card-body') || '';
+        if (fp) {
+          dragStateRef.current = {
+            mode: 'card-body-pan',
+            pointerId: e.pointerId,
+            targetFilePath: fp,
+            startClientX: e.clientX,
+            startClientY: e.clientY,
+            startPanX: panRef.current.x,
+            startPanY: panRef.current.y,
+            moved: false,
+          };
+          return;
+        }
+      }
+      if (targetEl?.closest?.('[data-flow-card="true"]')) {
+        return;
+      }
     }
+
     e.preventDefault();
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
@@ -944,6 +1598,7 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
       startClientY: e.clientY,
       startPanX: panRef.current.x,
       startPanY: panRef.current.y,
+      moved: isSpaceOrMiddlePan,
     };
   };
 
@@ -951,7 +1606,7 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
     e: React.PointerEvent<HTMLDivElement>,
     node: PrototypeFlowNode
   ) => {
-    if (e.button !== 0 || spacePressed) return;
+    if (e.button !== 0 || spacePressedRef.current) return;
     if ((e.target as HTMLElement | null)?.closest?.('button')) return;
     e.preventDefault();
     e.stopPropagation();
@@ -968,35 +1623,73 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
       startClientY: e.clientY,
       startNodeX: node.x,
       startNodeY: node.y,
+      moved: false,
     };
   };
 
   const handleCanvasPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const drag = dragStateRef.current;
     if (!drag || drag.pointerId !== e.pointerId) return;
-    if (drag.mode === 'pan') {
-      setPan({
-        x: drag.startPanX + (e.clientX - drag.startClientX),
-        y: drag.startPanY + (e.clientY - drag.startClientY),
-      });
-    } else {
-      const z = zoomRef.current || 1;
-      const nextX = Math.round(drag.startNodeX + (e.clientX - drag.startClientX) / z);
-      const nextY = Math.round(drag.startNodeY + (e.clientY - drag.startClientY) / z);
-      setCustomPositionState((prev) => ({
-        scopeKey: currentScopeKey,
-        byNodeId: {
-          ...(prev.scopeKey === currentScopeKey ? prev.byNodeId : {}),
-          [drag.nodeId]: { x: nextX, y: nextY },
-        },
-      }));
+    const dx = e.clientX - drag.startClientX;
+    const dy = e.clientY - drag.startClientY;
+
+    if (drag.mode === 'card-body-pan') {
+      if (!drag.moved) {
+        if (Math.hypot(dx, dy) <= 5) return;
+        drag.moved = true;
+        try {
+          containerRef.current?.setPointerCapture(e.pointerId);
+        } catch {
+          // ignore
+        }
+      }
+      userAdjustedCameraRef.current = true;
+      const nextPan = {
+        x: drag.startPanX + dx,
+        y: drag.startPanY + dy,
+      };
+      panRef.current = nextPan;
+      pendingCameraRef.current = { zoom: zoomRef.current, pan: nextPan };
+      scheduleFrameFlush();
+      return;
     }
+
+    if (drag.mode === 'pan') {
+      if (!drag.moved && Math.hypot(dx, dy) > 3) {
+        drag.moved = true;
+      }
+      userAdjustedCameraRef.current = true;
+      const nextPan = {
+        x: drag.startPanX + dx,
+        y: drag.startPanY + dy,
+      };
+      panRef.current = nextPan;
+      pendingCameraRef.current = { zoom: zoomRef.current, pan: nextPan };
+      scheduleFrameFlush();
+      return;
+    }
+
+    if (!drag.moved && Math.hypot(dx, dy) > 2) {
+      drag.moved = true;
+    }
+    userAdjustedCameraRef.current = true;
+    const z = zoomRef.current || 1;
+    const nextX = Math.round(drag.startNodeX + dx / z);
+    const nextY = Math.round(drag.startNodeY + dy / z);
+    pendingNodeDragRef.current = {
+      scopeKey: currentScopeKey,
+      nodeId: drag.nodeId,
+      x: nextX,
+      y: nextY,
+    };
+    scheduleFrameFlush();
   };
 
   const handleCanvasPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     const drag = dragStateRef.current;
     if (!drag || drag.pointerId !== e.pointerId) return;
     dragStateRef.current = null;
+    flushScheduledFrame();
     try {
       if (e.currentTarget.hasPointerCapture(e.pointerId)) {
         e.currentTarget.releasePointerCapture(e.pointerId);
@@ -1004,36 +1697,63 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
     } catch {
       // ignore
     }
-  };
-
-  const zoomToValue = (targetZ: number) => {
-    const el = containerRef.current;
-    const curZ = zoomRef.current;
-    const nextZ = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round(targetZ * 100) / 100));
-    if (!el) {
-      setZoom(nextZ);
-      return;
+    if (drag.moved || spacePressedRef.current) {
+      suppressClickUntilRef.current = Date.now() + 80;
+    } else if (drag.mode === 'card-body-pan' && e.type === 'pointerup') {
+      onSelectScreen(drag.targetFilePath, false);
     }
-    const rect = el.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) {
-      setZoom(nextZ);
-      return;
-    }
-    const cx = rect.width / 2;
-    const cy = rect.height / 2;
-    const curPan = panRef.current;
-    const worldX = (cx - curPan.x) / curZ;
-    const worldY = (cy - curPan.y) / curZ;
-    setZoom(nextZ);
-    setPan({ x: Math.round(cx - worldX * nextZ), y: Math.round(cy - worldY * nextZ) });
-  };
-
-  const stepZoom = (delta: number) => {
-    zoomToValue(zoomRef.current + delta);
   };
 
   const hasFocusFilter = Boolean(hoveredNodeId || hoveredEdgeId);
-  const pillScreenScale = Math.max(0.76, Math.min(1.04, Math.pow(zoom, 0.45)));
+  const basePillScale = Math.max(0.68, Math.min(1.0, Math.pow(zoom, 0.48)));
+
+  // Zoom-aware screen-space pill layout & de-collision (independent of `pan`, so 120fps panning incurs 0ms math!)
+  const screenSpacePills = useMemo(() => {
+    const items = routedEdges.map((re) => {
+      const { edge, kind, corridorSpanX, labelX, labelY, isReturn } = re;
+      const labelText = edge.broken
+        ? `${isEn ? 'Broken' : '断链'}: ${edge.toFilePath}`
+        : edge.triggerLabels[0] || edge.toFilePath;
+      const corridorMaxUnscaledPx =
+        kind === 'horizontal-direct'
+          ? Math.max(70, Math.min(160, Math.round((corridorSpanX * zoom) / basePillScale - 8)))
+          : 172;
+      const rawContentPx = estimatePillTextPx(labelText) + 20;
+      const estScreenW = Math.min(corridorMaxUnscaledPx, rawContentPx) * basePillScale;
+      const estScreenH = 21 * basePillScale;
+      return {
+        edge,
+        isReturn,
+        labelText,
+        corridorMaxUnscaledPx,
+        scaledX: labelX * zoom,
+        scaledY: labelY * zoom,
+        estScreenW,
+        estScreenH,
+      };
+    });
+
+    for (let pass = 0; pass < 4; pass += 1) {
+      for (let i = 0; i < items.length; i += 1) {
+        for (let j = i + 1; j < items.length; j += 1) {
+          const a = items[i];
+          const b = items[j];
+          const minSepX = (a.estScreenW + b.estScreenW) / 2 + 6;
+          const minSepY = Math.max(a.estScreenH, b.estScreenH) + 4;
+          const dx = Math.abs(a.scaledX - b.scaledX);
+          const dy = Math.abs(a.scaledY - b.scaledY);
+          if (dx < minSepX && dy < minSepY) {
+            const dir = b.scaledY > a.scaledY || (b.scaledY === a.scaledY && j > i) ? 1 : -1;
+            const shift = (minSepY - dy) / 2;
+            a.scaledY -= dir * shift;
+            b.scaledY += dir * shift;
+          }
+        }
+      }
+    }
+
+    return items;
+  }, [routedEdges, zoom, basePillScale, isEn]);
 
   return localizeNode(
     <div
@@ -1044,6 +1764,12 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
       onPointerMove={handleCanvasPointerMove}
       onPointerUp={handleCanvasPointerUp}
       onPointerCancel={handleCanvasPointerUp}
+      onClickCapture={(e) => {
+        if (Date.now() < suppressClickUntilRef.current) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      }}
       style={{
         touchAction: 'none',
         overscrollBehavior: 'contain',
@@ -1195,6 +1921,7 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
             >
               <div>
                 <div
+                  data-flow-card-header="true"
                   onPointerDown={(e) => handleNodeHeaderPointerDown(e, node)}
                   className="flex cursor-grab items-center justify-between gap-2 active:cursor-grabbing"
                 >
@@ -1209,14 +1936,27 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
                 <p className="mt-2.5 text-[12px] leading-relaxed text-orange-950">
                   {isEn ? (
                     <>
-                      Referenced by <code className="font-mono"><RawText>{fromFp}</RawText></code>,
-                      but <code className="font-mono"><RawText>{node.filePath}</RawText></code> has
-                      not been created yet.
+                      Referenced by{' '}
+                      <code className="font-mono">
+                        <RawText>{fromFp}</RawText>
+                      </code>
+                      , but{' '}
+                      <code className="font-mono">
+                        <RawText>{node.filePath}</RawText>
+                      </code>{' '}
+                      has not been created yet.
                     </>
                   ) : (
                     <>
-                      被页面 <code className="font-mono"><RawText>{fromFp}</RawText></code> 跳转引用，但尚未创建{' '}
-                      <code className="font-mono"><RawText>{node.filePath}</RawText></code>。
+                      被页面{' '}
+                      <code className="font-mono">
+                        <RawText>{fromFp}</RawText>
+                      </code>{' '}
+                      跳转引用，但尚未创建{' '}
+                      <code className="font-mono">
+                        <RawText>{node.filePath}</RawText>
+                      </code>
+                      。
                     </>
                   )}
                 </p>
@@ -1260,9 +2000,16 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
           const screenY = pan.y + node.y * zoom;
           const scaledW = node.width * zoom;
           const scaledH = node.height * zoom;
-          const scaledHeaderH = CARD_HEADER_HEIGHT * zoom;
+          const scaledHeaderH = Math.round(Math.max(22, CARD_HEADER_HEIGHT * zoom));
+          const headerContentScale = Math.max(0.64, Math.min(1, Math.pow(zoom, 0.62)));
+          const headerInnerW = Math.round(scaledW / headerContentScale);
+          const headerInnerH = Math.round(scaledHeaderH / headerContentScale);
+          const showHeaderActions = zoom >= 0.72 || isHovered;
           const scaledRadius = Math.max(6, Math.round(12 * zoom));
           const singleIframeScale = (node.width * zoom) / node.virtualWidth;
+          const nodeDoc = screenPreviewDocs[node.filePath] || '';
+          const nodeSurfaceBg = isDarkHtmlSrcDoc(nodeDoc) ? 'bg-[#141413]' : 'bg-white';
+          const isHydrated = hydratedScreenSet === null || hydratedScreenSet.has(node.filePath);
 
           return (
             <div
@@ -1292,12 +2039,13 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
                 className="relative shrink-0 overflow-hidden border-b border-black/[0.07] bg-[#faf9f6]"
               >
                 <div
+                  data-flow-card-header="true"
                   onPointerDown={(e) => handleNodeHeaderPointerDown(e, node)}
                   onDoubleClick={() => onSelectScreen(node.filePath, false)}
                   style={{
-                    width: node.width,
-                    height: CARD_HEADER_HEIGHT,
-                    transform: `scale(${zoom})`,
+                    width: headerInnerW,
+                    height: headerInnerH,
+                    transform: `scale(${headerContentScale})`,
                     transformOrigin: '0 0',
                   }}
                   className="flex cursor-grab items-center justify-between gap-2 px-2.5 active:cursor-grabbing"
@@ -1323,7 +2071,11 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
                     </span>
                   </div>
 
-                  <div className="flex shrink-0 items-center gap-1">
+                  <div
+                    className={`flex shrink-0 items-center gap-1 transition-opacity duration-100 focus-within:pointer-events-auto focus-within:opacity-100 ${
+                      showHeaderActions ? 'opacity-100' : 'pointer-events-none opacity-0'
+                    }`}
+                  >
                     {node.brokenOutgoingCount > 0 && (
                       <span
                         className="inline-flex items-center gap-0.5 rounded bg-orange-100 px-1.5 py-0.5 text-[10px] font-medium text-orange-800"
@@ -1355,34 +2107,23 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
                 </div>
               </div>
 
-              {/* Single-Transform Live Sandboxed Screen Viewport (zero nested CSS scale on OOPIF) */}
-              {(() => {
-                const nodeDoc = screenPreviewDocs[node.filePath] || '';
-                const nodeSurfaceBg = isDarkHtmlSrcDoc(nodeDoc) ? 'bg-[#141413]' : 'bg-white';
-                return (
-                  <div
-                    onClick={() => onSelectScreen(node.filePath, false)}
-                    className={`relative flex-1 cursor-pointer overflow-hidden ${nodeSurfaceBg}`}
-                  >
-                    <div
-                      className="pointer-events-none absolute top-0 left-0 origin-top-left"
-                      style={{
-                        width: node.virtualWidth,
-                        height: node.virtualHeight,
-                        transform: `scale(${singleIframeScale})`,
-                      }}
-                    >
-                      <iframe
-                        title={`flow-${node.filePath}`}
-                        sandbox="allow-scripts"
-                        srcDoc={nodeDoc}
-                        tabIndex={-1}
-                        className={`block h-full w-full border-0 ${nodeSurfaceBg}`}
-                      />
-                    </div>
-                  </div>
-                );
-              })()}
+              {/* Single-Transform Live Sandboxed Screen Viewport (click to focus, drag >5px to pan) */}
+              <div
+                data-flow-card-body={node.filePath}
+                className={`relative flex-1 overflow-hidden ${
+                  spacePressed ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'
+                } ${nodeSurfaceBg}`}
+              >
+                <FlowCardIframeSurface
+                  filePath={node.filePath}
+                  virtualWidth={node.virtualWidth}
+                  virtualHeight={node.virtualHeight}
+                  scale={singleIframeScale}
+                  srcDoc={nodeDoc}
+                  surfaceBgClass={nodeSurfaceBg}
+                  hydrated={isHydrated}
+                />
+              </div>
             </div>
           );
         })}
@@ -1437,20 +2178,19 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
         </div>
       )}
 
-      {/* Crisp Screen-Space Edge Label Pills Layer (above cards, legible at overview zoom, zero SVG foreignObject) */}
+      {/* Crisp Screen-Space Edge Label Pills Layer (corridor-aware, zoom-decollided, clickable to pan to target) */}
       <div className="pointer-events-none absolute inset-0 z-10 overflow-hidden">
-        {routedEdges.map((re) => {
-          const { edge, labelX, labelY, isReturn } = re;
+        {screenSpacePills.map((pill) => {
+          const { edge, isReturn, labelText, corridorMaxUnscaledPx, scaledX, scaledY } = pill;
           const isHighlighted =
             hoveredEdgeId === edge.id ||
             (hoveredNodeId !== null &&
               (edge.fromFilePath === hoveredNodeId || edge.toFilePath === hoveredNodeId));
           const isDimmed = hasFocusFilter && !isHighlighted;
-          const labelText = edge.broken
-            ? `${isEn ? 'Broken' : '断链'}: ${edge.toFilePath}`
-            : edge.triggerLabels[0] || edge.toFilePath;
-          const screenLabelX = pan.x + labelX * zoom;
-          const screenLabelY = pan.y + labelY * zoom;
+          const effectivePillScale = isHighlighted ? Math.max(0.92, basePillScale) : basePillScale;
+          const maxPillWidth = isHighlighted ? 236 : corridorMaxUnscaledPx;
+          const screenLabelX = pan.x + scaledX;
+          const screenLabelY = pan.y + scaledY;
 
           return (
             <div
@@ -1458,9 +2198,9 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
               style={{
                 left: 0,
                 top: 0,
-                transform: `translate3d(${screenLabelX}px, ${screenLabelY}px, 0) translate(-50%, -50%) scale(${pillScreenScale})`,
+                transform: `translate3d(${screenLabelX}px, ${screenLabelY}px, 0) translate(-50%, -50%) scale(${effectivePillScale})`,
                 opacity: isDimmed ? 0.22 : 1,
-                zIndex: isHighlighted ? 2 : 1,
+                zIndex: isHighlighted ? 3 : 1,
               }}
               className="pointer-events-none absolute transition-opacity duration-150"
             >
@@ -1469,8 +2209,10 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
                 data-i18n-raw="true"
                 onMouseEnter={() => setHoveredEdgeId(edge.id)}
                 onMouseLeave={() => setHoveredEdgeId((prev) => (prev === edge.id ? null : prev))}
+                onClick={() => focusNodeInCanvas(edge.toFilePath)}
+                style={{ maxWidth: maxPillWidth }}
                 title={`${edge.fromFilePath} → ${edge.toFilePath}: ${labelText}`}
-                className={`pointer-events-auto inline-block max-w-[184px] truncate rounded-full border px-2.5 py-0.5 font-mono text-[10.5px] leading-snug shadow-xs transition ${
+                className={`pointer-events-auto inline-block cursor-pointer truncate rounded-full border px-2.5 py-0.5 font-mono text-[10.5px] leading-snug shadow-xs transition ${
                   edge.broken
                     ? 'border-orange-300 bg-orange-50 font-medium text-orange-900'
                     : isHighlighted
@@ -1548,6 +2290,19 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
         >
           <Plus className="h-3.5 w-3.5" />
         </button>
+        {hasCustomNodePositions && (
+          <>
+            <span className="mx-0.5 h-3.5 w-px bg-black/[0.1]" />
+            <button
+              type="button"
+              onClick={resetCustomLayoutAndFit}
+              className="inline-flex items-center gap-1 rounded-[5px] px-2 py-0.5 text-[11px] text-[#3d3c37] hover:bg-black/[0.05] hover:text-[#181715]"
+              title="恢复默认自动排列并适配全景"
+            >
+              <RotateCcw className="h-3 w-3" /> 重置布局
+            </button>
+          </>
+        )}
         <span className="mx-0.5 h-3.5 w-px bg-black/[0.1]" />
         <button
           type="button"

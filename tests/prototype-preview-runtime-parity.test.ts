@@ -2285,6 +2285,101 @@ test(
               Math.abs(afterDrag.top - beforeDrag!.top - 45) < 12,
             `Expected card drag delta ~(+90,+45), got before=${JSON.stringify(beforeDrag)} after=${JSON.stringify(afterDrag)}`
           );
+
+          // 4f. Verify switching between Mobile (390px) Normal View <-> Flow Canvas preserves warm preview iframe
+          //     without 22% stale-width zoom clamping AND keeps custom dragged layout across round-trips!
+          await cdp.evalJson(`(() => {
+            document.querySelector('[data-hidesign-flow-canvas-toggle="true"]')?.click();
+          })()`);
+          await new Promise((r) => setTimeout(r, 240));
+          await cdp.evalJson(`(() => {
+            document.querySelector('button[title="移动端"]')?.click();
+          })()`);
+          await new Promise((r) => setTimeout(r, 120));
+          const mobileFrameBeforeFlow = await cdp.evalJson<number>(
+            `Math.round(document.querySelector('[data-prototype-frame]')?.getBoundingClientRect().width || 0)`
+          );
+          assert.equal(mobileFrameBeforeFlow, 390, 'Expected 390px mobile normal frame before entering Flow Canvas');
+
+          // Stamp warm marker on active Normal View iframe before toggling into Flow Canvas
+          const warmFramesBeforeFlow = (await fetch(`http://127.0.0.1:${cdpPort}/json/list`).then(
+            (r) => r.json()
+          )) as Array<{ type?: string; url?: string; webSocketDebuggerUrl?: string }>;
+          for (const f of warmFramesBeforeFlow.filter(
+            (t) => t.type === 'iframe' && t.url === 'about:srcdoc' && t.webSocketDebuggerUrl
+          )) {
+            let fc: SimpleCdpSession | null = null;
+            try {
+              fc = await SimpleCdpSession.connect(f.webSocketDebuggerUrl!);
+              await fc.evalJson(`window.__FLOW_TOGGLE_WARM_MARKER__ = 'SURVIVED';`);
+            } catch {
+              // ignore
+            } finally {
+              fc?.close();
+            }
+          }
+
+          // Toggle Mobile Normal View -> Flow Canvas (warm toggle!)
+          const mobileToFlowMetrics = await cdp.evalJson<{
+            canvasW: number;
+            zoomPct: number;
+            firstLeft: number;
+            lastRight: number;
+          }>(`(async () => {
+            document.querySelector('[data-hidesign-flow-canvas-toggle="true"]').click();
+            await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+            const canvas = document.querySelector('[data-hidesign-flow-canvas="true"]');
+            const cr = canvas.getBoundingClientRect();
+            const zoomBtn = Array.from(canvas.querySelectorAll('[data-flow-hud="true"] button'))
+              .map((b) => (b.textContent || '').trim())
+              .find((t) => t.endsWith('%')) || '0%';
+            const rects = Array.from(canvas.querySelectorAll('[data-flow-screen]')).map((el) => el.getBoundingClientRect());
+            const minL = Math.min(...rects.map((r) => r.left - cr.left));
+            const maxR = Math.max(...rects.map((r) => r.right - cr.left));
+            return {
+              canvasW: Math.round(cr.width),
+              zoomPct: parseInt(zoomBtn, 10) || 0,
+              firstLeft: Math.round(minL),
+              lastRight: Math.round(maxR),
+            };
+          })()`);
+          assert.ok(
+            mobileToFlowMetrics.canvasW > 650 && mobileToFlowMetrics.zoomPct >= 42,
+            `Switching from 390px mobile preview to Flow Canvas must never clamp to 22% tiny zoom (got ${JSON.stringify(mobileToFlowMetrics)})`
+          );
+          assert.ok(
+            mobileToFlowMetrics.lastRight > mobileToFlowMetrics.canvasW * 0.72,
+            `Flow Canvas cards must span balanced full canvas width rather than huddling on the left (got ${JSON.stringify(mobileToFlowMetrics)})`
+          );
+
+          // Toggle Flow Canvas -> Mobile Normal View and confirm warm preview iframe survived with zero reload!
+          await cdp.evalJson(`(() => {
+            document.querySelector('[data-hidesign-flow-canvas-toggle="true"]').click();
+          })()`);
+          await new Promise((r) => setTimeout(r, 80));
+          const warmFramesAfterBack = (await fetch(`http://127.0.0.1:${cdpPort}/json/list`).then(
+            (r) => r.json()
+          )) as Array<{ type?: string; url?: string; webSocketDebuggerUrl?: string }>;
+          let survivedWarmIframe = false;
+          for (const f of warmFramesAfterBack.filter(
+            (t) => t.type === 'iframe' && t.url === 'about:srcdoc' && t.webSocketDebuggerUrl
+          )) {
+            let fc: SimpleCdpSession | null = null;
+            try {
+              fc = await SimpleCdpSession.connect(f.webSocketDebuggerUrl!);
+              const marker = await fc.evalJson<string>(`window.__FLOW_TOGGLE_WARM_MARKER__ || ''`);
+              if (marker === 'SURVIVED') survivedWarmIframe = true;
+            } catch {
+              // ignore
+            } finally {
+              fc?.close();
+            }
+          }
+          assert.equal(
+            survivedWarmIframe,
+            true,
+            'Returning from Flow Canvas to Normal View must preserve the live warm preview iframe with zero reload!'
+          );
         } finally {
           nextProc?.kill('SIGKILL');
           fs.rmSync(tmpDataDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 80 });
@@ -2470,4 +2565,159 @@ test('Public Share & Stage 3 auto-detect natural mobile shells, guard multi-page
   assert.equal(translateUiText('批注', 'en'), 'Comments');
   assert.equal(translateUiText('收起批注面板', 'en'), 'Hide comments panel');
   assert.equal(translateUiText('展开批注面板', 'en'), 'Show comments panel');
+});
+
+test('Flow Canvas optimization & transition hardening: instant non-gated card first paint, composite card trigger extraction, warm-pool retention, zero transition-[max-width] clamping, and bilingual Reset Layout', () => {
+  // 1. Composite card link trigger label extraction avoids concatenating entire card metadata soup
+  const podcastLikeProject: ProjectRecord = {
+    id: 'proj-flow-composite-label',
+    workspaceId: 'ws-demo',
+    name: 'Podcast Flow',
+    slug: 'podcast-flow',
+    activeStage: 'prototype',
+    activeScreenFilePath: 'library.html',
+    files: {
+      'library.html': `<!doctype html><html><body>
+        <a href="show.html" class="episode-card">
+          <div class="cover">齿轮<br>之外</div>
+          <h3>齿轮之外</h3>
+          <span class="schedule">每周二</span>
+          <span class="badge">6 集未听</span>
+          <p>EP.87 辞职之后那三个月</p>
+        </a>
+        <a href="settings.html" aria-label="偏好设置"><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/></svg></a>
+      </body></html>`,
+      'show.html': `<!doctype html><html><body><a href="library.html"><span>返回</span> <strong>订阅库</strong></a></body></html>`,
+      'settings.html': `<!doctype html><html><body><h1>Settings</h1></body></html>`,
+    },
+    productGraph: {
+      brief: 'Podcast player',
+      designSystemSlug: 'claude',
+      wireframeTemplateSlug: 'wireframe-sketch',
+      prototypeTemplateSlug: 'web-prototype',
+      prototypeConfig: { architecture: 'multi-page', entryFilePath: 'library.html' },
+      activeTensionId: '',
+      tensionCards: [],
+      genuiSurfaces: [],
+      tweaks: { densityScale: 1, fontMood: 'design-system', darkMode: false, themePolarity: 'auto' },
+      screens: [
+        { id: 's1', code: '01', title: '订阅与历史', route: '/library', filePath: 'library.html' },
+        { id: 's2', code: '02', title: '节目详情', route: '/show', filePath: 'show.html' },
+        { id: 's3', code: '03', title: '设置', route: '/settings', filePath: 'settings.html' },
+      ],
+    },
+    versions: [],
+    comments: [],
+    critiques: [],
+    messages: [],
+    createdAt: '2026-12-29T00:00:00.000Z',
+    updatedAt: '2026-12-29T00:00:00.000Z',
+  };
+
+  const graph = analyzePrototypeFlowGraph(podcastLikeProject);
+  const edgeToShow = graph.edges.find((e) => e.id === 'library.html->show.html')!;
+  assert.equal(
+    edgeToShow.triggerLabels[0],
+    '齿轮之外',
+    'Composite card <a> must extract primary heading title rather than concatenating all card metadata'
+  );
+  const edgeToSettings = graph.edges.find((e) => e.id === 'library.html->settings.html')!;
+  assert.equal(
+    edgeToSettings.triggerLabels[0],
+    '偏好设置',
+    'Icon-only SVG navigation link must fall back cleanly to aria-label'
+  );
+  const edgeBackToLib = graph.edges.find((e) => e.id === 'show.html->library.html')!;
+  assert.equal(
+    edgeBackToLib.triggerLabels[0],
+    '返回 订阅库',
+    'Concise multi-span CTA button text (<=16 chars) must remain intact'
+  );
+
+  // 2. buildPrototypeThumbnailSrcDoc awaitInitialFonts: false skips body opacity font gate while keeping LRU separation
+  const webFontHtml = `<!doctype html><html><head><style>body { font-family: 'Nunito', sans-serif; }</style></head><body>Hello Bakery</body></html>`;
+  const gatedDoc = buildPrototypeThumbnailSrcDoc({
+    html: webFontHtml,
+    tokensCss: ':root { --font-body: "Nunito", sans-serif; }',
+  });
+  const instantFlowDoc = buildPrototypeThumbnailSrcDoc({
+    html: webFontHtml,
+    tokensCss: ':root { --font-body: "Nunito", sans-serif; }',
+    awaitInitialFonts: false,
+  });
+  assert.notEqual(
+    gatedDoc,
+    instantFlowDoc,
+    'LRU cache must isolate awaitInitialFonts: false variants from default font-gated thumbnail variants'
+  );
+  assert.match(
+    gatedDoc,
+    /setAttribute\('data-hd-fonts-loading',\s*'1'\)/,
+    'Default thumbnail srcDoc must keep zero-FOUT font gate active when web fonts are present'
+  );
+  assert.doesNotMatch(
+    instantFlowDoc,
+    /var __hdShouldGateInitial = true/,
+    'Flow Canvas awaitInitialFonts: false srcDoc must never hide body behind a 4.6s font gate'
+  );
+  assert.match(
+    instantFlowDoc,
+    /fonts\.googleapis\.com\/css2\?family=Nunito/i,
+    'Flow Canvas awaitInitialFonts: false srcDoc must still preload & swap Google Fonts non-blockingly'
+  );
+
+  // 3. PrototypeFlowCanvas SSR emits non-gated srcDocs, corridor metadata on RoutedFlowEdge, and zero-CJK English catalog entries
+  const routed = computeRoutedFlowEdges(graph.nodes, graph.edges);
+  const horizontalEdge = routed.find((r) => r.kind === 'horizontal-direct');
+  assert.ok(horizontalEdge && horizontalEdge.corridorSpanX >= 140);
+
+  const flowEnMarkup = renderToStaticMarkup(
+    React.createElement(
+      I18nProvider,
+      { initialLocale: 'en' },
+      React.createElement(PrototypeFlowCanvas, {
+        project: podcastLikeProject,
+        activeFilePath: 'library.html',
+        tokensCss: ':root { --font-body: "Nunito", sans-serif; }',
+        onSelectScreen: () => {},
+        onExitFlowCanvas: () => {},
+      })
+    )
+  );
+  assert.doesNotMatch(
+    flowEnMarkup,
+    /var __hdShouldGateInitial = true/,
+    'PrototypeFlowCanvas screen card srcDocs must render immediately without font-gate body blocking'
+  );
+  assert.equal(translateUiText('重置布局', 'en'), 'Reset Layout');
+  assert.equal(
+    translateUiText('恢复默认自动排列并适配全景', 'en'),
+    'Restore automatic layout and fit all screens'
+  );
+
+  // 4. ProjectRightWorkspace structural guards against 390px transition-[max-width] clamping, Suspense cold flash, & warm-pool destruction
+  const wsSrc = fs.readFileSync(
+    path.join(process.cwd(), 'apps/web/src/components/od/ProjectRightWorkspace.tsx'),
+    'utf8'
+  );
+  assert.equal(
+    wsSrc.includes('LazyPrototypeFlowCanvas'),
+    false,
+    'ProjectRightWorkspace must eagerly import PrototypeFlowCanvas so first toggle & ?view=flow SSR never hit a 325ms Suspense flash'
+  );
+  assert.match(
+    wsSrc,
+    /allowFrameWidthTransition\s*=\s*isDeviceFramedView\s*&&\s*wasDeviceFramedViewRef\.current/,
+    'ProjectRightWorkspace must suppress transition-[max-width] when entering or leaving Flow Canvas so Flow Canvas never measures a stale 390px mobile frame width'
+  );
+  assert.match(
+    wsSrc,
+    /keepWarmPreviewPoolMounted/,
+    'ProjectRightWorkspace must keep the Normal View warm iframe pool mounted (hidden) while Flow Canvas is open so returning is 0ms zero-reload instant'
+  );
+  assert.match(
+    wsSrc,
+    /schedulePrototypeFlowCanvasPrewarm\(/,
+    'ProjectRightWorkspace must prewarm Flow Canvas graph and srcDoc LRU entries during Stage 3 idle time'
+  );
 });

@@ -3107,6 +3107,8 @@ export const ZH_TO_EN_EXACT: Readonly<Record<string, string>> = {
   '放大画布': 'Zoom in',
   '缩放适配全部页面': 'Fit all screens in view',
   '适配全景': 'Fit All',
+  '重置布局': 'Reset Layout',
+  '恢复默认自动排列并适配全景': 'Restore automatic layout and fit all screens',
   '克隆': 'Clone',
   '克隆当前节点 (⌘D / Ctrl+D)': 'Duplicate selected element (⌘D / Ctrl+D)',
   '已复制为 Figma 可粘贴内联样式 SVG': 'Copied as Figma-pasteable inline-styled SVG',
