@@ -580,12 +580,19 @@ export default function PublicSharePage() {
   needsAnchorTrackingRef.current = needsAnchorTracking;
 
   useEffect(() => {
+    if (!allowGuestComments && pinMode) {
+      setPinMode(false);
+    }
+  }, [allowGuestComments, pinMode]);
+
+  useEffect(() => {
+    const effectivePinMode = pinMode && allowGuestComments;
     iframeRef.current?.contentWindow?.postMessage(
-      { type: 'HIDESIGN_COMMENT_MODE', enabled: pinMode },
+      { type: 'HIDESIGN_COMMENT_MODE', enabled: effectivePinMode },
       '*'
     );
-    if (!pinMode) setPendingPin(null);
-  }, [pinMode]);
+    if (!effectivePinMode) setPendingPin(null);
+  }, [pinMode, allowGuestComments]);
 
   useEffect(() => {
     const win = iframeRef.current?.contentWindow;
@@ -599,17 +606,34 @@ export default function PublicSharePage() {
   // Re-sync DOM comment anchors after switching desktop / tablet / mobile frame width or comments sidebar
   useEffect(() => {
     if (!needsAnchorTracking) return;
+    let pendingRaf = 0;
     const sync = () => {
+      pendingRaf = 0;
       iframeRef.current?.contentWindow?.postMessage(
         { type: 'HIDESIGN_SYNC_ANCHORS', filePath: activeFile },
         '*'
       );
     };
+    const scheduleSync = () => {
+      if (pendingRaf) return;
+      pendingRaf = window.requestAnimationFrame(sync);
+    };
     const rafId = window.requestAnimationFrame(sync);
-    const timer = window.setTimeout(sync, 220);
+    const timer = window.setTimeout(sync, 230);
+    const stageEl = shareStageRef.current;
+    const frameEl = shareFrameRef.current;
+    stageEl?.addEventListener('transitionend', scheduleSync);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && frameEl) {
+      ro = new ResizeObserver(scheduleSync);
+      ro.observe(frameEl);
+    }
     return () => {
+      if (pendingRaf) window.cancelAnimationFrame(pendingRaf);
       window.cancelAnimationFrame(rafId);
       window.clearTimeout(timer);
+      stageEl?.removeEventListener('transitionend', scheduleSync);
+      ro?.disconnect();
     };
   }, [viewport, activeFile, needsAnchorTracking, commentsOpen]);
 
@@ -728,6 +752,7 @@ export default function PublicSharePage() {
           clickOffset: msg.clickOffset,
           anchorRect: msg.anchorRect,
         });
+        setSubmitError(null);
         setActivePinId(null);
       }
     };
@@ -842,6 +867,8 @@ export default function PublicSharePage() {
                 : `提交失败 (${res.status})`)
         );
       }
+    } catch {
+      setSubmitError('网络连接失败，请稍后刷新重试');
     } finally {
       setSubmitting(false);
     }
@@ -1276,19 +1303,23 @@ export default function PublicSharePage() {
 
             <span className="mx-0.5 h-4 w-px bg-black/[0.08]" />
 
-            <button
-              type="button"
-              onClick={() => setPinMode((v) => !v)}
-              title={pinMode ? '点击画布中任意元素插图钉，或再次点击退出' : '点击画布元素添加批注图钉'}
-              className={`inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-[6px] px-2.5 text-[12px] transition ${
-                pinMode
-                  ? 'border border-[#181715] bg-[#181715] font-medium text-white'
-                  : 'border border-black/[0.1] bg-white text-[#3d3c37] hover:border-black/[0.24]'
-              }`}
-            >
-              <MessageCircle className="h-3.5 w-3.5 shrink-0" />
-              <span>{pinMode ? '退出插图钉' : '画布插图钉'}</span>
-            </button>
+            {allowGuestComments && Boolean(rawHtml) && (
+              <button
+                type="button"
+                onClick={() => setPinMode((v) => !v)}
+                title={
+                  pinMode ? '点击画布中任意元素插图钉，或再次点击退出' : '点击画布元素添加批注图钉'
+                }
+                className={`inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-[6px] px-2.5 text-[12px] transition ${
+                  pinMode
+                    ? 'border border-[#181715] bg-[#181715] font-medium text-white'
+                    : 'border border-black/[0.1] bg-white text-[#3d3c37] hover:border-black/[0.24]'
+                }`}
+              >
+                <MessageCircle className="h-3.5 w-3.5 shrink-0" />
+                <span>{pinMode ? '退出插图钉' : '画布插图钉'}</span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -1332,11 +1363,19 @@ export default function PublicSharePage() {
           </div>
         )}
 
-        <div className="flex flex-col gap-3 lg:min-h-[480px] lg:flex-1 lg:flex-row">
+        <div
+          className={`flex flex-col gap-3 lg:flex-1 lg:flex-row ${
+            viewport === 'desktop' ? 'lg:min-h-[520px]' : 'lg:min-h-[640px]'
+          }`}
+        >
           <div
             ref={shareStageRef}
             data-share-stage="true"
-            className={`relative flex h-[72dvh] min-h-[460px] w-full shrink-0 items-center justify-center overflow-hidden rounded-[12px] border border-black/[0.08] transition-colors duration-200 sm:h-[78dvh] lg:h-full lg:min-h-0 lg:min-w-0 lg:flex-1 ${
+            className={`relative flex w-full shrink-0 items-center justify-center overflow-hidden rounded-[12px] border border-black/[0.08] transition-colors duration-200 lg:h-full lg:min-h-0 lg:min-w-0 lg:flex-1 ${
+              viewport === 'desktop'
+                ? 'h-[72dvh] min-h-[460px] sm:h-[78dvh]'
+                : 'h-[72dvh] min-h-[520px] sm:h-[78dvh] sm:min-h-[600px]'
+            } ${
               shareEffectiveDark
                 ? 'bg-[#1b1b19] bg-[radial-gradient(rgba(255,255,255,0.06)_1px,transparent_1px)] [background-size:16px_16px]'
                 : 'bg-[#eae8e1] bg-[radial-gradient(rgba(24,23,21,0.075)_1px,transparent_1px)] [background-size:16px_16px]'
@@ -1350,9 +1389,17 @@ export default function PublicSharePage() {
               data-share-device-shell={viewport}
               className={`relative mx-auto flex h-full w-full flex-col transition-[max-width,max-height,border-radius,padding,box-shadow] duration-200 ${
                 viewport === 'mobile'
-                  ? 'max-h-[858px] max-w-[392px] overflow-hidden rounded-[14px] border border-black/[0.12] sm:max-w-[404px] sm:overflow-visible sm:rounded-[30px] sm:border-black/[0.22] sm:bg-[#2c2b28] sm:p-[6px] sm:shadow-[0_22px_52px_-14px_rgba(24,23,21,0.25),0_4px_14px_-2px_rgba(24,23,21,0.09),inset_0_1px_0_rgba(255,255,255,0.14)]'
+                  ? `max-h-[846px] max-w-[392px] overflow-hidden rounded-[14px] border sm:max-h-[856px] sm:max-w-[402px] sm:overflow-visible sm:rounded-[20px] sm:p-[5px] ${
+                      shareEffectiveDark
+                        ? 'border-white/[0.16] sm:border-white/[0.18] sm:bg-[#2a2926] sm:shadow-[0_22px_52px_-14px_rgba(0,0,0,0.62),0_4px_14px_-2px_rgba(0,0,0,0.35),inset_0_1px_0_rgba(255,255,255,0.12)]'
+                        : 'border-black/[0.13] sm:border-black/[0.2] sm:bg-[#2c2b28] sm:shadow-[0_22px_52px_-14px_rgba(24,23,21,0.24),0_4px_14px_-2px_rgba(24,23,21,0.09),inset_0_1px_0_rgba(255,255,255,0.14)]'
+                    }`
                   : viewport === 'tablet'
-                    ? 'max-h-[1038px] max-w-[770px] overflow-hidden rounded-[12px] border border-black/[0.12] sm:max-w-[782px] sm:overflow-visible sm:rounded-[20px] sm:border-black/[0.22] sm:bg-[#2c2b28] sm:p-[6px] sm:shadow-[0_20px_48px_-14px_rgba(24,23,21,0.22),0_4px_14px_-2px_rgba(24,23,21,0.08),inset_0_1px_0_rgba(255,255,255,0.12)]'
+                    ? `max-h-[1026px] max-w-[770px] overflow-hidden rounded-[12px] border sm:max-h-[1036px] sm:max-w-[780px] sm:overflow-visible sm:rounded-[18px] sm:p-[5px] ${
+                        shareEffectiveDark
+                          ? 'border-white/[0.16] sm:border-white/[0.18] sm:bg-[#2a2926] sm:shadow-[0_20px_48px_-14px_rgba(0,0,0,0.58),0_4px_14px_-2px_rgba(0,0,0,0.32),inset_0_1px_0_rgba(255,255,255,0.11)]'
+                          : 'border-black/[0.13] sm:border-black/[0.2] sm:bg-[#2c2b28] sm:shadow-[0_20px_48px_-14px_rgba(24,23,21,0.22),0_4px_14px_-2px_rgba(24,23,21,0.08),inset_0_1px_0_rgba(255,255,255,0.12)]'
+                      }`
                     : `max-w-full overflow-hidden rounded-[11px] border ${
                         shareEffectiveDark
                           ? 'border-white/[0.12] bg-[#181816] shadow-[0_20px_50px_-14px_rgba(0,0,0,0.48)]'
@@ -1390,9 +1437,9 @@ export default function PublicSharePage() {
                 data-share-viewport={viewport}
                 className={`relative h-full min-h-0 w-full flex-1 overflow-hidden border-0 ${shareSurfaceBgClass} ${
                   viewport === 'mobile'
-                    ? 'sm:rounded-[24px]'
+                    ? 'sm:rounded-[15px]'
                     : viewport === 'tablet'
-                      ? 'sm:rounded-[14px]'
+                      ? 'sm:rounded-[13px]'
                       : 'rounded-none'
                 }`}
               >
@@ -1400,7 +1447,9 @@ export default function PublicSharePage() {
                 <div className="grid h-full place-items-center bg-[#faf9f6] px-6 text-center">
                   <div className="space-y-1">
                     <div className="text-[14px] font-medium text-[#181715]">暂无原型页面</div>
-                    <p className="text-[12px] text-[#8a8880]">可在右侧提交建议</p>
+                    {allowGuestComments && (
+                      <p className="text-[12px] text-[#8a8880]">可在右侧提交建议</p>
+                    )}
                   </div>
                 </div>
               ) : (
@@ -1410,7 +1459,7 @@ export default function PublicSharePage() {
                 title="Public Shared Prototype"
                 srcDoc={sharedSrcDoc}
                 sandbox="allow-scripts allow-forms"
-                className={`block h-full w-full border-0 ${shareSurfaceBgClass}`}
+                className={`block h-full w-full rounded-[inherit] border-0 ${shareSurfaceBgClass}`}
                 onLoad={(e) => {
                   const win = e.currentTarget.contentWindow || iframeRef.current?.contentWindow;
                   if (!win) return;
@@ -1630,10 +1679,18 @@ export default function PublicSharePage() {
                       placeholder="针对该元素留下评审建议..."
                       className="mt-1.5 w-full resize-none rounded-[7px] border border-black/[0.1] bg-[#faf9f6] p-2 text-[12px] outline-none focus:border-black/[0.28] focus:bg-white"
                     />
+                    {submitError && (
+                      <div className="mt-1.5 rounded-[6px] border border-red-200 bg-red-50 px-2 py-1 text-[11px] text-red-700">
+                        {t(submitError)}
+                      </div>
+                    )}
                     <div className="mt-2 flex justify-end gap-1.5">
                       <button
                         type="button"
-                        onClick={() => setPendingPin(null)}
+                        onClick={() => {
+                          setPendingPin(null);
+                          setSubmitError(null);
+                        }}
                         className="rounded-[6px] px-2.5 py-1 text-[11px] whitespace-nowrap text-[#68665f] hover:bg-black/[0.04]"
                       >
                         取消
