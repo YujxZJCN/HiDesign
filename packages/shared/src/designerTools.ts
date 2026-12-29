@@ -958,6 +958,7 @@ interface BodyElementSignature {
   tag: string;
   id: string;
   classes: Set<string>;
+  inlineStyle: string;
 }
 
 function inspectBodyRootCandidates(html: string): {
@@ -978,10 +979,12 @@ function inspectBodyRootCandidates(html: string): {
   const parseAttrs = (tag: string, attrs: string): BodyElementSignature => {
     const idMatch = /\bid\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i.exec(attrs);
     const classMatch = /\bclass\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i.exec(attrs);
+    const styleMatch = /\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs);
     const id = (idMatch?.[1] ?? idMatch?.[2] ?? idMatch?.[3] ?? '').trim();
     const rawCls = (classMatch?.[1] ?? classMatch?.[2] ?? classMatch?.[3] ?? '').trim();
+    const inlineStyle = (styleMatch?.[1] ?? styleMatch?.[2] ?? '').trim();
     const classes = new Set(rawCls ? rawCls.split(/\s+/).filter(Boolean) : []);
-    return { tag, id, classes };
+    return { tag, id, classes, inlineStyle };
   };
 
   const bodyOpenMatch = /<body\b((?:"[^"]*"|'[^']*'|[^>"'])*)>([\s\S]*)/i.exec(withoutRaw);
@@ -998,6 +1001,8 @@ function inspectBodyRootCandidates(html: string): {
     'noscript',
     'template',
     'dialog',
+    'aside',
+    'nav',
     'svg',
     'path',
     'circle',
@@ -1087,14 +1092,32 @@ function selectorMatchesBodyOrRootCandidates(
   return false;
 }
 
+function splitTopLevelCssCommaArgs(inner: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < inner.length; i += 1) {
+    const ch = inner[i];
+    if (ch === '(') depth += 1;
+    else if (ch === ')') depth = Math.max(0, depth - 1);
+    else if (ch === ',' && depth === 0) {
+      parts.push(inner.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  const tail = inner.slice(start).trim();
+  if (tail) parts.push(tail);
+  return parts;
+}
+
 function parseCssLengthToPx(
   rawExpr: string,
   rootVars: ReadonlyMap<string, number>
 ): number | undefined {
-  let expr = rawExpr.replace(/!important\b/gi, '').trim();
+  const expr = rawExpr.replace(/!important\b/gi, '').trim();
   if (!expr) return undefined;
 
-  const varMatch = /^var\(\s*(--[a-zA-Z0-9_-]+)\s*(?:,\s*([^)]+))?\)$/.exec(expr);
+  const varMatch = /^var\(\s*(--[a-zA-Z0-9_-]+)\s*(?:,\s*(.+))?\)$/.exec(expr);
   if (varMatch) {
     const fromRoot = rootVars.get(varMatch[1]);
     if (fromRoot !== undefined) return fromRoot;
@@ -1102,9 +1125,22 @@ function parseCssLengthToPx(
     return undefined;
   }
 
-  const fnMatch = /^(?:min|clamp)\((.+)\)$/i.exec(expr);
-  if (fnMatch) {
-    const parts = fnMatch[1].split(',').map((p) => p.trim());
+  const clampMatch = /^clamp\((.+)\)$/i.exec(expr);
+  if (clampMatch) {
+    const parts = splitTopLevelCssCommaArgs(clampMatch[1]);
+    if (parts.length >= 3) {
+      const maxPart = parts[2];
+      if (!/%|vw|dvw|svw/i.test(maxPart)) {
+        const maxVal = parseCssLengthToPx(maxPart, rootVars);
+        if (maxVal !== undefined && maxVal > 0) return maxVal;
+      }
+    }
+    return undefined;
+  }
+
+  const minMatch = /^min\((.+)\)$/i.exec(expr);
+  if (minMatch) {
+    const parts = splitTopLevelCssCommaArgs(minMatch[1]);
     let finiteMin: number | undefined;
     for (const part of parts) {
       if (/%|vw|dvw|svw/i.test(part)) continue;
@@ -1162,6 +1198,35 @@ function detectTailwindMobileShellWidthPx(
   return best;
 }
 
+function stripConditionalCssAtBlocks(css: string): string {
+  let out = '';
+  let i = 0;
+  while (i < css.length) {
+    if (css[i] === '@') {
+      const headMatch = /^@([a-zA-Z-]+)\b[^{;]*([;{])/i.exec(css.slice(i));
+      if (headMatch) {
+        const atName = (headMatch[1] || '').toLowerCase();
+        const term = headMatch[2];
+        const termIdx = i + headMatch[0].length - 1;
+        if (term === '{') {
+          const closeIdx = findBalancedBraceEnd(css, termIdx);
+          if (closeIdx < 0) break;
+          if (atName === 'layer') {
+            out += '\n' + stripConditionalCssAtBlocks(css.slice(termIdx + 1, closeIdx)) + '\n';
+          }
+          i = closeIdx + 1;
+          continue;
+        }
+        i = termIdx + 1;
+        continue;
+      }
+    }
+    out += css[i];
+    i += 1;
+  }
+  return out;
+}
+
 export type PrototypeNaturalViewportInput = Pick<
   ProjectRecord,
   'files' | 'productGraph' | 'activeScreenFilePath' | 'listSummaryOnly'
@@ -1195,11 +1260,8 @@ function inspectSingleScreenViewportSignals(sampleHtml: string): {
     return { hasWideDesktopLayout: true };
   }
 
-  // Strip @media / @keyframes nested blocks so we inspect base root layout rules cleanly
-  const topLevelCss = css.replace(
-    /@(?:media|keyframes|supports)\b[^{]*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/gi,
-    ''
-  );
+  // Strip @media / @keyframes / @supports nested blocks (while unwrapping @layer) to inspect base layout rules cleanly
+  const topLevelCss = stripConditionalCssAtBlocks(css);
   const rootVars = new Map<string, number>();
   const varRe = /(--[a-zA-Z0-9_-]+)\s*:\s*([^;{}]+)/g;
   let vmMatch: RegExpExecArray | null;
@@ -1216,11 +1278,18 @@ function inspectSingleScreenViewportSignals(sampleHtml: string): {
   while ((rm = ruleRe.exec(topLevelCss)) !== null) {
     const selector = (rm[1] || '').trim();
     const decls = rm[2] || '';
+    const isOverlayPos = /\bposition\s*:\s*(?:fixed|absolute)\b/i.test(decls);
+    const wMatch = /(?:^|;|\s)width\s*:\s*([^;{}]+)/i.exec(decls);
+    if (wMatch && !isOverlayPos) {
+      const wPx = parseCssLengthToPx(wMatch[1] || '', rootVars);
+      if (wPx !== undefined && Number.isFinite(wPx) && wPx >= 680) {
+        return { hasWideDesktopLayout: true };
+      }
+    }
     const mwMatch = /(?:^|;|\s)max-width\s*:\s*([^;{}]+)/i.exec(decls);
     if (!mwMatch) continue;
     const px = parseCssLengthToPx(mwMatch[1] || '', rootVars);
     if (px === undefined || !Number.isFinite(px) || px <= 0) continue;
-    const isOverlayPos = /\bposition\s*:\s*(?:fixed|absolute)\b/i.test(decls);
     if (px >= 680 && !isOverlayPos) {
       return { hasWideDesktopLayout: true };
     }
@@ -1232,6 +1301,33 @@ function inspectSingleScreenViewportSignals(sampleHtml: string): {
     ) {
       detectedNarrowShellPx =
         detectedNarrowShellPx === undefined ? px : Math.max(detectedNarrowShellPx, px);
+    }
+  }
+
+  // Also inspect inline style="max-width: ..." / style="width: ..." on <body> and root layout candidates
+  for (const el of candidates) {
+    if (!el.inlineStyle) continue;
+    const isOverlayPos = /\bposition\s*:\s*(?:fixed|absolute)\b/i.test(el.inlineStyle);
+    if (isOverlayPos) continue;
+    const inlineW = /(?:^|;|\s)width\s*:\s*([^;]+)/i.exec(el.inlineStyle);
+    if (inlineW) {
+      const wPx = parseCssLengthToPx(inlineW[1] || '', rootVars);
+      if (wPx !== undefined && Number.isFinite(wPx) && wPx >= 680) {
+        return { hasWideDesktopLayout: true };
+      }
+    }
+    const inlineMw = /(?:^|;|\s)max-width\s*:\s*([^;]+)/i.exec(el.inlineStyle);
+    if (inlineMw) {
+      const mwPx = parseCssLengthToPx(inlineMw[1] || '', rootVars);
+      if (mwPx !== undefined && Number.isFinite(mwPx)) {
+        if (mwPx >= 680) {
+          return { hasWideDesktopLayout: true };
+        }
+        if (mwPx >= 280 && mwPx <= 600) {
+          detectedNarrowShellPx =
+            detectedNarrowShellPx === undefined ? mwPx : Math.max(detectedNarrowShellPx, mwPx);
+        }
+      }
     }
   }
 

@@ -1662,7 +1662,12 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       project.productGraph.wireframeTemplateSlug,
       project.productGraph.wireframeConfig,
       project.productGraph.prototypeTemplateSlug,
+      project.productGraph.prototypeConfig?.entryFilePath,
+      screens,
+      project.activeScreenFilePath,
+      project.listSummaryOnly,
       project.files,
+      entryScreenFpForNaturalVp,
       entryHtmlForNaturalVp,
     ]
   );
@@ -2910,12 +2915,16 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     const prevDevice = prevWireframeDeviceRef.current;
     if (prevDevice === resolvedWireframeDevice) return;
     prevWireframeDeviceRef.current = resolvedWireframeDevice;
+    prevDefaultProjectViewportRef.current = defaultProjectViewport;
     if (resolvedWireframeDevice === 'mobile') {
       setViewport('mobile');
       setExplicitViewportSelected(true);
-    } else if (resolvedWireframeDevice === 'desktop' || prevDevice === 'mobile') {
-      setViewport(resolvedWireframeDevice === 'desktop' ? 'desktop' : defaultProjectViewport);
-      setExplicitViewportSelected(resolvedWireframeDevice === 'desktop');
+    } else if (resolvedWireframeDevice === 'desktop') {
+      setViewport('desktop');
+      setExplicitViewportSelected(true);
+    } else {
+      setViewport(defaultProjectViewport);
+      setExplicitViewportSelected(false);
     }
   }, [resolvedWireframeDevice, defaultProjectViewport]);
 

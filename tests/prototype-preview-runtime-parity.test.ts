@@ -2374,7 +2374,55 @@ test('Public Share & Stage 3 auto-detect natural mobile shells, guard multi-page
     'desktop'
   );
 
-  // 5. Public Share & ProjectRightWorkspace structural & bilingual contracts
+  // 5. Inline style="max-width:...", nested var() inside min()/clamp(), @layer rules, width:min(...,1120px) sibling guard, and desktop <aside> exclusion
+  const inlineStyleMobileProject = {
+    files: {
+      'index.html': `<!doctype html><html><body style="margin:0;background:#f7f7f7"><div class="shell" style="max-width: 460px; margin: 0 auto">App</div></body></html>`,
+    },
+    activeScreenFilePath: 'index.html',
+    productGraph: baseGraph,
+  };
+  assert.equal(detectPrototypeNaturalViewport(inlineStyleMobileProject).device, 'mobile');
+  assert.equal(detectPrototypeNaturalViewport(inlineStyleMobileProject).virtualWidth, 460);
+
+  const nestedVarAndClampMobile = {
+    files: {
+      'index.html': `<!doctype html><html><head><style>@layer base { .shell { max-width: min(100%, var(--shell-w, 480px)); } }</style></head><body><div class="shell">App</div></body></html>`,
+    },
+    activeScreenFilePath: 'index.html',
+    productGraph: baseGraph,
+  };
+  assert.equal(detectPrototypeNaturalViewport(nestedVarAndClampMobile).device, 'mobile');
+  assert.equal(detectPrototypeNaturalViewport(nestedVarAndClampMobile).virtualWidth, 480);
+
+  const clampWideDesktop = {
+    files: {
+      'index.html': `<!doctype html><html><head><style>.shell { max-width: clamp(320px, 90vw, 1200px); }</style></head><body><div class="shell">Web</div></body></html>`,
+    },
+    activeScreenFilePath: 'index.html',
+    productGraph: baseGraph,
+  };
+  assert.equal(detectPrototypeNaturalViewport(clampWideDesktop).device, 'desktop');
+
+  const loginPlusWidthMinDashboard = {
+    ...loginPlusDashboardProject,
+    files: {
+      'login.html': `<!doctype html><html><head><style>.auth-card{max-width:420px;margin:auto}</style></head><body><main class="auth-card">Sign in</main></body></html>`,
+      'dashboard.html': `<!doctype html><html><head><style>.wrap{width:min(100% - 64px,1120px);margin-inline:auto}</style></head><body><div class="wrap">Board</div></body></html>`,
+    },
+  };
+  assert.equal(detectPrototypeNaturalViewport(loginPlusWidthMinDashboard).device, 'desktop');
+
+  const desktopSidebarLayout = {
+    files: {
+      'index.html': `<!doctype html><html><head><style>.layout{display:flex;height:100vh}.sidebar{max-width:300px}.main{flex:1}</style></head><body><div class="layout"><aside class="sidebar">Nav</aside><main class="main">Board</main></div></body></html>`,
+    },
+    activeScreenFilePath: 'index.html',
+    productGraph: baseGraph,
+  };
+  assert.equal(detectPrototypeNaturalViewport(desktopSidebarLayout).device, 'desktop');
+
+  // 6. Public Share & ProjectRightWorkspace structural & bilingual contracts
   const shareSrc = fs.readFileSync(
     path.join(process.cwd(), 'apps/web/app/share/[slug]/page.tsx'),
     'utf8'
@@ -2403,6 +2451,21 @@ test('Public Share & Stage 3 auto-detect natural mobile shells, guard multi-page
     shareSrc,
     /max-w-\[1600px\][\s\S]{0,120}?lg:h-full/,
     'Public Share page must use a full-height desktop flex container instead of wasted 78vh fixed floor'
+  );
+  assert.match(
+    shareSrc,
+    /lg:min-h-\[640px\]/,
+    'Public Share page must enforce a portrait anti-squat stage height floor on short desktop/landscape viewports'
+  );
+  assert.match(
+    shareSrc,
+    /allowGuestComments && Boolean\(rawHtml\)/,
+    'Public Share page must gate Pin Comment mode when guest comments are disabled or prototype HTML is empty'
+  );
+  assert.match(
+    shareSrc,
+    /stageEl\?\.addEventListener\('transitionend',\s*scheduleSync\)/,
+    'Public Share page must re-sync DOM comment anchors deterministically on stage transitionend'
   );
   assert.equal(translateUiText('批注', 'en'), 'Comments');
   assert.equal(translateUiText('收起批注面板', 'en'), 'Hide comments panel');
