@@ -13,6 +13,6 @@ export function resolveDefaultSketchToolColor(
 export function readDefaultSketchToolColor(): string {
   if (typeof document === 'undefined') return DEFAULT_SKETCH_LIGHT_TOOL_COLOR;
   const theme = document.documentElement.getAttribute('data-theme');
-  const prefersDark = window.matchMedia?.('(prefers-color-scheme: dark)').matches === true;
-  return resolveDefaultSketchToolColor(theme, prefersDark);
+  if (theme === 'dark') return DEFAULT_SKETCH_DARK_TOOL_COLOR;
+  return DEFAULT_SKETCH_LIGHT_TOOL_COLOR;
 }

@@ -60,6 +60,7 @@ import { formatDesignSystemCompactLabel } from '../../../src/lib/designSystemDis
 import { HiDesignMark } from '../../../src/components/od/HiDesignMark';
 import { InfoTip } from '../../../src/components/od/InfoTip';
 import { LanguageSwitcher } from '../../../src/components/od/LanguageSwitcher';
+import { ThemeSwitcher } from '../../../src/components/od/ThemeSwitcher';
 import { RawText, useI18n } from '../../../src/lib/i18n';
 import {
   normalizePrototypeDeviceViewport,
@@ -908,7 +909,10 @@ export default function PublicSharePage() {
               <HiDesignMark size={20} />
               <span className="text-[12.5px] font-semibold tracking-[-0.01em]">HiDesign</span>
             </Link>
-            <LanguageSwitcher variant="surface" />
+            <div className="flex shrink-0 items-center gap-1.5">
+              <ThemeSwitcher variant="surface" />
+              <LanguageSwitcher variant="surface" />
+            </div>
           </div>
           <div className="text-[15px] font-medium text-[#181715]">无法打开分享页面</div>
           <p className="mt-1.5 text-[12.5px] text-[#68665f]">{t(loadError)}</p>
@@ -970,7 +974,10 @@ export default function PublicSharePage() {
             <span className="text-[12.5px] font-semibold tracking-[-0.01em] text-[#181715]">
               HiDesign
             </span>
-            <LanguageSwitcher variant="surface" />
+            <div className="flex shrink-0 items-center gap-1.5">
+              <ThemeSwitcher variant="surface" />
+              <LanguageSwitcher variant="surface" />
+            </div>
           </div>
           <div className="text-[15px] font-medium text-[#181715]">{t('该分享链接受访问口令保护')}</div>
           <p className="mt-1 text-[12px] text-[#68665f]">{t('请输入访问口令查看此原型')}</p>
@@ -1019,7 +1026,9 @@ export default function PublicSharePage() {
     resolveEffectiveThemePolarity(project.productGraph.tweaks, tokensCss, themePolarity)
       .effectivePolarity === 'dark' ||
     (!shareDsOverride && themePolarity !== 'light' && isDarkHtmlSrcDoc(rawHtml));
-  const shareSurfaceBgClass = shareEffectiveDark ? 'bg-[#141413]' : 'bg-white';
+  const shareSurfaceBgClass = shareEffectiveDark
+    ? 'od-proto-surface-dark'
+    : 'od-proto-surface-light';
   const currentStateObj =
     SHARE_VIEW_STATES.find((s) => s.id === viewState) || SHARE_VIEW_STATES[0];
 
@@ -1368,7 +1377,10 @@ export default function PublicSharePage() {
               )}
             </button>
 
-            <LanguageSwitcher variant="surface" />
+            <div className="flex shrink-0 items-center gap-1.5">
+              <ThemeSwitcher variant="surface" />
+              <LanguageSwitcher variant="surface" />
+            </div>
           </div>
         </header>
 
@@ -1400,7 +1412,7 @@ export default function PublicSharePage() {
             } ${
               shareEffectiveDark
                 ? 'bg-[#1b1b19] bg-[radial-gradient(rgba(255,255,255,0.06)_1px,transparent_1px)] [background-size:16px_16px]'
-                : 'bg-[#eae8e1] bg-[radial-gradient(rgba(24,23,21,0.075)_1px,transparent_1px)] [background-size:16px_16px]'
+                : 'od-share-stage-light bg-[#eae8e1] bg-[radial-gradient(rgba(24,23,21,0.075)_1px,transparent_1px)] [background-size:16px_16px]'
             } ${
               viewport === 'desktop'
                 ? 'p-[5px] sm:p-2.5 lg:p-3.5'
@@ -1561,6 +1573,7 @@ export default function PublicSharePage() {
                     >
                       <button
                         type="button"
+                        data-comment-pin="true"
                         onClick={() => {
                           setPendingPin(null);
                           if (isOpen) {
@@ -1596,7 +1609,10 @@ export default function PublicSharePage() {
                     }}
                     className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 transition-opacity duration-100"
                   >
-                    <span className="grid h-5 w-5 place-items-center rounded-full border-2 border-white bg-[#181715] text-[10px] font-semibold text-white shadow-md ring-4 ring-[#181715]/15">
+                    <span
+                      data-comment-pin="true"
+                      className="grid h-5 w-5 place-items-center rounded-full border-2 border-white bg-[#181715] text-[10px] font-semibold text-white shadow-md ring-4 ring-[#181715]/15"
+                    >
                       +
                     </span>
                   </div>

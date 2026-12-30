@@ -6,6 +6,7 @@ import { useSearchParams } from 'next/navigation';
 import { AlertCircle, ArrowLeft, CheckCircle2, Loader2 } from 'lucide-react';
 import { HiDesignMark } from '../../src/components/od/HiDesignMark';
 import { LanguageSwitcher } from '../../src/components/od/LanguageSwitcher';
+import { ThemeSwitcher } from '../../src/components/od/ThemeSwitcher';
 import { RawText, useI18n } from '../../src/lib/i18n';
 
 function ResetPasswordInner() {
@@ -120,7 +121,10 @@ function ResetPasswordInner() {
               <p className="truncate text-[11px] text-[#8a8880]">HiDesign 账号安全恢复</p>
             </div>
           </div>
-          <LanguageSwitcher variant="surface" />
+          <div className="flex shrink-0 items-center gap-1.5">
+            <ThemeSwitcher variant="surface" />
+            <LanguageSwitcher variant="surface" />
+          </div>
         </div>
 
         {checking ? (

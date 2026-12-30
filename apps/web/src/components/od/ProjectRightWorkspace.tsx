@@ -166,6 +166,7 @@ import { StudioSelect } from './StudioSelect';
 import { WireframeStyleSelector } from './WireframeStyleSelector';
 import { SketchCanvasHost } from './SketchCanvasHost';
 import type { CollabCursorStore } from '../../lib/collabCursorStore';
+import { buildBranchTintBackground, resolveBranchUiColor } from '../../lib/studioTheme';
 import { WIREFRAME_STYLE_IDS, WIREFRAME_STYLE_SPECS } from '../../lib/wireframeStyleMeta';
 import {
   buildVisibleIdeaDesignSystems,
@@ -3376,7 +3377,9 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     (!workflow.prototypeDesignSystemChanged &&
       themePolarity !== 'light' &&
       isDarkHtmlSrcDoc(rawHtml));
-  const previewSurfaceBgClass = isDarkPreviewSurface ? 'bg-[#141413]' : 'bg-white';
+  const previewSurfaceBgClass = isDarkPreviewSurface
+    ? 'od-proto-surface-dark'
+    : 'od-proto-surface-light';
   const [readyIframeKeys, setReadyIframeKeys] = useState<Record<string, true>>({});
   const lastReadyScreenRef = useRef<{ projectId: string; filePath: string } | null>(null);
   const markWarmIframeKeyReady = useCallback((iframeKey: string) => {
@@ -6295,13 +6298,13 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
               <span
                 className="inline-flex max-w-[96px] items-center gap-1 rounded-[4px] px-1.5 py-px text-[11px] font-medium"
                 style={{
-                  backgroundColor: `${activeBranchColor}14`,
-                  color: activeBranchColor,
+                  backgroundColor: buildBranchTintBackground(activeBranchColor),
+                  color: resolveBranchUiColor(activeBranchColor),
                 }}
               >
                 <span
                   className="h-1.5 w-1.5 shrink-0 rounded-full"
-                  style={{ backgroundColor: activeBranchColor }}
+                  style={{ backgroundColor: resolveBranchUiColor(activeBranchColor) }}
                 />
                 <span className="truncate">
                   <RawText>{getBranchDisplayLabel(activeCustomBranch, locale)}</RawText>
@@ -10439,6 +10442,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                   <pre
                     ref={inspectMetaPreRef}
                     data-i18n-raw="true"
+                    data-studio-dark-zone="true"
                     className="thin-scroll flex-1 overflow-auto bg-[#171717] p-4 font-mono text-[11.5px] leading-relaxed text-[#e5e5e5]"
                   >
                     <code>
@@ -10460,7 +10464,10 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                   </div>
                 </div>
               ) : showCode && !hasPrototypeFiles ? (
-                <div className="flex h-full min-h-0 flex-1 flex-col bg-[#171717]">
+                <div
+                  data-studio-dark-zone="true"
+                  className="flex h-full min-h-0 flex-1 flex-col bg-[#171717]"
+                >
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#202020] px-4 py-2 text-[12px] text-zinc-200">
                     <span className="font-mono">{activeFilePath}</span>
                     <button
@@ -10730,6 +10737,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                   {showCode && (
                     <div
                       data-hidesign-code-split-pane="true"
+                      data-studio-dark-zone="true"
                       className={`flex min-h-0 flex-col bg-[#171717] ${
                         codeSplitMode
                           ? 'h-1/2 w-full border-b border-white/10 lg:h-full lg:w-[50%] lg:border-r lg:border-b-0'
@@ -11028,6 +11036,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                           >
                             <button
                               type="button"
+                              data-comment-pin="true"
                               onClick={() => {
                                 setPendingPin(null);
                                 if (isOpenPin) {
@@ -11065,7 +11074,10 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                           }}
                           className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 transition-opacity duration-100"
                         >
-                          <span className="grid h-5 w-5 place-items-center rounded-full border-2 border-white bg-[#141413] text-[10px] font-semibold text-white shadow-md ring-4 ring-[#141413]/15">
+                          <span
+                            data-comment-pin="true"
+                            className="grid h-5 w-5 place-items-center rounded-full border-2 border-white bg-[#141413] text-[10px] font-semibold text-white shadow-md ring-4 ring-[#141413]/15"
+                          >
                             +
                           </span>
                         </div>

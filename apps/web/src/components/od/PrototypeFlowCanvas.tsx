@@ -2358,7 +2358,8 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
       style={{
         touchAction: 'none',
         overscrollBehavior: 'contain',
-        backgroundImage: 'radial-gradient(rgba(24, 23, 21, 0.12) 1px, transparent 1px)',
+        backgroundImage:
+          'radial-gradient(var(--studio-flow-dot, rgba(24, 23, 21, 0.12)) 1px, transparent 1px)',
         backgroundSize: `${Math.max(12, Math.round(22 * zoom))}px ${Math.max(
           12,
           Math.round(22 * zoom)
@@ -2403,7 +2404,7 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
               markerHeight="6.5"
               orient="auto-start-reverse"
             >
-              <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#181715" />
+              <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="var(--studio-flow-edge, #181715)" />
             </marker>
             <marker
               id="hd-flow-arrow-return"
@@ -2414,7 +2415,7 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
               markerHeight="6"
               orient="auto-start-reverse"
             >
-              <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#6e6b63" />
+              <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="var(--studio-flow-edge-return, #6e6b63)" />
             </marker>
             <marker
               id="hd-flow-arrow-broken"
@@ -2425,7 +2426,7 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
               markerHeight="6.5"
               orient="auto-start-reverse"
             >
-              <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#c2410c" />
+              <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="var(--studio-flow-edge-broken, #c2410c)" />
             </marker>
           </defs>
 
@@ -2437,7 +2438,11 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
                 (edge.fromFilePath === hoveredNodeId || edge.toFilePath === hoveredNodeId));
             const isDimmed = hasFocusFilter && !isHighlighted;
 
-            const strokeColor = edge.broken ? '#c2410c' : isReturn ? '#6e6b63' : '#181715';
+            const strokeColor = edge.broken
+              ? 'var(--studio-flow-edge-broken, #c2410c)'
+              : isReturn
+                ? 'var(--studio-flow-edge-return, #6e6b63)'
+                : 'var(--studio-flow-edge, #181715)';
             const baseOpacity = edge.broken ? 0.94 : isReturn ? 0.56 : 0.78;
             const strokeOpacity = isHighlighted ? 1 : isDimmed ? 0.16 : baseOpacity;
             const strokeWidth = edge.broken
@@ -2468,7 +2473,11 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
                 <path
                   d={pathD}
                   fill="none"
-                  stroke={isHighlighted && isReturn && !edge.broken ? '#181715' : strokeColor}
+                  stroke={
+                    isHighlighted && isReturn && !edge.broken
+                      ? 'var(--studio-flow-edge, #181715)'
+                      : strokeColor
+                  }
                   strokeWidth={strokeWidth}
                   strokeDasharray={dashArray}
                   strokeOpacity={isDimmed ? 0.65 : strokeOpacity}
@@ -2478,7 +2487,11 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
                   cx={startX}
                   cy={startY}
                   r={isHighlighted ? 4 : 3.2}
-                  fill={isHighlighted && isReturn && !edge.broken ? '#181715' : strokeColor}
+                  fill={
+                    isHighlighted && isReturn && !edge.broken
+                      ? 'var(--studio-flow-edge, #181715)'
+                      : strokeColor
+                  }
                   fillOpacity={isDimmed ? 0.5 : 0.9}
                 />
               </g>
@@ -2611,7 +2624,9 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
             (!designSystemOverride &&
               effectiveCardPol !== 'light' &&
               (isDarkHtmlSrcDoc(nodeDoc) || isDarkHtmlSrcDoc(nodeRawHtml)));
-          const nodeSurfaceBg = isDarkCardSurface ? 'bg-[#141413]' : 'bg-white';
+          const nodeSurfaceBg = isDarkCardSurface
+            ? 'od-proto-surface-dark'
+            : 'od-proto-surface-light';
           const isHydrated = hydratedScreenSet === null || hydratedScreenSet.has(node.filePath);
 
           return (
@@ -2764,7 +2779,9 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
                 (hoveredNodeId !== null &&
                   (edge.fromFilePath === hoveredNodeId || edge.toFilePath === hoveredNodeId));
               if (!isHighlighted) return null;
-              const strokeColor = edge.broken ? '#c2410c' : '#181715';
+              const strokeColor = edge.broken
+                ? 'var(--studio-flow-edge-broken, #c2410c)'
+                : 'var(--studio-flow-edge, #181715)';
               const dashArray = edge.broken ? '7 5' : isReturn ? '5 4' : undefined;
               const markerUrl = edge.broken
                 ? 'url(#hd-flow-arrow-broken)'

@@ -93,7 +93,10 @@ const CodeBlock: React.FC<{ lang: string; code: string }> = ({ lang, code }) => 
   const { tx } = useI18n();
   const [copied, setCopied] = useState(false);
   return (
-    <div className="overflow-hidden rounded-[7px] border border-black/[0.08] bg-[#171717]">
+    <div
+      data-studio-dark-zone="true"
+      className="overflow-hidden rounded-[7px] border border-black/[0.08] bg-[#171717]"
+    >
       <div className="flex items-center justify-between border-b border-white/10 px-2.5 py-1 text-[10px] text-zinc-400">
         <span className="font-mono">{lang || 'code'}</span>
         <button

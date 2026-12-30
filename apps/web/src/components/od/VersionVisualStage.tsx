@@ -197,7 +197,9 @@ const ScaledIframeFrame: React.FC<ScaledIframeFrameProps> = React.memo(({
     { devicePad: 24 }
   );
 
-  const surfaceBgClass = isDarkHtmlSrcDoc(srcDoc) ? 'bg-[#141413]' : 'bg-white';
+  const surfaceBgClass = isDarkHtmlSrcDoc(srcDoc)
+    ? 'od-proto-surface-dark'
+    : 'od-proto-surface-light';
 
   return (
     <div
@@ -1757,7 +1759,7 @@ const PrototypeCompareStage: React.FC<{
           >
             {beforeSrcDoc ? (
               <div
-                className={`relative overflow-hidden ${isDarkHtmlSrcDoc(beforeSrcDoc) ? 'bg-[#141413]' : 'bg-white'} ${frameRadiusClass}`}
+                className={`relative overflow-hidden ${isDarkHtmlSrcDoc(beforeSrcDoc) ? 'od-proto-surface-dark' : 'od-proto-surface-light'} ${frameRadiusClass}`}
                 style={{
                   width: activeMetrics.renderedW,
                   height: activeMetrics.renderedH,
@@ -1779,7 +1781,7 @@ const PrototypeCompareStage: React.FC<{
                     srcDoc={beforeSrcDoc}
                     sandbox="allow-scripts allow-forms allow-pointer-lock"
                     allow="fullscreen"
-                    className={`block h-full w-full border-0 ${isDarkHtmlSrcDoc(beforeSrcDoc) ? 'bg-[#141413]' : 'bg-white'}`}
+                    className={`block h-full w-full border-0 ${isDarkHtmlSrcDoc(beforeSrcDoc) ? 'od-proto-surface-dark' : 'od-proto-surface-light'}`}
                   />
                 </div>
               </div>
@@ -1852,7 +1854,7 @@ const PrototypeCompareStage: React.FC<{
             {afterSrcDoc ? (
               <div
                 ref={afterFrameRef}
-                className={`relative overflow-hidden ${isDarkHtmlSrcDoc(afterSrcDoc) ? 'bg-[#141413]' : 'bg-white'} ${frameRadiusClass}`}
+                className={`relative overflow-hidden ${isDarkHtmlSrcDoc(afterSrcDoc) ? 'od-proto-surface-dark' : 'od-proto-surface-light'} ${frameRadiusClass}`}
                 style={{
                   width: activeMetrics.renderedW,
                   height: activeMetrics.renderedH,
@@ -1890,7 +1892,7 @@ const PrototypeCompareStage: React.FC<{
                     srcDoc={afterSrcDoc}
                     sandbox="allow-scripts allow-forms allow-pointer-lock"
                     allow="fullscreen"
-                    className={`block h-full w-full border-0 ${isDarkHtmlSrcDoc(afterSrcDoc) ? 'bg-[#141413]' : 'bg-white'}`}
+                    className={`block h-full w-full border-0 ${isDarkHtmlSrcDoc(afterSrcDoc) ? 'od-proto-surface-dark' : 'od-proto-surface-light'}`}
                   />
                 </div>
               </div>
@@ -2999,6 +3001,7 @@ const SketchSingleBoard: React.FC<{
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerEnd}
       onPointerCancel={handlePointerEnd}
+      data-sketch-paper-board={transparentBg ? undefined : 'true'}
       className={`thin-scroll relative h-full w-full ${transparentBg ? 'bg-transparent' : 'bg-[#fcfbf9]'} ${
         isZoomedIn
           ? `block overflow-auto ${panning ? 'cursor-grabbing select-none' : 'cursor-grab'}`
@@ -3511,11 +3514,12 @@ const SketchSpatialOverlayBoard: React.FC<{
       {/* Unified Spatial Diff Drafting Board */}
       <div
         ref={boardScrollRef}
+        data-sketch-paper-board="true"
         onPointerDown={handlePanDown}
         onPointerMove={handlePanMove}
         onPointerUp={handlePanEnd}
         onPointerCancel={handlePanEnd}
-        className={`thin-scroll relative min-h-0 flex-1 ${
+        className={`thin-scroll relative min-h-0 flex-1 bg-[#fcfbf9] ${
           isZoomedIn
             ? `block overflow-auto ${panning ? 'cursor-grabbing select-none' : 'cursor-grab'}`
             : 'flex items-center justify-center overflow-hidden p-4'
@@ -4002,6 +4006,7 @@ const SketchCurtainBoard: React.FC<{
           onDoubleClick={() => {
             if (subMode === 'curtain') setSplitPct(50);
           }}
+          data-sketch-paper-board="true"
           className={`relative h-full w-full select-none overflow-hidden rounded-[8px] border border-black/[0.1] bg-[#fcfbf9] shadow-xs focus:outline-none focus-visible:ring-2 focus-visible:ring-[#181715]/40 ${
             panning
               ? 'cursor-grabbing touch-none'
@@ -5120,7 +5125,10 @@ const CodeDiffView: React.FC<{
   };
 
   return localizeNode(
-    <div className="flex h-full flex-col overflow-hidden bg-[#181715] text-[#ebe9e3]">
+    <div
+      data-studio-dark-zone="true"
+      className="flex h-full flex-col overflow-hidden bg-[#181715] text-[#ebe9e3]"
+    >
       {/* Code Diff Header Bar */}
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#22211e] px-3.5 py-2 text-[11px]">
         <div className="flex flex-wrap items-center gap-2.5">
