@@ -229,7 +229,8 @@ const ScaledIframeFrame: React.FC<ScaledIframeFrameProps> = React.memo(({
             ref={iframeRef}
             title={title}
             srcDoc={srcDoc}
-            sandbox="allow-scripts allow-forms"
+            sandbox="allow-scripts allow-forms allow-pointer-lock"
+            allow="fullscreen"
             className={`block h-full w-full border-0 ${surfaceBgClass}`}
           />
         </div>
@@ -1776,7 +1777,8 @@ const PrototypeCompareStage: React.FC<{
                     ref={beforeIframeRef}
                     title={isSlider ? 'version-compare-before' : `split-before-${beforeLabel}`}
                     srcDoc={beforeSrcDoc}
-                    sandbox="allow-scripts allow-forms"
+                    sandbox="allow-scripts allow-forms allow-pointer-lock"
+                    allow="fullscreen"
                     className={`block h-full w-full border-0 ${isDarkHtmlSrcDoc(beforeSrcDoc) ? 'bg-[#141413]' : 'bg-white'}`}
                   />
                 </div>
@@ -1886,7 +1888,8 @@ const PrototypeCompareStage: React.FC<{
                     ref={afterIframeRef}
                     title={isSlider ? 'version-compare-after' : `split-after-${afterLabel}`}
                     srcDoc={afterSrcDoc}
-                    sandbox="allow-scripts allow-forms"
+                    sandbox="allow-scripts allow-forms allow-pointer-lock"
+                    allow="fullscreen"
                     className={`block h-full w-full border-0 ${isDarkHtmlSrcDoc(afterSrcDoc) ? 'bg-[#141413]' : 'bg-white'}`}
                   />
                 </div>

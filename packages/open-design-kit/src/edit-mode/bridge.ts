@@ -3310,10 +3310,23 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
   window.addEventListener('keydown', function(ev){
     if (!enabled || inspectOnly) return;
     if (ev.isComposing || ev.keyCode === 229) return;
+    if (ev.defaultPrevented) return;
+    if (document.pointerLockElement || document.fullscreenElement || document.webkitFullscreenElement) return;
+    var t = ev.target;
+    var activeEl = document.activeElement;
+    var isCanvasFocus =
+      (t && (t.tagName === 'CANVAS' || (t.closest && t.closest('canvas,[data-hidesign-hotkey-capture="true"]')))) ||
+      (activeEl && (activeEl.tagName === 'CANVAS' || (activeEl.closest && activeEl.closest('canvas,[data-hidesign-hotkey-capture="true"]'))));
+    if (isCanvasFocus) return;
+    var inNativeField =
+      !activeTextEdit &&
+      ((t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) ||
+        (activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'SELECT' || activeEl.isContentEditable)));
     var key = String(ev.key || '');
     var lower = key.toLowerCase();
     var isMod = !!(ev.metaKey || ev.ctrlKey) && !ev.altKey;
-    if (isMod && (lower === 'z' || (ev.ctrlKey && !ev.metaKey && !ev.shiftKey && lower === 'y'))) {
+    if (isMod && (lower === 'z' || (!ev.shiftKey && lower === 'y'))) {
+      if (inNativeField) return;
       var isRedo = lower === 'y' || !!ev.shiftKey;
       if (activeTextEdit) {
         var editEl = activeTextEdit.editEl || activeTextEdit.el;
@@ -3330,10 +3343,7 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
       postToParent({ type: 'od-edit-history-hotkey', action: isRedo ? 'redo' : 'undo' });
       return;
     }
-    if (activeTextEdit) return;
-    var t = ev.target;
-    var inNativeField = t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
-    if (inNativeField) return;
+    if (activeTextEdit || inNativeField) return;
     if (isMod && !ev.shiftKey && lower === 'd' && selectedTargetId) {
       if (typeof ev.preventDefault === 'function') ev.preventDefault();
       if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();

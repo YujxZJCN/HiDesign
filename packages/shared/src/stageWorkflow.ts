@@ -5540,16 +5540,34 @@ export function mergeRefreshedProjectSummaries(
             shareEnabled: sp.shareEnabled,
             shareSlug: sp.shareSlug,
             ...(serverIsNewer
-              ? {
-                  updatedAt: sp.updatedAt,
-                  productGraph: {
+              ? (() => {
+                  const nextGraph: ProductGraph = {
                     ...existing.productGraph,
                     brief: sp.productGraph.brief,
                     designSystemSlug: sp.productGraph.designSystemSlug,
                     screens: sp.productGraph.screens,
                     tweaks: sp.productGraph.tweaks,
-                  },
-                }
+                  };
+                  if (sp.productGraph.designSystemLocked !== undefined) {
+                    nextGraph.designSystemLocked = sp.productGraph.designSystemLocked;
+                  } else {
+                    delete nextGraph.designSystemLocked;
+                  }
+                  if (sp.productGraph.wireframeConfig !== undefined) {
+                    nextGraph.wireframeConfig = sp.productGraph.wireframeConfig;
+                  } else {
+                    delete nextGraph.wireframeConfig;
+                  }
+                  if (sp.productGraph.prototypeConfig !== undefined) {
+                    nextGraph.prototypeConfig = sp.productGraph.prototypeConfig;
+                  } else {
+                    delete nextGraph.prototypeConfig;
+                  }
+                  return {
+                    updatedAt: sp.updatedAt,
+                    productGraph: nextGraph,
+                  };
+                })()
               : {}),
             screenCount: sp.screenCount ?? Object.keys(existing.files || {}).length,
           })

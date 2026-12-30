@@ -1422,7 +1422,7 @@ export function buildInteractiveMultiPageBundleHtml(
       </div>
     </header>
     <main class="stage">
-      <iframe id="preview-frame" sandbox="allow-scripts allow-forms allow-modals allow-popups" title="${isEn ? 'Interactive Prototype Preview' : '原型交互预览'}"></iframe>
+      <iframe id="preview-frame" sandbox="allow-scripts allow-forms allow-modals allow-popups allow-pointer-lock" allow="fullscreen" title="${isEn ? 'Interactive Prototype Preview' : '原型交互预览'}"></iframe>
     </main>
   </div>
   <script id="hidesign-bundle-data" type="application/json">${payloadJson}</script>

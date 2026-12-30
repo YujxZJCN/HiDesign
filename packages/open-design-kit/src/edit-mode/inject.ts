@@ -141,11 +141,12 @@ export function buildPrototypeSandboxCspContent(opts?: {
     return [
       "default-src 'none'",
       "script-src 'unsafe-inline' 'unsafe-eval' blob: https:",
+      'worker-src blob:',
       "style-src 'unsafe-inline' https:",
       'font-src data: blob: https:',
       'img-src data: blob: https: http:',
       'media-src data: blob: https: http:',
-      'connect-src https:',
+      'connect-src https: data: blob:',
       "frame-src 'none'",
       "object-src 'none'",
       "base-uri 'none'",
@@ -2372,10 +2373,36 @@ function buildHiDesignRuntimeBridgeScript(
         }
       }
 
-      // 3. Horizontal overflow check (authoritative at <= 400px mobile viewport or when requested)
+      // 3. Horizontal overflow check (authoritative at <= 400px mobile viewport or when requested; skipped for fullscreen/stage <canvas> games)
       var mobileOverflow = null;
       var vw = Math.round(window.innerWidth || root.clientWidth || 0);
-      if (vw > 0 && (vw <= 400 || (opts && opts.checkOverflow))) {
+      var vh = Math.round(window.innerHeight || root.clientHeight || 0);
+      var isCanvasGameDom = (function () {
+        var canvases = document.body ? document.body.querySelectorAll('canvas') : [];
+        if (!canvases || !canvases.length) return false;
+        var rootOv = window.getComputedStyle(root).overflow;
+        var bodyOv = document.body ? window.getComputedStyle(document.body).overflow : '';
+        var lockedVp = rootOv === 'hidden' || bodyOv === 'hidden';
+        var tables = document.body ? document.body.querySelectorAll('table') : [];
+        for (var ci = 0; ci < canvases.length; ci++) {
+          var cv = canvases[ci];
+          var ccs = window.getComputedStyle(cv);
+          if (!isAuditElementVisible(cv, ccs)) continue;
+          var cr = cv.getBoundingClientRect();
+          if (cr.width <= 0 || cr.height <= 0) continue;
+          if (vw > 0 && vh > 0 && cr.width >= vw * 0.7 && cr.height >= vh * 0.5) return true;
+          if (lockedVp && cr.width >= 240 && cr.height >= 200 && tables.length === 0) return true;
+          var attrW = parseInt(cv.getAttribute('width') || '0', 10) || 0;
+          var attrH = parseInt(cv.getAttribute('height') || '0', 10) || 0;
+          if (attrW >= 480 && attrH >= 270 && tables.length === 0 && (lockedVp || cr.width > vw)) return true;
+        }
+        return false;
+      })();
+      var shouldCheckOverflow =
+        opts && opts.checkOverflow === false
+          ? false
+          : vw > 0 && (vw <= 400 || Boolean(opts && opts.checkOverflow)) && !isCanvasGameDom;
+      if (shouldCheckOverflow) {
         var sw = Math.max(root.scrollWidth || 0, document.body ? document.body.scrollWidth || 0 : 0);
         if (sw - vw > 4) {
           var offenders = [];
@@ -2628,27 +2655,15 @@ function buildHiDesignRuntimeBridgeScript(
     return v !== null && v !== 'false';
   }
 
-  // Forward Escape and Undo/Redo shortcuts from inside sandboxed iframe to parent so tool modes & history work seamlessly when iframe has focus
+  // Forward Escape from inside sandboxed iframe to parent so tool modes & deck exit work seamlessly without hijacking game/canvas Undo/Redo shortcuts
   window.addEventListener('keydown', function (ev) {
     if (ev.isComposing || ev.keyCode === 229) return;
     var t = ev.target;
     var inInput = t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable);
     if (ev.key === 'Escape') {
-      if (inInput) return;
+      if (inInput || ev.defaultPrevented) return;
+      if (document.pointerLockElement || document.fullscreenElement || document.webkitFullscreenElement) return;
       postParent({ type: 'HIDESIGN_IFRAME_ESCAPE' });
-      return;
-    }
-    if (isOdEditModeActive()) return;
-    if (inInput) return;
-    var key = (ev.key || '').toLowerCase();
-    if ((ev.metaKey || ev.ctrlKey) && !ev.altKey) {
-      if (key === 'z') {
-        ev.preventDefault();
-        postParent({ type: 'od-edit-history-hotkey', action: ev.shiftKey ? 'redo' : 'undo' });
-      } else if (ev.ctrlKey && !ev.metaKey && !ev.shiftKey && key === 'y') {
-        ev.preventDefault();
-        postParent({ type: 'od-edit-history-hotkey', action: 'redo' });
-      }
     }
   });
 
@@ -4876,7 +4891,8 @@ export function countFirstFrameTelemetryIssues(
 export function formatSelfHealPromptFromTelemetry(
   filePath: string,
   telemetry: PrototypeFirstFrameTelemetry,
-  locale: 'zh' | 'en' = 'zh'
+  locale: 'zh' | 'en' = 'zh',
+  options?: { allowExternalAssets?: boolean }
 ): { displayContent: string; prompt: string } {
   const total = countFirstFrameTelemetryIssues(telemetry);
   const sections: string[] = [];
@@ -4933,14 +4949,15 @@ export function formatSelfHealPromptFromTelemetry(
     );
   }
   if (telemetry.blockedOrBrokenAssets && telemetry.blockedOrBrokenAssets.length > 0) {
+    const assetHeading = options?.allowExternalAssets
+      ? locale === 'en'
+        ? `5. Broken or Unreachable Assets (fix invalid/broken URLs or replace with working HTTPS CDN / inline SVG/Canvas):`
+        : `5. 加载失败或无效的资源地址（请修正失效 URL 或替换为可用的 HTTPS CDN / 内联 SVG/Canvas）：`
+      : locale === 'en'
+        ? `5. Sandbox CSP Blocked or Broken Assets (use https://fonts.googleapis.com for web fonts and inline SVG/Canvas instead of external CDN URLs):`
+        : `5. 沙箱拦截或加载失败的外部资源（Web 字体请改用 https://fonts.googleapis.com，图标与配图请改用内联 SVG/Canvas）：`;
     sections.push(
-      locale === 'en'
-        ? `5. Sandbox CSP Blocked or Broken Assets (use https://fonts.googleapis.com for web fonts and inline SVG/Canvas instead of external CDN URLs):\n${telemetry.blockedOrBrokenAssets
-            .map((a) => `   - ${a}`)
-            .join('\n')}`
-        : `5. 沙箱拦截或加载失败的外部资源（Web 字体请改用 https://fonts.googleapis.com，图标与配图请改用内联 SVG/Canvas）：\n${telemetry.blockedOrBrokenAssets
-            .map((a) => `   - ${a}`)
-            .join('\n')}`
+      `${assetHeading}\n${telemetry.blockedOrBrokenAssets.map((a) => `   - ${a}`).join('\n')}`
     );
   }
 

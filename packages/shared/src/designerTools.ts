@@ -1432,6 +1432,434 @@ export function resolveInitialPrototypeViewport(
   return 'desktop';
 }
 
+/**
+ * Detects whether an HTML screen is a fullscreen / stage-dominant `<canvas>` or WebGL game
+ * (including CDN engines like Phaser, PixiJS, Three.js, Babylon.js, Kaboom/Kaplay, p5.js
+ * that mount `<canvas>` dynamically at runtime, while excluding embedded Chart.js / ECharts
+ * data-visualization widgets inside regular document layouts).
+ */
+export function isFullscreenOrCanvasGamePrototypeHtml(rawHtml: string): boolean {
+  if (typeof rawHtml !== 'string' || !rawHtml.trim()) return false;
+  const noComments = rawHtml.replace(/<!--[\s\S]*?(?:-->|$)/g, '');
+
+  const scriptTags: Array<{ attrs: string; body: string }> = [];
+  const styleBlocks: string[] = [];
+  const scriptRe = /<script\b((?:"[^"]*"|'[^']*'|[^>"'])*)>([\s\S]*?)(?:<\/script\s*>|$)/gi;
+  let sm: RegExpExecArray | null;
+  while ((sm = scriptRe.exec(noComments)) !== null) {
+    scriptTags.push({ attrs: sm[1] || '', body: sm[2] || '' });
+  }
+  const styleRe = /<style\b(?:"[^"]*"|'[^']*'|[^>"'])*>([\s\S]*?)(?:<\/style\s*>|$)/gi;
+  let stm: RegExpExecArray | null;
+  while ((stm = styleRe.exec(noComments)) !== null) {
+    styleBlocks.push(stm[1] || '');
+  }
+
+  const allScriptAttrs = scriptTags.map((s) => s.attrs).join('\n');
+  const allScriptCode = scriptTags.map((s) => s.body).join('\n');
+  const css = stripCssComments(styleBlocks.join('\n'));
+  const topLevelCss = stripConditionalCssAtBlocks(css);
+  const markupOnly = noComments
+    .replace(/<script\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?(?:<\/script\s*>|$)/gi, ' ')
+    .replace(/<style\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?(?:<\/style\s*>|$)/gi, ' ');
+
+  // 1. Known 2D/3D/WebGL game engine CDN imports, importmaps, or runtime constructors
+  const hasEngineCdnOrImportMap =
+    /(?:\/|["'@])(?:phaser(?:\.min|\.esm)?\.m?js|phaser@\d|pixi(?:\.js|js)?(?:\.min)?\.m?js|pixi\.js@\d|pixijs\.download|three(?:\.module|\.min|\.core)?\.m?js|three@\d|esm\.sh\/three|babylon(?:\.max)?\.js|babylonjs|kaboom|kaplay|playcanvas|excalibur)\b/i.test(
+      `${allScriptAttrs}\n${allScriptCode}`
+    );
+  const hasEngineRuntimeCall =
+    /\bnew\s+Phaser\.Game\s*\(|\bPhaser\.(?:AUTO|CANVAS|WEBGL|Scene)\b|\bnew\s+PIXI\.Application\s*\(|\bPIXI\.Application\b|\bnew\s+THREE\.(?:WebGL1?Renderer|WebGPURenderer|Scene|PerspectiveCamera|OrthographicCamera)\s*\(|\bnew\s+BABYLON\.Engine\s*\(|\b(?:kaboom|kaplay)\s*\(|\bcreateCanvas\s*\(\s*(?:windowWidth|\d{3,})/i.test(
+      allScriptCode
+    );
+  const hasWebGlOrPointerLock =
+    /\.getContext\s*\(\s*['"](?:webgl2?|experimental-webgl|webgpu)['"]|\.requestPointerLock\s*\(|navigator\.getGamepads\s*\(/i.test(
+      allScriptCode
+    );
+  if (hasEngineCdnOrImportMap || hasEngineRuntimeCall || hasWebGlOrPointerLock) {
+    return true;
+  }
+
+  // 2. Check for static <canvas> or dynamic document.createElement('canvas')
+  const canvasTags = Array.from(markupOnly.matchAll(/<canvas\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/gi)).map(
+    (m) => m[1] || ''
+  );
+  const hasDynamicCanvas =
+    /createElement\s*\(\s*['"]canvas['"]\s*\)|\bnew\s+OffscreenCanvas\s*\(/i.test(allScriptCode);
+  if (canvasTags.length === 0 && !hasDynamicCanvas) {
+    return false;
+  }
+
+  // Exclude pure charting libraries when no game engine / fullscreen canvas stage is present
+  const isChartOnly =
+    /\bnew\s+Chart\s*\(|\becharts\.init\s*\(|\bnew\s+ApexCharts\s*\(/i.test(allScriptCode) &&
+    !/\brequestAnimationFrame\s*\(/i.test(allScriptCode);
+  if (isChartOnly) {
+    return false;
+  }
+
+  // Check fullscreen / viewport-filling canvas CSS or window.innerWidth/innerHeight sizing
+  const hasWindowSizedCanvasJs =
+    /\.width\s*=\s*(?:window\.)?innerWidth\b[\s\S]{0,160}\.height\s*=\s*(?:window\.)?innerHeight\b|\.height\s*=\s*(?:window\.)?innerHeight\b[\s\S]{0,160}\.width\s*=\s*(?:window\.)?innerWidth\b/i.test(
+      allScriptCode
+    );
+  if (hasWindowSizedCanvasJs) {
+    return true;
+  }
+
+  let hasFullscreenCanvasCss = false;
+  let hasRootOverflowHidden = false;
+  const ruleRe = /([^{}@]+)\{([^{}]*)\}/g;
+  let rm: RegExpExecArray | null;
+  while ((rm = ruleRe.exec(topLevelCss)) !== null) {
+    const sel = (rm[1] || '').trim();
+    const decls = rm[2] || '';
+    if (/(?:^|,|\s)(?:html|body)(?:\s|,|$)/i.test(sel) && /\boverflow\s*:\s*hidden\b/i.test(decls)) {
+      hasRootOverflowHidden = true;
+    }
+    if (/(?:^|,|\s)(?:canvas|#game[a-z0-9_-]*|\.game[a-z0-9_-]*)(?:\s|,|:|$)/i.test(sel)) {
+      const fullViewportDims =
+        /\bwidth\s*:\s*100(?:vw|%)\b/i.test(decls) &&
+        /\bheight\s*:\s*100(?:d?vh|svh|%)\b/i.test(decls);
+      const fixedFullBleed =
+        /\bposition\s*:\s*(?:fixed|absolute)\b/i.test(decls) &&
+        (/\binset\s*:\s*0(?:px)?\b/i.test(decls) ||
+          (/\btop\s*:\s*0\b/i.test(decls) &&
+            /\bleft\s*:\s*0\b/i.test(decls) &&
+            (/\bright\s*:\s*0\b/i.test(decls) || /\bwidth\s*:\s*100(?:vw|%)\b/i.test(decls)) &&
+            (/\bbottom\s*:\s*0\b/i.test(decls) || /\bheight\s*:\s*100(?:d?vh|%)\b/i.test(decls))));
+      if (fullViewportDims || fixedFullBleed) {
+        hasFullscreenCanvasCss = true;
+      }
+    }
+  }
+  for (const attrs of canvasTags) {
+    const styleM = /\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs);
+    const inlineStyle = styleM?.[1] ?? styleM?.[2] ?? '';
+    const clsM = /\bclass\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs);
+    const cls = clsM?.[1] ?? clsM?.[2] ?? '';
+    if (
+      (/\bwidth\s*:\s*100vw\b/i.test(inlineStyle) && /\bheight\s*:\s*100d?vh\b/i.test(inlineStyle)) ||
+      (/\binset-0\b/.test(cls) && /\b(?:fixed|absolute)\b/.test(cls)) ||
+      (/\bw-screen\b/.test(cls) && /\bh-(?:screen|dvh)\b/.test(cls))
+    ) {
+      hasFullscreenCanvasCss = true;
+    }
+  }
+  if (hasFullscreenCanvasCss) {
+    return true;
+  }
+
+  // Check fixed-stage game canvas (<canvas width="800" height="600"> or game id/class) + game loop / locked viewport
+  let hasStageSizedCanvas = false;
+  let hasGameNamedCanvas = false;
+  for (const attrs of canvasTags) {
+    const wm = /\bwidth\s*=\s*["']?(\d+)(?:px)?["']?/i.exec(attrs);
+    const hm = /\bheight\s*=\s*["']?(\d+)(?:px)?["']?/i.exec(attrs);
+    const w = wm ? Number(wm[1]) : 0;
+    const h = hm ? Number(hm[1]) : 0;
+    if (w >= 480 && h >= 270) {
+      hasStageSizedCanvas = true;
+    }
+    if (/\b(?:id|class)\s*=\s*["'][^"']*(?:game|arena|board|stage|viewport|arcade)[^"']*["']/i.test(attrs)) {
+      hasGameNamedCanvas = true;
+    }
+  }
+
+  const hasRafLoop = /\brequestAnimationFrame\s*\(/i.test(allScriptCode);
+  const hasGameControlOrStateSignals =
+    /addEventListener\s*\(\s*['"](?:keydown|keyup)['"]|\b(?:ArrowLeft|ArrowRight|ArrowUp|ArrowDown|KeyW|KeyA|KeyS|KeyD)\b|\b(?:gameLoop|gameState|gameOver|highScore|requestFullscreen|webkitRequestFullscreen|player|enemies|projectiles|sprites|collision)\b/i.test(
+      allScriptCode
+    );
+  const hasHeavyDocumentTablesOrForms = /<table\b/i.test(markupOnly);
+
+  if (
+    !hasHeavyDocumentTablesOrForms &&
+    ((hasStageSizedCanvas && (hasRafLoop || hasRootOverflowHidden || hasGameControlOrStateSignals)) ||
+      (hasRootOverflowHidden && hasRafLoop) ||
+      (hasGameNamedCanvas && (hasRafLoop || hasGameControlOrStateSignals)))
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Detects whether a prototype project / target screen prioritizes a wide desktop viewport
+ * (via explicit `wireframeConfig.device = 'desktop'`, desktop-locked `<meta name="viewport">`,
+ * non-responsive base CSS `min-width` / fixed desktop shell / viewport-locked desktop workbench,
+ * or explicit desktop-only brief intent without mobile/responsive requirements).
+ */
+export function isDesktopFirstPrototypeViewport(
+  rawProject: PrototypeNaturalViewportInput,
+  filePath?: string
+): boolean {
+  const wf = resolveWireframeConfig(
+    rawProject.productGraph?.wireframeTemplateSlug || 'wireframe-sketch',
+    rawProject.productGraph?.wireframeConfig
+  );
+  if (wf.requestedDevice === 'desktop' || wf.effectiveDevice === 'desktop') {
+    return true;
+  }
+  const protoSlug = (rawProject.productGraph?.prototypeTemplateSlug || '').toLowerCase();
+  if (wf.effectiveDevice === 'mobile' || protoSlug.includes('mobile')) {
+    return false;
+  }
+  if (detectPrototypeNaturalViewport(rawProject).device === 'mobile') {
+    return false;
+  }
+
+  const files = rawProject.files || {};
+  const entryFp = resolveEntryScreenFilePath(rawProject);
+  const targetFp = filePath && files[filePath] ? filePath : entryFp;
+  const html =
+    files[targetFp] ||
+    Object.values(files).find((v) => typeof v === 'string' && v.trim().length > 0) ||
+    '';
+
+  if (html) {
+    const noComments = html.replace(/<!--[\s\S]*?(?:-->|$)/g, '');
+    // 1. Explicit numeric desktop <meta name="viewport" content="width=1280">
+    const vpMetaRe = /<meta\b[^>]*\bname\s*=\s*["']viewport["'][^>]*>/gi;
+    let vpm: RegExpExecArray | null;
+    while ((vpm = vpMetaRe.exec(noComments)) !== null) {
+      const contentM = /\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(vpm[0]);
+      const content = contentM?.[1] ?? contentM?.[2] ?? '';
+      if (content && !/\bwidth\s*=\s*device-width\b/i.test(content)) {
+        const numW = /\bwidth\s*=\s*(\d{3,5})\b/i.exec(content);
+        if (numW && Number(numW[1]) >= 768) {
+          return true;
+        }
+      }
+    }
+
+    const styleBlocks: string[] = [];
+    const styleRe = /<style\b(?:"[^"]*"|'[^']*'|[^>"'])*>([\s\S]*?)(?:<\/style\s*>|$)/gi;
+    let sm: RegExpExecArray | null;
+    while ((sm = styleRe.exec(noComments)) !== null) {
+      styleBlocks.push(sm[1] || '');
+    }
+    const css = stripCssComments(styleBlocks.join('\n'));
+    const topLevelCss = stripConditionalCssAtBlocks(css);
+
+    // Check whether the page authors responsive mobile breakpoints (max-width <= 768px) or mobile-first Tailwind responsive expansion
+    let hasMobileMaxWidthMedia = false;
+    const maxMediaRe = /@media[^{]*\(\s*max-width\s*:\s*(\d+(?:\.\d+)?)\s*(px|rem|em)\s*\)/gi;
+    let mwm: RegExpExecArray | null;
+    while ((mwm = maxMediaRe.exec(css)) !== null) {
+      const unit = (mwm[2] || 'px').toLowerCase();
+      const px = unit === 'px' ? Number(mwm[1]) : Number(mwm[1]) * 16;
+      if (px > 0 && px <= 768) {
+        hasMobileMaxWidthMedia = true;
+        break;
+      }
+    }
+    const { candidates, hasResponsiveTailwindExpansion } = inspectBodyRootCandidates(noComments);
+    let hasMinWidthDesktopMedia = false;
+    const minMediaRe = /@media[^{]*\(\s*min-width\s*:\s*(\d+(?:\.\d+)?)\s*(px|rem|em)\s*\)/gi;
+    let minM: RegExpExecArray | null;
+    while ((minM = minMediaRe.exec(css)) !== null) {
+      const unit = (minM[2] || 'px').toLowerCase();
+      const px = unit === 'px' ? Number(minM[1]) : Number(minM[1]) * 16;
+      if (px > 0 && px <= 1024) {
+        hasMinWidthDesktopMedia = true;
+        break;
+      }
+    }
+    const hasResponsiveMobileRules =
+      hasMobileMaxWidthMedia || hasResponsiveTailwindExpansion || hasMinWidthDesktopMedia;
+
+    // 2. Inspect top-level CSS rules for explicit desktop min-width lock, viewport-locked desktop workbench, or un-collapsed multi-pane desktop layout
+    const rootVars = new Map<string, number>();
+    const varRe = /(--[a-zA-Z0-9_-]+)\s*:\s*([^;{}]+)/g;
+    let vmMatch: RegExpExecArray | null;
+    while ((vmMatch = varRe.exec(topLevelCss)) !== null) {
+      const pxVal = parseCssLengthToPx(vmMatch[2] || '', rootVars);
+      if (pxVal !== undefined) rootVars.set(vmMatch[1], pxVal);
+    }
+
+    let hasViewportLockedWorkbench = false;
+    let hasUncollapsedWideDesktopRule = false;
+    const ruleRe = /([^{}@]+)\{([^{}]*)\}/g;
+    let rm: RegExpExecArray | null;
+    while ((rm = ruleRe.exec(topLevelCss)) !== null) {
+      const sel = (rm[1] || '').trim();
+      const decls = rm[2] || '';
+      const isOverlayPos = /\bposition\s*:\s*(?:fixed|absolute)\b/i.test(decls);
+      const isRootOrShell =
+        /(?:^|,|\s)(?:html|body|main|#app|#root)(?:\s|,|$)/i.test(sel) ||
+        selectorMatchesBodyOrRootCandidates(sel, candidates);
+
+      if (!isOverlayPos && isRootOrShell) {
+        const minW = /(?:^|;|\s)min-width\s*:\s*([^;{}]+)/i.exec(decls);
+        if (minW) {
+          const minPx = parseCssLengthToPx(minW[1] || '', rootVars);
+          if (minPx !== undefined && minPx >= 680) {
+            return true;
+          }
+        }
+        const fixedW = /(?:^|;|\s)width\s*:\s*([^;{}]+)/i.exec(decls);
+        if (fixedW) {
+          const wPx = parseCssLengthToPx(fixedW[1] || '', rootVars);
+          if (wPx !== undefined && wPx >= 768) {
+            return true;
+          }
+        }
+      }
+
+      if (
+        /(?:^|,|\s)(?:html|body|#app|#root)(?:\s|,|$)/i.test(sel) &&
+        /\boverflow\s*:\s*hidden\b/i.test(decls) &&
+        /\b(?:height|min-height)\s*:\s*100(?:d?vh|svh|%)\b/i.test(decls)
+      ) {
+        hasViewportLockedWorkbench = true;
+      }
+
+      if (!isOverlayPos && !hasResponsiveMobileRules) {
+        const gridColsM = /(?:^|;|\s)grid-template-columns\s*:\s*([^;{}]+)/i.exec(decls);
+        if (gridColsM) {
+          const rawCols = (gridColsM[1] || '').trim();
+          const repeatM = /\brepeat\s*\(\s*(\d+)\s*,/i.exec(rawCols);
+          if (repeatM && Number(repeatM[1]) >= 3) {
+            hasUncollapsedWideDesktopRule = true;
+          } else if (!/\bauto-(?:fit|fill)\b/i.test(rawCols)) {
+            const topTracks = rawCols
+              .replace(/\([^)]*\)/g, '1fr')
+              .split(/\s+/)
+              .filter(Boolean);
+            if (topTracks.length >= 3) {
+              hasUncollapsedWideDesktopRule = true;
+            }
+          }
+        }
+      }
+    }
+
+    for (const el of candidates) {
+      if (!el.inlineStyle || /\bposition\s*:\s*(?:fixed|absolute)\b/i.test(el.inlineStyle)) {
+        continue;
+      }
+      const inlineMinW = /(?:^|;|\s)min-width\s*:\s*([^;]+)/i.exec(el.inlineStyle);
+      if (inlineMinW) {
+        const minPx = parseCssLengthToPx(inlineMinW[1] || '', rootVars);
+        if (minPx !== undefined && minPx >= 680) return true;
+      }
+      const inlineFixedW = /(?:^|;|\s)width\s*:\s*([^;]+)/i.exec(el.inlineStyle);
+      if (inlineFixedW) {
+        const wPx = parseCssLengthToPx(inlineFixedW[1] || '', rootVars);
+        if (wPx !== undefined && wPx >= 768) return true;
+      }
+    }
+
+    if ((hasViewportLockedWorkbench || hasUncollapsedWideDesktopRule) && !hasResponsiveMobileRules) {
+      return true;
+    }
+  }
+
+  // 3. Explicit desktop-only / PC-only / big-screen brief or screen metadata (without mobile/responsive dual intent)
+  const targetScreen = (rawProject.productGraph?.screens || []).find((s) => s.filePath === targetFp);
+  const contextText = [
+    rawProject.productGraph?.brief || '',
+    targetScreen?.title || '',
+    targetScreen?.purpose || '',
+  ].join(' ');
+  const hasExplicitDesktopIntent =
+    /(?:桌面端|PC\s*端|电脑端|桌面版|桌面工作台|桌面应用|大屏(?:数据|看板|驾驶舱|可视化|监控)|Web\s*端?后台|\bdesktop[-\s]*(?:first|only|app|workbench|ide|cockpit)\b|\bpc\s+(?:game|only|app)\b|桌面游戏|网页游戏)/i.test(
+      contextText
+    );
+  const hasMobileOrResponsiveIntent =
+    /(?:移动端|手机端?|小程序|H5|双端|多端|跨端|响应式|自适应手机|\bmobile\b|\bresponsive\b|\bios\b|\bandroid\b)/i.test(
+      contextText
+    );
+  if (hasExplicitDesktopIntent && !hasMobileOrResponsiveIntent) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Determines whether the post-generation hidden `390x844` narrow-screen mobile overflow self-healing
+ * probe should run on `filePath`. Skips the 390px rewrite probe when:
+ * - the screen is a fullscreen / stage-dominant `<canvas>` or WebGL game (`Phaser`, `PixiJS`, `Three.js`, etc.), or
+ * - the project / screen targets a desktop-first viewport (unless the user explicitly locked the live preview to `mobile` on an `auto`-device non-game project).
+ */
+export function shouldRunMobile390FirstFrameProbe(
+  rawProject: PrototypeNaturalViewportInput,
+  filePath?: string,
+  opts?: { activeViewport?: 'desktop' | 'tablet' | 'mobile' }
+): boolean {
+  const files = rawProject.files || {};
+  const entryFp = resolveEntryScreenFilePath(rawProject);
+  const targetFp = filePath && files[filePath] ? filePath : entryFp;
+  const html = files[targetFp] || '';
+  if (!html.trim()) return false;
+
+  // Never force a 390px narrow-screen layout rewrite on fullscreen / engine <canvas> games
+  if (isFullscreenOrCanvasGamePrototypeHtml(html)) {
+    return false;
+  }
+
+  const wf = resolveWireframeConfig(
+    rawProject.productGraph?.wireframeTemplateSlug || 'wireframe-sketch',
+    rawProject.productGraph?.wireframeConfig
+  );
+  if (wf.requestedDevice === 'desktop' || wf.effectiveDevice === 'desktop') {
+    return false;
+  }
+
+  if (opts?.activeViewport === 'mobile') {
+    return true;
+  }
+
+  if (isDesktopFirstPrototypeViewport(rawProject, targetFp)) {
+    return false;
+  }
+
+  return true;
+}
+
+export interface HostPrototypeHistoryHotkeyGuardInput {
+  defaultPrevented?: boolean;
+  editMode: boolean;
+  deckMode?: boolean;
+  flowCanvasMode?: boolean;
+  drawOverlayOpen?: boolean;
+  hasOpenModalDialog?: boolean;
+  hasPointerLockOrFullscreen?: boolean;
+  inManualEditPanel?: boolean;
+  inEditableField?: boolean;
+  isNonTextInput?: boolean;
+  targetTagName?: string | null;
+  activeElementTagName?: string | null;
+  targetInsideCanvas?: boolean;
+  activeElementInsideCanvas?: boolean;
+  isCanvasGameHtml?: boolean;
+}
+
+/**
+ * Determines whether the host workspace window's prototype HTML Undo/Redo shortcut handler
+ * (`Cmd/Ctrl+Z`, `Cmd/Ctrl+Shift+Z`, `Cmd/Ctrl+Y`) must yield instead of reverting prototype source HTML.
+ */
+export function shouldSuppressHostPrototypeHistoryHotkey(
+  input: HostPrototypeHistoryHotkeyGuardInput
+): boolean {
+  if (input.defaultPrevented) return true;
+  if (input.deckMode || input.flowCanvasMode || input.drawOverlayOpen) return true;
+  if (input.hasPointerLockOrFullscreen) return true;
+  if (input.hasOpenModalDialog && !input.inManualEditPanel) return true;
+  if (input.inEditableField && !input.isNonTextInput && !input.inManualEditPanel) return true;
+  if (input.targetInsideCanvas || input.activeElementInsideCanvas) return true;
+  const tTag = (input.targetTagName || '').toUpperCase();
+  const aTag = (input.activeElementTagName || '').toUpperCase();
+  if (tTag === 'CANVAS' || aTag === 'CANVAS') return true;
+  if (tTag === 'IFRAME' || aTag === 'IFRAME') {
+    if (!input.editMode || input.isCanvasGameHtml) return true;
+  }
+  return false;
+}
+
 function findBalancedBraceEnd(code: string, openBraceIdx: number): number {
   let depth = 0;
   let quote: string | null = null;
