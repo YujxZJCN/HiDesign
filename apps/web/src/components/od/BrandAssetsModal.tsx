@@ -308,7 +308,14 @@ export const BrandAssetsModal: React.FC<BrandAssetsModalProps> = ({
                   data-brand-asset-id={asset.id}
                   className="flex flex-col justify-between overflow-hidden rounded-[8px] border border-black/[0.09] bg-white"
                 >
-                  <div className="flex h-28 items-center justify-center border-b border-black/[0.06] bg-[#faf9f6] p-3">
+                  <div
+                    data-brand-asset-preview={asset.kind}
+                    className={`flex h-28 items-center justify-center border-b border-black/[0.06] p-3 ${
+                      asset.kind === 'font'
+                        ? 'bg-[#faf9f6]'
+                        : 'od-asset-transparency-grid'
+                    }`}
+                  >
                     {asset.kind === 'font' ? (
                       <div className="text-center">
                         <div

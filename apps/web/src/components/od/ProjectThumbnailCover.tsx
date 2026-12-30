@@ -47,7 +47,8 @@ interface ProjectThumbnailCoverProps {
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : () => undefined;
 
 const SKETCH_PAPER_DOT_STYLE: React.CSSProperties = {
-  backgroundImage: 'radial-gradient(rgba(24,23,21,0.07) 1px, transparent 1px)',
+  backgroundImage:
+    'radial-gradient(var(--studio-sketch-thumb-dot, rgba(24,23,21,0.07)) 1px, transparent 1px)',
   backgroundSize: '14px 14px',
 };
 
@@ -520,6 +521,7 @@ export const ProjectThumbnailCover: React.FC<ProjectThumbnailCoverProps> = React
         <div className="min-h-0 flex-1 px-3 pt-2.5 pb-1">
           {isSketchActivated && (
             <svg
+              data-sketch-wireframe-svg="true"
               viewBox={sketchThumb.viewBox}
               preserveAspectRatio="xMidYMid meet"
               className="h-full w-full"

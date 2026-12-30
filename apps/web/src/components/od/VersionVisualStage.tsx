@@ -3015,7 +3015,7 @@ const SketchSingleBoard: React.FC<{
           ? undefined
           : {
               backgroundImage:
-                'radial-gradient(rgba(24,23,21,0.08) 1px, transparent 1px)',
+                'radial-gradient(var(--studio-sketch-dot, rgba(24,23,21,0.08)) 1px, transparent 1px)',
               backgroundSize: '18px 18px',
             }
       }
@@ -3025,6 +3025,7 @@ const SketchSingleBoard: React.FC<{
         style={{ width: pctSize, height: pctSize }}
       >
         <svg
+          data-sketch-wireframe-svg="true"
           viewBox={viewBox}
           preserveAspectRatio="xMidYMid meet"
           className="h-full w-full"
@@ -3064,7 +3065,12 @@ const SketchSpatialOverlaySvg: React.FC<{
   const renderFullColorContext = diff.identical;
 
   return (
-    <svg viewBox={diff.viewBox} preserveAspectRatio="xMidYMid meet" className="h-full w-full">
+    <svg
+      data-sketch-wireframe-svg="true"
+      viewBox={diff.viewBox}
+      preserveAspectRatio="xMidYMid meet"
+      className="h-full w-full"
+    >
       <SketchSvgPatternDefs prefix={svgPrefix} />
 
       {/* 1. Unchanged Shapes (exact original Z-order preserved; full-color when 0 diff, clean opaque occlusion when diffing) */}
@@ -3528,7 +3534,8 @@ const SketchSpatialOverlayBoard: React.FC<{
             : 'flex items-center justify-center overflow-hidden p-4'
         }`}
         style={{
-          backgroundImage: 'radial-gradient(rgba(24,23,21,0.08) 1px, transparent 1px)',
+          backgroundImage:
+            'radial-gradient(var(--studio-sketch-dot, rgba(24,23,21,0.08)) 1px, transparent 1px)',
           backgroundSize: '18px 18px',
         }}
       >
@@ -4024,7 +4031,8 @@ const SketchCurtainBoard: React.FC<{
                     : 'cursor-default'
           }`}
           style={{
-            backgroundImage: 'radial-gradient(rgba(24,23,21,0.08) 1px, transparent 1px)',
+            backgroundImage:
+              'radial-gradient(var(--studio-sketch-dot, rgba(24,23,21,0.08)) 1px, transparent 1px)',
             backgroundSize: '18px 18px',
           }}
         >
@@ -4081,7 +4089,10 @@ const SketchCurtainBoard: React.FC<{
               className="pointer-events-none absolute inset-0 z-20"
               style={{ transform: `translate3d(${renderSplitPct}%, 0, 0)` }}
             >
-              <div className="h-full w-[2px] -translate-x-1/2 bg-[#181715] shadow-[0_0_0_1px_rgba(255,255,255,0.85)]" />
+              <div
+                data-sketch-curtain-line="true"
+                className="h-full w-[2px] -translate-x-1/2 bg-[#181715] shadow-[0_0_0_1px_rgba(255,255,255,0.85)]"
+              />
               <div className="absolute top-1/2 left-0 grid h-8 w-8 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border border-black/[0.18] bg-white text-[#181715] shadow-[0_4px_14px_rgba(24,23,21,0.22)]">
                 <GripVertical className="h-3.5 w-3.5" />
               </div>

@@ -13,6 +13,7 @@ import {
   writeSketchPreviewCache,
 } from '../../lib/sketchPreviewCache';
 import { useI18n } from '../../lib/i18n';
+import { useStudioTheme, type ResolvedStudioTheme } from '../../lib/studioTheme';
 
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
@@ -116,6 +117,173 @@ function resolveSketchBgColor(appState: Record<string, unknown> | null | undefin
   return typeof raw === 'string' && raw.trim() ? raw.trim() : '#ffffff';
 }
 
+function parseCssHexOrRgbToChannels(raw: string): [number, number, number] | null {
+  const clean = raw.trim().toLowerCase();
+  if (clean.startsWith('#')) {
+    const hex = clean.slice(1);
+    if ((hex.length === 3 || hex.length === 4) && /^[0-9a-f]+$/.test(hex)) {
+      return [
+        parseInt(hex[0] + hex[0], 16),
+        parseInt(hex[1] + hex[1], 16),
+        parseInt(hex[2] + hex[2], 16),
+      ];
+    }
+    if ((hex.length === 6 || hex.length === 8) && /^[0-9a-f]+$/.test(hex)) {
+      return [
+        parseInt(hex.slice(0, 2), 16),
+        parseInt(hex.slice(2, 4), 16),
+        parseInt(hex.slice(4, 6), 16),
+      ];
+    }
+    return null;
+  }
+  const rgbMatch = /^rgba?\(\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)/.exec(clean);
+  if (rgbMatch) {
+    const r = Number(rgbMatch[1]);
+    const g = Number(rgbMatch[2]);
+    const b = Number(rgbMatch[3]);
+    if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+      return [
+        Math.max(0, Math.min(255, r)),
+        Math.max(0, Math.min(255, g)),
+        Math.max(0, Math.min(255, b)),
+      ];
+    }
+  }
+  return null;
+}
+
+/**
+ * Computes the exact post-filter RGB hex produced by Excalidraw 0.18.1's dark canvas CSS filter
+ * (`invert(93%) hue-rotate(180deg)`) on `viewBackgroundColor`, so the pre-hydration & pre-ready
+ * `[data-hidesign-sketch-host="true"]` ground matches the live dark canvas to the single RGB unit
+ * with zero white flash across cold loads, refreshes, and template switches.
+ */
+export function computeExcalidrawDarkHostBgColor(lightColor: string | null | undefined): string {
+  const rgb = typeof lightColor === 'string' ? parseCssHexOrRgbToChannels(lightColor) : null;
+  if (!rgb) return '#121212';
+  const c0 = 0.93 - 0.86 * (rgb[0] / 255);
+  const c1 = 0.93 - 0.86 * (rgb[1] / 255);
+  const c2 = 0.93 - 0.86 * (rgb[2] / 255);
+  const clampByte = (v: number) =>
+    Math.max(0, Math.min(255, Math.round(v * 255)))
+      .toString(16)
+      .padStart(2, '0');
+  const r = clampByte(-0.574 * c0 + 1.43 * c1 + 0.144 * c2);
+  const g = clampByte(0.426 * c0 + 0.43 * c1 + 0.144 * c2);
+  const b = clampByte(0.426 * c0 + 1.43 * c1 - 0.856 * c2);
+  return `#${r}${g}${b}`;
+}
+
+function stripEphemeralThemeFromSketchScene<T extends HiDesignSketchCanvasProps['scene']>(
+  scene: T
+): T {
+  const appState = scene?.appState;
+  if (!appState || typeof appState !== 'object' || !('theme' in appState)) {
+    return scene;
+  }
+  const restAppState = { ...appState };
+  delete restAppState.theme;
+  return {
+    ...scene,
+    appState: restAppState,
+  };
+}
+
+interface ExcalidrawThemeableStateNode {
+  state?: { theme?: string; selectedElementIds?: Record<string, boolean> };
+  scene?: unknown;
+  setState?: (
+    updater:
+      | Record<string, unknown>
+      | ((prevState: Record<string, unknown>, props: unknown) => Record<string, unknown> | null),
+    callback?: () => void
+  ) => void;
+  __hidesignPinnedTheme?: ResolvedStudioTheme;
+  __hidesignThemeSetStatePatched?: boolean;
+}
+
+/**
+ * Synchronizes Studio's resolved theme (`'dark' | 'light'`) into a mounted Excalidraw
+ * `.excalidraw-container` via its React Fiber `stateNode` without touching `HiDesignSketchCanvas.tsx`,
+ * and guards `stateNode.setState` so internal `initializeScene()` / `api.updateScene({ appState })`
+ * calls (which default `theme` to `'light'` when `<Excalidraw theme={undefined}>`) never clobber dark mode.
+ */
+export function syncLiveExcalidrawTheme(
+  root: HTMLElement | null,
+  theme: ResolvedStudioTheme
+): boolean {
+  if (!root) return false;
+  const targetTheme: ResolvedStudioTheme = theme === 'dark' ? 'dark' : 'light';
+  const container = (root.querySelector('.excalidraw-container') ??
+    root.querySelector('.excalidraw')) as (HTMLElement & Record<string, unknown>) | null;
+  if (!container) return false;
+
+  container.classList?.toggle?.('theme--dark', targetTheme === 'dark');
+
+  const fiberKey = Object.keys(container).find((k) => k.startsWith('__reactFiber$'));
+  if (!fiberKey) return false;
+
+  let fiber = container[fiberKey] as
+    | {
+        return?: unknown;
+        stateNode?: ExcalidrawThemeableStateNode | null;
+      }
+    | null
+    | undefined;
+
+  for (let hop = 0; hop < 12 && fiber; hop += 1) {
+    const stateNode = fiber.stateNode;
+    if (
+      stateNode &&
+      typeof stateNode === 'object' &&
+      typeof stateNode.setState === 'function' &&
+      stateNode.state &&
+      typeof stateNode.state === 'object' &&
+      ('theme' in stateNode.state ||
+        'selectedElementIds' in stateNode.state ||
+        Boolean(stateNode.scene))
+    ) {
+      stateNode.__hidesignPinnedTheme = targetTheme;
+      if (!stateNode.__hidesignThemeSetStatePatched) {
+        const origSetState = stateNode.setState.bind(stateNode);
+        stateNode.__hidesignThemeSetStatePatched = true;
+        stateNode.setState = (updater, callback) => {
+          const pinned = stateNode.__hidesignPinnedTheme;
+          if (!pinned) {
+            origSetState(updater, callback);
+            return;
+          }
+          if (typeof updater === 'function') {
+            origSetState((prevState, props) => {
+              const next = updater(prevState, props);
+              if (!next || typeof next !== 'object') return next;
+              if ('theme' in next && next.theme !== pinned) {
+                return { ...next, theme: pinned };
+              }
+              return next;
+            }, callback);
+            return;
+          }
+          if (updater && typeof updater === 'object' && 'theme' in updater && updater.theme !== pinned) {
+            origSetState({ ...updater, theme: pinned }, callback);
+            return;
+          }
+          origSetState(updater, callback);
+        };
+      }
+
+      if (stateNode.state.theme !== targetTheme) {
+        stateNode.setState({ theme: targetTheme });
+      }
+      return true;
+    }
+    fiber = fiber.return as typeof fiber;
+  }
+
+  return false;
+}
+
 export const SketchCanvasHost: React.FC<SketchCanvasHostProps> = React.memo(({
   projectId,
   previewRevision,
@@ -125,12 +293,16 @@ export const SketchCanvasHost: React.FC<SketchCanvasHostProps> = React.memo(({
   onReadySelectionReader,
   scene,
   sceneRevision = '',
+  onSceneChange,
   onSave,
+  onRemoteSketchApplied,
+  onReadyExporter,
   saving = false,
   readOnly = false,
   ...restProps
 }) => {
   const { localizeNode } = useI18n();
+  const { resolvedTheme } = useStudioTheme();
   const [CanvasComp, setCanvasComp] = useState<SketchCanvasComponent | null>(() =>
     clientHydrated ? cachedSketchCanvas : null
   );
@@ -139,6 +311,23 @@ export const SketchCanvasHost: React.FC<SketchCanvasHostProps> = React.memo(({
   const lastSelectionSigRef = useRef<string>('');
   const onSelectedChangeRef = useRef(onSelectedElementIdsChange);
   onSelectedChangeRef.current = onSelectedElementIdsChange;
+  const onSceneChangeRef = useRef(onSceneChange);
+  onSceneChangeRef.current = onSceneChange;
+  const onSaveRef = useRef(onSave);
+  onSaveRef.current = onSave;
+  const onRemoteSketchAppliedRef = useRef(onRemoteSketchApplied);
+  onRemoteSketchAppliedRef.current = onRemoteSketchApplied;
+  const onReadyExporterRef = useRef(onReadyExporter);
+  onReadyExporterRef.current = onReadyExporter;
+  const hostBgColor = resolveSketchBgColor(scene.appState);
+  const darkHostBgColor = useMemo(
+    () => computeExcalidrawDarkHostBgColor(hostBgColor),
+    [hostBgColor]
+  );
+  const hostThemeVarsStyle = useMemo(
+    () => ({ '--od-sketch-dark-host-bg': darkHostBgColor }) as React.CSSProperties,
+    [darkHostBgColor]
+  );
   const mountedRef = useRef(true);
   const previewEncodeSeqRef = useRef(0);
   const effectivePreviewRev = previewRevision || sceneRevision;
@@ -261,6 +450,70 @@ export const SketchCanvasHost: React.FC<SketchCanvasHostProps> = React.memo(({
     return undefined;
   }, [CanvasComp, deferCanvasMount, onReadySelectionReader, readSelectionNow]);
 
+  const handleCleanSceneChange = useCallback(
+    (
+      nextScene: HiDesignSketchCanvasProps['scene'],
+      meta?: { isInitialSync?: boolean }
+    ) => {
+      onSceneChangeRef.current?.(stripEphemeralThemeFromSketchScene(nextScene), meta);
+    },
+    []
+  );
+
+  const handleCleanSave = useCallback(
+    (
+      nextScene: HiDesignSketchCanvasProps['scene'],
+      opts?: { auto?: boolean; keepalive?: boolean; replaceAll?: boolean }
+    ) => {
+      return onSaveRef.current?.(stripEphemeralThemeFromSketchScene(nextScene), opts);
+    },
+    []
+  );
+
+  const handleCleanRemoteSketchApplied = useCallback(
+    (
+      nextScene: HiDesignSketchCanvasProps['scene'],
+      opts?: { replaceAll?: boolean }
+    ) => {
+      onRemoteSketchAppliedRef.current?.(stripEphemeralThemeFromSketchScene(nextScene), opts);
+    },
+    []
+  );
+
+  const handleCleanReadyExporter = useCallback(
+    (handle: Parameters<NonNullable<HiDesignSketchCanvasProps['onReadyExporter']>>[0]) => {
+      if (!handle) {
+        onReadyExporterRef.current?.(null);
+        return;
+      }
+      onReadyExporterRef.current?.({
+        ...handle,
+        getLatestScene: () => stripEphemeralThemeFromSketchScene(handle.getLatestScene()),
+        applyRemoteSketchOps: (delta) => {
+          const updated = handle.applyRemoteSketchOps(delta);
+          return updated ? stripEphemeralThemeFromSketchScene(updated) : null;
+        },
+      });
+    },
+    []
+  );
+
+  useIsomorphicLayoutEffect(() => {
+    const wrapper = liveCanvasWrapperRef.current;
+    if (!wrapper || !CanvasComp || deferCanvasMount) return;
+    if (syncLiveExcalidrawTheme(wrapper, resolvedTheme)) {
+      return undefined;
+    }
+    if (typeof MutationObserver === 'undefined') return undefined;
+    const mo = new MutationObserver(() => {
+      if (syncLiveExcalidrawTheme(wrapper, resolvedTheme)) {
+        mo.disconnect();
+      }
+    });
+    mo.observe(wrapper, { childList: true, subtree: true });
+    return () => mo.disconnect();
+  }, [CanvasComp, deferCanvasMount, resolvedTheme, projectId]);
+
   useEffect(() => {
     const wrapper = liveCanvasWrapperRef.current;
     if (!wrapper || !CanvasComp || deferCanvasMount) return;
@@ -289,11 +542,14 @@ export const SketchCanvasHost: React.FC<SketchCanvasHostProps> = React.memo(({
 
   if (CanvasComp && !deferCanvasMount) {
     return (
-      <div ref={liveCanvasWrapperRef} className="h-full w-full">
+      <div ref={liveCanvasWrapperRef} className="h-full w-full" style={hostThemeVarsStyle}>
         <CanvasComp
           scene={scene}
           sceneRevision={sceneRevision}
-          onSave={onSave}
+          onSceneChange={onSceneChange ? handleCleanSceneChange : undefined}
+          onSave={onSave ? handleCleanSave : undefined}
+          onRemoteSketchApplied={onRemoteSketchApplied ? handleCleanRemoteSketchApplied : undefined}
+          onReadyExporter={onReadyExporter ? handleCleanReadyExporter : undefined}
           saving={saving}
           readOnly={readOnly}
           backdropProjectId={projectId}
@@ -311,12 +567,11 @@ export const SketchCanvasHost: React.FC<SketchCanvasHostProps> = React.memo(({
   const elementCount =
     liveElementCount > 0 ? liveElementCount : (summaryElementCount ?? 0);
   const hasContent = elementCount > 0;
-  const hostBgColor = resolveSketchBgColor(scene.appState);
 
   return localizeNode(
     <div
       className="relative isolate flex h-full w-full flex-col overflow-clip rounded-[8px] border border-black/[0.08] bg-white"
-      style={{ contain: 'layout style paint', overscrollBehavior: 'none' }}
+      style={{ ...hostThemeVarsStyle, contain: 'layout style paint', overscrollBehavior: 'none' }}
     >
       <div
         data-hidesign-top-region="sketch-stamp-bar"
