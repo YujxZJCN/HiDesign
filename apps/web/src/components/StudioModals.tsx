@@ -497,7 +497,8 @@ export const ModelSettingsModal: React.FC<{
         if (!targetBtn) {
           targetBtn = hubEl.querySelector<HTMLElement>('[data-open-add-model="true"]');
         }
-        targetBtn?.focus();
+        (hubEl as HTMLDivElement & { inert?: boolean }).inert = false;
+        targetBtn?.focus({ preventScroll: true });
       });
     }
   };
@@ -564,11 +565,18 @@ export const ModelSettingsModal: React.FC<{
       setOptimisticActiveId(null);
     }
     if (effectiveSavedModels.length === 0 && editorModal !== null) {
+      const wasAdding = editorModal.mode === 'add';
+      editorReturnFocusIdRef.current = null;
+      dismissOpenInfoTips();
       setEditorModal(null);
-      const { tab, nextDraft } = buildOnboardingDraft();
-      setAuthTab(tab);
-      setDraft(nextDraft);
-      clearFeedback();
+      if (wasAdding) {
+        cancelPendingTest();
+      } else {
+        const { tab, nextDraft } = buildOnboardingDraft();
+        setAuthTab(tab);
+        setDraft(nextDraft);
+        clearFeedback();
+      }
     } else if (
       editorModal?.mode === 'edit' &&
       !saving &&
@@ -1654,7 +1662,7 @@ export const ModelSettingsModal: React.FC<{
           data-hidesign-model-hub-dialog="true"
           onClick={(e) => e.stopPropagation()}
           className={`od-modal-max-h thin-scroll max-h-[90vh] w-full max-w-[520px] overflow-y-auto rounded-[10px] border border-black/[0.12] bg-white p-4 shadow-[0_18px_48px_rgba(24,23,21,0.16)] sm:p-5 ${
-            showChildEditorModal ? 'pointer-events-none opacity-0 select-none' : ''
+            showChildEditorModal ? 'invisible pointer-events-none opacity-0 select-none' : ''
           }`}
         >
           <div className="flex items-center justify-between border-b border-black/[0.06] pb-3">
@@ -2182,7 +2190,7 @@ export const ModelSettingsModal: React.FC<{
             aria-label={editorModal.mode === 'add' ? '新增模型' : '编辑模型'}
             data-hidesign-model-editor-dialog={editorModal.mode}
             onClick={(e) => e.stopPropagation()}
-            className="od-modal-max-h thin-scroll max-h-[90vh] w-full max-w-[480px] overflow-y-auto rounded-[10px] border border-black/[0.12] bg-white p-4 shadow-[0_18px_48px_rgba(24,23,21,0.16)] sm:p-5"
+            className="od-modal-max-h thin-scroll max-h-[90vh] w-full max-w-[520px] overflow-y-auto rounded-[10px] border border-black/[0.12] bg-white p-4 shadow-[0_18px_48px_rgba(24,23,21,0.16)] sm:p-5"
           >
             <div className="flex items-center justify-between gap-2 border-b border-black/[0.06] pb-3">
               <div className="flex min-w-0 items-center gap-1.5 text-[13.5px] font-medium text-[#181715]">
@@ -2356,11 +2364,61 @@ export const AuthModal: React.FC<{
   const [infoNotice, setInfoNotice] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const authDialogRef = useRef<HTMLDivElement | null>(null);
+  const authBackdropDirectPressRef = useRef(true);
+  const authWasOpenRef = useRef(false);
+  const authReturnFocusElRef = useRef<HTMLElement | null>(null);
+
+  if (
+    open &&
+    !authWasOpenRef.current &&
+    authReturnFocusElRef.current === null &&
+    typeof document !== 'undefined' &&
+    document.activeElement instanceof HTMLElement &&
+    document.activeElement !== document.body
+  ) {
+    authReturnFocusElRef.current = document.activeElement;
+  }
 
   const isSignedIn = Boolean(user && !user.isGuest);
+  const canDismiss = !authRequired || isSignedIn;
+
+  const restoreAuthReturnFocus = () => {
+    const prevEl = authReturnFocusElRef.current;
+    authReturnFocusElRef.current = null;
+    if (!prevEl || typeof window === 'undefined') return;
+    window.requestAnimationFrame(() => {
+      if (!prevEl.isConnected) return;
+      if (prevEl.closest('[inert], [aria-hidden="true"]')) return;
+      const active = document.activeElement;
+      if (!active || active === document.body || active === document.documentElement) {
+        prevEl.focus({ preventScroll: true });
+      }
+    });
+  };
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      if (authWasOpenRef.current) {
+        authWasOpenRef.current = false;
+        restoreAuthReturnFocus();
+      }
+      return;
+    }
+    const justOpened = !authWasOpenRef.current;
+    authWasOpenRef.current = true;
+    if (justOpened && typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('hidesign-infotip-open', { detail: '__auth_modal_open__' })
+      );
+      window.requestAnimationFrame(() => {
+        const container = authDialogRef.current;
+        if (!container) return;
+        if (document.activeElement && container.contains(document.activeElement)) return;
+        const focusables = getDialogFocusableElements(container);
+        (focusables[0] || container).focus({ preventScroll: true });
+      });
+    }
     setErr(null);
     setInfoNotice(null);
     setPassword('');
@@ -2377,22 +2435,55 @@ export const AuthModal: React.FC<{
   }, [open, effectiveMode, canRegister, caps.isFirstUserBootstrap, isSignedIn]);
 
   useEffect(() => {
-    if (!open || (authRequired && !isSignedIn)) return;
+    return () => {
+      if (authWasOpenRef.current) {
+        authWasOpenRef.current = false;
+        restoreAuthReturnFocus();
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopImmediatePropagation();
         e.stopPropagation();
-        onClose();
+        if (canDismiss) {
+          onClose();
+        }
+        return;
+      }
+      if (e.key === 'Tab') {
+        const container = authDialogRef.current;
+        if (!container) return;
+        const focusables = getDialogFocusableElements(container);
+        if (focusables.length === 0) {
+          e.preventDefault();
+          container.focus({ preventScroll: true });
+          return;
+        }
+        const first = focusables[0]!;
+        const last = focusables[focusables.length - 1]!;
+        const activeEl = document.activeElement as HTMLElement | null;
+        const inside = Boolean(activeEl && container.contains(activeEl));
+        if (e.shiftKey) {
+          if (!inside || activeEl === first) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (!inside || activeEl === last) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [open, authRequired, isSignedIn, onClose]);
+  }, [open, canDismiss, onClose]);
 
   if (!open) return null;
-
-  const canDismiss = !authRequired || isSignedIn;
 
   const handleLogoutClick = async () => {
     setErr(null);
@@ -2532,11 +2623,19 @@ export const AuthModal: React.FC<{
   return localizeNode(
     <div
       className="od-safe-modal-overlay fixed inset-0 z-[58] grid place-items-center bg-black/35 p-4"
-      onClick={() => {
+      onMouseDown={(e) => {
+        authBackdropDirectPressRef.current = e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        const direct = authBackdropDirectPressRef.current;
+        authBackdropDirectPressRef.current = true;
+        if (e.target !== e.currentTarget || !direct) return;
         if (canDismiss) onClose();
       }}
     >
       <div
+        ref={authDialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label={modalTitle}

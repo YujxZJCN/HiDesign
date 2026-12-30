@@ -1975,7 +1975,7 @@ test('Round 2 Visual & UX Polish: modal geometry, single-row toolbars, collabora
       onClose: noop,
     })
   );
-  assert.match(modelEditorModalHtml, /max-w-\[480px\]/);
+  assert.match(modelEditorModalHtml, /max-w-\[520px\]/);
   assert.match(modelEditorModalHtml, /whitespace-nowrap[^>]*>.*Test Connection/);
   assert.match(modelEditorModalHtml, /whitespace-nowrap[^>]*>.*Save Changes/);
   assertNoLeakedCjk('ModelSettingsModal Child Editor', modelEditorModalHtml);

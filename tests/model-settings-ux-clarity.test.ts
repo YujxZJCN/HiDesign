@@ -1577,10 +1577,14 @@ test('Dialog hardening SSR checks: Add-mode duplicate notice, Edit-mode Auto vis
   const childTagInAdd =
     addModalZh.match(/<div[^>]*data-hidesign-model-editor-dialog="add"[^>]*>/)?.[0] || '';
   assert.ok(hubTagInAdd.includes('max-w-[520px]'));
+  assert.ok(hubTagInAdd.includes('invisible'));
   assert.ok(hubTagInAdd.includes('opacity-0'));
   assert.ok(hubTagInAdd.includes('pointer-events-none'));
   assert.ok(hubTagInAdd.includes('aria-hidden="true"'));
-  assert.ok(childTagInAdd.includes('max-w-[480px]'));
+  assert.ok(
+    childTagInAdd.includes('max-w-[520px]'),
+    'Child editor dialog must match Hub max-w-[520px] so desktop/tablet swap has 0px horizontal width jump'
+  );
 });
 
 function findChromeBinary(): string | null {
@@ -2196,7 +2200,8 @@ test(
         const editCsDuringChild = window.getComputedStyle(editDlg);
         const noScaleTransformDuringChildOpen =
           hubCsDuringChild.transform === "none" && editCsDuringChild.transform === "none";
-        const hubFullyHiddenWhileChildOpen = hubCsDuringChild.opacity === "0";
+        const hubFullyHiddenWhileChildOpen =
+          hubCsDuringChild.opacity === "0" && hubCsDuringChild.visibility === "hidden";
         const mobileFullWidthParity =
           Math.abs(hubWidthBefore - editDlg.getBoundingClientRect().width) < 0.5;
         await new Promise((r) => setTimeout(r, 100));
@@ -2401,6 +2406,299 @@ test(
       assert.equal(chat260Check.popoverHasRoutingBanner, true);
       assert.equal(chat260Check.popoverHasQaRole, true);
       assert.equal(chat260Check.popoverHasCjk, false);
+
+      // 5. Desktop (1024px @2x) 0px horizontal rail parity (520px === 520px), scrolled Hub scrollTop & return-focus preservation,
+      //    and stacked InfoTip + Cmd+K + AuthModal focus-trap & drag-select backdrop hardening
+      const extraScrollModels = [
+        { provider: 'openai', model: 'gpt-4.1' },
+        { provider: 'openai', model: 'gpt-4o-mini' },
+        { provider: 'openai', model: 'o3-mini' },
+        { provider: 'anthropic', model: 'claude-sonnet-4-5' },
+        { provider: 'google', model: 'gemini-2.5-flash' },
+        { provider: 'deepseek', model: 'deepseek-reasoner' },
+      ];
+      for (const extra of extraScrollModels) {
+        const seedRes = await fetch(`http://127.0.0.1:${nextPort}/api/settings/byok`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            provider: extra.provider,
+            model: extra.model,
+            apiKey: 'sk-demo-000000000099',
+            setAsDefault: false,
+          }),
+        });
+        assert.equal(seedRes.ok, true);
+      }
+
+      await send('Emulation.setDeviceMetricsOverride', {
+        width: 1024,
+        height: 560,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
+      await send('Page.navigate', { url: `http://127.0.0.1:${nextPort}/` });
+      for (let i = 0; i < 60; i += 1) {
+        const readyBtn = await evalJs<boolean>(
+          `Boolean(document.querySelector("[data-hidesign-model-settings-trigger]"))`
+        );
+        if (readyBtn) break;
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      await new Promise((r) => setTimeout(r, 300));
+
+      const desktopParityAndStackCheck = await evalJs<{
+        hubDesktopWidth: number;
+        addDesktopWidth: number;
+        desktopZeroWidthJump: boolean;
+        desktopZeroLeftEdgeJump: boolean;
+        hubVisibilityHiddenDuringChild: boolean;
+        infoTipDismissedWhenCmdKOpened: boolean;
+        cmdTabWrapped: boolean;
+        cmdShiftTabWrapped: boolean;
+        cmdStayedOpenOnInputDrag: boolean;
+        focusRestoredInsideAddAfterCmdKEscape: boolean;
+        scrollBeforeEdit: number;
+        scrollPreservedAfterEditClose: boolean;
+        focusReturnedToBottomEditBtn: boolean;
+        zeroModelFallbackPreservedAddDraft: boolean;
+        authTabWrapped: boolean;
+        authShiftTabWrapped: boolean;
+        authStayedOpenOnInputDrag: boolean;
+      }>(`(async () => {
+        document.querySelector("[data-hidesign-model-settings-trigger]")?.click();
+        for (let i = 0; i < 40; i++) {
+          if (document.querySelector("[data-hidesign-model-hub-dialog=true]")) break;
+          await new Promise((r) => setTimeout(r, 80));
+        }
+        await new Promise((r) => setTimeout(r, 120));
+
+        const hub = document.querySelector("[data-hidesign-model-hub-dialog=true]");
+        if (!hub) throw new Error("Desktop Hub did not open");
+        const hubRect = hub.getBoundingClientRect();
+
+        hub.querySelector("[data-open-add-model=true]")?.click();
+        await new Promise((r) => setTimeout(r, 40));
+        const addDlg = document.querySelector('[data-hidesign-model-editor-dialog="add"]');
+        if (!addDlg) throw new Error("Desktop Add dialog did not open");
+        const addRect = addDlg.getBoundingClientRect();
+        const hubDesktopWidth = Math.round(hubRect.width);
+        const addDesktopWidth = Math.round(addRect.width);
+        const desktopZeroWidthJump = Math.abs(hubRect.width - addRect.width) < 0.5;
+        const desktopZeroLeftEdgeJump = Math.abs(hubRect.left - addRect.left) < 0.5;
+        const hubVisibilityHiddenDuringChild = window.getComputedStyle(hub).visibility === "hidden";
+
+        // Pin InfoTip inside Add dialog, then open Cmd+K -> InfoTip must dismiss, Tab must wrap inside Cmd+K, and input drag onto backdrop must NOT close Cmd+K
+        addDlg.querySelector("[data-hidesign-infotip-trigger=true]")?.click();
+        await new Promise((r) => setTimeout(r, 40));
+        const hadTipInAdd = Boolean(document.querySelector("[data-hidesign-infotip-popover=true]"));
+        const addInput = addDlg.querySelector("input");
+        addInput?.focus();
+
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true, cancelable: true }));
+        await new Promise((r) => setTimeout(r, 100));
+        const cmdDlg = document.querySelector('[data-hidesign-cmd-palette="true"]');
+        if (!cmdDlg) throw new Error("Cmd+K did not open over Add dialog");
+        const infoTipDismissedWhenCmdKOpened =
+          hadTipInAdd && !document.querySelector("[data-hidesign-infotip-popover=true]");
+
+        const cmdFocusables = [...cmdDlg.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')].filter((el) => {
+          const r = el.getBoundingClientRect();
+          return r.width > 0 || r.height > 0;
+        });
+        const firstCmd = cmdFocusables[0];
+        const lastCmd = cmdFocusables[cmdFocusables.length - 1];
+        lastCmd.focus();
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+        const cmdTabWrapped = document.activeElement === firstCmd;
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true }));
+        const cmdShiftTabWrapped = document.activeElement === lastCmd;
+
+        const cmdInput = cmdDlg.querySelector("input");
+        const cmdOverlay = cmdDlg.parentElement;
+        cmdInput.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+        cmdOverlay.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+        cmdOverlay.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+        await new Promise((r) => setTimeout(r, 60));
+        const cmdStayedOpenOnInputDrag = Boolean(document.querySelector('[data-hidesign-cmd-palette="true"]'));
+
+        // Escape once closes Cmd+K and restores focus back inside Add dialog
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        await new Promise((r) => setTimeout(r, 80));
+        const focusRestoredInsideAddAfterCmdKEscape =
+          !document.querySelector('[data-hidesign-cmd-palette="true"]') &&
+          addDlg.contains(document.activeElement);
+
+        // Escape again closes Add dialog back to Hub
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        await new Promise((r) => setTimeout(r, 80));
+
+        // Scroll Hub down, click Edit on bottom-most model, press Escape -> Hub scrollTop & button focus must stay exact
+        hub.scrollTop = 9999;
+        await new Promise((r) => setTimeout(r, 40));
+        const scrollBeforeEdit = hub.scrollTop;
+        const editBtns = [...hub.querySelectorAll("[data-edit-saved-model]")];
+        const bottomEditBtn = editBtns[editBtns.length - 1];
+        bottomEditBtn.click();
+        await new Promise((r) => setTimeout(r, 80));
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        await new Promise((r) => setTimeout(r, 80));
+        const scrollPreservedAfterEditClose =
+          scrollBeforeEdit > 80 && Math.abs(hub.scrollTop - scrollBeforeEdit) < 2;
+        const focusReturnedToBottomEditBtn = document.activeElement === bottomEditBtn;
+
+        // Mid-flight 0-model fallback race: while an async vault clear is in flight, open + Add Model and type a draft;
+        // when vaultStatus drops to 0 models mid-flight, onboarding must seamlessly preserve the typed model & API key!
+        const origFetchForClear = window.fetch;
+        window.fetch = async (input, init) => {
+          const url = typeof input === "string" ? input : input.url;
+          if (url.includes("/api/settings/byok") && init?.method === "DELETE") {
+            await new Promise((r) => setTimeout(r, 150));
+          }
+          return origFetchForClear(input, init);
+        };
+        let zeroModelFallbackPreservedAddDraft = false;
+        try {
+          const clearAllBtn = [...hub.querySelectorAll("button")].find(
+            (b) => (b.textContent || "").trim() === "Clear All"
+          );
+          clearAllBtn?.click();
+          await new Promise((r) => setTimeout(r, 30));
+          const confirmClearBtn = [...hub.querySelectorAll("button")].find(
+            (b) => (b.textContent || "").trim() === "Clear"
+          );
+          confirmClearBtn?.click();
+          await new Promise((r) => setTimeout(r, 20));
+
+          hub.querySelector("[data-open-add-model=true]")?.click();
+          await new Promise((r) => setTimeout(r, 30));
+          const addDlgRace = document.querySelector('[data-hidesign-model-editor-dialog="add"]');
+          const raceInputs = addDlgRace ? [...addDlgRace.querySelectorAll('input:not([type="checkbox"])')] : [];
+          const valSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+          if (raceInputs[0]) {
+            valSetter.call(raceInputs[0], "claude-opus-4-1");
+            raceInputs[0].dispatchEvent(new Event("input", { bubbles: true }));
+          }
+          if (raceInputs[1]) {
+            valSetter.call(raceInputs[1], "sk-demo-wip-00000999");
+            raceInputs[1].dispatchEvent(new Event("input", { bubbles: true }));
+          }
+          await new Promise((r) => setTimeout(r, 240));
+
+          const onboardingInputs = [...hub.querySelectorAll('input:not([type="checkbox"])')];
+          zeroModelFallbackPreservedAddDraft =
+            !document.querySelector("[data-hidesign-model-editor-dialog]") &&
+            window.getComputedStyle(hub).visibility === "visible" &&
+            Math.round(hub.getBoundingClientRect().width) === 520 &&
+            onboardingInputs[0]?.value === "claude-opus-4-1" &&
+            onboardingInputs[1]?.value === "sk-demo-wip-00000999";
+        } finally {
+          window.fetch = origFetchForClear;
+        }
+
+        // Trigger AuthModal via simulated 401 on Test Connection (with authRequired: false from /api/auth/me so canDismiss === true)
+        const origFetch = window.fetch;
+        window.fetch = async (input, init) => {
+          const url = typeof input === "string" ? input : input.url;
+          if (url.includes("/api/settings/byok/test")) {
+            return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401 });
+          }
+          if (url.includes("/api/auth/me")) {
+            return new Response(
+              JSON.stringify({
+                authMode: "accounts",
+                authRequired: false,
+                authCapabilities: {
+                  mode: "accounts",
+                  authRequired: false,
+                  passwordConfigured: false,
+                  allowSignup: true,
+                  inviteRequired: false,
+                  sharedWorkspace: false,
+                  proxyHeaderEnabled: false,
+                },
+              }),
+              { status: 200, headers: { "Content-Type": "application/json" } }
+            );
+          }
+          return origFetch(input, init);
+        };
+        let authTabWrapped = false;
+        let authShiftTabWrapped = false;
+        let authStayedOpenOnInputDrag = false;
+        try {
+          const testBtn = [...hub.querySelectorAll("button")].find((b) =>
+            /Test Connection/i.test(b.textContent || "")
+          );
+          testBtn?.click();
+          for (let i = 0; i < 30; i++) {
+            if (document.querySelector("[data-hidesign-auth-mode]")) break;
+            await new Promise((r) => setTimeout(r, 50));
+          }
+          await new Promise((r) => setTimeout(r, 80));
+          const authDlg = document.querySelector("[data-hidesign-auth-mode]");
+          if (authDlg) {
+            const authFocusables = [...authDlg.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')].filter((el) => {
+              const r = el.getBoundingClientRect();
+              return r.width > 0 || r.height > 0;
+            });
+            const firstAuth = authFocusables[0];
+            const lastAuth = authFocusables[authFocusables.length - 1];
+            lastAuth.focus();
+            window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+            authTabWrapped = document.activeElement === firstAuth;
+            window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true }));
+            authShiftTabWrapped = document.activeElement === lastAuth;
+
+            const authInput = authDlg.querySelector("input");
+            const authOverlay = authDlg.parentElement;
+            authInput.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+            authOverlay.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+            authOverlay.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+            await new Promise((r) => setTimeout(r, 60));
+            authStayedOpenOnInputDrag = Boolean(document.querySelector("[data-hidesign-auth-mode]"));
+          }
+        } finally {
+          window.fetch = origFetch;
+        }
+
+        return {
+          hubDesktopWidth,
+          addDesktopWidth,
+          desktopZeroWidthJump,
+          desktopZeroLeftEdgeJump,
+          hubVisibilityHiddenDuringChild,
+          infoTipDismissedWhenCmdKOpened,
+          cmdTabWrapped,
+          cmdShiftTabWrapped,
+          cmdStayedOpenOnInputDrag,
+          focusRestoredInsideAddAfterCmdKEscape,
+          scrollBeforeEdit,
+          scrollPreservedAfterEditClose,
+          focusReturnedToBottomEditBtn,
+          zeroModelFallbackPreservedAddDraft,
+          authTabWrapped,
+          authShiftTabWrapped,
+          authStayedOpenOnInputDrag,
+        };
+      })()`);
+
+      assert.equal(desktopParityAndStackCheck.hubDesktopWidth, 520);
+      assert.equal(desktopParityAndStackCheck.addDesktopWidth, 520);
+      assert.equal(desktopParityAndStackCheck.desktopZeroWidthJump, true);
+      assert.equal(desktopParityAndStackCheck.desktopZeroLeftEdgeJump, true);
+      assert.equal(desktopParityAndStackCheck.hubVisibilityHiddenDuringChild, true);
+      assert.equal(desktopParityAndStackCheck.infoTipDismissedWhenCmdKOpened, true);
+      assert.equal(desktopParityAndStackCheck.cmdTabWrapped, true);
+      assert.equal(desktopParityAndStackCheck.cmdShiftTabWrapped, true);
+      assert.equal(desktopParityAndStackCheck.cmdStayedOpenOnInputDrag, true);
+      assert.equal(desktopParityAndStackCheck.focusRestoredInsideAddAfterCmdKEscape, true);
+      assert.equal(desktopParityAndStackCheck.scrollPreservedAfterEditClose, true);
+      assert.equal(desktopParityAndStackCheck.focusReturnedToBottomEditBtn, true);
+      assert.equal(desktopParityAndStackCheck.zeroModelFallbackPreservedAddDraft, true);
+      assert.equal(desktopParityAndStackCheck.authTabWrapped, true);
+      assert.equal(desktopParityAndStackCheck.authShiftTabWrapped, true);
+      assert.equal(desktopParityAndStackCheck.authStayedOpenOnInputDrag, true);
     } finally {
       try {
         ws?.close();
