@@ -128,14 +128,56 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   const { locale, isEn, toggleLocale, t, localizeNode } = useI18n();
   const [query, setQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const lastPointerPosRef = useRef<{ x: number; y: number } | null>(null);
+  const backdropDirectPressRef = useRef(true);
+  const wasOpenRef = useRef(false);
+  const returnFocusElRef = useRef<HTMLElement | null>(null);
+  const suppressReturnFocusRef = useRef(false);
+
+  if (
+    open &&
+    !wasOpenRef.current &&
+    returnFocusElRef.current === null &&
+    typeof document !== 'undefined' &&
+    document.activeElement instanceof HTMLElement &&
+    document.activeElement !== document.body
+  ) {
+    returnFocusElRef.current = document.activeElement;
+  }
 
   useEffect(() => {
     if (open) {
+      const justOpened = !wasOpenRef.current;
+      wasOpenRef.current = true;
+      suppressReturnFocusRef.current = false;
       setQuery('');
       setActiveIdx(0);
       lastPointerPosRef.current = null;
+      if (justOpened && typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('hidesign-infotip-open', { detail: '__cmd_palette_open__' })
+        );
+      }
+      return;
+    }
+    if (wasOpenRef.current) {
+      wasOpenRef.current = false;
+      const prevEl = returnFocusElRef.current;
+      const suppressed = suppressReturnFocusRef.current;
+      returnFocusElRef.current = null;
+      suppressReturnFocusRef.current = false;
+      if (!suppressed && prevEl && typeof window !== 'undefined') {
+        window.requestAnimationFrame(() => {
+          if (!prevEl.isConnected) return;
+          if (prevEl.closest('[inert], [aria-hidden="true"]')) return;
+          const active = document.activeElement;
+          if (!active || active === document.body || active === document.documentElement) {
+            prevEl.focus({ preventScroll: true });
+          }
+        });
+      }
     }
   }, [open]);
 
@@ -652,14 +694,46 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
+      if (typeof document !== 'undefined' && document.querySelector('[data-hidesign-auth-mode]')) {
+        return;
+      }
       if (e.key === 'Escape') {
-        if (typeof document !== 'undefined' && document.querySelector('[data-hidesign-auth-mode]')) {
-          return;
-        }
         e.preventDefault();
         e.stopImmediatePropagation();
         e.stopPropagation();
         onClose();
+        return;
+      }
+      if (e.key === 'Tab') {
+        const container = dialogRef.current;
+        if (!container) return;
+        const nodes = container.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        );
+        const focusables = Array.from(nodes).filter((el) => {
+          if (el.getAttribute('aria-hidden') === 'true') return false;
+          if (el.closest('[inert], [aria-hidden="true"]')) return false;
+          const rect = el.getBoundingClientRect();
+          return rect.width > 0 || rect.height > 0 || el === document.activeElement;
+        });
+        if (focusables.length === 0) {
+          e.preventDefault();
+          container.focus({ preventScroll: true });
+          return;
+        }
+        const first = focusables[0]!;
+        const last = focusables[focusables.length - 1]!;
+        const activeEl = document.activeElement as HTMLElement | null;
+        const inside = Boolean(activeEl && container.contains(activeEl));
+        if (e.shiftKey) {
+          if (!inside || activeEl === first) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (!inside || activeEl === last) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     };
     window.addEventListener('keydown', onKey, true);
@@ -670,6 +744,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
 
   const execute = (item: CommandItem | undefined) => {
     if (!item) return;
+    suppressReturnFocusRef.current = true;
     onClose();
     item.run();
   };
@@ -677,9 +752,19 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   return localizeNode(
     <div
       className="od-safe-cmd-overlay fixed inset-0 z-[55] flex flex-col items-center bg-black/35 px-4 pt-3 pb-3 sm:pt-[min(10vh,88px)]"
-      onClick={onClose}
+      onMouseDown={(e) => {
+        backdropDirectPressRef.current = e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        const direct = backdropDirectPressRef.current;
+        backdropDirectPressRef.current = true;
+        if (e.target !== e.currentTarget || !direct) return;
+        onClose();
+      }}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label="命令面板"
