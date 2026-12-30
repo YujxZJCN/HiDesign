@@ -135,10 +135,15 @@ function findProfileByModelId(
     (p) => makeModelProfileId(p.provider, p.model, p.baseUrl) === trimmedId
   );
   if (byHashed) return byHashed;
-  // Legacy 2-segment ID fallback (`provider::model`)
+  // Legacy 2-segment ID fallback (`provider::model`) — never cross-match a distinct 3-segment gateway-hashed profile
   const parts = trimmedId.split('::');
   if (parts.length === 2) {
-    return profiles.find((p) => p.provider === parts[0] && p.model.trim() === parts[1].trim());
+    return profiles.find(
+      (p) =>
+        p.id.split('::').length === 2 &&
+        p.provider === parts[0] &&
+        p.model.trim() === parts[1].trim()
+    );
   }
   return undefined;
 }
@@ -344,9 +349,13 @@ export function computeNextVaultEntryOnSave(
         matchesProfileEndpoint(p, existing.provider, existing.model, existing.baseUrl)
       ) || existingProfiles[0]
     : undefined;
-  const editingTarget = options?.editingModelId
-    ? findProfileByModelId(existingProfiles, options.editingModelId)
+  const requestedEditingId = options?.editingModelId?.trim() || '';
+  const editingTarget = requestedEditingId
+    ? findProfileByModelId(existingProfiles, requestedEditingId)
     : undefined;
+  if (requestedEditingId && !editingTarget) {
+    throw new Error('该模型已被修改或移除，请重新打开后再试');
+  }
   const wasEditingActive = Boolean(
     editingTarget && currentActiveProfile && editingTarget.id === currentActiveProfile.id
   );
@@ -355,6 +364,11 @@ export function computeNextVaultEntryOnSave(
   const exactEndpointMatch = existingProfiles.find((p) =>
     matchesProfileEndpoint(p, cfg.provider, model, baseUrl)
   );
+  if (editingTarget && exactEndpointMatch && exactEndpointMatch.id !== editingTarget.id) {
+    throw new Error(
+      '列表中已存在相同供应商与接口地址的同名模型，请直接编辑该模型或修改名称/接口地址'
+    );
+  }
   const remainingWithoutEditing = editingTarget
     ? existingProfiles.filter((p) => p.id !== editingTarget.id)
     : existingProfiles;
@@ -404,8 +418,8 @@ export function computeNextVaultEntryOnSave(
       baseUrl && (sameBaseUrlProfile || fallbackCloudEntry)
     );
     const fallbackSource =
-      matchedProfile ||
       editingCloudSource ||
+      matchedProfile ||
       sameBaseUrlProfile ||
       sameProviderProfile ||
       (canReuseCrossProviderProxyKey ? fallbackCloudEntry : undefined);
@@ -597,9 +611,13 @@ export function resolveByokConfigFromEntry(
               matchesProfileEndpoint(p, target.provider!, target.model!, target.baseUrl)
             )
           : undefined;
-      const editingCandidate = target.editingModelId
-        ? findProfileByModelId(profiles, target.editingModelId)
+      const requestedEditingId = target.editingModelId?.trim() || '';
+      const editingCandidate = requestedEditingId
+        ? findProfileByModelId(profiles, requestedEditingId)
         : undefined;
+      if (requestedEditingId && !editingCandidate) {
+        return undefined;
+      }
       const validEditingTarget =
         editingCandidate &&
         (targetIsLocal
@@ -631,10 +649,10 @@ export function resolveByokConfigFromEntry(
                   normalizeModelProfileBaseUrl(target.baseUrl)
             ) || profiles.find((p) => p.provider === target.provider)
           : profiles.find((p) => p.provider === target.provider);
-      if (exactEndpoint) {
-        source = exactEndpoint;
-      } else if (validEditingTarget) {
+      if (validEditingTarget) {
         source = validEditingTarget;
+      } else if (exactEndpoint) {
+        source = exactEndpoint;
       } else if (sameBaseUrl) {
         source = sameBaseUrl;
       } else if (exactModel) {

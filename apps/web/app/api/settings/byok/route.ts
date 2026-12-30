@@ -79,8 +79,14 @@ export async function POST(request: Request) {
     if (body.baseUrl !== undefined && body.baseUrl !== null && typeof body.baseUrl !== 'string') {
       return NextResponse.json(
         {
-          error: '自定义 Base URL 格式不正确，请填写完整的 http(s):// 地址',
-          hint: '请填写完整的 https:// 模型接口地址（如 https://api.openai.com/v1），且不要在 URL 中嵌入账号或密码。',
+          error: localizeRequestError(
+            request,
+            '自定义 Base URL 格式不正确，请填写完整的 http(s):// 地址'
+          ),
+          hint: localizeRequestError(
+            request,
+            '请填写完整的 https:// 模型接口地址（如 https://api.openai.com/v1），且不要在 URL 中嵌入账号或密码。'
+          ),
         },
         { status: 400 }
       );
@@ -125,7 +131,13 @@ export async function POST(request: Request) {
         safeBaseUrl = await assertSafeByokBaseUrl(body.baseUrl as string | undefined);
       } catch (urlErr) {
         const diag = formatModelErrorForUser(urlErr, provider, model);
-        return NextResponse.json({ error: diag.error, hint: diag.hint }, { status: 400 });
+        return NextResponse.json(
+          {
+            error: localizeRequestError(request, diag.error),
+            hint: diag.hint ? localizeRequestError(request, diag.hint) : undefined,
+          },
+          { status: 400 }
+        );
       }
     }
     const editingModelId =
@@ -155,7 +167,7 @@ export async function POST(request: Request) {
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     const status = msg.includes('HIDESIGN_ENCRYPTION_KEY') ? 500 : 400;
-    return NextResponse.json({ error: msg }, { status });
+    return NextResponse.json({ error: localizeRequestError(request, msg) }, { status });
   }
 }
 
@@ -218,7 +230,7 @@ export async function PATCH(request: Request) {
     return NextResponse.json({ vault: enrichVault(vault) });
   } catch (err) {
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : String(err) },
+      { error: localizeRequestError(request, err instanceof Error ? err.message : String(err)) },
       { status: 400 }
     );
   }
