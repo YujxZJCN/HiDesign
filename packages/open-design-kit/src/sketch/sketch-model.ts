@@ -199,6 +199,7 @@ export const STRIPPED_EXCALIDRAW_APP_STATE_KEYS: ReadonlySet<string> = new Set<s
   'startBoundElement',
   'stats',
   'suggestedBindings',
+  'theme',
   'toast',
   'userToFollow',
   'width',
