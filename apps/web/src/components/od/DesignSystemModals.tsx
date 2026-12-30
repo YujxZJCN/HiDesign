@@ -202,7 +202,7 @@ const ColorFieldControl: React.FC<{
           aria-label={`${label}取色器`}
           value={normalizeToHex6(value, fallbackHex)}
           onChange={(e) => onChange(e.target.value)}
-          className="h-4 w-4 shrink-0 cursor-pointer rounded-[3px] border-0 bg-transparent p-0"
+          className="h-4 w-4 shrink-0 cursor-pointer rounded-[4px]"
         />
         <input
           type="text"
@@ -2075,7 +2075,7 @@ export const CreateDesignSystemModal: React.FC<{
                   type="color"
                   value={normalizeToHex6(form.accentColor, '#1d4ed8')}
                   onChange={(e) => setForm((prev) => ({ ...prev, accentColor: e.target.value }))}
-                  className="h-4 w-4 shrink-0 cursor-pointer"
+                  className="h-4 w-4 shrink-0 cursor-pointer rounded-[4px]"
                 />
                 <input
                   type="text"
@@ -2099,7 +2099,7 @@ export const CreateDesignSystemModal: React.FC<{
                   type="color"
                   value={normalizeToHex6(form.bgColor, '#ffffff')}
                   onChange={(e) => handleBgChange(e.target.value)}
-                  className="h-4 w-4 shrink-0 cursor-pointer"
+                  className="h-4 w-4 shrink-0 cursor-pointer rounded-[4px]"
                 />
                 <input
                   type="text"
@@ -2123,7 +2123,7 @@ export const CreateDesignSystemModal: React.FC<{
                   type="color"
                   value={normalizeToHex6(form.inkColor, '#181715')}
                   onChange={(e) => setForm((prev) => ({ ...prev, inkColor: e.target.value }))}
-                  className="h-4 w-4 shrink-0 cursor-pointer"
+                  className="h-4 w-4 shrink-0 cursor-pointer rounded-[4px]"
                 />
                 <input
                   type="text"

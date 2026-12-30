@@ -1215,7 +1215,7 @@ export const AccountWorkspacePanel: React.FC<AccountWorkspacePanelProps> = ({
       </div>
 
       {/* Navigation tabs */}
-      <div className="grid grid-cols-3 rounded-[7px] bg-[#f4f3ef] p-0.5 text-[12px]">
+      <div className="grid grid-cols-3 gap-0.5 rounded-[7px] bg-[#f4f3ef] p-[2px] text-[12px]">
         {(
           [
             { id: 'workspaces', label: '空间管理', icon: Building2 },

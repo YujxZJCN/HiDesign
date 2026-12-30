@@ -1046,7 +1046,7 @@ export const ExtractUrlDesignSystemModal: React.FC<{
                           type="color"
                           value={normalizeToHex6(draft[key], fb)}
                           onChange={(e) => handleDraftColorChange(key, e.target.value)}
-                          className="h-4 w-4 shrink-0 cursor-pointer"
+                          className="h-4 w-4 shrink-0 cursor-pointer rounded-[4px]"
                         />
                         <input
                           type="text"
@@ -1345,7 +1345,7 @@ export const ImportDesignSystemModal: React.FC<{
 
         <div className="thin-scroll flex-1 space-y-4 overflow-y-auto p-5 text-[12px]">
           {/* Source Mode Switcher */}
-          <div className="grid grid-cols-3 rounded-[7px] bg-[#f4f3ef] p-1">
+          <div className="grid grid-cols-3 rounded-[7px] bg-[#f4f3ef] p-[2px] gap-0.5">
             {(
               [
                 {

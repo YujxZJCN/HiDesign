@@ -218,7 +218,7 @@ const ColorSwatchInput: React.FC<ColorSwatchInputProps> = ({
       onClick={onBeginGesture}
       onChange={(e) => onScrubColor(e.target.value)}
       onBlur={onEndGesture}
-      className="h-4 w-4 cursor-pointer rounded border-0 bg-transparent p-0"
+      className="h-4 w-4 shrink-0 cursor-pointer rounded-[4px]"
     />
   );
 };
@@ -1855,7 +1855,7 @@ export const ManualEditPanel: React.FC<ManualEditPanelProps> = React.memo(({
             </label>
             <label className="space-y-1">
               <span className="text-[11px] text-[#68665f]">对齐</span>
-              <div className="grid grid-cols-3 rounded-[6px] border border-black/[0.11] bg-white p-0.5">
+              <div className="grid grid-cols-3 gap-0.5 rounded-[6px] border border-black/[0.11] bg-white p-[2px]">
                 {(
                   [
                     { id: 'left', icon: <AlignLeft className="h-3 w-3" /> },
@@ -1867,7 +1867,7 @@ export const ManualEditPanel: React.FC<ManualEditPanelProps> = React.memo(({
                     key={a.id}
                     type="button"
                     onClick={() => updateStyle('textAlign', a.id, true)}
-                    className={`grid place-items-center rounded py-1 ${
+                    className={`grid place-items-center rounded-[3px] py-1 ${
                       styles.textAlign === a.id
                         ? 'bg-[#181715] text-white'
                         : 'text-[#68665f] hover:bg-[#f4f3ef]'
@@ -2334,7 +2334,7 @@ export const ManualEditPanel: React.FC<ManualEditPanelProps> = React.memo(({
 
             <div className="flex items-center justify-between gap-1.5 text-[10.5px]">
               <span className="text-[#8a8880]">插入位置（可拖入画布）</span>
-              <div className="inline-flex rounded-[5px] border border-black/[0.09] bg-[#f4f3ef] p-0.5">
+              <div className="inline-flex gap-0.5 rounded-[6px] border border-black/[0.09] bg-[#f4f3ef] p-[2px]">
                 {(
                   [
                     { id: 'before', label: '前方' },
@@ -2346,7 +2346,7 @@ export const ManualEditPanel: React.FC<ManualEditPanelProps> = React.memo(({
                     key={pOpt.id}
                     type="button"
                     onClick={() => setInsertPos(pOpt.id)}
-                    className={`rounded-[4px] px-1.5 py-0.5 text-[10px] transition ${
+                    className={`rounded-[3px] px-1.5 py-0.5 text-[10px] transition ${
                       insertPos === pOpt.id
                         ? 'bg-white font-medium text-[#181715] shadow-xs'
                         : 'text-[#68665f] hover:text-[#181715]'

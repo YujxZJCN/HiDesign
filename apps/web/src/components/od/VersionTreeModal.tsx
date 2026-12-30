@@ -2300,7 +2300,7 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
           </div>
 
           {/* Mobile/Tablet Pane Switcher (< lg) */}
-          <div className="inline-flex rounded-[7px] bg-[#f4f3ef] p-0.5 text-[11.5px] lg:hidden">
+          <div className="inline-flex gap-0.5 rounded-[7px] bg-[#f4f3ef] p-[2px] text-[11.5px] lg:hidden">
             <button
               type="button"
               onClick={() => setMobileTab('tree')}
@@ -2558,7 +2558,7 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
                 <div
                   role="group"
                   aria-label="按内容阶段筛选"
-                  className="inline-flex h-6 shrink-0 items-center rounded-[6px] bg-[#f4f3ef] p-0.5"
+                  className="inline-flex h-6 shrink-0 items-center gap-0.5 rounded-[6px] bg-[#f4f3ef] p-[2px]"
                 >
                   {(
                     [
@@ -3634,7 +3634,7 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
                               ref={moreMenuPanelRef}
                               role="menu"
                               data-version-more-menu="true"
-                              className="thin-scroll absolute top-full right-0 z-40 mt-1 min-w-44 w-max whitespace-nowrap overflow-y-auto rounded-[8px] border border-black/[0.12] bg-white p-1 text-[11.5px] shadow-[0_12px_32px_rgba(24,23,21,0.16)]"
+                              className="thin-scroll absolute top-full right-0 z-40 mt-1 min-w-44 w-max whitespace-nowrap overflow-y-auto rounded-[9px] border border-black/[0.12] bg-white p-1 text-[11.5px] shadow-[0_12px_32px_rgba(24,23,21,0.16)]"
                             >
                               {onUpdateVersion && (
                                 <button
@@ -3990,7 +3990,7 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
                     <div
                       role="tablist"
                       aria-label="版本检视模式"
-                      className="inline-flex rounded-[7px] bg-[#ebe9e3] p-0.5"
+                      className="inline-flex gap-0.5 rounded-[7px] bg-[#ebe9e3] p-[2px]"
                     >
                       <button
                         type="button"
@@ -4066,7 +4066,7 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
                         />
                         <div
                           data-compare-submode-group="true"
-                          className="inline-flex rounded-[6px] border border-black/[0.09] bg-white p-0.5"
+                          className="inline-flex gap-0.5 rounded-[6px] border border-black/[0.09] bg-white p-[2px]"
                         >
                           {selectedKind === 'sketch' && (
                             <button
@@ -4075,7 +4075,7 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
                                 lastSketchCompareModeRef.current = 'overlay';
                                 setViewMode('overlay');
                               }}
-                              className={`inline-flex items-center gap-1 whitespace-nowrap rounded-[4px] px-2 py-0.5 text-[10.5px] transition ${
+                              className={`inline-flex items-center gap-1 whitespace-nowrap rounded-[3px] px-2 py-0.5 text-[10.5px] transition ${
                                 viewMode === 'overlay'
                                   ? 'bg-[#181715] font-medium text-white'
                                   : 'text-[#68665f] hover:text-[#181715]'
@@ -4095,7 +4095,7 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
                               }
                               setViewMode('split');
                             }}
-                            className={`inline-flex items-center gap-1 whitespace-nowrap rounded-[4px] px-2 py-0.5 text-[10.5px] transition ${
+                            className={`inline-flex items-center gap-1 whitespace-nowrap rounded-[3px] px-2 py-0.5 text-[10.5px] transition ${
                               viewMode === 'split'
                                 ? 'bg-[#181715] font-medium text-white'
                                 : 'text-[#68665f] hover:text-[#181715]'
@@ -4114,7 +4114,7 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
                               }
                               setViewMode('slider');
                             }}
-                            className={`inline-flex items-center gap-1 whitespace-nowrap rounded-[4px] px-2 py-0.5 text-[10.5px] transition ${
+                            className={`inline-flex items-center gap-1 whitespace-nowrap rounded-[3px] px-2 py-0.5 text-[10.5px] transition ${
                               viewMode === 'slider'
                                 ? 'bg-[#181715] font-medium text-white'
                                 : 'text-[#68665f] hover:text-[#181715]'
@@ -4269,7 +4269,7 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
                               {/* 1. Viewport Preset */}
                               <div>
                                 <div className="mb-1 text-[10.5px] text-[#8a8880]">视口尺寸</div>
-                                <div className="grid grid-cols-3 gap-1 rounded-[6px] bg-[#f4f3ef] p-0.5">
+                                <div className="grid grid-cols-3 gap-0.5 rounded-[6px] bg-[#f4f3ef] p-[2px]">
                                   {(
                                     [
                                       { id: 'desktop', label: '桌面', icon: Monitor, title: '桌面视图 (1280px)' },
@@ -4285,7 +4285,7 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
                                         type="button"
                                         onClick={() => setViewport(vp.id)}
                                         title={vp.title}
-                                        className={`inline-flex items-center justify-center gap-1 rounded-[5px] py-1 text-[11px] transition ${
+                                        className={`inline-flex items-center justify-center gap-1 rounded-[4px] py-1 text-[11px] transition ${
                                           active
                                             ? 'bg-white font-medium text-[#181715] shadow-xs'
                                             : 'text-[#68665f] hover:text-[#181715]'
@@ -4319,7 +4319,7 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
                                     </span>
                                   )}
                                 </div>
-                                <div className="grid grid-cols-4 gap-1 rounded-[6px] bg-[#f4f3ef] p-0.5">
+                                <div className="grid grid-cols-4 gap-0.5 rounded-[6px] bg-[#f4f3ef] p-[2px]">
                                   {PREVIEW_STATE_OPTIONS.map((st) => {
                                     const active = previewViewState === st.id;
                                     const hasNative =
@@ -4337,7 +4337,7 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
                                         type="button"
                                         aria-pressed={active}
                                         onClick={() => setPreviewViewState(st.id)}
-                                        className={`inline-flex items-center justify-center gap-1 rounded-[5px] py-1 text-[11px] transition ${
+                                        className={`inline-flex items-center justify-center gap-1 rounded-[4px] py-1 text-[11px] transition ${
                                           active
                                             ? 'bg-white font-medium text-[#181715] shadow-xs'
                                             : 'text-[#68665f] hover:text-[#181715]'
@@ -4361,7 +4361,7 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
                                 <div className="mb-1 text-[10.5px] text-[#8a8880]">
                                   主题明暗（规范默认：{resolvedThemeInfo.dsIsNativeDark ? '深色' : '浅色'}）
                                 </div>
-                                <div className="grid grid-cols-3 gap-1 rounded-[6px] bg-[#f4f3ef] p-0.5">
+                                <div className="grid grid-cols-3 gap-0.5 rounded-[6px] bg-[#f4f3ef] p-[2px]">
                                   {PREVIEW_THEME_OPTIONS.map((opt) => {
                                     const active = previewThemePolarity === opt.id;
                                     return (
@@ -4371,7 +4371,7 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
                                         aria-pressed={active}
                                         onClick={() => setPreviewThemePolarity(opt.id)}
                                         title={opt.title}
-                                        className={`inline-flex items-center justify-center gap-1 rounded-[5px] py-1 text-[11px] transition ${
+                                        className={`inline-flex items-center justify-center gap-1 rounded-[4px] py-1 text-[11px] transition ${
                                           active
                                             ? 'bg-white font-medium text-[#181715] shadow-xs'
                                             : 'text-[#68665f] hover:text-[#181715]'

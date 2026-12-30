@@ -1122,7 +1122,7 @@ export const ModelSettingsModal: React.FC<{
           }
         }}
       >
-        <div className="grid grid-cols-2 rounded-[7px] bg-[#f1f0ec] p-0.5 text-[12px]">
+        <div className="grid grid-cols-2 gap-0.5 rounded-[7px] bg-[#f1f0ec] p-[2px] text-[12px]">
           <button
             type="button"
             data-model-mode-tab="cloud"
@@ -2905,7 +2905,7 @@ export const AuthModal: React.FC<{
               </div>
             )}
             {canRegister ? (
-              <div className="grid grid-cols-2 rounded-[7px] bg-[#f4f3ef] p-0.5">
+              <div className="grid grid-cols-2 gap-0.5 rounded-[7px] bg-[#f4f3ef] p-[2px]">
                 <button
                   type="button"
                   onClick={() => {
@@ -4542,11 +4542,11 @@ export const ShareHandoffModal: React.FC<{
             ) : hasExportableHtml ? (
               <div className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
-                  <div className="inline-flex rounded-[6px] border border-black/[0.08] bg-[#f4f3ef] p-0.5 text-[11px]">
+                  <div className="inline-flex gap-0.5 rounded-[6px] border border-black/[0.08] bg-[#f4f3ef] p-[2px] text-[11px]">
                     <button
                       type="button"
                       onClick={() => setReactCodeMode('nextjs')}
-                      className={`rounded-[5px] px-2.5 py-0.5 transition ${
+                      className={`rounded-[3px] px-2.5 py-0.5 transition ${
                         reactCodeMode === 'nextjs'
                           ? 'bg-white font-medium text-[#181715] shadow-xs'
                           : 'text-[#68665f] hover:text-[#181715]'
@@ -4557,7 +4557,7 @@ export const ShareHandoffModal: React.FC<{
                     <button
                       type="button"
                       onClick={() => setReactCodeMode('standalone')}
-                      className={`rounded-[5px] px-2.5 py-0.5 transition ${
+                      className={`rounded-[3px] px-2.5 py-0.5 transition ${
                         reactCodeMode === 'standalone'
                           ? 'bg-white font-medium text-[#181715] shadow-xs'
                           : 'text-[#68665f] hover:text-[#181715]'
@@ -4770,11 +4770,11 @@ export const ShareHandoffModal: React.FC<{
                       ? '已内联当前设计规范 tokens.css、主题微调与离线跨页跳转脚本（与下载单页 HTML 一致）'
                       : '当前页面的纯原始 HTML 源码（不含注入样式）'}
                   </span>
-                  <div className="inline-flex shrink-0 rounded-[6px] border border-black/[0.08] bg-[#f4f3ef] p-0.5 text-[11px]">
+                  <div className="inline-flex shrink-0 gap-0.5 rounded-[6px] border border-black/[0.08] bg-[#f4f3ef] p-[2px] text-[11px]">
                     <button
                       type="button"
                       onClick={() => setHtmlCodeMode('standalone')}
-                      className={`shrink-0 whitespace-nowrap rounded-[5px] px-2 py-0.5 transition ${
+                      className={`shrink-0 whitespace-nowrap rounded-[3px] px-2 py-0.5 transition ${
                         htmlCodeMode === 'standalone'
                           ? 'bg-white font-medium text-[#181715] shadow-xs'
                           : 'text-[#68665f] hover:text-[#181715]'
@@ -4785,7 +4785,7 @@ export const ShareHandoffModal: React.FC<{
                     <button
                       type="button"
                       onClick={() => setHtmlCodeMode('raw')}
-                      className={`shrink-0 whitespace-nowrap rounded-[5px] px-2 py-0.5 transition ${
+                      className={`shrink-0 whitespace-nowrap rounded-[3px] px-2 py-0.5 transition ${
                         htmlCodeMode === 'raw'
                           ? 'bg-white font-medium text-[#181715] shadow-xs'
                           : 'text-[#68665f] hover:text-[#181715]'
@@ -5398,7 +5398,7 @@ export const CritiqueDrawer: React.FC<{
           )}
 
           <div className="flex items-center justify-between text-[10.5px]">
-            <div className="inline-flex items-center rounded-[5px] bg-[#f4f3ef] p-0.5">
+            <div className="inline-flex items-center gap-0.5 rounded-[6px] bg-[#f4f3ef] p-[2px]">
               <button
                 type="button"
                 onClick={() => setFilterMode('all')}

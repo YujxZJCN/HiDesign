@@ -10157,11 +10157,11 @@ export const OpenDesignApp: React.FC<{
                   data-hidesign-top-region="mobile-switcher"
                   className="flex h-9 shrink-0 items-center justify-between border-b border-black/[0.06] bg-[#f8f8f7] px-2.5"
                 >
-                  <div className="grid grid-cols-2 rounded-[6px] bg-black/[0.06] p-0.5 text-[12px]">
+                  <div className="grid h-7 grid-cols-2 gap-0.5 rounded-[6px] bg-black/[0.06] p-[2px] text-[12px]">
                     <button
                       type="button"
                       onClick={() => setMobilePane('chat')}
-                      className={`inline-flex items-center justify-center gap-1.5 rounded-[5px] px-3 py-0.5 transition ${
+                      className={`inline-flex h-full items-center justify-center gap-1.5 rounded-[4px] px-3 transition ${
                         mobilePane === 'chat'
                           ? 'bg-white font-medium text-[#141413] shadow-xs'
                           : 'text-[#666560]'
@@ -10175,7 +10175,7 @@ export const OpenDesignApp: React.FC<{
                     <button
                       type="button"
                       onClick={() => setMobilePane('canvas')}
-                      className={`rounded-[5px] px-3 py-0.5 transition ${
+                      className={`inline-flex h-full items-center justify-center rounded-[4px] px-3 transition ${
                         mobilePane === 'canvas'
                           ? 'bg-white font-medium text-[#141413] shadow-xs'
                           : 'text-[#666560]'

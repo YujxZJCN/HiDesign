@@ -2885,7 +2885,7 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
       <div
         data-flow-hud="true"
         style={{ right: 12 + safeInsetRight }}
-        className="absolute bottom-3 z-20 inline-flex items-center gap-1 rounded-[8px] border border-black/[0.12] bg-white/95 p-1 text-[11.5px] shadow-[0_6px_18px_rgba(24,23,21,0.1)]"
+        className="absolute bottom-3 z-20 inline-flex items-center gap-1 rounded-[9px] border border-black/[0.12] bg-white/95 p-1 text-[11.5px] shadow-[0_6px_18px_rgba(24,23,21,0.1)]"
       >
         <button
           type="button"

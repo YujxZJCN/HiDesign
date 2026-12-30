@@ -195,7 +195,7 @@ export const MentionTextarea: React.FC<MentionTextareaProps> = ({
           role="listbox"
           aria-label="选择要 @提醒 的成员"
           data-hidesign-mention-menu="true"
-          className="thin-scroll mt-1.5 max-h-36 overflow-y-auto rounded-[8px] border border-black/[0.12] bg-white p-1 shadow-[0_6px_18px_rgba(20,20,19,0.1)]"
+          className="thin-scroll mt-1.5 max-h-36 overflow-y-auto rounded-[9px] border border-black/[0.12] bg-white p-1 shadow-[0_6px_18px_rgba(20,20,19,0.1)]"
         >
           <div className="px-2 py-1 text-[10px] font-medium text-[#8a8880]">
             选择要 @提醒 的空间成员
@@ -237,7 +237,7 @@ export const MentionTextarea: React.FC<MentionTextareaProps> = ({
               onMouseDown={(e) => {
                 e.preventDefault();
               }}
-              className={`flex w-full items-center justify-between gap-2 rounded-[6px] px-2 py-1.5 text-left text-[11.5px] transition ${
+              className={`flex w-full items-center justify-between gap-2 rounded-[5px] px-2 py-1.5 text-left text-[11.5px] transition ${
                 idx === activeIdx ? 'bg-[#f4f3ef] text-[#181715]' : 'text-[#3d3c37] hover:bg-[#faf9f6]'
               }`}
             >
