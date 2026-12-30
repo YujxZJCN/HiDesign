@@ -2702,12 +2702,14 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
       if (activeTextEdit) finishActiveTextEdit(true);
       setSelectedTarget(selId);
       if (!selId) {
+        canvasInteractionFocused = false;
         clearGuidesLayer();
         if (ev.data.emitSelect) {
           postToParent({ type: 'od-edit-background' });
         }
       } else {
         var selEl = findById(selId);
+        canvasInteractionFocused = isCanvasOrHotkeyCaptureNode(selEl);
         if (selEl && ev.data.scrollIntoView && typeof selEl.getBoundingClientRect === 'function') {
           try {
             var pNode = selEl.parentElement;
@@ -3079,7 +3081,34 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
     }
     return false;
   }
+  var canvasInteractionFocused = false;
+  var lastLockOrFsExitAt = 0;
+  function isCanvasOrHotkeyCaptureNode(node){
+    return !!(
+      node &&
+      (node.tagName === 'CANVAS' ||
+        (node.closest && node.closest('canvas,[data-hidesign-hotkey-capture="true"]')))
+    );
+  }
+  function onLockOrFsTransition(){
+    if (!document.pointerLockElement && !document.fullscreenElement && !document.webkitFullscreenElement) {
+      lastLockOrFsExitAt = Date.now();
+    }
+  }
+  document.addEventListener('pointerlockchange', onLockOrFsTransition, true);
+  document.addEventListener('fullscreenchange', onLockOrFsTransition, true);
+  document.addEventListener('webkitfullscreenchange', onLockOrFsTransition, true);
+  function hasActiveOrJustExitedLockOrFs(){
+    if (document.pointerLockElement || document.fullscreenElement || document.webkitFullscreenElement) {
+      return true;
+    }
+    return lastLockOrFsExitAt > 0 && Date.now() - lastLockOrFsExitAt < 180;
+  }
+  document.addEventListener('mousedown', function(ev){
+    canvasInteractionFocused = isCanvasOrHotkeyCaptureNode(ev && ev.target);
+  }, true);
   document.addEventListener('pointerdown', function(ev){
+    canvasInteractionFocused = isCanvasOrHotkeyCaptureNode(ev && ev.target);
     if (!enabled || inspectOnly || activeTextEdit) return;
     lastPointerType = String(ev.pointerType || '');
     clearTouchDblTapSuppression();
@@ -3311,12 +3340,15 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
     if (!enabled || inspectOnly) return;
     if (ev.isComposing || ev.keyCode === 229) return;
     if (ev.defaultPrevented) return;
-    if (document.pointerLockElement || document.fullscreenElement || document.webkitFullscreenElement) return;
+    if (hasActiveOrJustExitedLockOrFs()) return;
     var t = ev.target;
     var activeEl = document.activeElement;
+    var selTargetEl = selectedTargetId ? findById(selectedTargetId) : null;
     var isCanvasFocus =
-      (t && (t.tagName === 'CANVAS' || (t.closest && t.closest('canvas,[data-hidesign-hotkey-capture="true"]')))) ||
-      (activeEl && (activeEl.tagName === 'CANVAS' || (activeEl.closest && activeEl.closest('canvas,[data-hidesign-hotkey-capture="true"]'))));
+      canvasInteractionFocused ||
+      isCanvasOrHotkeyCaptureNode(t) ||
+      isCanvasOrHotkeyCaptureNode(activeEl) ||
+      isCanvasOrHotkeyCaptureNode(selTargetEl);
     if (isCanvasFocus) return;
     var inNativeField =
       !activeTextEdit &&

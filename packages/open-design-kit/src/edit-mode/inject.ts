@@ -140,13 +140,13 @@ export function buildPrototypeSandboxCspContent(opts?: {
   if (opts?.allowExternalAssets) {
     return [
       "default-src 'none'",
-      "script-src 'unsafe-inline' 'unsafe-eval' blob: https:",
-      'worker-src blob:',
+      "script-src 'unsafe-inline' 'unsafe-eval' blob: https: data:",
+      'worker-src blob: data:',
       "style-src 'unsafe-inline' https:",
       'font-src data: blob: https:',
       'img-src data: blob: https: http:',
       'media-src data: blob: https: http:',
-      'connect-src https: data: blob:',
+      'connect-src https: data: blob: wss:',
       "frame-src 'none'",
       "object-src 'none'",
       "base-uri 'none'",
@@ -2390,11 +2390,12 @@ function buildHiDesignRuntimeBridgeScript(
           if (!isAuditElementVisible(cv, ccs)) continue;
           var cr = cv.getBoundingClientRect();
           if (cr.width <= 0 || cr.height <= 0) continue;
-          if (vw > 0 && vh > 0 && cr.width >= vw * 0.7 && cr.height >= vh * 0.5) return true;
+          if (vw > 0 && vh > 0 && cr.width >= vw * 0.7 && cr.height >= Math.min(vh * 0.5, 280) && tables.length === 0) return true;
+          if (vw > 0 && vh > 0 && cr.width >= vw * 0.85 && cr.height >= vh * 0.5) return true;
           if (lockedVp && cr.width >= 240 && cr.height >= 200 && tables.length === 0) return true;
           var attrW = parseInt(cv.getAttribute('width') || '0', 10) || 0;
           var attrH = parseInt(cv.getAttribute('height') || '0', 10) || 0;
-          if (attrW >= 480 && attrH >= 270 && tables.length === 0 && (lockedVp || cr.width > vw)) return true;
+          if (attrW >= 280 && attrH >= 240 && tables.length === 0 && (lockedVp || cr.width > vw || cr.right > vw + 4)) return true;
         }
         return false;
       })();
@@ -2656,6 +2657,16 @@ function buildHiDesignRuntimeBridgeScript(
   }
 
   // Forward Escape from inside sandboxed iframe to parent so tool modes & deck exit work seamlessly without hijacking game/canvas Undo/Redo shortcuts
+  var lastIframeLockOrFsExitAt = 0;
+  function onIframeLockOrFsChange() {
+    if (!document.pointerLockElement && !document.fullscreenElement && !document.webkitFullscreenElement) {
+      lastIframeLockOrFsExitAt = Date.now();
+    }
+  }
+  document.addEventListener('pointerlockchange', onIframeLockOrFsChange, true);
+  document.addEventListener('fullscreenchange', onIframeLockOrFsChange, true);
+  document.addEventListener('webkitfullscreenchange', onIframeLockOrFsChange, true);
+
   window.addEventListener('keydown', function (ev) {
     if (ev.isComposing || ev.keyCode === 229) return;
     var t = ev.target;
@@ -2663,6 +2674,7 @@ function buildHiDesignRuntimeBridgeScript(
     if (ev.key === 'Escape') {
       if (inInput || ev.defaultPrevented) return;
       if (document.pointerLockElement || document.fullscreenElement || document.webkitFullscreenElement) return;
+      if (lastIframeLockOrFsExitAt > 0 && Date.now() - lastIframeLockOrFsExitAt < 180) return;
       postParent({ type: 'HIDESIGN_IFRAME_ESCAPE' });
     }
   });
@@ -4962,8 +4974,11 @@ export function formatSelfHealPromptFromTelemetry(
   }
 
   if (locale === 'en') {
+    const hasMobileOverflow = Boolean(telemetry.mobileOverflow && telemetry.mobileOverflow.overflowPx > 4);
     return {
-      displayContent: `Auto-healing ${total} first-frame runtime / WCAG / 390px layout ${total === 1 ? 'issue' : 'issues'} in ${filePath}`,
+      displayContent: hasMobileOverflow
+        ? `Auto-healing ${total} first-frame runtime / WCAG / 390px layout ${total === 1 ? 'issue' : 'issues'} in ${filePath}`
+        : `Auto-healing ${total} first-frame runtime / WCAG ${total === 1 ? 'issue' : 'issues'} in ${filePath}`,
       prompt: [
         `First-frame sandbox telemetry detected ${total} issue(s) on \`${filePath}\`. Apply targeted fixes using \`patch_html\` (do NOT strip existing interactive features or design tokens):`,
         '',

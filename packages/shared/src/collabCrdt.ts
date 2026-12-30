@@ -1,14 +1,15 @@
-import type {
-  ArtifactVersionRecord,
-  GenUIDecisionOption,
-  GenUIDecisionSurface,
-  ProductGraph,
-  ProjectCommentRecord,
-  ProjectRecord,
-  ScreenSpec,
-  StageMode,
-  TensionCard,
-  WorkspaceRole,
+import {
+  normalizePrototypeArchitecture,
+  type ArtifactVersionRecord,
+  type GenUIDecisionOption,
+  type GenUIDecisionSurface,
+  type ProductGraph,
+  type ProjectCommentRecord,
+  type ProjectRecord,
+  type ScreenSpec,
+  type StageMode,
+  type TensionCard,
+  type WorkspaceRole,
 } from './index';
 import { sanitizePersistedSketchAppState } from './sketchSanitizer';
 
@@ -2063,7 +2064,7 @@ export function mergeProductGraphThreeWay(
     return outWf;
   })();
 
-  // PrototypeConfig field-by-field 3-way merge (`architecture` & `entryFilePath`)
+  // PrototypeConfig field-by-field 3-way merge (`architecture`, `entryFilePath`, `allowExternalAssets`)
   const mergedPrototypeConfig = ((): ProductGraph['prototypeConfig'] => {
     const baseCfg = baseGraph.prototypeConfig;
     const curCfg = currentGraph.prototypeConfig;
@@ -2074,8 +2075,10 @@ export function mergeProductGraphThreeWay(
     if (!curChanged) return incCfg;
     if (!incCfg) return undefined;
     if (!curCfg) return incCfg;
-    const nextArch =
-      incCfg.architecture !== baseCfg?.architecture ? incCfg.architecture : curCfg.architecture;
+    const baseArch = normalizePrototypeArchitecture(baseCfg?.architecture);
+    const incArch = normalizePrototypeArchitecture(incCfg.architecture);
+    const curArch = normalizePrototypeArchitecture(curCfg.architecture);
+    const nextArch = incArch !== baseArch ? incArch : curArch;
     const nextEntry =
       incCfg.entryFilePath !== baseCfg?.entryFilePath
         ? incCfg.entryFilePath
