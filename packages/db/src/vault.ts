@@ -313,6 +313,13 @@ export function pgRowToStoredVaultEntry(row: PgVaultRowShape): StoredVaultEntry 
   };
 }
 
+export interface SaveVaultEntryOptions {
+  /** When editing an existing saved profile, update or replace this profile ID in place */
+  editingModelId?: string;
+  /** Whether the saved profile should become the workspace's active Default model */
+  setAsDefault?: boolean;
+}
+
 /**
  * Pure multi-model save state transition shared identically by PostgreSQL and local JSON vaults.
  */
@@ -320,7 +327,8 @@ export function computeNextVaultEntryOnSave(
   workspaceId: string,
   existing: StoredVaultEntry | undefined,
   cfg: ByokProviderConfig,
-  nowIso = new Date().toISOString()
+  nowIso = new Date().toISOString(),
+  options?: SaveVaultEntryOptions
 ): StoredVaultEntry | null {
   const isLocal = isLocalCliProvider(cfg.provider);
   const key = isLocal ? '' : (cfg.apiKey || '').trim();
@@ -331,12 +339,26 @@ export function computeNextVaultEntryOnSave(
   const visionOverride =
     typeof cfg.visionSupported === 'boolean' ? cfg.visionSupported : undefined;
   const existingProfiles = existing ? getNormalizedStoredProfiles(existing) : [];
+  const currentActiveProfile = existing
+    ? existingProfiles.find((p) =>
+        matchesProfileEndpoint(p, existing.provider, existing.model, existing.baseUrl)
+      ) || existingProfiles[0]
+    : undefined;
+  const editingTarget = options?.editingModelId
+    ? findProfileByModelId(existingProfiles, options.editingModelId)
+    : undefined;
+  const wasEditingActive = Boolean(
+    editingTarget && currentActiveProfile && editingTarget.id === currentActiveProfile.id
+  );
   const baseUrl = isLocal ? undefined : cfg.baseUrl?.trim() || undefined;
   const legacyId = `${cfg.provider}::${model}`;
   const exactEndpointMatch = existingProfiles.find((p) =>
     matchesProfileEndpoint(p, cfg.provider, model, baseUrl)
   );
-  const legacyIdOccupiedByOtherGateway = existingProfiles.some(
+  const remainingWithoutEditing = editingTarget
+    ? existingProfiles.filter((p) => p.id !== editingTarget.id)
+    : existingProfiles;
+  const legacyIdOccupiedByOtherGateway = remainingWithoutEditing.some(
     (p) => p.id === legacyId && !matchesProfileEndpoint(p, cfg.provider, model, baseUrl)
   );
   const targetId = exactEndpointMatch
@@ -357,23 +379,33 @@ export function computeNextVaultEntryOnSave(
       (p) => !isKeylessStoredSecret(p.provider, p.encryptedApiKey)
     );
     const matchedProfile = existingCloudProfiles.find((p) => p.id === targetId);
+    const editingCloudSource =
+      editingTarget &&
+      !isKeylessStoredSecret(editingTarget.provider, editingTarget.encryptedApiKey) &&
+      (editingTarget.provider === cfg.provider || Boolean(baseUrl))
+        ? editingTarget
+        : undefined;
     const sameBaseUrlProfile = baseUrl
       ? existingCloudProfiles.find(
           (p) => normalizeModelProfileBaseUrl(p.baseUrl) === normalizeModelProfileBaseUrl(baseUrl)
         )
       : undefined;
-    const sameProviderProfile = existingCloudProfiles.find(
-      (p) =>
-        p.provider === cfg.provider &&
-        normalizeModelProfileBaseUrl(p.baseUrl) === normalizeModelProfileBaseUrl(baseUrl)
-    ) || existingCloudProfiles.find((p) => p.provider === cfg.provider);
+    const sameProviderProfile =
+      existingCloudProfiles.find(
+        (p) =>
+          p.provider === cfg.provider &&
+          normalizeModelProfileBaseUrl(p.baseUrl) === normalizeModelProfileBaseUrl(baseUrl)
+      ) || existingCloudProfiles.find((p) => p.provider === cfg.provider);
     const fallbackCloudEntry =
       existing && !isKeylessStoredSecret(existing.provider, existing.encryptedApiKey)
         ? existing
         : existingCloudProfiles[0];
-    const canReuseCrossProviderProxyKey = Boolean(baseUrl && (sameBaseUrlProfile || fallbackCloudEntry));
+    const canReuseCrossProviderProxyKey = Boolean(
+      baseUrl && (sameBaseUrlProfile || fallbackCloudEntry)
+    );
     const fallbackSource =
       matchedProfile ||
+      editingCloudSource ||
       sameBaseUrlProfile ||
       sameProviderProfile ||
       (canReuseCrossProviderProxyKey ? fallbackCloudEntry : undefined);
@@ -391,8 +423,36 @@ export function computeNextVaultEntryOnSave(
 
   const inheritWorkspaceFailoverDisabled =
     !exactEndpointMatch &&
+    !editingTarget &&
     existingProfiles.length > 0 &&
     existingProfiles.every((p) => Boolean(p.failoverDisabled));
+
+  const hasFastRole =
+    exactEndpointMatch?.routingRole === 'fast' ||
+    exactEndpointMatch?.routingRole === 'both' ||
+    editingTarget?.routingRole === 'fast' ||
+    editingTarget?.routingRole === 'both';
+  const hasFlagshipRole =
+    exactEndpointMatch?.routingRole === 'flagship' ||
+    exactEndpointMatch?.routingRole === 'both' ||
+    editingTarget?.routingRole === 'flagship' ||
+    editingTarget?.routingRole === 'both';
+  const mergedRoutingRole: ModelRoutingRole | undefined =
+    hasFastRole && hasFlagshipRole
+      ? 'both'
+      : hasFastRole
+        ? 'fast'
+        : hasFlagshipRole
+          ? 'flagship'
+          : undefined;
+  const preservedFailoverDisabled =
+    typeof exactEndpointMatch?.failoverDisabled === 'boolean'
+      ? exactEndpointMatch.failoverDisabled
+      : typeof editingTarget?.failoverDisabled === 'boolean'
+        ? editingTarget.failoverDisabled
+        : inheritWorkspaceFailoverDisabled
+          ? true
+          : undefined;
 
   const nextProfile: StoredModelProfile = {
     id: targetId,
@@ -402,16 +462,52 @@ export function computeNextVaultEntryOnSave(
     encryptedApiKey,
     keyPreview,
     visionSupported: visionOverride,
-    ...(exactEndpointMatch?.routingRole ? { routingRole: exactEndpointMatch.routingRole } : {}),
-    ...(typeof exactEndpointMatch?.failoverDisabled === 'boolean'
-      ? { failoverDisabled: exactEndpointMatch.failoverDisabled }
-      : inheritWorkspaceFailoverDisabled
-        ? { failoverDisabled: true }
-        : {}),
+    ...(mergedRoutingRole ? { routingRole: mergedRoutingRole } : {}),
+    ...(typeof preservedFailoverDisabled === 'boolean'
+      ? { failoverDisabled: preservedFailoverDisabled }
+      : {}),
     updatedAt: nowIso,
   };
 
-  const nextProfiles = [nextProfile, ...existingProfiles.filter((p) => p.id !== targetId)];
+  const otherProfiles = existingProfiles.filter(
+    (p) => p.id !== targetId && p.id !== editingTarget?.id
+  );
+  const wasMatchingActive = Boolean(
+    exactEndpointMatch && currentActiveProfile && exactEndpointMatch.id === currentActiveProfile.id
+  );
+  const shouldActivate =
+    otherProfiles.length === 0 ||
+    !currentActiveProfile ||
+    wasEditingActive ||
+    wasMatchingActive
+      ? true
+      : typeof options?.setAsDefault === 'boolean'
+        ? options.setAsDefault
+        : editingTarget
+          ? false
+          : true;
+
+  if (!shouldActivate) {
+    const preservedActive =
+      otherProfiles.find((p) => p.id === currentActiveProfile!.id) || otherProfiles[0];
+    return {
+      workspaceId,
+      provider: preservedActive.provider,
+      model: preservedActive.model,
+      baseUrl: preservedActive.baseUrl,
+      encryptedApiKey: preservedActive.encryptedApiKey,
+      keyPreview: preservedActive.keyPreview,
+      visionSupported: preservedActive.visionSupported,
+      updatedAt: nowIso,
+      profiles: [
+        preservedActive,
+        nextProfile,
+        ...otherProfiles.filter((p) => p.id !== preservedActive.id),
+      ],
+    };
+  }
+
+  const nextProfiles = [nextProfile, ...otherProfiles];
 
   return {
     workspaceId,
@@ -487,16 +583,38 @@ export function computeNextVaultEntryOnDeleteModel(
 
 export function resolveByokConfigFromEntry(
   entry: StoredVaultEntry,
-  target?: { provider?: AiProviderId; model?: string; baseUrl?: string }
+  target?: { provider?: AiProviderId; model?: string; baseUrl?: string; editingModelId?: string }
 ): ByokProviderConfig | undefined {
   try {
     let source: StoredModelProfile | StoredVaultEntry = entry;
     if (target?.provider) {
       const profiles = getNormalizedStoredProfiles(entry);
+      const targetIsLocal = isLocalCliProvider(target.provider);
+      const trimmedTargetBase = (target.baseUrl || '').trim();
       const exactEndpoint =
         target.model?.trim() && target.baseUrl !== undefined
           ? profiles.find((p) =>
               matchesProfileEndpoint(p, target.provider!, target.model!, target.baseUrl)
+            )
+          : undefined;
+      const editingCandidate = target.editingModelId
+        ? findProfileByModelId(profiles, target.editingModelId)
+        : undefined;
+      const validEditingTarget =
+        editingCandidate &&
+        (targetIsLocal
+          ? editingCandidate.provider === target.provider
+          : !isKeylessStoredSecret(editingCandidate.provider, editingCandidate.encryptedApiKey) &&
+            (editingCandidate.provider === target.provider || Boolean(trimmedTargetBase)))
+          ? editingCandidate
+          : undefined;
+      const sameBaseUrl =
+        !targetIsLocal && trimmedTargetBase
+          ? profiles.find(
+              (p) =>
+                !isKeylessStoredSecret(p.provider, p.encryptedApiKey) &&
+                normalizeModelProfileBaseUrl(p.baseUrl) ===
+                  normalizeModelProfileBaseUrl(trimmedTargetBase)
             )
           : undefined;
       const exactModel = target.model?.trim()
@@ -515,14 +633,21 @@ export function resolveByokConfigFromEntry(
           : profiles.find((p) => p.provider === target.provider);
       if (exactEndpoint) {
         source = exactEndpoint;
+      } else if (validEditingTarget) {
+        source = validEditingTarget;
+      } else if (sameBaseUrl) {
+        source = sameBaseUrl;
       } else if (exactModel) {
         source = exactModel;
       } else if (sameProvider) {
         source = sameProvider;
-      } else if (!isLocalCliProvider(target.provider) && isLocalCliProvider(source.provider)) {
-        // When active profile is a keyless local CLI but caller is testing a new cloud provider
-        // (e.g. via a custom relay Base URL), fall back to the most recent saved cloud profile
-        // so cross-provider proxy key reuse stays consistent with saveWorkspaceByokSecret.
+      } else if (
+        !targetIsLocal &&
+        (isLocalCliProvider(source.provider) || Boolean(trimmedTargetBase))
+      ) {
+        // When active profile is a keyless local CLI or caller specifies a custom relay Base URL,
+        // fall back to the most recent saved cloud profile so cross-provider proxy key reuse stays
+        // consistent with saveWorkspaceByokSecret.
         const fallbackCloud = profiles.find(
           (p) => !isKeylessStoredSecret(p.provider, p.encryptedApiKey)
         );
@@ -618,7 +743,8 @@ function pgVaultAdvisoryLockKey(workspaceId: string): number {
 
 export async function saveWorkspaceByokSecret(
   workspaceId: string,
-  cfg: ByokProviderConfig
+  cfg: ByokProviderConfig,
+  options?: SaveVaultEntryOptions
 ): Promise<ByokVaultStatus> {
   const isLocal = isLocalCliProvider(cfg.provider);
   const model = (cfg.model || '').trim() || (isLocal ? LOCAL_CLI_DEFAULT_MODEL : '');
@@ -645,7 +771,8 @@ export async function saveWorkspaceByokSecret(
         workspaceId,
         existingEntry,
         cfg,
-        now.toISOString()
+        now.toISOString(),
+        options
       );
       if (!nextEntry) {
         return { configured: false };
@@ -686,7 +813,7 @@ export async function saveWorkspaceByokSecret(
   return withVaultLock(async () => {
     const store = await readVaultStore();
     const existing = store.vaults[workspaceId];
-    const nextEntry = computeNextVaultEntryOnSave(workspaceId, existing, cfg);
+    const nextEntry = computeNextVaultEntryOnSave(workspaceId, existing, cfg, undefined, options);
     if (!nextEntry) {
       return { configured: false };
     }
@@ -1071,7 +1198,7 @@ export async function getWorkspaceByokRoutingChain(
 
 export async function getWorkspaceByokConfig(
   workspaceId: string,
-  target?: { provider?: AiProviderId; model?: string; baseUrl?: string }
+  target?: { provider?: AiProviderId; model?: string; baseUrl?: string; editingModelId?: string }
 ): Promise<ByokProviderConfig | undefined> {
   const pgDb = getPgDb();
   if (pgDb) {

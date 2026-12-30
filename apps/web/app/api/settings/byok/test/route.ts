@@ -98,6 +98,13 @@ export async function POST(request: Request) {
         { status: 400 }
       );
     }
+    if (
+      rawObj.editingModelId !== undefined &&
+      rawObj.editingModelId !== null &&
+      typeof rawObj.editingModelId !== 'string'
+    ) {
+      return NextResponse.json({ error: localizeRequestError(request, '目标模型 ID 格式不正确') }, { status: 400 });
+    }
     const body: Partial<ByokProviderConfig> = {
       provider: validatedProvider,
       model: typeof rawObj.model === 'string' ? rawObj.model : undefined,
@@ -106,10 +113,15 @@ export async function POST(request: Request) {
       visionSupported:
         typeof rawObj.visionSupported === 'boolean' ? rawObj.visionSupported : undefined,
     };
+    const editingModelId =
+      typeof rawObj.editingModelId === 'string' && rawObj.editingModelId.trim()
+        ? rawObj.editingModelId.trim()
+        : undefined;
     const saved = await getWorkspaceByokConfig(user.workspaceId, {
       provider: body.provider,
       model: body.model,
       baseUrl: body.baseUrl,
+      ...(editingModelId ? { editingModelId } : {}),
     });
     const resolved = resolveEffectiveByokForTest(body, saved);
 

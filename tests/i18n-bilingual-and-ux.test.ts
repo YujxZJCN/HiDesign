@@ -1933,7 +1933,7 @@ test('Round 2 Visual & UX Polish: modal geometry, single-row toolbars, collabora
   assert.match(importHtml, /h-8 shrink-0 items-center gap-1\.5 whitespace-nowrap[^>]*>.*Parse &amp; Preview/);
   assertNoLeakedCjk('ImportDesignSystemModal', importHtml);
 
-  // 3. ModelSettingsModal & ShareHandoffModal & CommandPaletteModal layout contracts
+  // 3. ModelSettingsModal (Hub + Child Editor Dialog + Onboarding) & ShareHandoffModal & CommandPaletteModal layout contracts
   const modelModalHtml = renderEn(
     React.createElement(ModelSettingsModal, {
       open: true,
@@ -1953,9 +1953,47 @@ test('Round 2 Visual & UX Polish: modal geometry, single-row toolbars, collabora
     })
   );
   assert.match(modelModalHtml, /max-w-\[520px\]/);
-  assert.match(modelModalHtml, /whitespace-nowrap[^>]*>.*Test Connection/);
-  assert.match(modelModalHtml, /whitespace-nowrap[^>]*>.*Save Configuration/);
-  assertNoLeakedCjk('ModelSettingsModal', modelModalHtml);
+  assert.match(modelModalHtml, /whitespace-nowrap[^>]*>\+ Add Model<\/button>/);
+  assert.match(modelModalHtml, /whitespace-nowrap[^>]*>Edit<\/button>/);
+  assert.equal(modelModalHtml.includes('Test Connection'), false);
+  assertNoLeakedCjk('ModelSettingsModal Hub', modelModalHtml);
+
+  const modelEditorModalHtml = renderEn(
+    React.createElement(ModelSettingsModal, {
+      open: true,
+      config: { provider: 'openai', apiKey: '', model: 'gpt-4o' },
+      vaultStatus: {
+        configured: true,
+        provider: 'openai',
+        model: 'gpt-4o',
+        keyPreview: 'sk-****',
+      },
+      initialEditorTarget: { mode: 'edit', modelId: 'openai::gpt-4o' },
+      usage: null,
+      onSaveVault: asyncNoop,
+      onClearVault: asyncNoop,
+      onClose: noop,
+    })
+  );
+  assert.match(modelEditorModalHtml, /max-w-\[480px\]/);
+  assert.match(modelEditorModalHtml, /whitespace-nowrap[^>]*>.*Test Connection/);
+  assert.match(modelEditorModalHtml, /whitespace-nowrap[^>]*>.*Save Changes/);
+  assertNoLeakedCjk('ModelSettingsModal Child Editor', modelEditorModalHtml);
+
+  const modelOnboardingHtml = renderEn(
+    React.createElement(ModelSettingsModal, {
+      open: true,
+      config: { provider: 'openai', apiKey: '', model: '' },
+      vaultStatus: { configured: false },
+      usage: null,
+      onSaveVault: asyncNoop,
+      onClearVault: asyncNoop,
+      onClose: noop,
+    })
+  );
+  assert.match(modelOnboardingHtml, /whitespace-nowrap[^>]*>.*Test Connection/);
+  assert.match(modelOnboardingHtml, /whitespace-nowrap[^>]*>.*Save Configuration/);
+  assertNoLeakedCjk('ModelSettingsModal Onboarding', modelOnboardingHtml);
 
   const shareModalHtml = renderEn(
     React.createElement(ShareHandoffModal, {

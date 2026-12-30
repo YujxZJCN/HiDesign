@@ -1157,7 +1157,7 @@ test('Mobile/iPad Split-View chat persistence, notification/command canvas navig
   // 1. 100dvh modal/drawer classes defined in globals.css AND wired across all modals & reset-password
   assert.match(globalsCss, /\.od-drawer-max-h\s*\{[\s\S]*?calc\(100dvh\s*-\s*72px\)/);
   assert.match(globalsCss, /\.od-version-modal-h\s*\{[\s\S]*?calc\(100dvh\s*-\s*16px\)/);
-  assert.equal((studioModalsSrc.match(/\bod-modal-max-h\b/g) || []).length, 3);
+  assert.equal((studioModalsSrc.match(/\bod-modal-max-h\b/g) || []).length, 4);
   assert.match(studioModalsSrc, /\bod-drawer-max-h\b/);
   assert.equal((dsModalsSrc.match(/\bod-modal-max-h\b/g) || []).length, 2);
   assert.equal((dsAcquireSrc.match(/\bod-modal-max-h\b/g) || []).length, 3);
