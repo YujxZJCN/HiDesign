@@ -1357,7 +1357,7 @@ export const PreviewDrawOverlay: React.FC<PreviewDrawOverlayProps> = ({
                         width: toolbarWidthStyle,
                       }
                 }
-                className={`pointer-events-auto z-40 flex flex-wrap items-center gap-2 rounded-[11px] border border-black/[0.12] bg-white/96 p-1.5 backdrop-blur-md touch-none ${
+                className={`pointer-events-auto z-40 flex flex-wrap items-center gap-2 rounded-[11px] border border-black/[0.12] bg-white/96 p-[4px] backdrop-blur-md touch-none ${
                   draggingToolbar
                     ? 'cursor-grabbing select-none shadow-[0_16px_38px_rgba(20,20,19,0.2)] ring-1 ring-black/[0.08]'
                     : 'cursor-grab shadow-[0_10px_28px_rgba(20,20,19,0.12)]'
@@ -1374,12 +1374,12 @@ export const PreviewDrawOverlay: React.FC<PreviewDrawOverlayProps> = ({
                     '按住拖动移动工具栏位置（双击复位到顶部居中）',
                     'Drag to move toolbar (double-click to reset to top center)'
                   )}
-                  className="flex h-7 w-5 shrink-0 items-center justify-center rounded-[5px] text-[#9b9a94] transition hover:bg-black/[0.05] hover:text-[#141413]"
+                  className="flex h-8 w-5 shrink-0 items-center justify-center rounded-[6px] text-[#9b9a94] transition hover:bg-black/[0.05] hover:text-[#141413]"
                 >
                   <GripVertical className="h-3.5 w-3.5" />
                 </div>
 
-                <div className="flex shrink-0 items-center gap-0.5 rounded-[6px] bg-[#f4f4f2] p-[2px]">
+                <div className="flex h-8 shrink-0 items-center gap-0.5 rounded-[6px] bg-[#f4f4f2] p-[2px]">
                   {(
                     [
                       { id: 'box', icon: <Square className="h-3.5 w-3.5" />, title: tx('框选区域', 'Region Box') },
@@ -1394,7 +1394,7 @@ export const PreviewDrawOverlay: React.FC<PreviewDrawOverlayProps> = ({
                       onClick={() => setTool(item.id)}
                       title={item.title}
                       aria-label={item.title}
-                      className={`rounded-[4px] p-1.5 transition ${
+                      className={`grid h-full w-[22px] place-items-center rounded-[4px] transition ${
                         tool === item.id ? 'bg-[#141413] text-white' : 'text-[#666560] hover:text-[#141413]'
                       }`}
                     >
@@ -1408,24 +1408,24 @@ export const PreviewDrawOverlay: React.FC<PreviewDrawOverlayProps> = ({
                     value={note}
                     onChange={(e) => setNote(e.target.value)}
                     placeholder={tx('框选区域后，描述具体改动...', 'Mark an area and describe the change...')}
-                    className="min-w-0 flex-1 rounded-[6px] border border-black/[0.09] bg-[#f8f8f7] px-2.5 py-1.5 text-xs text-[#141413] outline-none focus:border-black/[0.28] focus:bg-white"
+                    className="h-8 min-w-0 flex-1 rounded-[6px] border border-black/[0.09] bg-[#f8f8f7] px-2.5 text-xs text-[#141413] outline-none focus:border-black/[0.28] focus:bg-white"
                   />
                   <button
                     type="submit"
                     disabled={submitting || (!note.trim() && marks.length === 0)}
-                    className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[6px] bg-[#141413] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#2b2b28] disabled:bg-[#e5e5e2] disabled:text-[#a2a19b]"
+                    className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-[6px] border border-transparent bg-[#141413] px-3 text-xs font-medium text-white hover:bg-[#2b2b28] disabled:bg-[#e5e5e2] disabled:text-[#a2a19b]"
                   >
                     <Send className="h-3 w-3 shrink-0" />{' '}
                     {submitting ? tx('处理中...', 'Applying...') : tx('发送修改', 'Apply Edit')}
                   </button>
                 </form>
 
-                <div className="flex shrink-0 items-center gap-1">
+                <div className="flex shrink-0 items-center gap-0.5">
                   <button
                     type="button"
                     onClick={() => setMarks((prev) => prev.slice(0, -1))}
                     disabled={marks.length === 0}
-                    className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-100 disabled:opacity-30"
+                    className="grid h-8 w-8 place-items-center rounded-[6px] text-zinc-500 hover:bg-zinc-100 disabled:opacity-30"
                     title={tx('撤销', 'Undo')}
                     aria-label={tx('撤销', 'Undo')}
                   >
@@ -1435,7 +1435,7 @@ export const PreviewDrawOverlay: React.FC<PreviewDrawOverlayProps> = ({
                     type="button"
                     onClick={() => setMarks([])}
                     disabled={marks.length === 0}
-                    className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-100 disabled:opacity-30"
+                    className="grid h-8 w-8 place-items-center rounded-[6px] text-zinc-500 hover:bg-zinc-100 disabled:opacity-30"
                     title={tx('清空标记', 'Clear marks')}
                     aria-label={tx('清空标记', 'Clear marks')}
                   >
@@ -1444,7 +1444,7 @@ export const PreviewDrawOverlay: React.FC<PreviewDrawOverlayProps> = ({
                   <button
                     type="button"
                     onClick={onClose}
-                    className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900"
+                    className="grid h-8 w-8 place-items-center rounded-[6px] text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900"
                     title={tx('退出圈选标注', 'Exit draw overlay')}
                     aria-label={tx('退出圈选标注', 'Exit draw overlay')}
                   >
@@ -1480,7 +1480,7 @@ export const PreviewDrawOverlay: React.FC<PreviewDrawOverlayProps> = ({
               dataPopoverKind="draw-text-input"
               dataDrawChrome
               onPointerDown={(e) => e.stopPropagation()}
-              className="rounded-[9px] border border-black/[0.16] bg-white p-1 shadow-[0_8px_24px_rgba(20,20,19,0.16)]"
+              className="rounded-[9px] border border-black/[0.16] bg-white p-[3px] shadow-[0_8px_24px_rgba(20,20,19,0.16)]"
             >
               <form
                 data-draw-chrome="true"
@@ -1498,11 +1498,11 @@ export const PreviewDrawOverlay: React.FC<PreviewDrawOverlayProps> = ({
                     }
                   }}
                   placeholder={tx('输入标注文字...', 'Enter callout text...')}
-                  className="min-w-0 w-44 flex-1 rounded-[5px] bg-[#f8f8f7] px-2 py-1 text-[11.5px] text-[#141413] outline-none focus:bg-white"
+                  className="h-7 min-w-0 w-44 flex-1 rounded-[5px] bg-[#f8f8f7] px-2 text-[11.5px] text-[#141413] outline-none focus:bg-white"
                 />
                 <button
                   type="submit"
-                  className="shrink-0 whitespace-nowrap rounded-[5px] bg-[#141413] px-2 py-1 text-[11px] font-medium text-white"
+                  className="inline-flex h-7 shrink-0 items-center whitespace-nowrap rounded-[5px] bg-[#141413] px-2 text-[11px] font-medium text-white"
                 >
                   {tx('添加', 'Add')}
                 </button>
@@ -1512,7 +1512,7 @@ export const PreviewDrawOverlay: React.FC<PreviewDrawOverlayProps> = ({
                     setPendingTextAt(null);
                     setPendingTextVal('');
                   }}
-                  className="shrink-0 rounded p-1 text-[#8e8d87] hover:text-[#141413]"
+                  className="grid h-7 w-7 shrink-0 place-items-center rounded-[5px] text-[#8e8d87] hover:text-[#141413]"
                 >
                   <X className="h-3 w-3" />
                 </button>

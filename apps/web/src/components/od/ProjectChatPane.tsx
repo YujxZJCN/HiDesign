@@ -557,13 +557,13 @@ const CommittedChatMessages: React.FC<{
                     {m.attachments.map((att, attIdx) => (
                       <div
                         key={attIdx}
-                        className="overflow-hidden rounded-[7px] border border-black/[0.08] bg-white p-0.5"
+                        className="overflow-hidden rounded-[7px] border border-black/[0.08] bg-white p-[2px]"
                       >
                         {att.dataUrl ? (
                           <img
                             src={att.dataUrl}
                             alt={att.name}
-                            className="max-h-24 max-w-[160px] h-auto w-auto rounded-[5px] bg-[#fafaf9] object-contain"
+                            className="max-h-24 max-w-[160px] h-auto w-auto rounded-[4px] bg-[#fafaf9] object-contain"
                           />
                         ) : (
                           <span className="px-1.5 text-[10.5px] text-[#666560]">
@@ -735,7 +735,7 @@ const CommittedChatMessages: React.FC<{
                           <button
                             type="button"
                             onClick={() => actionsRef.current.onOpenModelSettings()}
-                            className="whitespace-nowrap rounded-[6px] bg-[#141413] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#2b2b28]"
+                            className="whitespace-nowrap rounded-[6px] border border-transparent bg-[#141413] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#2b2b28]"
                           >
                             打开模型配置
                           </button>
@@ -792,7 +792,7 @@ const CommittedChatMessages: React.FC<{
                                   m.retryDisplayContent
                                 )
                               }
-                              className="inline-flex items-center gap-1 whitespace-nowrap rounded-[6px] bg-[#141413] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#2b2b28] disabled:opacity-40"
+                              className="inline-flex items-center gap-1 whitespace-nowrap rounded-[6px] border border-transparent bg-[#141413] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#2b2b28] disabled:opacity-40"
                             >
                               <RotateCcw className="h-3 w-3" /> 重试上一条
                             </button>
@@ -1002,12 +1002,12 @@ const LiveStreamingTurn: React.FC<{
                     {streaming.pendingUser.attachments.map((att, idx) => (
                       <div
                         key={idx}
-                        className="overflow-hidden rounded-[7px] border border-black/[0.08] bg-white p-0.5"
+                        className="overflow-hidden rounded-[7px] border border-black/[0.08] bg-white p-[2px]"
                       >
                         <img
                           src={att.dataUrl}
                           alt={att.name}
-                          className="max-h-24 max-w-[160px] h-auto w-auto rounded-[5px] bg-[#fafaf9] object-contain"
+                          className="max-h-24 max-w-[160px] h-auto w-auto rounded-[4px] bg-[#fafaf9] object-contain"
                         />
                       </div>
                     ))}
@@ -1963,7 +1963,7 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
                       setDsOpen(false);
                       onOpenCreateDesignSystem();
                     }}
-                    className="whitespace-nowrap rounded-[5px] bg-[#141413] px-1.5 py-0.5 text-[10.5px] text-white"
+                    className="whitespace-nowrap rounded-[5px] border border-transparent bg-[#141413] px-1.5 py-0.5 text-[10.5px] text-white"
                   >
                     + 新建
                   </button>
@@ -2859,12 +2859,12 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
               {attachments.map((att) => (
                 <div
                   key={att.id}
-                  className="inline-flex items-center gap-1.5 rounded-[6px] border border-black/[0.08] bg-[#f8f8f7] p-0.5 pr-1.5 text-[11px] text-[#141413]"
+                  className="inline-flex items-center gap-1.5 rounded-[6px] border border-black/[0.08] bg-[#f8f8f7] p-[2px] pr-1.5 text-[11px] text-[#141413]"
                 >
                   <img
                     src={att.dataUrl}
                     alt={att.name}
-                    className="h-5 w-5 rounded-[4px] object-cover"
+                    className="h-5 w-5 rounded-[3px] object-cover"
                   />
                   <span className="max-w-[90px] truncate">
                     <RawText>{att.name}</RawText>

@@ -1148,7 +1148,7 @@ export const ExtractUrlDesignSystemModal: React.FC<{
                 type="button"
                 disabled={saving || !draft.name.trim()}
                 onClick={() => void handleSaveExtracted()}
-                className="inline-flex items-center gap-1.5 rounded-[7px] bg-[#181715] px-4 py-1.5 text-[12px] font-medium text-white transition hover:bg-[#2e2c29] disabled:opacity-45"
+                className="inline-flex items-center gap-1.5 rounded-[7px] border border-transparent bg-[#181715] px-4 py-1.5 text-[12px] font-medium text-white transition hover:bg-[#2e2c29] disabled:opacity-45"
               >
                 {saving ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1581,7 +1581,7 @@ export const ImportDesignSystemModal: React.FC<{
                   setCategoryOverride(e.target.value);
                   setPreviewResult(null);
                 }}
-                className="rounded-[7px] border border-black/[0.1] bg-[#faf9f6] px-2.5 py-1.5 text-[12px]"
+                className="h-8 rounded-[7px] border border-black/[0.1] bg-[#faf9f6] px-2.5 text-[12px]"
               >
                 <option value="">自动识别分类</option>
                 {DESIGN_SYSTEM_CATEGORIES.map((c) => (
@@ -1716,7 +1716,7 @@ export const ImportDesignSystemModal: React.FC<{
             type="button"
             disabled={!previewResult || selectedSet.size === 0 || importing}
             onClick={() => void handleConfirmImport()}
-            className="inline-flex items-center gap-1.5 rounded-[7px] bg-[#181715] px-4 py-1.5 text-[12px] font-medium text-white transition hover:bg-[#2e2c29] disabled:opacity-40"
+            className="inline-flex items-center gap-1.5 rounded-[7px] border border-transparent bg-[#181715] px-4 py-1.5 text-[12px] font-medium text-white transition hover:bg-[#2e2c29] disabled:opacity-40"
           >
             {importing ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -2201,14 +2201,14 @@ export const DesignSystemSubscriptionsModal: React.FC<{
                     onChange={(e) => setName(e.target.value)}
                     disabled={busy}
                     placeholder="订阅名称（可选，留空自动识别）"
-                    className="min-w-0 rounded-[7px] border border-black/[0.1] bg-white px-3 py-1.5 text-[12px] text-[#181715] outline-none focus:border-black/[0.3]"
+                    className="h-8 min-w-0 rounded-[7px] border border-black/[0.1] bg-white px-3 text-[12px] text-[#181715] outline-none focus:border-black/[0.3]"
                   />
                   <StudioSelect
                     size="md"
                     value={categoryOverride}
                     onChange={(e) => setCategoryOverride(e.target.value)}
                     disabled={busy}
-                    className="rounded-[7px] border border-black/[0.1] bg-white px-2.5 py-1.5 text-[12px]"
+                    className="h-8 rounded-[7px] border border-black/[0.1] bg-white px-2.5 text-[12px]"
                   >
                     <option value="">跟随源分类</option>
                     {DESIGN_SYSTEM_CATEGORIES.map((c) => (
@@ -2220,7 +2220,7 @@ export const DesignSystemSubscriptionsModal: React.FC<{
                   <button
                     type="submit"
                     disabled={!url.trim() || busy}
-                    className="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-[7px] bg-[#181715] px-3.5 text-[12px] font-medium text-white transition hover:bg-[#2e2c29] disabled:opacity-45"
+                    className="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-[7px] border border-transparent bg-[#181715] px-3.5 text-[12px] font-medium text-white transition hover:bg-[#2e2c29] disabled:opacity-45"
                   >
                     {submitting ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -2359,7 +2359,7 @@ export const DesignSystemSubscriptionsModal: React.FC<{
                               type="button"
                               disabled={isSavingEdit || !editDraft.url.trim()}
                               onClick={() => void handleSaveEdit(sub.id)}
-                              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[6px] bg-[#181715] px-3 py-1 text-[11.5px] font-medium text-white disabled:opacity-45"
+                              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[6px] border border-transparent bg-[#181715] px-3 py-1 text-[11.5px] font-medium text-white disabled:opacity-45"
                             >
                               {isSavingEdit && <Loader2 className="h-3 w-3 animate-spin" />}
                               <span>{isSavingEdit ? '保存中...' : '保存并同步'}</span>
@@ -2480,7 +2480,7 @@ export const DesignSystemSubscriptionsModal: React.FC<{
                                 type="button"
                                 disabled={isDeleting}
                                 onClick={() => void handleDeleteSub(sub.id, true)}
-                                className="inline-flex items-center gap-1 rounded bg-red-600 px-2.5 py-1 font-medium text-white hover:bg-red-700 disabled:opacity-45"
+                                className="inline-flex items-center gap-1 rounded border border-transparent bg-red-600 px-2.5 py-1 font-medium text-white hover:bg-red-700 disabled:opacity-45"
                               >
                                 {isDeleting && <Loader2 className="h-3 w-3 animate-spin" />}
                                 <span>取消并移除规范</span>
@@ -2497,7 +2497,7 @@ export const DesignSystemSubscriptionsModal: React.FC<{
                                 type="button"
                                 disabled={isDeleting}
                                 onClick={() => setConfirmRemoveId(null)}
-                                className="px-1.5 py-1 text-[#68665f] disabled:opacity-45"
+                                className="rounded border border-transparent px-1.5 py-1 text-[#68665f] disabled:opacity-45"
                               >
                                 返回
                               </button>

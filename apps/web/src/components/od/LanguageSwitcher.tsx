@@ -19,8 +19,9 @@ export const LanguageSwitcher: React.FC<LanguageSwitcherProps> = React.memo(
 
     const shellClass =
       variant === 'surface'
-        ? 'border border-black/[0.08] bg-[#f4f3ef] hover:border-black/[0.14]'
-        : 'border border-black/[0.07] bg-black/[0.035] hover:bg-black/[0.055]';
+        ? 'border-black/[0.08] bg-[#f4f3ef] hover:border-black/[0.14]'
+        : 'border-black/[0.07] bg-black/[0.035] hover:bg-black/[0.055]';
+    const heightClass = /\bh-(?:\[|[0-9]|full|auto)/.test(className) ? '' : 'h-7';
 
     const label = isEn ? 'Switch interface language to Chinese (切换为中文)' : '切换界面语言为英文 (Switch to English)';
 
@@ -33,7 +34,7 @@ export const LanguageSwitcher: React.FC<LanguageSwitcherProps> = React.memo(
         onClick={toggleLocale}
         aria-label={label}
         title={label}
-        className={`inline-flex h-7 shrink-0 cursor-pointer select-none items-center gap-0.5 rounded-[6px] p-[2px] text-[11px] leading-none whitespace-nowrap transition ${shellClass} ${className}`}
+        className={`inline-flex ${heightClass} shrink-0 cursor-pointer select-none items-center gap-0.5 rounded-[6px] border p-[2px] text-[11px] leading-none whitespace-nowrap transition ${shellClass} ${className}`}
       >
         <span
           className={`inline-flex h-full min-w-[20px] items-center justify-center rounded-[3px] px-1.5 transition ${

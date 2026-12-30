@@ -154,7 +154,9 @@ export const WorkspaceChrome: React.FC<WorkspaceChromeProps> = React.memo(({
                   key={proj.id}
                   ref={isCurrent ? activeTabRef : undefined}
                   onClick={() => onSelectProjectTab(proj.id)}
-                  className={`group inline-flex h-7 max-w-[176px] shrink-0 cursor-pointer items-center gap-1 rounded-[6px] border px-2.5 text-[12.5px] transition ${
+                  className={`group inline-flex h-7 max-w-[176px] ${
+                    openProjects.length === 1 ? 'min-w-[76px] shrink' : 'shrink-0'
+                  } cursor-pointer items-center gap-1 rounded-[6px] border px-2.5 text-[12.5px] transition ${
                     isCurrent
                       ? 'border-black/[0.08] bg-white font-medium text-[#181715] shadow-[0_1px_2px_rgba(24,23,21,0.06)]'
                       : 'border-transparent text-[#68665f] hover:bg-black/[0.04] hover:text-[#181715]'
@@ -221,7 +223,7 @@ export const WorkspaceChrome: React.FC<WorkspaceChromeProps> = React.memo(({
           type="button"
           data-hidesign-model-settings-trigger="true"
           onClick={onOpenModelSettings}
-          className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[6px] px-2.5 text-[12px] whitespace-nowrap text-[#68665f] transition hover:bg-black/[0.04] hover:text-[#181715]"
+          className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[6px] px-2 text-[12px] whitespace-nowrap text-[#68665f] transition hover:bg-black/[0.04] hover:text-[#181715] min-[440px]:px-2.5"
           title={
             isLiveModel
               ? `当前模型：${t(modelTooltip || modelLabel)}`
@@ -229,7 +231,7 @@ export const WorkspaceChrome: React.FC<WorkspaceChromeProps> = React.memo(({
           }
         >
           <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
-          <span className="max-w-[116px] truncate sm:max-w-[164px]">
+          <span className="hidden min-[440px]:inline max-w-[116px] truncate sm:max-w-[164px]">
             {isLiveModel ? <RawText>{t(modelLabel)}</RawText> : '模型配置'}
           </span>
           <span

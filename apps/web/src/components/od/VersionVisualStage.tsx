@@ -560,7 +560,7 @@ const CurtainControlFooter: React.FC<{
         <button
           type="button"
           onClick={onToggleFlash}
-          className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-[6px] bg-[#181715] px-2.5 py-0.5 text-[11px] font-medium text-white hover:bg-[#2e2c29]"
+          className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-[6px] border border-transparent bg-[#181715] px-2.5 py-0.5 text-[11px] font-medium text-white hover:bg-[#2e2c29]"
         >
           <span>当前显示：{flashShowing === 'before' ? '基准 A' : '对比 B'}</span>
           <span className="opacity-65">（空格切换）</span>
@@ -4512,10 +4512,10 @@ const SemanticSummaryView: React.FC<{
                           {protoDiff.palette.added.map((hex) => (
                             <span
                               key={hex}
-                              className="inline-flex items-center gap-1.5 rounded-[5px] border border-black/[0.1] bg-[#faf9f6] px-1.5 py-0.5 font-mono text-[10.5px] text-[#181715]"
+                              className="inline-flex items-center gap-1.5 rounded-[5px] border border-black/[0.1] bg-[#faf9f6] p-[2px] pr-1.5 font-mono text-[10.5px] text-[#181715]"
                             >
                               <span
-                                className="h-3 w-3 rounded-[3px] border border-black/25 ring-1 ring-inset ring-black/10"
+                                className="h-3 w-3 rounded-[2px] border border-black/25 ring-1 ring-inset ring-black/10"
                                 style={{ backgroundColor: hex }}
                               />
                               {hex}
@@ -4531,10 +4531,10 @@ const SemanticSummaryView: React.FC<{
                           {protoDiff.palette.removed.map((hex) => (
                             <span
                               key={hex}
-                              className="inline-flex items-center gap-1.5 rounded-[5px] border border-black/[0.1] bg-[#faf9f6] px-1.5 py-0.5 font-mono text-[10.5px] text-[#68665f] line-through"
+                              className="inline-flex items-center gap-1.5 rounded-[5px] border border-black/[0.1] bg-[#faf9f6] p-[2px] pr-1.5 font-mono text-[10.5px] text-[#68665f] line-through"
                             >
                               <span
-                                className="h-3 w-3 rounded-[3px] border border-black/25 ring-1 ring-inset ring-black/10"
+                                className="h-3 w-3 rounded-[2px] border border-black/25 ring-1 ring-inset ring-black/10"
                                 style={{ backgroundColor: hex }}
                               />
                               {hex}
@@ -5170,7 +5170,7 @@ const CodeDiffView: React.FC<{
             type="button"
             onClick={() => handleCopy('before')}
             data-i18n-raw="true"
-            className="inline-flex items-center gap-1 whitespace-nowrap rounded-[5px] bg-white/10 px-2 py-0.5 text-[10.5px] text-[#d6d3cb] hover:bg-white/15"
+            className="inline-flex items-center gap-1 whitespace-nowrap rounded-[5px] border border-transparent bg-white/10 px-2 py-0.5 text-[10.5px] text-[#d6d3cb] hover:bg-white/15"
             title={isEn ? `Copy Base A source (${beforeLabel})` : `复制基准源码 (${beforeLabel})`}
           >
             {copiedSide === 'before' ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
@@ -5180,7 +5180,7 @@ const CodeDiffView: React.FC<{
             type="button"
             onClick={() => handleCopy('after')}
             data-i18n-raw="true"
-            className="inline-flex items-center gap-1 whitespace-nowrap rounded-[5px] bg-white/10 px-2 py-0.5 text-[10.5px] text-[#d6d3cb] hover:bg-white/15"
+            className="inline-flex items-center gap-1 whitespace-nowrap rounded-[5px] border border-transparent bg-white/10 px-2 py-0.5 text-[10.5px] text-[#d6d3cb] hover:bg-white/15"
             title={isEn ? `Copy Compare B source (${afterLabel})` : `复制对比源码 (${afterLabel})`}
           >
             {copiedSide === 'after' ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}

@@ -1336,14 +1336,14 @@ export const AccountWorkspacePanel: React.FC<AccountWorkspacePanelProps> = ({
                               type="button"
                               disabled={busy}
                               onClick={() => void handleRenameWorkspace(ws.id)}
-                              className="shrink-0 rounded-[6px] bg-[#181715] px-2 py-1 text-[11px] font-medium text-white hover:bg-[#2e2c29]"
+                              className="shrink-0 rounded-[6px] border border-transparent bg-[#181715] px-2 py-1 text-[11px] font-medium text-white hover:bg-[#2e2c29]"
                             >
                               保存
                             </button>
                             <button
                               type="button"
                               onClick={() => setRenamingWsId(null)}
-                              className="shrink-0 rounded-[6px] px-1.5 py-1 text-[11px] text-[#68665f] hover:bg-black/[0.05]"
+                              className="shrink-0 rounded-[6px] border border-transparent px-1.5 py-1 text-[11px] text-[#68665f] hover:bg-black/[0.05]"
                             >
                               取消
                             </button>
@@ -1494,7 +1494,7 @@ export const AccountWorkspacePanel: React.FC<AccountWorkspacePanelProps> = ({
                             type="button"
                             disabled={busy || deleteConfirmName.trim() !== ws.name.trim()}
                             onClick={() => void handleDeleteWorkspace(ws)}
-                            className="shrink-0 rounded-[6px] bg-red-600 px-2.5 py-1 text-[11px] font-medium whitespace-nowrap text-white hover:bg-red-700 disabled:opacity-40"
+                            className="shrink-0 rounded-[6px] border border-transparent bg-red-600 px-2.5 py-1 text-[11px] font-medium whitespace-nowrap text-white hover:bg-red-700 disabled:opacity-40"
                           >
                             永久删除
                           </button>
@@ -1504,7 +1504,7 @@ export const AccountWorkspacePanel: React.FC<AccountWorkspacePanelProps> = ({
                               setDeletingWsId(null);
                               setDeleteConfirmName('');
                             }}
-                            className="shrink-0 rounded-[6px] px-1.5 py-1 text-[11px] whitespace-nowrap text-[#57554e] hover:bg-black/[0.05]"
+                            className="shrink-0 rounded-[6px] border border-transparent px-1.5 py-1 text-[11px] whitespace-nowrap text-[#57554e] hover:bg-black/[0.05]"
                           >
                             取消
                           </button>
@@ -1534,7 +1534,7 @@ export const AccountWorkspacePanel: React.FC<AccountWorkspacePanelProps> = ({
               <button
                 type="submit"
                 disabled={wsBusyId === '__create__' || !newWsName.trim()}
-                className="inline-flex shrink-0 items-center gap-1 rounded-[7px] bg-[#181715] px-3 py-1.5 text-[11.5px] font-medium text-white hover:bg-[#2e2c29] disabled:opacity-40"
+                className="inline-flex shrink-0 items-center gap-1 rounded-[7px] border border-transparent bg-[#181715] px-3 py-1.5 text-[11.5px] font-medium text-white hover:bg-[#2e2c29] disabled:opacity-40"
               >
                 <Plus className="h-3.5 w-3.5" />
                 创建空间
@@ -1840,7 +1840,7 @@ export const AccountWorkspacePanel: React.FC<AccountWorkspacePanelProps> = ({
                   <button
                     type="submit"
                     disabled={memberBusy || !addMemberEmail.trim()}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-[7px] bg-[#181715] px-3 py-1.5 text-[11.5px] font-medium text-white hover:bg-[#2e2c29] disabled:opacity-40"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-[7px] border border-transparent bg-[#181715] px-3 py-1.5 text-[11.5px] font-medium text-white hover:bg-[#2e2c29] disabled:opacity-40"
                   >
                     <UserPlus className="h-3.5 w-3.5" />
                     添加
@@ -1896,7 +1896,7 @@ export const AccountWorkspacePanel: React.FC<AccountWorkspacePanelProps> = ({
                   <button
                     type="submit"
                     disabled={inviteBusy}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-[7px] bg-[#181715] px-2.5 py-1.5 text-[11.5px] font-medium text-white hover:bg-[#2e2c29] disabled:opacity-40"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-[7px] border border-transparent bg-[#181715] px-2.5 py-1.5 text-[11.5px] font-medium text-white hover:bg-[#2e2c29] disabled:opacity-40"
                   >
                     <Plus className="h-3.5 w-3.5" />
                     生成邀请码
@@ -2019,7 +2019,7 @@ export const AccountWorkspacePanel: React.FC<AccountWorkspacePanelProps> = ({
                   (profileName.trim() === user.name &&
                     profileAvatarUrl.trim() === (user.avatarUrl || ''))
                 }
-                className="shrink-0 rounded-[7px] bg-[#181715] px-3 py-1.5 text-[11.5px] font-medium text-white hover:bg-[#2e2c29] disabled:opacity-40"
+                className="shrink-0 rounded-[7px] border border-transparent bg-[#181715] px-3 py-1.5 text-[11.5px] font-medium text-white hover:bg-[#2e2c29] disabled:opacity-40"
               >
                 {profileBusy ? '保存中...' : '保存资料'}
               </button>
@@ -2185,7 +2185,7 @@ export const AccountWorkspacePanel: React.FC<AccountWorkspacePanelProps> = ({
               <button
                 type="submit"
                 disabled={patBusy || !patNameDraft.trim()}
-                className="inline-flex shrink-0 items-center gap-1 rounded-[7px] bg-[#181715] px-2.5 py-1.5 text-[11.5px] font-medium text-white hover:bg-[#2e2c29] disabled:opacity-40"
+                className="inline-flex shrink-0 items-center gap-1 rounded-[7px] border border-transparent bg-[#181715] px-2.5 py-1.5 text-[11.5px] font-medium text-white hover:bg-[#2e2c29] disabled:opacity-40"
               >
                 <Plus className="h-3.5 w-3.5" />
                 <span>生成令牌</span>
@@ -2297,7 +2297,7 @@ export const AccountWorkspacePanel: React.FC<AccountWorkspacePanelProps> = ({
                 <button
                   type="submit"
                   disabled={deleteAccountBusy || !deleteAccountPassword}
-                  className="shrink-0 rounded-[6px] bg-red-600 px-3 py-1.5 text-[11.5px] font-medium text-white hover:bg-red-700 disabled:opacity-40"
+                  className="shrink-0 rounded-[6px] border border-transparent bg-red-600 px-3 py-1.5 text-[11.5px] font-medium text-white hover:bg-red-700 disabled:opacity-40"
                 >
                   {deleteAccountBusy ? '注销中...' : '确认注销'}
                 </button>

@@ -378,7 +378,7 @@ export const BrandAssetsModal: React.FC<BrandAssetsModalProps> = ({
                             onApplyAssetToTarget(asset);
                             onClose();
                           }}
-                          className="inline-flex flex-1 items-center justify-center gap-1 rounded-[6px] bg-[#181715] px-2 py-1 text-[11px] font-medium text-white hover:bg-[#2e2c29]"
+                          className="inline-flex flex-1 items-center justify-center gap-1 rounded-[6px] border border-transparent bg-[#181715] px-2 py-1 text-[11px] font-medium text-white hover:bg-[#2e2c29]"
                         >
                           {asset.kind === 'font' ? (
                             <>

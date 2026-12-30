@@ -1294,7 +1294,7 @@ export const DesignSystemPreviewModal: React.FC<{
                   const saved = await handleSaveCustom();
                   if (saved) onClose();
                 }}
-                className="rounded-[6px] bg-[#181715] px-2.5 py-1 text-[11.5px] font-medium text-white hover:bg-[#2e2c29] disabled:opacity-45"
+                className="rounded-[6px] border border-transparent bg-[#181715] px-2.5 py-1 text-[11.5px] font-medium text-white hover:bg-[#2e2c29] disabled:opacity-45"
               >
                 保存并关闭
               </button>
@@ -1311,7 +1311,7 @@ export const DesignSystemPreviewModal: React.FC<{
               <button
                 type="button"
                 onClick={() => setConfirmClose(false)}
-                className="px-2 py-1 text-[11.5px] text-[#68665f] hover:text-[#181715]"
+                className="rounded-[6px] border border-transparent px-2 py-1 text-[11.5px] text-[#68665f] hover:text-[#181715]"
               >
                 继续编辑
               </button>
@@ -1360,7 +1360,7 @@ export const DesignSystemPreviewModal: React.FC<{
                   disabled={saving || Boolean(validationError)}
                   onClick={() => void handleSaveCustom()}
                   title="保存修改 (⌘S)"
-                  className="inline-flex items-center gap-1 rounded-[6px] bg-[#181715] px-2.5 py-1 text-[11.5px] font-medium text-white hover:bg-[#2e2c29] disabled:opacity-45"
+                  className="inline-flex items-center gap-1 rounded-[6px] border border-transparent bg-[#181715] px-2.5 py-1 text-[11.5px] font-medium text-white hover:bg-[#2e2c29] disabled:opacity-45"
                 >
                   {saving ? <Loader2 className="h-3 w-3 animate-spin" /> : <Save className="h-3 w-3" />}
                   <span>{saving ? '保存中...' : '保存修改 (⌘S)'}</span>
@@ -2281,7 +2281,7 @@ export const CreateDesignSystemModal: React.FC<{
           <button
             type="submit"
             disabled={!form.name.trim() || submitting || Boolean(colorValidationError)}
-            className="inline-flex items-center gap-1.5 rounded-[7px] bg-[#181715] px-4 py-1.5 text-[12px] font-medium text-white transition hover:bg-[#2e2c29] disabled:opacity-40"
+            className="inline-flex items-center gap-1.5 rounded-[7px] border border-transparent bg-[#181715] px-4 py-1.5 text-[12px] font-medium text-white transition hover:bg-[#2e2c29] disabled:opacity-40"
           >
             {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
             <span>

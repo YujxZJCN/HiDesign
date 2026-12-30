@@ -1611,7 +1611,7 @@ export const ModelSettingsModal: React.FC<{
             <button
               type="submit"
               disabled={saving || localPolicyDisabled}
-              className="shrink-0 whitespace-nowrap rounded-[7px] bg-[#181715] px-3 py-1.5 text-[12px] font-medium text-white hover:bg-[#2e2c29] disabled:opacity-40 sm:px-4"
+              className="shrink-0 whitespace-nowrap rounded-[7px] border border-transparent bg-[#181715] px-3 py-1.5 text-[12px] font-medium text-white hover:bg-[#2e2c29] disabled:opacity-40 sm:px-4"
             >
               {saving ? (
                 '保存中...'
@@ -3658,7 +3658,7 @@ export const ShareHandoffModal: React.FC<{
             <button
               type="button"
               onClick={() => onResolveComment(c.id, !resolved)}
-              className={`rounded px-1.5 py-0.5 text-[10.5px] transition ${
+              className={`rounded border border-transparent px-1.5 py-0.5 text-[10.5px] transition ${
                 resolved
                   ? 'bg-[#f4f3ef] text-[#68665f] hover:bg-black/[0.08] hover:text-[#181715]'
                   : 'bg-amber-50 text-amber-800 hover:bg-amber-100'
@@ -3669,7 +3669,7 @@ export const ShareHandoffModal: React.FC<{
             </button>
           ) : (
             <span
-              className={`rounded px-1.5 py-0.5 text-[10.5px] ${
+              className={`rounded border border-transparent px-1.5 py-0.5 text-[10.5px] ${
                 resolved ? 'bg-[#f4f3ef] text-[#68665f]' : 'bg-amber-50 text-amber-800'
               }`}
             >
@@ -3731,7 +3731,7 @@ export const ShareHandoffModal: React.FC<{
                   setTab(tItem.id);
                   e.currentTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' });
                 }}
-                className={`shrink-0 whitespace-nowrap rounded-[6px] px-2 py-1 transition sm:px-2.5 ${
+                className={`shrink-0 whitespace-nowrap rounded-[6px] px-2 py-1 text-[11.5px] transition ${
                   tab === tItem.id
                     ? 'bg-[#181715] font-medium text-white'
                     : 'text-[#68665f] hover:bg-black/[0.04] hover:text-[#181715]'
@@ -3887,7 +3887,7 @@ export const ShareHandoffModal: React.FC<{
                       <button
                         type="button"
                         onClick={() => copy('share', fullShareUrl)}
-                        className="inline-flex items-center gap-1.5 rounded-[7px] bg-[#181715] px-3 py-1.5 text-[12px] font-medium text-white hover:bg-[#2e2c29]"
+                        className="inline-flex items-center gap-1.5 rounded-[7px] border border-transparent bg-[#181715] px-3 py-1.5 text-[12px] font-medium text-white hover:bg-[#2e2c29]"
                       >
                         {copied === 'share' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
                         {copied === 'share' ? '已复制' : '复制'}
@@ -4064,7 +4064,7 @@ export const ShareHandoffModal: React.FC<{
                                   setShareBusy(false);
                                 }
                               }}
-                              className="rounded-[6px] bg-[#181715] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#2e2c29] disabled:opacity-40"
+                              className="rounded-[6px] border border-transparent bg-[#181715] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#2e2c29] disabled:opacity-40"
                             >
                               保存口令
                             </button>
@@ -4508,7 +4508,7 @@ export const ShareHandoffModal: React.FC<{
                     <a
                       href={specPdfUrl}
                       download
-                      className="inline-flex items-center gap-1.5 rounded-[7px] bg-[#181715] px-3 py-1.5 text-[12px] font-medium text-white hover:bg-[#2e2c29]"
+                      className="inline-flex items-center gap-1.5 rounded-[7px] border border-transparent bg-[#181715] px-3 py-1.5 text-[12px] font-medium text-white hover:bg-[#2e2c29]"
                     >
                       <Download className="h-3.5 w-3.5" /> 下载多页规格 PDF
                     </a>
@@ -4583,7 +4583,7 @@ export const ShareHandoffModal: React.FC<{
                     <a
                       href={nextJsZipUrl}
                       download
-                      className="inline-flex items-center gap-1 rounded-[6px] bg-[#181715] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#2e2c29]"
+                      className="inline-flex items-center gap-1 rounded-[6px] border border-transparent bg-[#181715] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#2e2c29]"
                     >
                       <Download className="h-3 w-3" /> Next.js ZIP
                     </a>
@@ -4693,7 +4693,7 @@ export const ShareHandoffModal: React.FC<{
                     <a
                       href={vue3ZipUrl}
                       download
-                      className="inline-flex items-center gap-1 rounded-[6px] bg-[#181715] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#2e2c29]"
+                      className="inline-flex items-center gap-1 rounded-[6px] border border-transparent bg-[#181715] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#2e2c29]"
                     >
                       <Download className="h-3 w-3" /> Vue 3 ZIP
                     </a>
@@ -5358,7 +5358,7 @@ export const CritiqueDrawer: React.FC<{
                     type="button"
                     disabled={batchFixTargets.length === 0 || agentBusy}
                     onClick={() => onFixAllCritiques(batchFixTargets)}
-                    className="flex-1 rounded-[6px] bg-[#181715] px-2.5 py-1.5 text-[11.5px] font-medium text-white transition hover:bg-[#2e2c29] disabled:opacity-40"
+                    className="flex-1 rounded-[6px] border border-transparent bg-[#181715] px-2.5 py-1.5 text-[11.5px] font-medium text-white transition hover:bg-[#2e2c29] disabled:opacity-40"
                   >
                     {agentBusy
                       ? '处理中...'
@@ -5552,7 +5552,7 @@ export const CritiqueDrawer: React.FC<{
                     type="button"
                     onClick={() => onFixCritique(c)}
                     disabled={!isStageArtifactReady(c.stage || 'prototype') || agentBusy}
-                    className="flex-1 rounded-[6px] bg-[#181715] py-1.5 text-[11.5px] font-medium text-white hover:bg-[#2e2c29] disabled:opacity-40"
+                    className="flex-1 rounded-[6px] border border-transparent bg-[#181715] py-1.5 text-[11.5px] font-medium text-white hover:bg-[#2e2c29] disabled:opacity-40"
                   >
                     {agentBusy
                       ? '处理中...'
@@ -5568,7 +5568,7 @@ export const CritiqueDrawer: React.FC<{
                     <button
                       type="button"
                       onClick={() => onToggleResolveCritique(c.id, true)}
-                      className="shrink-0 rounded-[6px] border border-black/[0.1] bg-white px-2 py-1.5 text-[11px] text-[#68665f] hover:border-black/[0.25] hover:text-[#181715]"
+                      className="shrink-0 rounded-[6px] border border-black/[0.1] bg-white px-2 py-1.5 text-[11.5px] text-[#68665f] hover:border-black/[0.25] hover:text-[#181715]"
                       title="直接标记为已解决"
                     >
                       标已解
