@@ -116,6 +116,7 @@ import {
   getDesignSystemSourceShortBadge,
   getTweaksThemePolarity,
   getWorkspaceRoleLabel,
+  isEditTargetCanvasOrHotkeyCapture,
   isFullscreenOrCanvasGamePrototypeHtml,
   isLegacyMobileFlowSlug,
   lintProjectAntiSlop,
@@ -1770,6 +1771,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
   const [editMode, setEditMode] = useState(false);
   const [selectedEditTarget, setSelectedEditTarget] = useState<ManualEditTarget | null>(null);
   const [selectedEditIds, setSelectedEditIds] = useState<string[]>([]);
+  const iframeCanvasFocusedByFileRef = useRef<Record<string, boolean | undefined>>({});
   const [flowReorderMode, setFlowReorderMode] = useState(false);
   const [flowCanvasMode, setFlowCanvasMode] = useState(() =>
     Boolean(hasPrototypeFiles && initialWorkspaceQuery?.view === 'flow')
@@ -2889,6 +2891,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     setNavEnvRev(0);
     setEditMode(false);
     setSelectedEditTarget(null);
+    iframeCanvasFocusedByFileRef.current = {};
     setDrawOverlayOpen(false);
     setCommentMode(false);
     setPendingPin(null);
@@ -3744,7 +3747,10 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       enabled: effectiveIframeInspectMode,
       inspectOnly: isIframeInspectOnly,
     });
-    if (!(canWriteProject && editMode)) setSelectedEditTarget(null);
+    if (!(canWriteProject && editMode)) {
+      setSelectedEditTarget(null);
+      iframeCanvasFocusedByFileRef.current = {};
+    }
   }, [
     canWriteProject,
     editMode,
@@ -4054,6 +4060,8 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
         targetInsideCanvas: Boolean(target?.closest?.('canvas')),
         activeElementInsideCanvas: Boolean(activeEl?.closest?.('canvas')),
         isCanvasGameHtml: isFullscreenOrCanvasGamePrototypeHtml(rawHtml),
+        selectedEditTarget,
+        iframeCanvasFocused: iframeCanvasFocusedByFileRef.current[fileKey],
       });
 
       const keyLower = e.key.toLowerCase();
@@ -4089,6 +4097,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       if (
         editMode &&
         selectedEditTarget &&
+        !isEditTargetCanvasOrHotkeyCapture(selectedEditTarget) &&
         !showCode &&
         !inspectMetaFile &&
         (e.metaKey || e.ctrlKey) &&
@@ -4112,6 +4121,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       if (
         editMode &&
         selectedEditTarget &&
+        !isEditTargetCanvasOrHotkeyCapture(selectedEditTarget) &&
         !showCode &&
         !inspectMetaFile &&
         !e.metaKey &&
@@ -5170,12 +5180,27 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
         }
         return;
       }
+      let sourceFilePath = state.activeFilePath;
+      for (const [fp, el] of iframeMapRef.current.entries()) {
+        if (el?.contentWindow && event.source === el.contentWindow) {
+          sourceFilePath = fp;
+          break;
+        }
+      }
+      const sourceFileKey = `${state.projectId}:${sourceFilePath}`;
+
+      if (msg.type === 'od-edit-canvas-focus') {
+        iframeCanvasFocusedByFileRef.current[sourceFileKey] = Boolean(msg.focused);
+        return;
+      }
       if (msg.type === 'od-edit-hover' && msg.target) {
         if (typeof msg.target.id === 'string') latestTargetsById.set(msg.target.id, msg.target);
         return;
       }
       if (msg.type === 'od-edit-select' && msg.target) {
         if (typeof msg.target.id === 'string') latestTargetsById.set(msg.target.id, msg.target);
+        iframeCanvasFocusedByFileRef.current[sourceFileKey] =
+          isEditTargetCanvasOrHotkeyCapture(msg.target);
         if (state.showCode && typeof msg.target.id === 'string') {
           setCodeFocusOdRequest((prev) => ({
             odId: msg.target.id,
@@ -5372,8 +5397,11 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
         );
         return;
       }
-      const isIframeEditHotkeySuppressed = () =>
-        shouldSuppressHostPrototypeHistoryHotkey({
+      const isIframeEditHotkeySuppressed = (targetOverride?: ManualEditTarget | null) => {
+        const effectiveTarget =
+          targetOverride !== undefined ? targetOverride : state.selectedEditTarget;
+        const trackedCanvasFocus = iframeCanvasFocusedByFileRef.current[sourceFileKey];
+        return shouldSuppressHostPrototypeHistoryHotkey({
           editMode: state.editMode,
           deckMode: state.deckMode,
           flowCanvasMode: state.flowCanvasMode,
@@ -5384,7 +5412,10 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
           hasPointerLockOrFullscreen: hasActiveOrJustExitedHostLockOrFs(),
           activeElementTagName: 'IFRAME',
           isCanvasGameHtml: isFullscreenOrCanvasGamePrototypeHtml(state.rawHtml),
+          selectedEditTarget: effectiveTarget,
+          iframeCanvasFocused: trackedCanvasFocus === true ? true : false,
         });
+      };
       if (msg.type === 'od-edit-history-hotkey') {
         if (!state.canWriteProject || !state.editMode) return;
         if (isIframeEditHotkeySuppressed()) return;
@@ -5394,10 +5425,15 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       }
       if (msg.type === 'od-edit-delete-hotkey') {
         if (!state.canWriteProject || !state.editMode) return;
-        if (isIframeEditHotkeySuppressed()) return;
         const delId = msg.id || state.selectedEditTarget?.id;
+        const matchedTarget = lookupTargetForId(delId, state.selectedEditTarget);
+        if (
+          isEditTargetCanvasOrHotkeyCapture(matchedTarget) ||
+          isIframeEditHotkeySuppressed(matchedTarget)
+        ) {
+          return;
+        }
         if (delId) {
-          const matchedTarget = lookupTargetForId(delId, state.selectedEditTarget);
           const tagLabel = matchedTarget ? matchedTarget.tagName : delId;
           state.applyEditPatchToSource(
             { id: delId, kind: 'remove-element', meta: buildTargetPatchMeta(matchedTarget) },
@@ -5410,10 +5446,15 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       }
       if (msg.type === 'od-edit-duplicate-hotkey') {
         if (!state.canWriteProject || !state.editMode) return;
-        if (isIframeEditHotkeySuppressed()) return;
         const dupId = msg.id || state.selectedEditTarget?.id;
+        const matchedTarget = lookupTargetForId(dupId, state.selectedEditTarget);
+        if (
+          isEditTargetCanvasOrHotkeyCapture(matchedTarget) ||
+          isIframeEditHotkeySuppressed(matchedTarget)
+        ) {
+          return;
+        }
         if (dupId && !dupId.startsWith('od-dyn:')) {
-          const matchedTarget = lookupTargetForId(dupId, state.selectedEditTarget);
           const tagLabel = matchedTarget ? matchedTarget.tagName : dupId;
           state.applyEditPatchToSource(
             { id: dupId, kind: 'duplicate-element' },

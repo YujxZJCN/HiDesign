@@ -139,6 +139,7 @@ export interface ManualEditTarget {
   siblingCount?: number;
   isHidden?: boolean;
   canEditText?: boolean;
+  capturesHotkeys?: boolean;
   initialText?: string;
   initialTextSegments?: Record<number, string>;
   initialInlineStyles?: Record<string, string>;
@@ -226,6 +227,11 @@ export interface ManualEditDragCommitMessage {
   display?: string;
 }
 
+export interface ManualEditCanvasFocusMessage {
+  type: 'od-edit-canvas-focus';
+  focused: boolean;
+}
+
 export interface ManualEditHistoryHotkeyMessage {
   type: 'od-edit-history-hotkey';
   action: 'undo' | 'redo';
@@ -273,6 +279,7 @@ export type ManualEditBridgeMessage =
   | ManualEditTextInputMessage
   | ManualEditTextSessionMessage
   | ManualEditDragCommitMessage
+  | ManualEditCanvasFocusMessage
   | ManualEditHistoryHotkeyMessage
   | ManualEditDeleteHotkeyMessage
   | ManualEditDuplicateHotkeyMessage
