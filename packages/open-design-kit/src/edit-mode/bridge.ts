@@ -210,7 +210,14 @@ export function manualEditKindForElement(el: Element): ManualEditKind {
 
 export function buildManualEditKeyboardGuard(): string {
   return `<script data-od-edit-keyboard-guard>(function(){
-  window.__odEditGuard = window.__odEditGuard || { editingEl: null };
+  window.__odEditGuard = window.__odEditGuard || { editingEl: null, hasPreCaptureHook: false, onCaptureKeydown: null };
+  if (!window.__odEditGuard.hasPreCaptureHook) {
+    window.__odEditGuard.hasPreCaptureHook = true;
+    window.addEventListener('keydown', function(ev){
+      var fn = window.__odEditGuard && window.__odEditGuard.onCaptureKeydown;
+      if (typeof fn === 'function') fn(ev);
+    }, true);
+  }
   function shouldBlock(){
     var el = window.__odEditGuard && window.__odEditGuard.editingEl;
     return el && el.isConnected;
@@ -244,6 +251,11 @@ export function buildManualEditKeyboardGuard(): string {
     var wrapped = []; // [{ original, handler, capture }] so removeEventListener can map back to the registered wrapper
     target.addEventListener = function(type, listener, options){
       if (type === 'keydown' && typeof listener === 'function') {
+        if (target === window && window.__odEditGuard && window.__odEditGuard.claimNextBridgeKeydown) {
+          window.__odEditGuard.claimNextBridgeKeydown = false;
+          window.__odEditGuard.onCaptureKeydown = listener;
+          return;
+        }
         var capture = captureFromOptions(options);
         for (var i = 0; i < wrapped.length; i++) {
           if (wrapped[i].original === listener && wrapped[i].capture === capture) return;
@@ -419,10 +431,11 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
     return !!(el && el.matches && el.matches(discoverySelector));
   }
   function isCanvasOrHotkeyCaptureNode(node){
+    var el = node && node.nodeType === 3 ? node.parentElement : node;
     return !!(
-      node &&
-      (node.tagName === 'CANVAS' ||
-        (node.closest && node.closest('canvas,[data-hidesign-hotkey-capture="true"]')))
+      el &&
+      (el.tagName === 'CANVAS' ||
+        (el.closest && el.closest('canvas,[data-hidesign-hotkey-capture="true"]')))
     );
   }
   var nonTextTags = { img: 1, svg: 1, video: 1, picture: 1, canvas: 1, hr: 1, input: 1, textarea: 1, select: 1 };
@@ -2704,7 +2717,9 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
         clearHoverTracking();
       }
       if (enabled) {
-        if (canvasInteractionFocused || isCanvasOrHotkeyCaptureNode(document.activeElement)) {
+        if (typeof ev.data.canvasFocused === 'boolean') {
+          syncCanvasInteractionFocus(ev.data.canvasFocused);
+        } else if (canvasInteractionFocused || isCanvasOrHotkeyCaptureNode(document.activeElement)) {
           syncCanvasInteractionFocus(true);
         }
         setTimeout(postTargets, 0);
@@ -3088,6 +3103,7 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
     if (kids.length > 0) {
       var childEl = findById(kids[0].id);
       if (childEl) {
+        syncCanvasInteractionFocus(isCanvasOrHotkeyCaptureNode(childEl));
         var childTarget = targetFrom(childEl, true);
         setSelectedTarget(childTarget.id);
         renderSelectedChromeForCurrent();
@@ -3312,8 +3328,8 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
     ev.preventDefault();
     ev.stopPropagation();
     var el = closestTarget(ev);
-    syncCanvasInteractionFocus(isCanvasOrHotkeyCaptureNode(el || (ev && ev.target)));
     if (!el) {
+      syncCanvasInteractionFocus(isCanvasOrHotkeyCaptureNode(ev && ev.target));
       if (activeTextEdit) finishActiveTextEdit(true);
       setSelectedTarget(null);
       clearGuidesLayer();
@@ -3321,6 +3337,7 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
       return;
     }
     if (activeTextEdit && activeTextEdit.el === el) {
+      syncCanvasInteractionFocus(isCanvasOrHotkeyCaptureNode(el));
       return;
     }
     if (activeTextEdit && activeTextEdit.el !== el) finishActiveTextEdit(true);
@@ -3328,6 +3345,7 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
     if (!inspectOnly && ev.shiftKey && selectedTargetId) {
       toggleMultiSelectedTarget(selectedTarget.id);
       var primaryEl = selectedTargetId ? findById(selectedTargetId) : el;
+      syncCanvasInteractionFocus(isCanvasOrHotkeyCaptureNode(primaryEl));
       var primaryTarget = primaryEl ? targetFrom(primaryEl, true) : selectedTarget;
       postToParent({
         type: 'od-edit-select',
@@ -3336,6 +3354,7 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
       });
       return;
     }
+    syncCanvasInteractionFocus(isCanvasOrHotkeyCaptureNode(el));
     setSelectedTarget(selectedTarget.id);
     renderSelectedChromeForCurrent();
     postToParent({
@@ -3364,6 +3383,9 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
     if (!el) return;
     triggerInlineEditOrDrillDown(el, ev);
   }, true);
+  if (window.__odEditGuard && window.__odEditGuard.hasPreCaptureHook) {
+    window.__odEditGuard.claimNextBridgeKeydown = true;
+  }
   window.addEventListener('keydown', function(ev){
     if (!enabled || inspectOnly) return;
     if (ev.isComposing || ev.keyCode === 229) return;
