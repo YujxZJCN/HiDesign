@@ -1528,6 +1528,59 @@ test('Dialog hardening SSR checks: Add-mode duplicate notice, Edit-mode Auto vis
     editKeyPrecedenceEn.split('data-hidesign-model-editor-dialog="edit"')[1] || '';
   assert.ok(editChildHtml.includes('sk-mini•••2222'));
   assert.equal(editChildHtml.includes('sk-main•••1111'), false);
+
+  // 8. Hub <-> Add/Edit child dialog transition eliminates scaling/ghosting & double backdrop scrim
+  const hubOnlyZh = renderModal('zh', {
+    open: true,
+    config: { provider: 'openai', model: 'gpt-4o', baseUrl: '', apiKey: '' },
+    vaultStatus: twoKeyVault,
+    usage: null,
+    canManageVault: true,
+    onSaveVault: asyncNoop,
+    onClearVault: asyncNoop,
+    onClose: noop,
+  });
+  const addModalZh = renderModal('zh', {
+    open: true,
+    config: { provider: 'openai', model: '', baseUrl: '', apiKey: '' },
+    vaultStatus: twoKeyVault,
+    initialEditorTarget: { mode: 'add' },
+    usage: null,
+    canManageVault: true,
+    onSaveVault: asyncNoop,
+    onClearVault: asyncNoop,
+    onClose: noop,
+  });
+
+  for (const html of [hubOnlyZh, addModalZh, editKeyPrecedenceEn]) {
+    assert.equal(html.includes('scale-[0.96]'), false, 'Hub must never shrink with scale-[0.96]');
+    assert.equal(html.includes('opacity-45'), false, 'Hub must never ghost at opacity-45');
+    assert.equal(
+      html.includes('transition-all'),
+      false,
+      'Dialog shells must not use transition-all'
+    );
+    assert.equal(
+      html.includes('backdrop-blur-'),
+      false,
+      'Child overlay must not flash full-screen backdrop-blur'
+    );
+    assert.equal(
+      (html.match(/\bbg-black\/35\b/g) || []).length,
+      1,
+      'Exactly one steady bg-black/35 scrim must be rendered regardless of child dialog state'
+    );
+  }
+
+  const hubTagInAdd =
+    addModalZh.match(/<div[^>]*data-hidesign-model-hub-dialog="true"[^>]*>/)?.[0] || '';
+  const childTagInAdd =
+    addModalZh.match(/<div[^>]*data-hidesign-model-editor-dialog="add"[^>]*>/)?.[0] || '';
+  assert.ok(hubTagInAdd.includes('max-w-[520px]'));
+  assert.ok(hubTagInAdd.includes('opacity-0'));
+  assert.ok(hubTagInAdd.includes('pointer-events-none'));
+  assert.ok(hubTagInAdd.includes('aria-hidden="true"'));
+  assert.ok(childTagInAdd.includes('max-w-[480px]'));
 });
 
 function findChromeBinary(): string | null {
@@ -2119,6 +2172,12 @@ test(
         cmdClosedChildKeptAfterFirstEscape: boolean;
         focusRestoredToEditBtnAfterClose: boolean;
         enterSubmittedAddForm: boolean;
+        noScaleTransformDuringChildOpen: boolean;
+        hubFullyHiddenWhileChildOpen: boolean;
+        hubImmediatelyOpaqueOnChildClose: boolean;
+        singleSteadyBackdropWithoutBlur: boolean;
+        mobileFullWidthParity: boolean;
+        pinnedInfoTipDismissedOnOpenAdd: boolean;
       }>(`(async () => {
         // Reopen Model Settings Hub
         document.querySelector("[data-hidesign-model-settings-trigger]")?.click();
@@ -2127,11 +2186,20 @@ test(
         const hub = document.querySelector("[data-hidesign-model-hub-dialog=true]");
         const editBtn = hub?.querySelector('[data-edit-saved-model="local-codex::gpt-5.2-pro"]');
         if (!hub || !editBtn) throw new Error("Missing Hub or Edit button");
+        const hubWidthBefore = hub.getBoundingClientRect().width;
         editBtn.click();
-        await new Promise((r) => setTimeout(r, 120));
+        await new Promise((r) => setTimeout(r, 20));
 
         const editDlg = document.querySelector('[data-hidesign-model-editor-dialog="edit"]');
         if (!editDlg) throw new Error("Edit dialog not open");
+        const hubCsDuringChild = window.getComputedStyle(hub);
+        const editCsDuringChild = window.getComputedStyle(editDlg);
+        const noScaleTransformDuringChildOpen =
+          hubCsDuringChild.transform === "none" && editCsDuringChild.transform === "none";
+        const hubFullyHiddenWhileChildOpen = hubCsDuringChild.opacity === "0";
+        const mobileFullWidthParity =
+          Math.abs(hubWidthBefore - editDlg.getBoundingClientRect().width) < 0.5;
+        await new Promise((r) => setTimeout(r, 100));
         const focusedInsideEditOnOpen = editDlg.contains(document.activeElement);
         const hubIsInertWhileChildOpen = Boolean(hub.inert) && hub.getAttribute("aria-hidden") === "true";
 
@@ -2150,6 +2218,10 @@ test(
 
         // Simulate drag-selecting inside input and releasing mouseup/click on child overlay backdrop -> must NOT close!
         const childOverlay = editDlg.parentElement;
+        const childOverlayCs = window.getComputedStyle(childOverlay);
+        const singleSteadyBackdropWithoutBlur =
+          childOverlayCs.backgroundColor === "rgba(0, 0, 0, 0)" &&
+          (childOverlayCs.backdropFilter === "none" || !childOverlayCs.backdropFilter);
         const modelInput = editDlg.querySelector("input");
         modelInput.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
         childOverlay.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
@@ -2174,16 +2246,25 @@ test(
           !document.querySelector('[data-hidesign-cmd-palette="true"]') &&
           Boolean(document.querySelector('[data-hidesign-model-editor-dialog="edit"]'));
 
-        // Genuine direct click on child backdrop closes Child Dialog & restores focus to the Edit button
+        // Genuine direct click on child backdrop closes Child Dialog & immediately restores opaque Hub without 0.45 ghosting
         childOverlay.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
         childOverlay.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
         childOverlay.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-        await new Promise((r) => setTimeout(r, 120));
+        await new Promise((r) => setTimeout(r, 20));
+        const hubCsRightAfterClose = window.getComputedStyle(hub);
+        const hubImmediatelyOpaqueOnChildClose =
+          hubCsRightAfterClose.opacity === "1" && hubCsRightAfterClose.transform === "none";
+        await new Promise((r) => setTimeout(r, 100));
         const focusRestoredToEditBtnAfterClose = document.activeElement === editBtn;
 
-        // Open + Add Model, type a model name, press Enter (form submit) -> saves & closes Child Dialog!
+        // Pin Hub's header InfoTip via click (keyboard Enter equivalent) and click + Add Model -> InfoTip must auto-dismiss!
+        hub.querySelector("[data-hidesign-infotip-trigger=true]")?.click();
+        await new Promise((r) => setTimeout(r, 40));
+        const hadPinnedTip = Boolean(document.querySelector("[data-hidesign-infotip-popover=true]"));
         hub.querySelector("[data-open-add-model=true]")?.click();
-        await new Promise((r) => setTimeout(r, 120));
+        await new Promise((r) => setTimeout(r, 80));
+        const pinnedInfoTipDismissedOnOpenAdd =
+          hadPinnedTip && !document.querySelector("[data-hidesign-infotip-popover=true]");
         const addDlg = document.querySelector('[data-hidesign-model-editor-dialog="add"]');
         const addModelInput = addDlg?.querySelector("input");
         const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
@@ -2214,6 +2295,12 @@ test(
           cmdClosedChildKeptAfterFirstEscape,
           focusRestoredToEditBtnAfterClose,
           enterSubmittedAddForm,
+          noScaleTransformDuringChildOpen,
+          hubFullyHiddenWhileChildOpen,
+          hubImmediatelyOpaqueOnChildClose,
+          singleSteadyBackdropWithoutBlur,
+          mobileFullWidthParity,
+          pinnedInfoTipDismissedOnOpenAdd,
         };
       })()`);
 
@@ -2226,6 +2313,12 @@ test(
       assert.equal(hardeningInteractions.cmdClosedChildKeptAfterFirstEscape, true);
       assert.equal(hardeningInteractions.focusRestoredToEditBtnAfterClose, true);
       assert.equal(hardeningInteractions.enterSubmittedAddForm, true);
+      assert.equal(hardeningInteractions.noScaleTransformDuringChildOpen, true);
+      assert.equal(hardeningInteractions.hubFullyHiddenWhileChildOpen, true);
+      assert.equal(hardeningInteractions.hubImmediatelyOpaqueOnChildClose, true);
+      assert.equal(hardeningInteractions.singleSteadyBackdropWithoutBlur, true);
+      assert.equal(hardeningInteractions.mobileFullWidthParity, true);
+      assert.equal(hardeningInteractions.pinnedInfoTipDismissedOnOpenAdd, true);
 
       // Switch to 1024px desktop viewport, reload & open the created project, shrink chat split-pane container to 260px minimum, and inspect inline model popover
       await send('Emulation.setDeviceMetricsOverride', {

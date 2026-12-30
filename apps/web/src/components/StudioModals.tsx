@@ -433,12 +433,19 @@ export const ModelSettingsModal: React.FC<{
   const hubBackdropDirectPressRef = useRef(true);
   const editorBackdropDirectPressRef = useRef(true);
 
+  const dismissOpenInfoTips = () => {
+    if (typeof window === 'undefined') return;
+    window.dispatchEvent(
+      new CustomEvent('hidesign-infotip-open', { detail: '__model_dialog_transition__' })
+    );
+  };
+
   const focusModelInputSoon = () => {
     if (typeof window === 'undefined') return;
     window.requestAnimationFrame(() => {
       const input = modelInputRef.current;
       if (!input) return;
-      input.focus();
+      input.focus({ preventScroll: true });
       try {
         const len = input.value.length;
         input.setSelectionRange(len, len);
@@ -467,6 +474,7 @@ export const ModelSettingsModal: React.FC<{
   const closeEditorModal = (opts?: { restoreFocus?: boolean }) => {
     const returnTargetId = editorReturnFocusIdRef.current;
     editorReturnFocusIdRef.current = null;
+    dismissOpenInfoTips();
     cancelPendingTest();
     setSaveError(null);
     setSaveHint(null);
@@ -521,6 +529,7 @@ export const ModelSettingsModal: React.FC<{
   useEffect(() => {
     if (!open) {
       wasOpenRef.current = false;
+      dismissOpenInfoTips();
       cancelPendingTest();
       setEditorModal(null);
       setOptimisticActiveId(null);
@@ -542,6 +551,9 @@ export const ModelSettingsModal: React.FC<{
       setSaveError(null);
       setSaveHint(null);
       setTestResult(null);
+      if (setup.modal !== null) {
+        focusModelInputSoon();
+      }
     }
   }, [open]);
 
@@ -815,6 +827,7 @@ export const ModelSettingsModal: React.FC<{
   const handleOpenAddModal = () => {
     const { tab, nextDraft } = buildAddModalDraft();
     editorReturnFocusIdRef.current = '__add__';
+    dismissOpenInfoTips();
     setHubError(null);
     setConfirmClear(false);
     setAuthTab(tab);
@@ -828,6 +841,7 @@ export const ModelSettingsModal: React.FC<{
   const handleOpenEditModal = (profile: SavedModelProfile) => {
     const { tab, nextDraft } = buildEditModalDraft(profile);
     editorReturnFocusIdRef.current = profile.id;
+    dismissOpenInfoTips();
     setHubError(null);
     setConfirmClear(false);
     setAuthTab(tab);
@@ -1639,8 +1653,8 @@ export const ModelSettingsModal: React.FC<{
           aria-label="模型配置"
           data-hidesign-model-hub-dialog="true"
           onClick={(e) => e.stopPropagation()}
-          className={`od-modal-max-h thin-scroll max-h-[90vh] w-full max-w-[520px] overflow-y-auto rounded-[10px] border border-black/[0.12] bg-white p-4 shadow-[0_18px_48px_rgba(24,23,21,0.16)] transition-all duration-150 sm:p-5 ${
-            showChildEditorModal ? 'pointer-events-none scale-[0.96] opacity-45' : ''
+          className={`od-modal-max-h thin-scroll max-h-[90vh] w-full max-w-[520px] overflow-y-auto rounded-[10px] border border-black/[0.12] bg-white p-4 shadow-[0_18px_48px_rgba(24,23,21,0.16)] sm:p-5 ${
+            showChildEditorModal ? 'pointer-events-none opacity-0 select-none' : ''
           }`}
         >
           <div className="flex items-center justify-between border-b border-black/[0.06] pb-3">
@@ -2148,7 +2162,7 @@ export const ModelSettingsModal: React.FC<{
       {/* Dedicated Secondary Popup Dialog for Adding / Editing a Model */}
       {showChildEditorModal && editorModal && (
         <div
-          className="od-safe-modal-overlay fixed inset-0 z-[52] grid place-items-center bg-black/35 p-4 backdrop-blur-[1.5px]"
+          className="od-safe-modal-overlay fixed inset-0 z-[52] grid place-items-center p-4"
           onMouseDown={(e) => {
             editorBackdropDirectPressRef.current = e.target === e.currentTarget;
           }}
@@ -2168,7 +2182,7 @@ export const ModelSettingsModal: React.FC<{
             aria-label={editorModal.mode === 'add' ? '新增模型' : '编辑模型'}
             data-hidesign-model-editor-dialog={editorModal.mode}
             onClick={(e) => e.stopPropagation()}
-            className="od-modal-max-h thin-scroll max-h-[90vh] w-full max-w-[480px] overflow-y-auto rounded-[10px] border border-black/[0.14] bg-white p-4 shadow-[0_24px_64px_rgba(24,23,21,0.24)] sm:p-5"
+            className="od-modal-max-h thin-scroll max-h-[90vh] w-full max-w-[480px] overflow-y-auto rounded-[10px] border border-black/[0.12] bg-white p-4 shadow-[0_18px_48px_rgba(24,23,21,0.16)] sm:p-5"
           >
             <div className="flex items-center justify-between gap-2 border-b border-black/[0.06] pb-3">
               <div className="flex min-w-0 items-center gap-1.5 text-[13.5px] font-medium text-[#181715]">
