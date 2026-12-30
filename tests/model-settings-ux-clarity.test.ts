@@ -9,7 +9,12 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import test from 'node:test';
 import { formatModelErrorForUser } from '@hidesign/agent-core';
-import { computeNextVaultEntryOnUpdateRouting } from '@hidesign/db';
+import {
+  buildVaultStatusFromEntry,
+  computeNextVaultEntryOnSave,
+  computeNextVaultEntryOnUpdateRouting,
+  resolveByokConfigFromEntry,
+} from '@hidesign/db';
 import {
   evaluateStageWorkflow,
   formatActiveModelTriggerLabel,
@@ -175,25 +180,47 @@ test('ModelSettingsModal eliminates AI jargon, disambiguates duplicate model IDs
     );
   }
 
-  // 2. Clear human hierarchy, explicit Default badge, inline key guidance, and disambiguated routing options
+  // 2. Hub view cleanly separates Configured Models & Task Routing from the Add/Edit editor form
   assert.ok(zhHtml.includes('已配置模型 (5)'));
+  assert.ok(zhHtml.includes('data-open-add-model="true"'));
+  assert.ok(zhHtml.includes('+ 新增模型'));
   assert.ok(zhHtml.includes('>默认<'));
+  assert.ok(zhHtml.includes('>编辑<'));
   assert.ok(zhHtml.includes('按任务分配模型'));
   assert.ok(zhHtml.includes('日常问答 / 换方向'));
   assert.ok(zhHtml.includes('草图 / 原型生成 / 走查'));
   assert.ok(zhHtml.includes('异常自动切备用'));
-  assert.ok(zhHtml.includes('当前模型参数'));
-  assert.ok(zhHtml.includes('sk-demo•••0001'));
-  assert.ok(zhHtml.includes('，不改可留空'));
-  assert.ok(zhHtml.includes('直连官方可留空'));
-  assert.ok(zhHtml.includes('图片输入'));
-  assert.ok(zhHtml.includes('测试连接'));
+  // Hub must NOT cram the inline model editor form onto the list screen
+  assert.equal(zhHtml.includes('data-hidesign-model-editor-dialog'), false);
+  assert.equal(zhHtml.includes('测试连接'), false);
+  assert.equal(zhHtml.includes('直连官方可留空'), false);
 
   // Disambiguates colliding `gpt-5.2-pro` across OpenAI vs Codex Local in task routing options
   assert.ok(zhHtml.includes('gpt-5.2-pro · OpenAI'));
   assert.ok(zhHtml.includes('gpt-5.2-pro · Codex 本地'));
 
-  // 3. Full English parity with zero leaked CJK
+  // 2b. Dedicated Child Editor Popup Dialog renders clean form, inline key hints, and image input options
+  const zhEditHtml = renderModal('zh', {
+    open: true,
+    config: activeConfig,
+    vaultStatus: multiProviderVault,
+    initialEditorTarget: { mode: 'edit', modelId: 'openai::gpt-5.4' },
+    usage: null,
+    canManageVault: true,
+    onSaveVault: asyncNoop,
+    onClearVault: asyncNoop,
+    onClose: noop,
+  });
+  assert.ok(zhEditHtml.includes('data-hidesign-model-editor-dialog="edit"'));
+  assert.ok(zhEditHtml.includes('编辑模型'));
+  assert.ok(zhEditHtml.includes('sk-demo•••0001'));
+  assert.ok(zhEditHtml.includes('，不改可留空'));
+  assert.ok(zhEditHtml.includes('直连官方可留空'));
+  assert.ok(zhEditHtml.includes('图片输入'));
+  assert.ok(zhEditHtml.includes('测试连接'));
+  assert.ok(zhEditHtml.includes('保存修改'));
+
+  // 3. Full English parity with zero leaked CJK across both Hub and Child Editor Dialog
   const enHtml = renderModal('en', {
     open: true,
     config: activeConfig,
@@ -214,13 +241,31 @@ test('ModelSettingsModal eliminates AI jargon, disambiguates duplicate model IDs
     onClearVault: asyncNoop,
     onClose: noop,
   });
-  assertZeroLeakedCjk('5-model multi-provider EN', enHtml);
+  assertZeroLeakedCjk('5-model multi-provider Hub EN', enHtml);
   assert.ok(enHtml.includes('Configured Models (5)'));
+  assert.ok(enHtml.includes('+ Add Model'));
+  assert.ok(enHtml.includes('>Edit<'));
   assert.ok(enHtml.includes('Assign Models by Task'));
   assert.ok(enHtml.includes('gpt-5.2-pro · OpenAI'));
   assert.ok(enHtml.includes('gpt-5.2-pro · Codex Local'));
-  assert.ok(enHtml.includes('Model Parameters'));
-  assert.ok(enHtml.includes('Image Input'));
+  assert.equal(enHtml.includes('Test Connection'), false);
+
+  const enEditHtml = renderModal('en', {
+    open: true,
+    config: activeConfig,
+    vaultStatus: multiProviderVault,
+    initialEditorTarget: { mode: 'edit', modelId: 'openai::gpt-5.4' },
+    usage: null,
+    canManageVault: true,
+    onSaveVault: asyncNoop,
+    onClearVault: asyncNoop,
+    onClose: noop,
+  });
+  assertZeroLeakedCjk('5-model multi-provider Edit Dialog EN', enEditHtml);
+  assert.ok(enEditHtml.includes('Edit Model'));
+  assert.ok(enEditHtml.includes('Image Input'));
+  assert.ok(enEditHtml.includes('Test Connection'));
+  assert.ok(enEditHtml.includes('Save Changes'));
 });
 
 test('ModelSettingsModal covers 0-model onboarding, gateway collision suffixes, unsaved new-model header, and read-only empty/configured states with zero EN CJK leaks', () => {
@@ -271,7 +316,7 @@ test('ModelSettingsModal covers 0-model onboarding, gateway collision suffixes, 
     ],
   };
 
-  // Viewing a modified draft (`anthropic` with relay Base URL -> cross-provider relay key reuse + `将新增为独立模型`)
+  // Add-Model popup dialog (`anthropic` with relay Base URL -> cross-provider relay key reuse + `新增模型` + `保存后设为默认模型`)
   const crossProviderDraft: ByokProviderConfig = {
     provider: 'anthropic',
     model: 'claude-sonnet-4-20250514',
@@ -282,6 +327,7 @@ test('ModelSettingsModal covers 0-model onboarding, gateway collision suffixes, 
     open: true,
     config: crossProviderDraft,
     vaultStatus: gatewayCollisionVault,
+    initialEditorTarget: { mode: 'add' },
     usage: null,
     canManageVault: true,
     onSaveVault: asyncNoop,
@@ -291,13 +337,17 @@ test('ModelSettingsModal covers 0-model onboarding, gateway collision suffixes, 
   });
   assert.ok(crossZh.includes('gpt-4o (官方直连) · OpenAI'));
   assert.ok(crossZh.includes('gpt-4o (relay.example.com) · OpenAI'));
-  assert.ok(crossZh.includes('将新增为独立模型'));
+  assert.ok(crossZh.includes('data-hidesign-model-editor-dialog="add"'));
+  assert.ok(crossZh.includes('新增模型'));
   assert.ok(crossZh.includes('留空可复用已存中转密钥'));
+  assert.ok(crossZh.includes('保存后设为默认模型'));
+  assert.ok(crossZh.includes('添加模型'));
 
   const crossEn = renderModal('en', {
     open: true,
     config: crossProviderDraft,
     vaultStatus: gatewayCollisionVault,
+    initialEditorTarget: { mode: 'add' },
     usage: null,
     canManageVault: true,
     onSaveVault: asyncNoop,
@@ -305,13 +355,15 @@ test('ModelSettingsModal covers 0-model onboarding, gateway collision suffixes, 
     onClearVault: asyncNoop,
     onClose: noop,
   });
-  assertZeroLeakedCjk('gateway collision EN', crossEn);
+  assertZeroLeakedCjk('gateway collision Add Dialog EN', crossEn);
   assert.ok(crossEn.includes('gpt-4o (Official) · OpenAI'));
   assert.ok(crossEn.includes('gpt-4o (relay.example.com) · OpenAI'));
-  assert.ok(crossEn.includes('Saving as New Model'));
+  assert.ok(crossEn.includes('Add New Model'));
   assert.ok(crossEn.includes('Leave blank to reuse relay key'));
+  assert.ok(crossEn.includes('Set as default model after saving'));
+  assert.ok(crossEn.includes('>Add Model<'));
 
-  // 2b. Cross-provider official API without custom Base URL requires new provider key
+  // 2b. Cross-provider official API without custom Base URL requires new provider key inside Add Dialog
   const crossOfficialDraft: ByokProviderConfig = {
     provider: 'anthropic',
     model: 'claude-sonnet-4-20250514',
@@ -322,6 +374,7 @@ test('ModelSettingsModal covers 0-model onboarding, gateway collision suffixes, 
     open: true,
     config: crossOfficialDraft,
     vaultStatus: gatewayCollisionVault,
+    initialEditorTarget: { mode: 'add' },
     usage: null,
     canManageVault: true,
     onSaveVault: asyncNoop,
@@ -334,6 +387,7 @@ test('ModelSettingsModal covers 0-model onboarding, gateway collision suffixes, 
     open: true,
     config: crossOfficialDraft,
     vaultStatus: gatewayCollisionVault,
+    initialEditorTarget: { mode: 'add' },
     usage: null,
     canManageVault: true,
     onSaveVault: asyncNoop,
@@ -343,7 +397,7 @@ test('ModelSettingsModal covers 0-model onboarding, gateway collision suffixes, 
   assertZeroLeakedCjk('cross-provider official EN', crossOfficialEn);
   assert.ok(crossOfficialEn.includes('Enter key for this provider'));
 
-  // 2c. Single saved model hides multi-model task routing & click-to-default hint, and Local CLI tab renders zero CJK leaks in EN
+  // 2c. Single saved model hides multi-model task routing & click-to-default hint in Hub, and Local CLI Edit Dialog renders zero CJK leaks in EN
   const singleLocalVault: ByokVaultStatus = {
     configured: true,
     provider: 'local-codex',
@@ -365,6 +419,7 @@ test('ModelSettingsModal covers 0-model onboarding, gateway collision suffixes, 
     open: true,
     config: { provider: 'local-codex', model: LOCAL_CLI_DEFAULT_MODEL, apiKey: '' },
     vaultStatus: singleLocalVault,
+    initialEditorTarget: { mode: 'edit', modelId: `local-codex::${LOCAL_CLI_DEFAULT_MODEL}` },
     usage: null,
     canManageVault: true,
     onSaveVault: asyncNoop,
@@ -373,7 +428,7 @@ test('ModelSettingsModal covers 0-model onboarding, gateway collision suffixes, 
     onClose: noop,
   });
   assert.ok(singleLocalZh.includes('已配置模型 (1)'));
-  assert.equal(singleLocalZh.includes('点击设为默认'), false);
+  assert.equal(singleLocalZh.includes('点击切换默认'), false);
   assert.equal(singleLocalZh.includes('按任务分配模型'), false);
   assert.ok(singleLocalZh.includes('清除配置'));
   assert.ok(singleLocalZh.includes('选择本机工具'));
@@ -384,6 +439,7 @@ test('ModelSettingsModal covers 0-model onboarding, gateway collision suffixes, 
     open: true,
     config: { provider: 'local-codex', model: LOCAL_CLI_DEFAULT_MODEL, apiKey: '' },
     vaultStatus: singleLocalVault,
+    initialEditorTarget: { mode: 'edit', modelId: `local-codex::${LOCAL_CLI_DEFAULT_MODEL}` },
     usage: null,
     canManageVault: true,
     onSaveVault: asyncNoop,
@@ -742,7 +798,7 @@ test('Entry-point model triggers, non-default saved draft states, and routing/te
     savedModels: savedList,
   };
 
-  // Unsaved modified draft (`anthropic` -> `将新增为独立模型`) exposes `返回默认模型` & `添加并设为默认`
+  // Add-Model popup dialog (`initialEditorTarget: { mode: 'add' }`) exposes `新增模型`, `保存后设为默认模型` & `添加模型`
   const unsavedNewZh = renderModal('zh', {
     open: true,
     config: { provider: 'anthropic', model: 'claude-sonnet-4-20250514', baseUrl: '', apiKey: '' },
@@ -753,15 +809,16 @@ test('Entry-point model triggers, non-default saved draft states, and routing/te
       activeModelId: 'openai::gpt-4o',
       savedModels: [savedList[4]],
     },
+    initialEditorTarget: { mode: 'add' },
     usage: null,
     canManageVault: true,
     onSaveVault: asyncNoop,
     onClearVault: asyncNoop,
     onClose: noop,
   });
-  assert.ok(unsavedNewZh.includes('将新增为独立模型'));
-  assert.ok(unsavedNewZh.includes('返回默认模型'));
-  assert.ok(unsavedNewZh.includes('添加并设为默认'));
+  assert.ok(unsavedNewZh.includes('新增模型'));
+  assert.ok(unsavedNewZh.includes('保存后设为默认模型'));
+  assert.ok(unsavedNewZh.includes('添加模型'));
 
   const unsavedNewEn = renderModal('en', {
     open: true,
@@ -773,16 +830,17 @@ test('Entry-point model triggers, non-default saved draft states, and routing/te
       activeModelId: 'openai::gpt-4o',
       savedModels: [savedList[4]],
     },
+    initialEditorTarget: { mode: 'add' },
     usage: null,
     canManageVault: true,
     onSaveVault: asyncNoop,
     onClearVault: asyncNoop,
     onClose: noop,
   });
-  assertZeroLeakedCjk('unsaved new draft EN', unsavedNewEn);
-  assert.ok(unsavedNewEn.includes('Saving as New Model'));
-  assert.ok(unsavedNewEn.includes('Back to default'));
-  assert.ok(unsavedNewEn.includes('Add &amp; Set Default'));
+  assertZeroLeakedCjk('add model dialog EN', unsavedNewEn);
+  assert.ok(unsavedNewEn.includes('Add New Model'));
+  assert.ok(unsavedNewEn.includes('Set as default model after saving'));
+  assert.ok(unsavedNewEn.includes('>Add Model<'));
 
   assert.equal(vaultWithCloudDefault.activeModelId, 'openai::gpt-5.4');
 
@@ -965,6 +1023,7 @@ test('Per-task routing visibility across pills, tooltips & ProjectChatPane, excl
       visionSupported: false,
     },
     vaultStatus: routedVault,
+    initialEditorTarget: { mode: 'edit', modelId: 'local-codex::gpt-5.2-pro' },
     usage: null,
     canManageVault: true,
     onSaveVault: asyncNoop,
@@ -974,13 +1033,15 @@ test('Per-task routing visibility across pills, tooltips & ProjectChatPane, excl
     onClearVault: asyncNoop,
     onClose: noop,
   });
-  assert.ok(editingNonDefaultZh.includes('data-saved-model-editing="true"'));
+  assert.ok(editingNonDefaultZh.includes('data-hidesign-model-editor-dialog="edit"'));
+  assert.ok(editingNonDefaultZh.includes('data-saved-model-active="true"'));
   assert.ok(editingNonDefaultZh.includes('>问答<'));
   assert.ok(editingNonDefaultZh.includes('>生成<'));
   assert.ok(editingNonDefaultZh.includes('data-reset-task-routing="true"'));
   assert.ok(editingNonDefaultZh.includes('>恢复默认<'));
-  assert.ok(editingNonDefaultZh.includes('已存模型参数'));
-  // Header badge reflects draft.visionSupported === false ("仅文本") instead of stale saved visionSupported === true
+  assert.ok(editingNonDefaultZh.includes('编辑模型'));
+  assert.ok(editingNonDefaultZh.includes('同时设为默认模型'));
+  // Header badge in Edit Dialog reflects draft.visionSupported === false ("仅文本") instead of stale saved visionSupported === true
   assert.match(editingNonDefaultZh, /本机授权<\/span><\/span><span[^>]*>仅文本<\/span>/);
 
   const editingNonDefaultEn = renderModal('en', {
@@ -993,6 +1054,7 @@ test('Per-task routing visibility across pills, tooltips & ProjectChatPane, excl
       visionSupported: false,
     },
     vaultStatus: routedVault,
+    initialEditorTarget: { mode: 'edit', modelId: 'local-codex::gpt-5.2-pro' },
     usage: null,
     canManageVault: true,
     onSaveVault: asyncNoop,
@@ -1006,6 +1068,8 @@ test('Per-task routing visibility across pills, tooltips & ProjectChatPane, excl
   assert.ok(editingNonDefaultEn.includes('>Q&amp;A<'));
   assert.ok(editingNonDefaultEn.includes('>Build<'));
   assert.ok(editingNonDefaultEn.includes('>Reset to Default<'));
+  assert.ok(editingNonDefaultEn.includes('Edit Model'));
+  assert.ok(editingNonDefaultEn.includes('Also set as default model'));
   assert.match(editingNonDefaultEn, /Local CLI<\/span><\/span><span[^>]*>Text Only<\/span>/);
 
   // 3. ProjectChatPane surfaces `按任务` / `By task` badge and full routing tooltip when task overrides differ from Default
@@ -1131,6 +1195,129 @@ test('Per-task routing visibility across pills, tooltips & ProjectChatPane, excl
   assert.ok(deniedOverrideEnResp);
   const deniedOverrideEnJson = (await deniedOverrideEnResp!.json()) as { error: string };
   assert.equal(CJK_RE.test(deniedOverrideEnJson.error), false);
+});
+
+test('Vault in-place editing & non-default additions: editingModelId updates profile without hijacking Default, preserves routingRole & per-profile encrypted key, and prioritizes editingModelId/sameBaseUrl in byok/test', () => {
+  const prevEncKey = process.env.HIDESIGN_ENCRYPTION_KEY;
+  process.env.HIDESIGN_ENCRYPTION_KEY =
+    '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+  try {
+    // 1. Seed primary Default model (`gpt-5.4` on relay A with key A)
+    let entry = computeNextVaultEntryOnSave(
+      'ws-edit-test',
+      undefined,
+      {
+        provider: 'openai',
+        model: 'gpt-5.4',
+        baseUrl: 'https://relay-a.example.com/v1',
+        apiKey: 'sk-relayA-111111111111',
+        visionSupported: true,
+      },
+      '2026-12-30T01:00:00.000Z'
+    )!;
+    assert.ok(entry);
+
+    // 2. Add a secondary model (`gpt-4o-mini` on relay B with key B) WITHOUT changing Default (`setAsDefault: false`)
+    entry = computeNextVaultEntryOnSave(
+      'ws-edit-test',
+      entry,
+      {
+        provider: 'openai',
+        model: 'gpt-4o-mini',
+        baseUrl: 'https://relay-b.example.com/v1',
+        apiKey: 'sk-relayB-222222222222',
+        visionSupported: true,
+      },
+      '2026-12-30T01:01:00.000Z',
+      { setAsDefault: false }
+    )!;
+    let status = buildVaultStatusFromEntry(entry);
+    assert.equal(status.activeModelId, 'openai::gpt-5.4');
+    assert.equal(status.model, 'gpt-5.4');
+    assert.equal(status.savedModels?.length, 2);
+
+    // Assign `gpt-4o-mini` to fast Q&A routing
+    entry = computeNextVaultEntryOnUpdateRouting(
+      'ws-edit-test',
+      entry,
+      { fastModelId: 'openai::gpt-4o-mini' },
+      '2026-12-30T01:02:00.000Z'
+    )!;
+    status = buildVaultStatusFromEntry(entry);
+    assert.equal(status.fastModelId, 'openai::gpt-4o-mini');
+
+    // 3. Test connectivity key resolution while renaming `gpt-4o-mini` -> `gpt-4o` with empty apiKey:
+    //    must reuse `gpt-4o-mini`'s own `sk-relayB-222222222222` (NOT Default's `sk-relayA-111111111111`!)
+    const resolvedForEditRename = resolveByokConfigFromEntry(entry, {
+      provider: 'openai',
+      model: 'gpt-4o',
+      baseUrl: 'https://relay-b.example.com/v1',
+      editingModelId: 'openai::gpt-4o-mini',
+    });
+    assert.equal(resolvedForEditRename?.apiKey, 'sk-relayB-222222222222');
+
+    // Cross-provider relay test (`anthropic` on `relay-b.example.com`) also resolves `sk-relayB-222222222222` via `sameBaseUrl`
+    const resolvedCrossRelay = resolveByokConfigFromEntry(entry, {
+      provider: 'anthropic',
+      model: 'claude-sonnet-4-5',
+      baseUrl: 'https://relay-b.example.com/v1',
+    });
+    assert.equal(resolvedCrossRelay?.apiKey, 'sk-relayB-222222222222');
+
+    // 4. Edit `gpt-4o-mini` in-place (rename -> `gpt-4o`, change visionSupported -> false, blank apiKey, `setAsDefault: false`):
+    //    - Old `gpt-4o-mini` is replaced (still 2 models total, zero orphan!)
+    //    - `gpt-5.4` remains the workspace's active Default model
+    //    - `fastModelId` routing role seamlessly follows the renamed profile (`openai::gpt-4o`)
+    //    - `sk-relayB-222222222222` is preserved on `openai::gpt-4o`
+    entry = computeNextVaultEntryOnSave(
+      'ws-edit-test',
+      entry,
+      {
+        provider: 'openai',
+        model: 'gpt-4o',
+        baseUrl: 'https://relay-b.example.com/v1',
+        apiKey: '',
+        visionSupported: false,
+      },
+      '2026-12-30T01:03:00.000Z',
+      { editingModelId: 'openai::gpt-4o-mini', setAsDefault: false }
+    )!;
+    status = buildVaultStatusFromEntry(entry);
+    assert.equal(status.savedModels?.length, 2);
+    assert.equal(status.activeModelId, 'openai::gpt-5.4');
+    assert.equal(status.model, 'gpt-5.4');
+    assert.equal(status.fastModelId, 'openai::gpt-4o');
+    const editedGpt4o = status.savedModels?.find((m) => m.id === 'openai::gpt-4o');
+    assert.ok(editedGpt4o);
+    assert.equal(editedGpt4o?.visionOverride, false);
+    assert.equal(
+      resolveByokConfigFromEntry(entry, {
+        provider: 'openai',
+        model: 'gpt-4o',
+        baseUrl: 'https://relay-b.example.com/v1',
+      })?.apiKey,
+      'sk-relayB-222222222222'
+    );
+
+    // 5. Security guard: editing an OpenAI profile and switching it to official Anthropic (empty baseUrl, empty apiKey) throws instead of leaking OpenAI key
+    assert.throws(() =>
+      computeNextVaultEntryOnSave(
+        'ws-edit-test',
+        entry,
+        {
+          provider: 'anthropic',
+          model: 'claude-sonnet-4-5',
+          baseUrl: '',
+          apiKey: '',
+        },
+        '2026-12-30T01:04:00.000Z',
+        { editingModelId: 'openai::gpt-4o', setAsDefault: false }
+      )
+    );
+  } finally {
+    if (prevEncKey === undefined) delete process.env.HIDESIGN_ENCRYPTION_KEY;
+    else process.env.HIDESIGN_ENCRYPTION_KEY = prevEncKey;
+  }
 });
 
 function findChromeBinary(): string | null {
@@ -1369,16 +1556,18 @@ test(
       })()`);
       await new Promise((r) => setTimeout(r, 400));
 
-      // 1. 360px mobile torture check: zero horizontal overflow, zero CJK leak, disambiguated remove tooltips
+      // 1. 360px mobile torture check on clean Hub: zero horizontal overflow, zero inline form clutter, zero CJK leak, disambiguated Edit & Remove tooltips
       const mobileCheck = await evalJs<{
         dlgScrollWidth: number;
         dlgClientWidth: number;
         overflowCount: number;
         dialogText: string;
+        hasInlineEditorInHub: boolean;
         removeTitles: string[];
+        editTitles: string[];
       }>(`(() => {
-        const dlg = document.querySelector("[role=dialog]");
-        if (!dlg) throw new Error("Dialog not open");
+        const dlg = document.querySelector("[data-hidesign-model-hub-dialog=true]");
+        if (!dlg) throw new Error("Hub dialog not open");
         const dr = dlg.getBoundingClientRect();
         let overflowCount = 0;
         for (const el of dlg.querySelectorAll("*")) {
@@ -1386,20 +1575,21 @@ test(
           if (r.width === 0 && r.height === 0) continue;
           if (r.right > dr.right + 1.5 || r.left < dr.left - 1.5) overflowCount++;
         }
-        const removeTitles = [...dlg.querySelectorAll("button[title]")]
-          .map((b) => b.getAttribute("title") || "")
-          .filter((t) => t.startsWith("Remove "));
+        const titles = [...dlg.querySelectorAll("button[title]")].map((b) => b.getAttribute("title") || "");
         return {
           dlgScrollWidth: dlg.scrollWidth,
           dlgClientWidth: dlg.clientWidth,
           overflowCount,
           dialogText: dlg.textContent || "",
-          removeTitles,
+          hasInlineEditorInHub: Boolean(document.querySelector("[data-hidesign-model-editor-dialog]")),
+          removeTitles: titles.filter((t) => t.startsWith("Remove ")),
+          editTitles: titles.filter((t) => t.startsWith("Edit ")),
         };
       })()`);
 
       assert.equal(mobileCheck.dlgScrollWidth, mobileCheck.dlgClientWidth);
       assert.equal(mobileCheck.overflowCount, 0);
+      assert.equal(mobileCheck.hasInlineEditorInHub, false);
       assert.equal(CJK_RE.test(mobileCheck.dialogText), false);
       assert.equal(mobileCheck.removeTitles.includes('Remove default'), false);
       assert.ok(mobileCheck.removeTitles.includes('Remove CLI Default · Claude Local'));
@@ -1409,13 +1599,17 @@ test(
           'Remove gpt-4o (very-long-enterprise-llm-gateway-primary.example.com) · OpenAI'
         )
       );
+      assert.ok(
+        mobileCheck.editTitles.includes(
+          'Edit gpt-4o (very-long-enterprise-llm-gateway-primary.example.com) · OpenAI'
+        )
+      );
 
-      // 2. Simulated HTTP 500 on PATCH /api/settings/byok rolls back optimistic pill selection & shows inline modal error
+      // 2. Simulated HTTP 500 on PATCH /api/settings/byok rolls back optimistic Default row selection & shows inline Hub error
       const rollbackCheck = await evalJs<{
-        darkPillTexts: string[];
-        defaultPillText: string;
+        activeRowCount: number;
+        activeRowHasRelayGpt4o: boolean;
         hasInlineError: boolean;
-        modelInputVal: string;
       }>(`(async () => {
         const origFetch = window.fetch;
         window.fetch = async (input, init) => {
@@ -1429,24 +1623,18 @@ test(
           return origFetch(input, init);
         };
         try {
-          const dlg = document.querySelector("[role=dialog]");
-          const targetBtn = [...dlg.querySelectorAll("button")].find((b) =>
+          const dlg = document.querySelector("[data-hidesign-model-hub-dialog=true]");
+          const targetBtn = [...dlg.querySelectorAll("[data-saved-model-row] > button")].find((b) =>
             (b.textContent || "").includes("deepseek-flash")
           );
-          if (!targetBtn) throw new Error("Missing deepseek-flash pill");
+          if (!targetBtn) throw new Error("Missing deepseek-flash row button");
           targetBtn.click();
           await new Promise((r) => setTimeout(r, 250));
-          const pillDivs = [...dlg.querySelectorAll("div.inline-flex")];
-          const darkPillTexts = pillDivs
-            .filter((el) => el.className.includes("bg-[#181715]"))
-            .map((el) => (el.textContent || "").trim());
-          const defaultPill = pillDivs.find((el) => (el.textContent || "").includes("Default"));
-          const inputs = [...dlg.querySelectorAll("input")];
+          const activeRows = [...dlg.querySelectorAll("[data-saved-model-active=true]")];
           return {
-            darkPillTexts,
-            defaultPillText: (defaultPill?.textContent || "").trim(),
+            activeRowCount: activeRows.length,
+            activeRowHasRelayGpt4o: (activeRows[0]?.textContent || "").includes("gpt-4o (very-long-enterprise-llm-gateway-primary.example.com)"),
             hasInlineError: (dlg.textContent || "").includes("Failed to switch model"),
-            modelInputVal: inputs[0]?.value || "",
           };
         } finally {
           window.fetch = origFetch;
@@ -1454,222 +1642,229 @@ test(
       })()`);
 
       assert.equal(rollbackCheck.hasInlineError, true);
-      assert.equal(rollbackCheck.darkPillTexts.length, 1);
-      assert.equal(rollbackCheck.darkPillTexts[0], rollbackCheck.defaultPillText);
-      assert.equal(rollbackCheck.modelInputVal, 'gpt-4o');
+      assert.equal(rollbackCheck.activeRowCount, 1);
+      assert.equal(rollbackCheck.activeRowHasRelayGpt4o, true);
 
-      // 3. Topbar trigger disambiguates active gateway model; switching Cloud <-> Local tabs disambiguates
-      //    non-default saved model ("Saved Model" + "Save & Set Default" + "Back to default") & returns to active relay;
-      //    switching Provider in "+ Add Model" never leaks custom gateway Base URL onto unconfigured providers
-      const tabAndEntryCheck = await evalJs<{
+      // 3. Dedicated Edit Popup Dialog & Add Popup Dialog at 360px:
+      //    - Clicking "Edit" on non-default `local-codex::gpt-5.2-pro` opens Child Popup WITHOUT changing Default row
+      //    - Toggling "Text Only" live-updates Child Popup header badge to "Text Only"
+      //    - Saving non-default model edit closes Child Popup, preserves `gpt-4o` Default, and updates row metadata to "Text Only"
+      //    - Clicking "+ Add Model" opens Add Child Popup pre-filled with active relay Base URL; switching Provider to Anthropic clears Base URL
+      //    - Pressing Escape once closes ONLY the Child Popup while keeping the Hub open!
+      const splitDialogCheck = await evalJs<{
         triggerText: string;
         triggerTitle: string;
-        localHeaderHasSavedModel: boolean;
-        localHasSaveAndSetDefault: boolean;
-        localHasBackToDefault: boolean;
-        localOverflowCount: number;
-        localHasCjk: boolean;
-        roundtripCloudBaseUrl: string;
+        editDialogOverflowCount: number;
+        editDialogHasCjk: boolean;
+        editSetDefaultCheckedInitially: boolean;
+        defaultUnchangedWhileEditingOther: boolean;
+        visionBadgeAfterTextOnly: boolean;
+        editorClosedAfterSave: boolean;
+        defaultStillGpt4oAfterNonDefaultEdit: boolean;
+        editedRowNowShowsTextOnly: boolean;
+        addInitialBaseUrl: string;
         anthropicAddNewBaseUrl: string;
+        addDialogOverflowCount: number;
+        addDialogHasCjk: boolean;
+        hubStillOpenAfterFirstEscape: boolean;
+        childClosedAfterFirstEscape: boolean;
       }>(`(async () => {
         const trigger = document.querySelector("[data-hidesign-model-settings-trigger]");
         const triggerText = (trigger?.textContent || "").trim();
         const triggerTitle = trigger?.getAttribute("title") || "";
 
-        const dlg = document.querySelector("[role=dialog]");
-        document.querySelector("[data-model-mode-tab=local]")?.click();
-        await new Promise((r) => setTimeout(r, 200));
+        const hub = document.querySelector("[data-hidesign-model-hub-dialog=true]");
+        const editCodexBtn = hub.querySelector('[data-edit-saved-model="local-codex::gpt-5.2-pro"]');
+        if (!editCodexBtn) throw new Error("Missing Edit button for local-codex::gpt-5.2-pro");
+        editCodexBtn.click();
+        await new Promise((r) => setTimeout(r, 180));
 
-        const localText = dlg.textContent || "";
-        const localDarkPillCount = [...dlg.querySelectorAll("div.inline-flex")].filter((el) =>
-          el.className.includes("bg-[#181715]")
-        ).length;
-        const localEditingOutlineCount = dlg.querySelectorAll("[data-saved-model-editing=true]").length;
-        const dr = dlg.getBoundingClientRect();
-        let localOverflowCount = 0;
-        for (const el of dlg.querySelectorAll("*")) {
+        const editDlg = document.querySelector('[data-hidesign-model-editor-dialog="edit"]');
+        if (!editDlg) throw new Error("Edit dialog did not open");
+
+        const er = editDlg.getBoundingClientRect();
+        let editDialogOverflowCount = 0;
+        for (const el of editDlg.querySelectorAll("*")) {
           const r = el.getBoundingClientRect();
           if (r.width === 0 && r.height === 0) continue;
-          if (r.right > dr.right + 1.5 || r.left < dr.left - 1.5) localOverflowCount++;
+          if (r.right > er.right + 1.5 || r.left < er.left - 1.5) editDialogOverflowCount++;
         }
+        const editText = editDlg.textContent || "";
+        const editDialogHasCjk = /[\\u4e00-\\u9fff\\u3000-\\u303f\\uff00-\\uffef]/.test(editText);
+        const setDefCheckbox = editDlg.querySelector("[data-model-editor-set-default=true]");
+        const editSetDefaultCheckedInitially = Boolean(setDefCheckbox?.checked);
+        const activeRowsDuringEdit = [...hub.querySelectorAll("[data-saved-model-active=true]")];
+        const defaultUnchangedWhileEditingOther =
+          activeRowsDuringEdit.length === 1 &&
+          (activeRowsDuringEdit[0]?.textContent || "").includes("gpt-4o (very-long-enterprise-llm-gateway-primary.example.com)");
 
-        // Round-trip back to Cloud API must land on the active Default relay profile, NOT the Official profile
-        document.querySelector("[data-model-mode-tab=cloud]")?.click();
-        await new Promise((r) => setTimeout(r, 150));
-        const cloudInputs = [...dlg.querySelectorAll("input")];
-        const roundtripCloudBaseUrl = cloudInputs[2]?.value || "";
-
-        // Click "+ Add Model", then switch Provider dropdown from OpenAI to Anthropic (unconfigured)
-        const addBtn = [...dlg.querySelectorAll("button")].find((b) =>
-          (b.textContent || "").includes("+ Add Model")
-        );
-        addBtn?.click();
-        await new Promise((r) => setTimeout(r, 120));
-        const selects = [...dlg.querySelectorAll("select")];
-        const providerSelect = selects.find((s) =>
-          [...s.options].some((o) => o.value === "anthropic")
-        );
-        if (!providerSelect) throw new Error("Missing provider select");
-        const valSetter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, "value").set;
-        valSetter.call(providerSelect, "anthropic");
-        providerSelect.dispatchEvent(new Event("change", { bubbles: true }));
-        await new Promise((r) => setTimeout(r, 120));
-        const afterSwitchInputs = [...dlg.querySelectorAll("input")];
-        const anthropicAddNewBaseUrl = afterSwitchInputs[2]?.value || "";
-
-        return {
-          triggerText,
-          triggerTitle,
-          localHeaderHasSavedModel: localText.includes("Saved Model"),
-          localHasSaveAndSetDefault: localText.includes("Save & Set Default"),
-          localHasBackToDefault: localText.includes("Back to default"),
-          localDarkPillCount,
-          localEditingOutlineCount,
-          localOverflowCount,
-          localHasCjk: /[\\u4e00-\\u9fff\\u3000-\\u303f\\uff00-\\uffef]/.test(localText),
-          roundtripCloudBaseUrl,
-          anthropicAddNewBaseUrl,
-        };
-      })()`);
-
-      assert.equal(
-        tabAndEntryCheck.triggerText,
-        'gpt-4o (very-long-enterprise-llm-gateway-primary.example.com)'
-      );
-      assert.equal(
-        tabAndEntryCheck.triggerTitle,
-        'Active model: gpt-4o (very-long-enterprise-llm-gateway-primary.example.com) · OpenAI'
-      );
-      assert.equal(tabAndEntryCheck.localHeaderHasSavedModel, true);
-      assert.equal(tabAndEntryCheck.localHasSaveAndSetDefault, true);
-      assert.equal(tabAndEntryCheck.localHasBackToDefault, true);
-      assert.equal(tabAndEntryCheck.localDarkPillCount, 1);
-      assert.equal(tabAndEntryCheck.localEditingOutlineCount, 1);
-      assert.equal(tabAndEntryCheck.localOverflowCount, 0);
-      assert.equal(tabAndEntryCheck.localHasCjk, false);
-      assert.equal(
-        tabAndEntryCheck.roundtripCloudBaseUrl,
-        'https://very-long-enterprise-llm-gateway-primary.example.com/v1'
-      );
-      assert.equal(tabAndEntryCheck.anthropicAddNewBaseUrl, '');
-
-      // 4. Live header vision badge sync, non-clobbering pill delete while on Local CLI & while typing unsaved key,
-      //    task routing Auto-assign + Reset, and 260px ProjectChatPane inline model popover torture check
-      const liveSyncAndChatCheck = await evalJs<{
-        visionHeaderAfterTextOnly: boolean;
-        stayedOnLocalAfterUnrelatedDelete: boolean;
-        preservedTypedApiKeyAfterDelete: string;
-        hasResetAfterAutoAssign: boolean;
-        hasQaPillBadge: boolean;
-        hasResetAfterClickReset: boolean;
-        chatTriggerHasByTask: boolean;
-        chatPopoverOverflowCount: number;
-        chatPopoverHasRoutingBanner: boolean;
-        chatPopoverHasCjk: boolean;
-      }>(`(async () => {
-        const dlg = document.querySelector("[role=dialog]");
-        // Return to default model first
-        const backBtn = [...dlg.querySelectorAll("button")].find((b) =>
-          (b.textContent || "").includes("Back to default") || (b.textContent || "").includes("Cancel Add")
-        );
-        backBtn?.click();
-        await new Promise((r) => setTimeout(r, 150));
-
-        // Toggle Image Input -> Text Only and confirm Section 3 header badge updates live from "Supports Images" to "Text Only"
-        const textOnlyBtn = [...dlg.querySelectorAll("button")].find(
+        // Toggle Image Input -> Text Only inside Edit Popup and verify live header badge updates to "Text Only"
+        const textOnlyBtn = [...editDlg.querySelectorAll("button")].find(
           (b) => (b.textContent || "").trim() === "Text Only"
         );
         textOnlyBtn?.click();
         await new Promise((r) => setTimeout(r, 100));
-        const headerBadges = [...dlg.querySelectorAll("span")].map((s) => (s.textContent || "").trim());
-        const keySavedIdx = headerBadges.indexOf("Key saved");
-        const visionHeaderAfterTextOnly =
-          keySavedIdx >= 0 && headerBadges.slice(keySavedIdx, keySavedIdx + 3).includes("Text Only");
+        const editBadges = [...editDlg.querySelectorAll("span")].map((s) => (s.textContent || "").trim());
+        const localCliBadgeIdx = editBadges.indexOf("Local CLI");
+        const visionBadgeAfterTextOnly =
+          localCliBadgeIdx >= 0 && editBadges.slice(localCliBadgeIdx, localCliBadgeIdx + 3).includes("Text Only");
 
-        // Revert toggle back to Supports Images so draft is clean, switch to Local CLI tab, and delete an unrelated Cloud pill
-        const supportsImgBtn = [...dlg.querySelectorAll("button")].find(
-          (b) => (b.textContent || "").trim() === "Supports Images"
+        // Click "Save Changes" -> saves non-default model in place & closes only Child Popup
+        const saveChangesBtn = [...editDlg.querySelectorAll("button")].find(
+          (b) => (b.textContent || "").trim() === "Save Changes"
         );
-        supportsImgBtn?.click();
-        await new Promise((r) => setTimeout(r, 80));
-        document.querySelector("[data-model-mode-tab=local]")?.click();
-        await new Promise((r) => setTimeout(r, 150));
-        const removeOfficialBtn = dlg.querySelector('button[title="Remove gpt-4o (Official) · OpenAI"]');
-        removeOfficialBtn?.click();
-        await new Promise((r) => setTimeout(r, 300));
-        const stayedOnLocalAfterUnrelatedDelete = Boolean(
-          dlg.querySelector("[data-local-cli-option=local-codex]")
-        );
+        saveChangesBtn?.click();
+        await new Promise((r) => setTimeout(r, 350));
 
-        // Switch back to Cloud API, type an unsaved API key, then delete an unrelated Local CLI pill -> typed key must survive!
-        document.querySelector("[data-model-mode-tab=cloud]")?.click();
+        const editorClosedAfterSave = !document.querySelector("[data-hidesign-model-editor-dialog]");
+        const activeRowsAfterSave = [...hub.querySelectorAll("[data-saved-model-active=true]")];
+        const defaultStillGpt4oAfterNonDefaultEdit =
+          activeRowsAfterSave.length === 1 &&
+          (activeRowsAfterSave[0]?.textContent || "").includes("gpt-4o (very-long-enterprise-llm-gateway-primary.example.com)");
+        const editedCodexRow = hub.querySelector('[data-saved-model-row="local-codex::gpt-5.2-pro"]');
+        const editedRowNowShowsTextOnly = (editedCodexRow?.textContent || "").includes("Text Only");
+
+        // Open "+ Add Model" Child Popup
+        hub.querySelector("[data-open-add-model=true]")?.click();
+        await new Promise((r) => setTimeout(r, 180));
+        const addDlg = document.querySelector('[data-hidesign-model-editor-dialog="add"]');
+        if (!addDlg) throw new Error("Add dialog did not open");
+        const addInputsInitial = [...addDlg.querySelectorAll('input:not([type="checkbox"])')];
+        const addInitialBaseUrl = addInputsInitial[2]?.value || "";
+
+        // Switch Provider dropdown from OpenAI to Anthropic (unconfigured) -> Base URL must clear
+        const providerSelect = [...addDlg.querySelectorAll("select")].find((s) =>
+          [...s.options].some((o) => o.value === "anthropic")
+        );
+        if (!providerSelect) throw new Error("Missing provider select in Add dialog");
+        const valSetter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, "value").set;
+        valSetter.call(providerSelect, "anthropic");
+        providerSelect.dispatchEvent(new Event("change", { bubbles: true }));
         await new Promise((r) => setTimeout(r, 120));
-        const apiKeyInput = dlg.querySelector("#hidesign-byok-apikey");
-        const inputValSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
-        inputValSetter.call(apiKeyInput, "sk-unsaved-typing-in-progress");
-        apiKeyInput.dispatchEvent(new Event("input", { bubbles: true }));
-        await new Promise((r) => setTimeout(r, 80));
-        const removeClaudeCliBtn = dlg.querySelector('button[title="Remove CLI Default · Claude Local"]');
-        removeClaudeCliBtn?.click();
-        await new Promise((r) => setTimeout(r, 300));
-        const preservedTypedApiKeyAfterDelete =
-          dlg.querySelector("#hidesign-byok-apikey")?.value || "";
+        const addInputsAfterSwitch = [...addDlg.querySelectorAll('input:not([type="checkbox"])')];
+        const anthropicAddNewBaseUrl = addInputsAfterSwitch[2]?.value || "";
 
-        // Clear typed key, click Auto-assign -> verify Q&A badge & Reset button appear, click Reset -> disappears, then Auto-assign again for chat check
-        inputValSetter.call(apiKeyInput, "");
-        apiKeyInput.dispatchEvent(new Event("input", { bubbles: true }));
-        const autoAssignBtn = [...dlg.querySelectorAll("button")].find(
+        const ar = addDlg.getBoundingClientRect();
+        let addDialogOverflowCount = 0;
+        for (const el of addDlg.querySelectorAll("*")) {
+          const r = el.getBoundingClientRect();
+          if (r.width === 0 && r.height === 0) continue;
+          if (r.right > ar.right + 1.5 || r.left < ar.left - 1.5) addDialogOverflowCount++;
+        }
+        const addDialogHasCjk = /[\\u4e00-\\u9fff\\u3000-\\u303f\\uff00-\\uffef]/.test(
+          addDlg.textContent || ""
+        );
+
+        // Press Escape ONCE -> must dismiss ONLY the Add Child Popup while keeping Hub open
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        await new Promise((r) => setTimeout(r, 180));
+        const childClosedAfterFirstEscape = !document.querySelector("[data-hidesign-model-editor-dialog]");
+        const hubStillOpenAfterFirstEscape = Boolean(
+          document.querySelector("[data-hidesign-model-hub-dialog=true]")
+        );
+
+        return {
+          triggerText,
+          triggerTitle,
+          editDialogOverflowCount,
+          editDialogHasCjk,
+          editSetDefaultCheckedInitially,
+          defaultUnchangedWhileEditingOther,
+          visionBadgeAfterTextOnly,
+          editorClosedAfterSave,
+          defaultStillGpt4oAfterNonDefaultEdit,
+          editedRowNowShowsTextOnly,
+          addInitialBaseUrl,
+          anthropicAddNewBaseUrl,
+          addDialogOverflowCount,
+          addDialogHasCjk,
+          hubStillOpenAfterFirstEscape,
+          childClosedAfterFirstEscape,
+        };
+      })()`);
+
+      assert.equal(
+        splitDialogCheck.triggerText,
+        'gpt-4o (very-long-enterprise-llm-gateway-primary.example.com)'
+      );
+      assert.equal(
+        splitDialogCheck.triggerTitle,
+        'Active model: gpt-4o (very-long-enterprise-llm-gateway-primary.example.com) · OpenAI'
+      );
+      assert.equal(splitDialogCheck.editDialogOverflowCount, 0);
+      assert.equal(splitDialogCheck.editDialogHasCjk, false);
+      assert.equal(splitDialogCheck.editSetDefaultCheckedInitially, false);
+      assert.equal(splitDialogCheck.defaultUnchangedWhileEditingOther, true);
+      assert.equal(splitDialogCheck.visionBadgeAfterTextOnly, true);
+      assert.equal(splitDialogCheck.editorClosedAfterSave, true);
+      assert.equal(splitDialogCheck.defaultStillGpt4oAfterNonDefaultEdit, true);
+      assert.equal(splitDialogCheck.editedRowNowShowsTextOnly, true);
+      assert.equal(
+        splitDialogCheck.addInitialBaseUrl,
+        'https://very-long-enterprise-llm-gateway-primary.example.com/v1'
+      );
+      assert.equal(splitDialogCheck.anthropicAddNewBaseUrl, '');
+      assert.equal(splitDialogCheck.addDialogOverflowCount, 0);
+      assert.equal(splitDialogCheck.addDialogHasCjk, false);
+      assert.equal(splitDialogCheck.childClosedAfterFirstEscape, true);
+      assert.equal(splitDialogCheck.hubStillOpenAfterFirstEscape, true);
+
+      // 4. Hub delete actions, task routing Auto-assign + Reset, second Escape closes Hub, and 260px ProjectChatPane inline model popover torture check
+      const liveSyncAndChatCheck = await evalJs<{
+        remainingModelCountAfterDeletes: number;
+        hasResetAfterAutoAssign: boolean;
+        hasQaRowBadge: boolean;
+        hasResetAfterClickReset: boolean;
+        hubClosedAfterSecondEscape: boolean;
+      }>(`(async () => {
+        const hub = document.querySelector("[data-hidesign-model-hub-dialog=true]");
+        hub.querySelector('button[title="Remove gpt-4o (Official) · OpenAI"]')?.click();
+        await new Promise((r) => setTimeout(r, 280));
+        hub.querySelector('button[title="Remove CLI Default · Claude Local"]')?.click();
+        await new Promise((r) => setTimeout(r, 280));
+        const remainingModelCountAfterDeletes = hub.querySelectorAll("[data-saved-model-row]").length;
+
+        const autoAssignBtn = [...hub.querySelectorAll("button")].find(
           (b) => (b.textContent || "").trim() === "Auto-assign"
         );
         autoAssignBtn?.click();
         await new Promise((r) => setTimeout(r, 300));
-        const hasResetAfterAutoAssign = Boolean(dlg.querySelector("[data-reset-task-routing=true]"));
-        const hasQaPillBadge = [...dlg.querySelectorAll("div.inline-flex span")].some(
+        const hasResetAfterAutoAssign = Boolean(hub.querySelector("[data-reset-task-routing=true]"));
+        const hasQaRowBadge = [...hub.querySelectorAll("[data-saved-model-row] span")].some(
           (s) => (s.textContent || "").trim() === "Q&A"
         );
-        dlg.querySelector("[data-reset-task-routing=true]")?.click();
+        hub.querySelector("[data-reset-task-routing=true]")?.click();
         await new Promise((r) => setTimeout(r, 300));
-        const hasResetAfterClickReset = Boolean(dlg.querySelector("[data-reset-task-routing=true]"));
+        const hasResetAfterClickReset = Boolean(hub.querySelector("[data-reset-task-routing=true]"));
 
-        // Re-enable Auto-assign and close modal
+        // Re-enable Auto-assign and press Escape to close Hub modal
         autoAssignBtn?.click();
         await new Promise((r) => setTimeout(r, 300));
         window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
         await new Promise((r) => setTimeout(r, 250));
+        const hubClosedAfterSecondEscape = !document.querySelector("[data-hidesign-model-hub-dialog=true]");
 
         // Create a blank project via API and navigate/open it to test ProjectChatPane at 260px desktop split-pane width
-        const createRes = await fetch("/api/projects", {
+        await fetch("/api/projects", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ name: "Model Popover 260px Audit" }),
         });
-        const created = await createRes.json();
-        const projId = created.project?.id;
 
         return {
-          projId,
-          visionHeaderAfterTextOnly,
-          stayedOnLocalAfterUnrelatedDelete,
-          preservedTypedApiKeyAfterDelete,
+          remainingModelCountAfterDeletes,
           hasResetAfterAutoAssign,
-          hasQaPillBadge,
+          hasQaRowBadge,
           hasResetAfterClickReset,
-          chatTriggerHasByTask: false,
-          chatPopoverOverflowCount: -1,
-          chatPopoverHasRoutingBanner: false,
-          chatPopoverHasCjk: true,
+          hubClosedAfterSecondEscape,
         };
       })()`);
 
-      assert.equal(liveSyncAndChatCheck.visionHeaderAfterTextOnly, true);
-      assert.equal(liveSyncAndChatCheck.stayedOnLocalAfterUnrelatedDelete, true);
-      assert.equal(
-        liveSyncAndChatCheck.preservedTypedApiKeyAfterDelete,
-        'sk-unsaved-typing-in-progress'
-      );
+      assert.equal(liveSyncAndChatCheck.remainingModelCountAfterDeletes, 4);
       assert.equal(liveSyncAndChatCheck.hasResetAfterAutoAssign, true);
-      assert.equal(liveSyncAndChatCheck.hasQaPillBadge, true);
+      assert.equal(liveSyncAndChatCheck.hasQaRowBadge, true);
       assert.equal(liveSyncAndChatCheck.hasResetAfterClickReset, false);
+      assert.equal(liveSyncAndChatCheck.hubClosedAfterSecondEscape, true);
 
       // Switch to 1024px desktop viewport, reload & open the created project, shrink chat split-pane container to 260px minimum, and inspect inline model popover
       await send('Emulation.setDeviceMetricsOverride', {

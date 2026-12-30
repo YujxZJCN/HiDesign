@@ -85,6 +85,20 @@ export async function POST(request: Request) {
         { status: 400 }
       );
     }
+    if (
+      body.editingModelId !== undefined &&
+      body.editingModelId !== null &&
+      typeof body.editingModelId !== 'string'
+    ) {
+      return NextResponse.json({ error: localizeRequestError(request, '目标模型 ID 格式不正确') }, { status: 400 });
+    }
+    if (
+      body.setAsDefault !== undefined &&
+      body.setAsDefault !== null &&
+      typeof body.setAsDefault !== 'boolean'
+    ) {
+      return NextResponse.json({ error: localizeRequestError(request, '请求格式不正确') }, { status: 400 });
+    }
 
     const isLocal = isLocalCliProvider(provider);
 
@@ -114,14 +128,29 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: diag.error, hint: diag.hint }, { status: 400 });
       }
     }
-    const vault = await saveWorkspaceByokSecret(user.workspaceId, {
-      provider,
-      model,
-      apiKey: isLocal ? '' : (body.apiKey as string | undefined) || '',
-      baseUrl: safeBaseUrl,
-      visionSupported:
-        typeof body.visionSupported === 'boolean' ? body.visionSupported : undefined,
-    });
+    const editingModelId =
+      typeof body.editingModelId === 'string' && body.editingModelId.trim()
+        ? body.editingModelId.trim()
+        : undefined;
+    const setAsDefault =
+      typeof body.setAsDefault === 'boolean' ? body.setAsDefault : undefined;
+    const vault = await saveWorkspaceByokSecret(
+      user.workspaceId,
+      {
+        provider,
+        model,
+        apiKey: isLocal ? '' : (body.apiKey as string | undefined) || '',
+        baseUrl: safeBaseUrl,
+        visionSupported:
+          typeof body.visionSupported === 'boolean' ? body.visionSupported : undefined,
+      },
+      editingModelId !== undefined || setAsDefault !== undefined
+        ? {
+            ...(editingModelId ? { editingModelId } : {}),
+            ...(setAsDefault !== undefined ? { setAsDefault } : {}),
+          }
+        : undefined
+    );
     return NextResponse.json({ vault: enrichVault(vault) });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

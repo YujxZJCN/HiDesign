@@ -57,6 +57,7 @@ import {
   isLocalCliProvider,
   isRawSketchSkeleton,
   isViewNavigationOnlyProjectPatch,
+  LOCAL_CLI_DEFAULT_MODEL,
   localizeSystemVersionLabel,
   mergeAgentResultIntoLatestProject,
   mergeCrdtSketchElementOrSlimPatch,
@@ -6798,7 +6799,10 @@ export const OpenDesignApp: React.FC<{
     [isLiveModel, promptMissingModelConfig, runAgentStream]
   );
 
-  const handleSaveVault = async (cfg: ByokProviderConfig) => {
+  const handleSaveVault = async (
+    cfg: ByokProviderConfig,
+    opts?: { editingModelId?: string; setAsDefault?: boolean }
+  ) => {
     const isLocal = isLocalCliProvider(cfg.provider);
     const hasSavedCloudKey = Boolean(
       (vaultStatus.savedModels || []).some((m) => !isLocalCliProvider(m.provider)) ||
@@ -6812,7 +6816,11 @@ export const OpenDesignApp: React.FC<{
     const res = await fetch('/api/settings/byok', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(cfg),
+      body: JSON.stringify({
+        ...cfg,
+        ...(opts?.editingModelId ? { editingModelId: opts.editingModelId } : {}),
+        ...(typeof opts?.setAsDefault === 'boolean' ? { setAsDefault: opts.setAsDefault } : {}),
+      }),
     });
     if (res.status === 401) {
       handleUnauthorized();
@@ -6832,17 +6840,26 @@ export const OpenDesignApp: React.FC<{
         apiKey: '',
         visionSupported: json.vault.visionOverride,
       });
-      const savedProvider = json.vault.provider || cfg.provider;
-      const savedModel = json.vault.model || cfg.model;
+      const normBase = (u?: string) => (u || '').trim().replace(/\/+$/, '').toLowerCase();
+      const targetModelName = isLocal
+        ? cfg.model.trim() || LOCAL_CLI_DEFAULT_MODEL
+        : cfg.model.trim();
       const nextSavedList = json.vault.savedModels || [];
+      const matchedSavedProfile = nextSavedList.find(
+        (m) =>
+          m.provider === cfg.provider &&
+          m.model.trim() === targetModelName &&
+          (isLocal || normBase(m.baseUrl) === normBase(cfg.baseUrl))
+      );
       const savedProfile =
+        matchedSavedProfile ||
         (json.vault.activeModelId
           ? nextSavedList.find((m) => m.id === json.vault!.activeModelId)
           : undefined) || {
-          id: json.vault.activeModelId || `${savedProvider}::${savedModel}`,
-          provider: savedProvider,
-          model: savedModel,
-          baseUrl: json.vault.baseUrl || cfg.baseUrl,
+          id: `${cfg.provider}::${targetModelName}`,
+          provider: cfg.provider,
+          model: targetModelName,
+          baseUrl: isLocal ? undefined : cfg.baseUrl,
         };
       const savedOptionLabel = formatSavedModelOptionLabel(
         savedProfile,
@@ -6850,7 +6867,7 @@ export const OpenDesignApp: React.FC<{
         'zh'
       );
       notify(
-        isLocalCliProvider(savedProvider)
+        isLocalCliProvider(savedProfile.provider)
           ? `已启用本地 CLI：${savedOptionLabel}`
           : `已保存模型配置：${savedOptionLabel}`
       );
