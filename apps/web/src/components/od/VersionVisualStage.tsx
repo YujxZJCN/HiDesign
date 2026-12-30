@@ -1992,7 +1992,10 @@ const PrototypeCompareStage: React.FC<{
                       transform: `translate3d(${renderSplitPct}%, 0, 0)`,
                     }}
                   >
-                    <div className="h-full w-[2px] -translate-x-1/2 bg-[#181715] shadow-[0_0_0_1px_rgba(255,255,255,0.85)]" />
+                    <div
+                      data-curtain-divider-line="true"
+                      className="h-full w-[2px] -translate-x-1/2 bg-[#181715] shadow-[0_0_0_1px_rgba(255,255,255,0.85)]"
+                    />
                     <div className="absolute top-1/2 left-0 grid h-8 w-8 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border border-black/[0.18] bg-white text-[#181715] shadow-[0_4px_14px_rgba(24,23,21,0.22)]">
                       <GripVertical className="h-3.5 w-3.5" />
                     </div>
