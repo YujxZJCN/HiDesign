@@ -320,6 +320,46 @@ test('Fix 1: allowExternalAssets persists across UI config updates, API PATCH, p
   assert.equal(patchedViaApply.productGraph.prototypeConfig?.allowExternalAssets, false);
   assert.equal(patchedViaApply.productGraph.prototypeConfig?.entryFilePath, 'index.html');
 
+  // 3b. Regression: clearing allowExternalAssets to undefined via 3-way applyProjectPatch must NOT resurrect stale true!
+  const clearedAllowExtGraph = {
+    ...baseGraph,
+    prototypeConfig: {
+      architecture: 'multi-page' as const,
+      entryFilePath: 'index.html',
+    },
+  };
+  const clearedViaApply = applyProjectPatch(multiWithExt, {
+    baseProductGraph: baseGraph,
+    productGraph: JSON.parse(JSON.stringify(clearedAllowExtGraph)),
+  });
+  assert.equal(
+    clearedViaApply.productGraph.prototypeConfig?.allowExternalAssets,
+    undefined,
+    '3-way applyProjectPatch must clear allowExternalAssets when deleted from incoming prototypeConfig relative to baseProductGraph'
+  );
+
+  // 3c. Regression: 3-way CRDT merge when baseGraph.prototypeConfig is undefined must NOT clobber architecture='single-spa' with default 'auto'
+  const freshBaseGraph = { ...baseGraph };
+  delete freshBaseGraph.prototypeConfig;
+  const curSingleWithExt = {
+    ...freshBaseGraph,
+    prototypeConfig: { architecture: 'single-spa' as const, allowExternalAssets: true },
+  };
+  const incAutoWithEntry = {
+    ...freshBaseGraph,
+    prototypeConfig: { architecture: 'auto' as const, entryFilePath: 'index.html' },
+  };
+  const mergedFromUndefinedBase = mergeProductGraphThreeWay(
+    freshBaseGraph,
+    curSingleWithExt,
+    incAutoWithEntry
+  );
+  assert.deepEqual(mergedFromUndefinedBase.prototypeConfig, {
+    architecture: 'single-spa',
+    entryFilePath: 'index.html',
+    allowExternalAssets: true,
+  });
+
   // 4. AI Agent set_prototype_architecture AND automatic archSynced fallback preserve allowExternalAssets
   let stepIdx = 0;
   const archToolModel = new MockLanguageModelV1({
@@ -963,6 +1003,18 @@ test('Fix 2: Preview, Deck, Share, Version Studio, and Interactive Bundle iframe
     action: 'redo',
   });
 
+  // Verify ProjectRightWorkspace message handler guards od-edit-history-hotkey/delete/duplicate & Deck Escape fullscreen/pointer-lock grace window
+  assert.match(
+    prwSrc,
+    /if \(msg\.type === 'od-edit-history-hotkey'\) \{\s*if \(!state\.canWriteProject \|\| !state\.editMode\) return;\s*if \(isIframeEditHotkeySuppressed\(\)\) return;/,
+    'ProjectRightWorkspace od-edit-history-hotkey message listener must enforce shouldSuppressHostPrototypeHistoryHotkey'
+  );
+  assert.match(
+    prwSrc,
+    /useEffect\(\(\) => \{\s*if \(!deckMode\) return;\s*const onKey = \(e: KeyboardEvent\) => \{\s*if \(e\.defaultPrevented\) return;\s*if \(hasActiveOrJustExitedHostLockOrFs\(\)\) return;/,
+    'Presentation Deck Escape/Arrow listener must yield during active or just-exited Pointer Lock / Fullscreen'
+  );
+
   // 4. Host window shortcut boundary helper (shouldSuppressHostPrototypeHistoryHotkey)
   assert.equal(
     shouldSuppressHostPrototypeHistoryHotkey({
@@ -1135,6 +1187,69 @@ test('Fix 3: First-frame narrow-screen 390px probe skips desktop-first viewports
     shouldRunMobile390FirstFrameProbe(responsiveAutoProj, 'index.html'),
     true,
     'Auto-device web app with mobile @media rules must continue running the 390px overflow probe'
+  );
+
+  // 3d. Classic <480px 2D <canvas width="400" height="400"> setInterval Snake/Gomoku game & Matter.js physics CDN game
+  const snake400SetIntervalHtml = `<!doctype html><html><body><div class="score">Score: 0</div><canvas id="c" width="400" height="400"></canvas><script>const ctx=document.getElementById('c').getContext('2d');document.addEventListener('keydown',(e)=>{});setInterval(()=>{ctx.clearRect(0,0,400,400);ctx.fillRect(10,10,20,20);},120);</script></body></html>`;
+  const matterPhysicsHtml = `<!doctype html><html><head><script src="https://cdn.example.com/npm/matter-js@0.20.0/build/matter.min.js"></script></head><body><script>const engine = Matter.Engine.create();</script></body></html>`;
+  assert.equal(isFullscreenOrCanvasGamePrototypeHtml(snake400SetIntervalHtml), true);
+  assert.equal(isFullscreenOrCanvasGamePrototypeHtml(matterPhysicsHtml), true);
+  assert.equal(
+    shouldRunMobile390FirstFrameProbe(
+      makeBaseProject({ files: { 'index.html': snake400SetIntervalHtml } }),
+      'index.html',
+      { activeViewport: 'mobile' }
+    ),
+    false,
+    '400x400 setInterval <canvas> Snake game must skip 390px narrow-screen probe'
+  );
+
+  // 3e. 2-column fixed-sidebar desktop CSS Grid (`260px 1fr`, zero @media rules) skips 390px probe by default
+  const twoColDesktopSidebarHtml = `<!doctype html><html><head><style>.layout { display: grid; grid-template-columns: 260px 1fr; min-height: 100vh; }</style></head><body><div class="layout"><aside>Nav</aside><main>Data</main></div></body></html>`;
+  const twoColDesktopProj = makeBaseProject({
+    files: { 'index.html': twoColDesktopSidebarHtml },
+    productGraph: {
+      ...makeBaseProject().productGraph,
+      brief: '企业运营管理平台',
+      wireframeConfig: { device: 'auto', layout: 'auto' },
+    },
+  });
+  assert.equal(isDesktopFirstPrototypeViewport(twoColDesktopProj, 'index.html'), true);
+  assert.equal(
+    shouldRunMobile390FirstFrameProbe(twoColDesktopProj, 'index.html', { activeViewport: 'desktop' }),
+    false
+  );
+
+  // 3f. Multi-screen per-filePath isolation:
+  //     - index.html = mobile companion shell (.shell { max-width: 430px }) -> runs 390px probe
+  //     - marketing.html = responsive landing page -> runs 390px probe
+  //     - cockpit.html = desktop-locked screen (<meta name="viewport" content="width=1440"> / min-width: 1200px) -> skips 390px probe even if activeViewport === 'mobile'
+  //     - play.html = fullscreen <canvas> game -> skips 390px probe
+  const hybridMultiProj = makeBaseProject({
+    files: {
+      'index.html': '<!doctype html><html><head><style>.shell{max-width:430px;margin:auto}</style></head><body><div class="shell">Mobile Companion</div></body></html>',
+      'marketing.html': responsiveHtml,
+      'cockpit.html': '<!doctype html><html><head><meta name="viewport" content="width=1440"><style>body{min-width:1200px}</style></head><body><div>Big Screen Cockpit</div></body></html>',
+      'play.html': fullscreenVanillaCanvas,
+    },
+    productGraph: {
+      ...makeBaseProject().productGraph,
+      brief: '多端互动平台',
+      wireframeConfig: { device: 'auto', layout: 'multi-flow' },
+    },
+  });
+  assert.equal(shouldRunMobile390FirstFrameProbe(hybridMultiProj, 'index.html'), true);
+  assert.equal(shouldRunMobile390FirstFrameProbe(hybridMultiProj, 'marketing.html'), true);
+  assert.equal(isDesktopFirstPrototypeViewport(hybridMultiProj, 'cockpit.html'), true);
+  assert.equal(
+    shouldRunMobile390FirstFrameProbe(hybridMultiProj, 'cockpit.html', { activeViewport: 'mobile' }),
+    false,
+    'Mobile entry index.html must NEVER contaminate desktop-locked cockpit.html into running 390px probe'
+  );
+  assert.equal(
+    shouldRunMobile390FirstFrameProbe(hybridMultiProj, 'play.html', { activeViewport: 'mobile' }),
+    false,
+    'Canvas game play.html must skip 390px probe without suppressing index.html or marketing.html'
   );
 
   // 4. Runtime DOM-level guard inside inject.ts runFirstFrameAudit:
@@ -1513,6 +1628,61 @@ test('Real Headless Chromium verification: sandboxed game srcdoc iframe enforces
     { allowExternalAssets: false, editModeEnabled: false }
   );
 
+  // Non-tabindex 400x400 <canvas> game with Direct Edit enabled (editModeEnabled: true):
+  // clicking <canvas> leaves document.activeElement === BODY in real Chromium; Cmd+Z / Cmd+Y / Backspace
+  // and post-pointerlockchange Escape must NOT leak od-edit-history-hotkey / od-edit-delete-hotkey / HIDESIGN_IFRAME_ESCAPE,
+  // and 390x844 runFirstFrameAudit must NOT emit mobileOverflow on the 400x400 board!
+  const editModeNonTabindexCanvasSrcDoc = injectHiDesignPreviewBridges(
+    `<!doctype html>
+<html>
+<body>
+  <div id="hud">Score: 0</div>
+  <canvas id="board" width="400" height="400"></canvas>
+  <script>
+    window.addEventListener('load', async () => {
+      let dataModuleOk = false;
+      try {
+        const mod = await import('data:text/javascript,export const ENGINE_READY = 42;');
+        dataModuleOk = Boolean(mod && mod.ENGINE_READY === 42);
+      } catch {
+        dataModuleOk = false;
+      }
+
+      const board = document.getElementById('board');
+      // Simulate real pointer interaction on a <canvas> that has NO tabindex attribute
+      board.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }));
+      board.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 }));
+      board.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
+      const activeTagAfterCanvasClick = document.activeElement ? document.activeElement.tagName : '';
+
+      const gameKeys = [];
+      window.addEventListener('keydown', (ev) => {
+        if (!ev.defaultPrevented) {
+          gameKeys.push((ev.metaKey ? 'meta+' : '') + ev.key);
+        }
+      });
+
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', metaKey: true, bubbles: true, cancelable: true }));
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'y', metaKey: true, bubbles: true, cancelable: true }));
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true, cancelable: true }));
+
+      // Simulate browser clearing pointerLockElement and firing pointerlockchange right before Escape keydown
+      document.dispatchEvent(new Event('pointerlockchange'));
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+
+      parent.postMessage({
+        type: '__CHROME_EDITMODE_CANVAS_VERIFY__',
+        dataModuleOk,
+        activeTagAfterCanvasClick,
+        gameKeys,
+      }, '*');
+    });
+  </script>
+</body>
+</html>`,
+    { allowExternalAssets: true, editModeEnabled: true, filePath: 'board.html' }
+  );
+
   const hostHtml = `<!doctype html>
 <html>
 <body>
@@ -1520,9 +1690,19 @@ test('Real Headless Chromium verification: sandboxed game srcdoc iframe enforces
     window.__TEST_RESULTS__ = null;
     (async () => {
       const hostHotkeys = [];
+      const hostEscapesFromBoard = [];
+      let boardFrameWin = null;
       window.addEventListener('message', (ev) => {
-        if (ev.data && ev.data.type === 'od-edit-history-hotkey') {
+        if (!ev.data) return;
+        if (
+          ev.data.type === 'od-edit-history-hotkey' ||
+          ev.data.type === 'od-edit-delete-hotkey' ||
+          ev.data.type === 'od-edit-duplicate-hotkey'
+        ) {
           hostHotkeys.push(ev.data);
+        }
+        if (boardFrameWin && ev.source === boardFrameWin && ev.data.type === 'HIDESIGN_IFRAME_ESCAPE') {
+          hostEscapesFromBoard.push(ev.data);
         }
       });
 
@@ -1574,8 +1754,37 @@ test('Real Headless Chromium verification: sandboxed game srcdoc iframe enforces
         document.body.appendChild(sf);
       });
 
-      const [relaxed, strict] = await Promise.all([relaxedPromise, strictPromise]);
-      window.__TEST_RESULTS__ = { relaxed, strict, hostHotkeys };
+      const boardPromise = new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('Edit-mode 400x400 canvas iframe timeout')), 8000);
+        const bf = document.createElement('iframe');
+        bf.setAttribute('sandbox', 'allow-scripts allow-forms allow-pointer-lock');
+        bf.setAttribute('allow', 'fullscreen');
+        bf.style.cssText = 'position:fixed;left:-2000px;top:0;width:390px;height:844px;';
+        let boardCap = null;
+        let boardAudit = null;
+        const onMsg = (ev) => {
+          if (ev.source !== bf.contentWindow || !ev.data) return;
+          if (ev.data.type === '__CHROME_EDITMODE_CANVAS_VERIFY__') {
+            boardCap = ev.data;
+            bf.contentWindow.postMessage({ type: 'HIDESIGN_RUN_FIRST_FRAME_AUDIT', requestId: 'chrome-board-audit', checkOverflow: true }, '*');
+          } else if (ev.data.type === 'HIDESIGN_PREVIEW_FIRST_FRAME_TELEMETRY' && ev.data.requestId === 'chrome-board-audit') {
+            boardAudit = ev.data.telemetry;
+          }
+          if (boardCap && boardAudit) {
+            clearTimeout(timer);
+            window.removeEventListener('message', onMsg);
+            bf.remove();
+            resolve({ boardCap, boardAudit });
+          }
+        };
+        window.addEventListener('message', onMsg);
+        bf.srcdoc = ${JSON.stringify(editModeNonTabindexCanvasSrcDoc).replace(/</g, '\\u003c')};
+        document.body.appendChild(bf);
+        boardFrameWin = bf.contentWindow;
+      });
+
+      const [relaxed, strict, board] = await Promise.all([relaxedPromise, strictPromise, boardPromise]);
+      window.__TEST_RESULTS__ = { relaxed, strict, board, hostHotkeys, hostEscapesFromBoard };
     })().catch((err) => {
       window.__TEST_RESULTS__ = { error: String(err && err.message ? err.message : err) };
     });
@@ -1674,7 +1883,16 @@ test('Real Headless Chromium verification: sandboxed game srcdoc iframe enforces
         auditResult: { mobileOverflow: unknown };
       };
       strict?: { strictDataFetchBlocked: boolean };
+      board?: {
+        boardCap: {
+          dataModuleOk: boolean;
+          activeTagAfterCanvasClick: string;
+          gameKeys: string[];
+        };
+        boardAudit: { mobileOverflow: unknown };
+      };
       hostHotkeys?: unknown[];
+      hostEscapesFromBoard?: unknown[];
     } | null = null;
     for (let i = 0; i < 80; i += 1) {
       out = await evalCdp('window.__TEST_RESULTS__');
@@ -1691,7 +1909,28 @@ test('Real Headless Chromium verification: sandboxed game srcdoc iframe enforces
     assert.equal(out?.relaxed?.capResult.gameReceivedCmdZ, true, 'In-game Cmd+Z on <canvas> must not be preventDefault()-ed');
     assert.equal(out?.relaxed?.auditResult.mobileOverflow, null, 'Real 390x844 Chromium frame must not report mobileOverflow on 800x600 game canvas');
     assert.equal(out?.strict?.strictDataFetchBlocked, true, 'Strict CSP (allowExternalAssets=false) must still enforce connect-src none');
-    assert.deepEqual(out?.hostHotkeys, [], 'No od-edit-history-hotkey should be posted to host');
+    assert.equal(out?.board?.boardCap.dataModuleOk, true, 'script-src data: must allow dynamic ES module import(data:text/javascript,...)');
+    assert.equal(
+      out?.board?.boardCap.activeTagAfterCanvasClick,
+      'BODY',
+      'Clicking a non-tabindex <canvas> leaves document.activeElement on BODY in real Chromium'
+    );
+    assert.deepEqual(
+      out?.board?.boardCap.gameKeys,
+      ['meta+z', 'meta+y', 'Backspace', 'Escape'],
+      'Direct Edit bridge must yield Cmd+Z, Cmd+Y, and Backspace to the game after clicking a non-tabindex <canvas>'
+    );
+    assert.equal(
+      out?.board?.boardAudit.mobileOverflow,
+      null,
+      'Real 390x844 Chromium frame must not report mobileOverflow on a 400x400 <canvas> board without overflow:hidden'
+    );
+    assert.deepEqual(out?.hostHotkeys, [], 'No od-edit-history-hotkey or od-edit-delete-hotkey should be posted to host');
+    assert.deepEqual(
+      out?.hostEscapesFromBoard,
+      [],
+      'Escape right after pointerlockchange exit must not prematurely post HIDESIGN_IFRAME_ESCAPE'
+    );
   } finally {
     chrome.kill('SIGKILL');
     await new Promise<void>((resolve) => srv.close(() => resolve()));

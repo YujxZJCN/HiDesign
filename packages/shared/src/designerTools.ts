@@ -1463,13 +1463,13 @@ export function isFullscreenOrCanvasGamePrototypeHtml(rawHtml: string): boolean 
     .replace(/<script\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?(?:<\/script\s*>|$)/gi, ' ')
     .replace(/<style\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?(?:<\/style\s*>|$)/gi, ' ');
 
-  // 1. Known 2D/3D/WebGL game engine CDN imports, importmaps, or runtime constructors
+  // 1. Known 2D/3D/WebGL/physics game engine CDN imports, importmaps, or runtime constructors
   const hasEngineCdnOrImportMap =
-    /(?:\/|["'@])(?:phaser(?:\.min|\.esm)?\.m?js|phaser@\d|pixi(?:\.js|js)?(?:\.min)?\.m?js|pixi\.js@\d|pixijs\.download|three(?:\.module|\.min|\.core)?\.m?js|three@\d|esm\.sh\/three|babylon(?:\.max)?\.js|babylonjs|kaboom|kaplay|playcanvas|excalibur)\b/i.test(
+    /(?:\/|["'@])(?:phaser(?:\.min|\.esm)?\.m?js|phaser@\d|pixi(?:\.js|js)?(?:\.min)?\.m?js|pixi\.js@\d|pixijs\.download|three(?:\.module|\.min|\.core)?\.m?js|three@\d|esm\.sh\/three|babylon(?:\.max)?\.js|babylonjs|kaboom|kaplay|playcanvas|excalibur|matter(?:\.min)?\.js|matter-js|planck(?:\.min)?\.js|p5(?:\.min)?\.js|konva(?:\.min)?\.js|kontra(?:\.min)?\.m?js|easeljs|createjs|melonjs|littlejs|rot(?:\.min)?\.js)\b/i.test(
       `${allScriptAttrs}\n${allScriptCode}`
     );
   const hasEngineRuntimeCall =
-    /\bnew\s+Phaser\.Game\s*\(|\bPhaser\.(?:AUTO|CANVAS|WEBGL|Scene)\b|\bnew\s+PIXI\.Application\s*\(|\bPIXI\.Application\b|\bnew\s+THREE\.(?:WebGL1?Renderer|WebGPURenderer|Scene|PerspectiveCamera|OrthographicCamera)\s*\(|\bnew\s+BABYLON\.Engine\s*\(|\b(?:kaboom|kaplay)\s*\(|\bcreateCanvas\s*\(\s*(?:windowWidth|\d{3,})/i.test(
+    /\bnew\s+Phaser\.Game\s*\(|\bPhaser\.(?:AUTO|CANVAS|WEBGL|Scene)\b|\bnew\s+PIXI\.Application\s*\(|\bPIXI\.Application\b|\bnew\s+THREE\.(?:WebGL1?Renderer|WebGPURenderer|Scene|PerspectiveCamera|OrthographicCamera)\s*\(|\bnew\s+BABYLON\.Engine\s*\(|\b(?:kaboom|kaplay)\s*\(|\bcreateCanvas\s*\(\s*(?:windowWidth|\d{3,})|\bMatter\.(?:Engine|Render|World|Bodies)\b|\bnew\s+p5\s*\(|\bnew\s+Konva\.Stage\s*\(|\bkontra\.(?:init|GameLoop)\s*\(|\bnew\s+createjs\.Stage\s*\(/i.test(
       allScriptCode
     );
   const hasWebGlOrPointerLock =
@@ -1550,8 +1550,9 @@ export function isFullscreenOrCanvasGamePrototypeHtml(rawHtml: string): boolean 
     return true;
   }
 
-  // Check fixed-stage game canvas (<canvas width="800" height="600"> or game id/class) + game loop / locked viewport
+  // Check fixed-stage / board game canvas (<canvas width="800" height="600">, <canvas width="400" height="400">, or game id/class) + loop / input / locked viewport
   let hasStageSizedCanvas = false;
+  let hasCompactPlayableCanvas = false;
   let hasGameNamedCanvas = false;
   for (const attrs of canvasTags) {
     const wm = /\bwidth\s*=\s*["']?(\d+)(?:px)?["']?/i.exec(attrs);
@@ -1561,6 +1562,9 @@ export function isFullscreenOrCanvasGamePrototypeHtml(rawHtml: string): boolean 
     if (w >= 480 && h >= 270) {
       hasStageSizedCanvas = true;
     }
+    if (w >= 280 && h >= 240) {
+      hasCompactPlayableCanvas = true;
+    }
     if (/\b(?:id|class)\s*=\s*["'][^"']*(?:game|arena|board|stage|viewport|arcade)[^"']*["']/i.test(attrs)) {
       hasGameNamedCanvas = true;
     }
@@ -1568,16 +1572,25 @@ export function isFullscreenOrCanvasGamePrototypeHtml(rawHtml: string): boolean 
 
   const hasRafLoop = /\brequestAnimationFrame\s*\(/i.test(allScriptCode);
   const hasGameControlOrStateSignals =
-    /addEventListener\s*\(\s*['"](?:keydown|keyup)['"]|\b(?:ArrowLeft|ArrowRight|ArrowUp|ArrowDown|KeyW|KeyA|KeyS|KeyD)\b|\b(?:gameLoop|gameState|gameOver|highScore|requestFullscreen|webkitRequestFullscreen|player|enemies|projectiles|sprites|collision)\b/i.test(
+    /addEventListener\s*\(\s*['"](?:keydown|keyup)['"]|\b(?:ArrowLeft|ArrowRight|ArrowUp|ArrowDown|KeyW|KeyA|KeyS|KeyD)\b|\b(?:gameLoop|gameState|gameOver|highScore|requestFullscreen|webkitRequestFullscreen|player|enemies|projectiles|sprites|collision|snake|tetris|board|gridSize|tileSize)\b/i.test(
       allScriptCode
     );
+  const has2dRenderAndTimerOrInput =
+    /\.getContext\s*\(\s*['"]2d['"]/.test(allScriptCode) &&
+    /\.clearRect\s*\(/.test(allScriptCode) &&
+    (/\b(?:setInterval|setTimeout)\s*\(/.test(allScriptCode) ||
+      hasGameControlOrStateSignals ||
+      /addEventListener\s*\(\s*['"](?:pointerdown|mousedown|click|touchstart)['"]/.test(
+        allScriptCode
+      ));
   const hasHeavyDocumentTablesOrForms = /<table\b/i.test(markupOnly);
 
   if (
     !hasHeavyDocumentTablesOrForms &&
     ((hasStageSizedCanvas && (hasRafLoop || hasRootOverflowHidden || hasGameControlOrStateSignals)) ||
+      (hasCompactPlayableCanvas && (hasRafLoop || hasGameControlOrStateSignals || has2dRenderAndTimerOrInput)) ||
       (hasRootOverflowHidden && hasRafLoop) ||
-      (hasGameNamedCanvas && (hasRafLoop || hasGameControlOrStateSignals)))
+      (hasGameNamedCanvas && (hasRafLoop || hasGameControlOrStateSignals || has2dRenderAndTimerOrInput)))
   ) {
     return true;
   }
@@ -1585,29 +1598,20 @@ export function isFullscreenOrCanvasGamePrototypeHtml(rawHtml: string): boolean 
   return false;
 }
 
-/**
- * Detects whether a prototype project / target screen prioritizes a wide desktop viewport
- * (via explicit `wireframeConfig.device = 'desktop'`, desktop-locked `<meta name="viewport">`,
- * non-responsive base CSS `min-width` / fixed desktop shell / viewport-locked desktop workbench,
- * or explicit desktop-only brief intent without mobile/responsive requirements).
- */
-export function isDesktopFirstPrototypeViewport(
+function classifyDesktopViewportSignals(
   rawProject: PrototypeNaturalViewportInput,
   filePath?: string
-): boolean {
+): { hardDesktop: boolean; softDesktop: boolean } {
   const wf = resolveWireframeConfig(
     rawProject.productGraph?.wireframeTemplateSlug || 'wireframe-sketch',
     rawProject.productGraph?.wireframeConfig
   );
   if (wf.requestedDevice === 'desktop' || wf.effectiveDevice === 'desktop') {
-    return true;
+    return { hardDesktop: true, softDesktop: false };
   }
   const protoSlug = (rawProject.productGraph?.prototypeTemplateSlug || '').toLowerCase();
   if (wf.effectiveDevice === 'mobile' || protoSlug.includes('mobile')) {
-    return false;
-  }
-  if (detectPrototypeNaturalViewport(rawProject).device === 'mobile') {
-    return false;
+    return { hardDesktop: false, softDesktop: false };
   }
 
   const files = rawProject.files || {};
@@ -1619,6 +1623,12 @@ export function isDesktopFirstPrototypeViewport(
     '';
 
   if (html) {
+    // Evaluate targetFp's own mobile-shell signals rather than letting another screen's mobile shell contaminate targetFp
+    const targetSignals = inspectSingleScreenViewportSignals(html);
+    if (!targetSignals.hasWideDesktopLayout && targetSignals.narrowShellPx !== undefined) {
+      return { hardDesktop: false, softDesktop: false };
+    }
+
     const noComments = html.replace(/<!--[\s\S]*?(?:-->|$)/g, '');
     // 1. Explicit numeric desktop <meta name="viewport" content="width=1280">
     const vpMetaRe = /<meta\b[^>]*\bname\s*=\s*["']viewport["'][^>]*>/gi;
@@ -1629,7 +1639,7 @@ export function isDesktopFirstPrototypeViewport(
       if (content && !/\bwidth\s*=\s*device-width\b/i.test(content)) {
         const numW = /\bwidth\s*=\s*(\d{3,5})\b/i.exec(content);
         if (numW && Number(numW[1]) >= 768) {
-          return true;
+          return { hardDesktop: true, softDesktop: false };
         }
       }
     }
@@ -1696,14 +1706,14 @@ export function isDesktopFirstPrototypeViewport(
         if (minW) {
           const minPx = parseCssLengthToPx(minW[1] || '', rootVars);
           if (minPx !== undefined && minPx >= 680) {
-            return true;
+            return { hardDesktop: true, softDesktop: false };
           }
         }
         const fixedW = /(?:^|;|\s)width\s*:\s*([^;{}]+)/i.exec(decls);
         if (fixedW) {
           const wPx = parseCssLengthToPx(fixedW[1] || '', rootVars);
           if (wPx !== undefined && wPx >= 768) {
-            return true;
+            return { hardDesktop: true, softDesktop: false };
           }
         }
       }
@@ -1730,6 +1740,15 @@ export function isDesktopFirstPrototypeViewport(
               .filter(Boolean);
             if (topTracks.length >= 3) {
               hasUncollapsedWideDesktopRule = true;
+            } else if (topTracks.length === 2) {
+              // 2-column desktop sidebar + main shell (e.g. `260px 1fr` or `1fr 320px`) vs mobile 2-up (`1fr 1fr`)
+              for (const tr of topTracks) {
+                const trPx = parseCssLengthToPx(tr, rootVars);
+                if (trPx !== undefined && trPx >= 180) {
+                  hasUncollapsedWideDesktopRule = true;
+                  break;
+                }
+              }
             }
           }
         }
@@ -1743,17 +1762,20 @@ export function isDesktopFirstPrototypeViewport(
       const inlineMinW = /(?:^|;|\s)min-width\s*:\s*([^;]+)/i.exec(el.inlineStyle);
       if (inlineMinW) {
         const minPx = parseCssLengthToPx(inlineMinW[1] || '', rootVars);
-        if (minPx !== undefined && minPx >= 680) return true;
+        if (minPx !== undefined && minPx >= 680) return { hardDesktop: true, softDesktop: false };
       }
       const inlineFixedW = /(?:^|;|\s)width\s*:\s*([^;]+)/i.exec(el.inlineStyle);
       if (inlineFixedW) {
         const wPx = parseCssLengthToPx(inlineFixedW[1] || '', rootVars);
-        if (wPx !== undefined && wPx >= 768) return true;
+        if (wPx !== undefined && wPx >= 768) return { hardDesktop: true, softDesktop: false };
       }
     }
 
-    if ((hasViewportLockedWorkbench || hasUncollapsedWideDesktopRule) && !hasResponsiveMobileRules) {
-      return true;
+    if (hasViewportLockedWorkbench && !hasResponsiveMobileRules) {
+      return { hardDesktop: true, softDesktop: false };
+    }
+    if (hasUncollapsedWideDesktopRule && !hasResponsiveMobileRules) {
+      return { hardDesktop: false, softDesktop: true };
     }
   }
 
@@ -1773,17 +1795,32 @@ export function isDesktopFirstPrototypeViewport(
       contextText
     );
   if (hasExplicitDesktopIntent && !hasMobileOrResponsiveIntent) {
-    return true;
+    return { hardDesktop: true, softDesktop: false };
   }
 
-  return false;
+  return { hardDesktop: false, softDesktop: false };
+}
+
+/**
+ * Detects whether a prototype project / target screen prioritizes a wide desktop viewport
+ * (via explicit `wireframeConfig.device = 'desktop'`, desktop-locked `<meta name="viewport">`,
+ * non-responsive base CSS `min-width` / fixed desktop shell / viewport-locked desktop workbench,
+ * uncollapsed desktop multi-pane / fixed-sidebar grid, or explicit desktop-only brief intent).
+ */
+export function isDesktopFirstPrototypeViewport(
+  rawProject: PrototypeNaturalViewportInput,
+  filePath?: string
+): boolean {
+  const res = classifyDesktopViewportSignals(rawProject, filePath);
+  return res.hardDesktop || res.softDesktop;
 }
 
 /**
  * Determines whether the post-generation hidden `390x844` narrow-screen mobile overflow self-healing
  * probe should run on `filePath`. Skips the 390px rewrite probe when:
  * - the screen is a fullscreen / stage-dominant `<canvas>` or WebGL game (`Phaser`, `PixiJS`, `Three.js`, etc.), or
- * - the project / screen targets a desktop-first viewport (unless the user explicitly locked the live preview to `mobile` on an `auto`-device non-game project).
+ * - the project / screen has an explicit desktop-first viewport lock (`hardDesktop`), or
+ * - the screen uses a desktop-first multi-pane / fixed-sidebar layout (`softDesktop`) unless the live preview is explicitly set to `mobile`.
  */
 export function shouldRunMobile390FirstFrameProbe(
   rawProject: PrototypeNaturalViewportInput,
@@ -1801,11 +1838,8 @@ export function shouldRunMobile390FirstFrameProbe(
     return false;
   }
 
-  const wf = resolveWireframeConfig(
-    rawProject.productGraph?.wireframeTemplateSlug || 'wireframe-sketch',
-    rawProject.productGraph?.wireframeConfig
-  );
-  if (wf.requestedDevice === 'desktop' || wf.effectiveDevice === 'desktop') {
+  const desktopSignals = classifyDesktopViewportSignals(rawProject, targetFp);
+  if (desktopSignals.hardDesktop) {
     return false;
   }
 
@@ -1813,7 +1847,7 @@ export function shouldRunMobile390FirstFrameProbe(
     return true;
   }
 
-  if (isDesktopFirstPrototypeViewport(rawProject, targetFp)) {
+  if (desktopSignals.softDesktop) {
     return false;
   }
 

@@ -3180,7 +3180,11 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     }
     if (warmSrcDocAllowExtRef.current !== allowExternalPrototypeAssets) {
       warmSrcDocAllowExtRef.current = allowExternalPrototypeAssets;
-      const keysToBump = new Set<string>([...cache.keys(), ...inPlaceMap.keys()]);
+      const keysToBump = new Set<string>([
+        ...cache.keys(),
+        ...inPlaceMap.keys(),
+        ...Object.keys(project.files || {}),
+      ]);
       for (const fpKey of keysToBump) {
         iframeReloadRevByFileRef.current.set(
           fpKey,
@@ -3527,7 +3531,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       ).slice(0, 4),
       contrastFailures: (p?.contrastFailures || m?.contrastFailures || []).slice(0, 6),
       unlabeledButtons: (p?.unlabeledButtons || m?.unlabeledButtons || []).slice(0, 6),
-      mobileOverflow: m?.mobileOverflow || p?.mobileOverflow || null,
+      mobileOverflow: sess.skipMobile390 ? null : m?.mobileOverflow || p?.mobileOverflow || null,
       blockedOrBrokenAssets: Array.from(
         new Set([...(p?.blockedOrBrokenAssets || []), ...(m?.blockedOrBrokenAssets || [])])
       ).slice(0, 6),
@@ -3952,6 +3956,45 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
   }, [canWriteProject, flushPendingManualEdit, fileKey, rawHtml, activeFilePath, project.id, onCommitManualEdit]);
 
   // Keyboard shortcuts: Cmd+Z / Cmd+Shift+Z / Ctrl+Y (Undo/Redo), Delete (Remove element), Cmd+S (Save HTML code editor)
+  const lastHostLockOrFsExitAtRef = useRef<number>(0);
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const docWithWebkitFs = document as Document & { webkitFullscreenElement?: Element | null };
+    const onHostLockOrFsChange = () => {
+      if (
+        !docWithWebkitFs.pointerLockElement &&
+        !docWithWebkitFs.fullscreenElement &&
+        !docWithWebkitFs.webkitFullscreenElement
+      ) {
+        lastHostLockOrFsExitAtRef.current = Date.now();
+      }
+    };
+    document.addEventListener('pointerlockchange', onHostLockOrFsChange, true);
+    document.addEventListener('fullscreenchange', onHostLockOrFsChange, true);
+    document.addEventListener('webkitfullscreenchange', onHostLockOrFsChange, true);
+    return () => {
+      document.removeEventListener('pointerlockchange', onHostLockOrFsChange, true);
+      document.removeEventListener('fullscreenchange', onHostLockOrFsChange, true);
+      document.removeEventListener('webkitfullscreenchange', onHostLockOrFsChange, true);
+    };
+  }, []);
+
+  const hasActiveOrJustExitedHostLockOrFs = useCallback((): boolean => {
+    if (typeof document === 'undefined') return false;
+    const docWithWebkitFs = document as Document & { webkitFullscreenElement?: Element | null };
+    if (
+      docWithWebkitFs.pointerLockElement ||
+      docWithWebkitFs.fullscreenElement ||
+      docWithWebkitFs.webkitFullscreenElement
+    ) {
+      return true;
+    }
+    return (
+      lastHostLockOrFsExitAtRef.current > 0 &&
+      Date.now() - lastHostLockOrFsExitAtRef.current < 180
+    );
+  }, []);
+
   useEffect(() => {
     if (stage !== 'prototype' || !canWriteProject) return;
     const onKey = (e: KeyboardEvent) => {
@@ -3991,44 +4034,35 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
         return;
       }
 
+      const activeEl =
+        typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null;
+      const buildHostHotkeyGuardInput = () => ({
+        defaultPrevented: e.defaultPrevented,
+        editMode,
+        deckMode,
+        flowCanvasMode,
+        drawOverlayOpen,
+        hasOpenModalDialog:
+          typeof document !== 'undefined' &&
+          Boolean(document.querySelector('[role="dialog"][aria-modal="true"]')),
+        hasPointerLockOrFullscreen: hasActiveOrJustExitedHostLockOrFs(),
+        inManualEditPanel,
+        inEditableField,
+        isNonTextInput,
+        targetTagName: target?.tagName || null,
+        activeElementTagName: activeEl?.tagName || null,
+        targetInsideCanvas: Boolean(target?.closest?.('canvas')),
+        activeElementInsideCanvas: Boolean(activeEl?.closest?.('canvas')),
+        isCanvasGameHtml: isFullscreenOrCanvasGamePrototypeHtml(rawHtml),
+      });
+
       const keyLower = e.key.toLowerCase();
       if (
         (e.metaKey || e.ctrlKey) &&
         !e.altKey &&
         (keyLower === 'z' || (!e.shiftKey && keyLower === 'y'))
       ) {
-        const activeEl =
-          typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null;
-        const docWithWebkitFs =
-          typeof document !== 'undefined'
-            ? (document as Document & { webkitFullscreenElement?: Element | null })
-            : null;
-        if (
-          shouldSuppressHostPrototypeHistoryHotkey({
-            defaultPrevented: e.defaultPrevented,
-            editMode,
-            deckMode,
-            flowCanvasMode,
-            drawOverlayOpen,
-            hasOpenModalDialog:
-              typeof document !== 'undefined' &&
-              Boolean(document.querySelector('[role="dialog"][aria-modal="true"]')),
-            hasPointerLockOrFullscreen: Boolean(
-              docWithWebkitFs &&
-                (docWithWebkitFs.pointerLockElement ||
-                  docWithWebkitFs.fullscreenElement ||
-                  docWithWebkitFs.webkitFullscreenElement)
-            ),
-            inManualEditPanel,
-            inEditableField,
-            isNonTextInput,
-            targetTagName: target?.tagName || null,
-            activeElementTagName: activeEl?.tagName || null,
-            targetInsideCanvas: Boolean(target?.closest?.('canvas')),
-            activeElementInsideCanvas: Boolean(activeEl?.closest?.('canvas')),
-            isCanvasGameHtml: isFullscreenOrCanvasGamePrototypeHtml(rawHtml),
-          })
-        ) {
+        if (shouldSuppressHostPrototypeHistoryHotkey(buildHostHotkeyGuardInput())) {
           return;
         }
         const isRedo = keyLower === 'y' || e.shiftKey;
@@ -4063,6 +4097,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
         keyLower === 'd' &&
         !selectedEditTarget.id.startsWith('od-dyn:')
       ) {
+        if (shouldSuppressHostPrototypeHistoryHotkey(buildHostHotkeyGuardInput())) return;
         e.preventDefault();
         flushPendingManualEdit();
         applyEditPatchToSource(
@@ -4085,6 +4120,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
         (e.key === 'Delete' || e.key === 'Backspace') &&
         !target?.closest?.('[role="dialog"], button, select, a')
       ) {
+        if (shouldSuppressHostPrototypeHistoryHotkey(buildHostHotkeyGuardInput())) return;
         e.preventDefault();
         applyEditPatchToSource(
           {
@@ -4120,6 +4156,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     handleUndo,
     handleRedo,
     commitWithHistory,
+    hasActiveOrJustExitedHostLockOrFs,
   ]);
 
   const selectDeckScreenFile = useCallback(
@@ -4143,6 +4180,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     if (!deckMode) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
+      if (hasActiveOrJustExitedHostLockOrFs()) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         setDeckStateMenuOpen(false);
@@ -4150,6 +4188,13 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
         return;
       }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (
+        typeof document !== 'undefined' &&
+        document.activeElement === deckIframeRef.current &&
+        isFullscreenOrCanvasGamePrototypeHtml(rawHtml)
+      ) {
+        return;
+      }
       const idx = screens.findIndex((s) => s.filePath === activeFilePath);
       if (e.key === 'ArrowRight' && idx >= 0 && idx < screens.length - 1) {
         e.preventDefault();
@@ -4161,7 +4206,14 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [deckMode, activeFilePath, screens, selectDeckScreenFile]);
+  }, [
+    deckMode,
+    activeFilePath,
+    screens,
+    rawHtml,
+    selectDeckScreenFile,
+    hasActiveOrJustExitedHostLockOrFs,
+  ]);
 
   const applyEditPatchesToSource = useCallback(
     (
@@ -4726,6 +4778,9 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     handleRedo,
     deckMode,
     deckStateMenuOpen,
+    flowCanvasMode,
+    drawOverlayOpen,
+    rawHtml,
     pendingPin,
     activePinId,
     editMode,
@@ -4756,6 +4811,9 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     handleRedo,
     deckMode,
     deckStateMenuOpen,
+    flowCanvasMode,
+    drawOverlayOpen,
+    rawHtml,
     pendingPin,
     activePinId,
     editMode,
@@ -4997,6 +5055,9 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
         return;
       }
 
+      if (msg.type === 'HIDESIGN_IFRAME_ESCAPE' && hasActiveOrJustExitedHostLockOrFs()) {
+        return;
+      }
       if (msg.type === 'HIDESIGN_IFRAME_ESCAPE') {
         if (state.deckMode) {
           if (state.deckStateMenuOpen) setDeckStateMenuOpen(false);
@@ -5311,14 +5372,29 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
         );
         return;
       }
+      const isIframeEditHotkeySuppressed = () =>
+        shouldSuppressHostPrototypeHistoryHotkey({
+          editMode: state.editMode,
+          deckMode: state.deckMode,
+          flowCanvasMode: state.flowCanvasMode,
+          drawOverlayOpen: state.drawOverlayOpen,
+          hasOpenModalDialog:
+            typeof document !== 'undefined' &&
+            Boolean(document.querySelector('[role="dialog"][aria-modal="true"]')),
+          hasPointerLockOrFullscreen: hasActiveOrJustExitedHostLockOrFs(),
+          activeElementTagName: 'IFRAME',
+          isCanvasGameHtml: isFullscreenOrCanvasGamePrototypeHtml(state.rawHtml),
+        });
       if (msg.type === 'od-edit-history-hotkey') {
         if (!state.canWriteProject || !state.editMode) return;
+        if (isIframeEditHotkeySuppressed()) return;
         if (msg.action === 'redo') state.handleRedo();
         else state.handleUndo();
         return;
       }
       if (msg.type === 'od-edit-delete-hotkey') {
         if (!state.canWriteProject || !state.editMode) return;
+        if (isIframeEditHotkeySuppressed()) return;
         const delId = msg.id || state.selectedEditTarget?.id;
         if (delId) {
           const matchedTarget = lookupTargetForId(delId, state.selectedEditTarget);
@@ -5334,6 +5410,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       }
       if (msg.type === 'od-edit-duplicate-hotkey') {
         if (!state.canWriteProject || !state.editMode) return;
+        if (isIframeEditHotkeySuppressed()) return;
         const dupId = msg.id || state.selectedEditTarget?.id;
         if (dupId && !dupId.startsWith('od-dyn:')) {
           const matchedTarget = lookupTargetForId(dupId, state.selectedEditTarget);

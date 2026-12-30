@@ -2846,8 +2846,8 @@ export function applyProjectPatch(
             typeof incProto.allowExternalAssets === 'boolean'
               ? incProto.allowExternalAssets
               : undefined;
-        } else if (isFullProtoSnapshot) {
-          allowExternalAssets = existingGraph.prototypeConfig?.allowExternalAssets;
+        } else if (hasBaseGraph) {
+          allowExternalAssets = undefined;
         } else {
           allowExternalAssets = existingGraph.prototypeConfig?.allowExternalAssets;
         }
@@ -4291,7 +4291,16 @@ export function mergeAgentResultIntoLatestProject(
       mergedPrototypeConfig = undefined;
     }
   } else if (agentResult.productGraph.prototypeConfig) {
-    mergedPrototypeConfig = agentResult.productGraph.prototypeConfig;
+    const fallbackAllowExt =
+      typeof agentResult.productGraph.prototypeConfig.allowExternalAssets === 'boolean'
+        ? agentResult.productGraph.prototypeConfig.allowExternalAssets
+        : latestBeforeSave.productGraph.prototypeConfig?.allowExternalAssets;
+    mergedPrototypeConfig = {
+      ...agentResult.productGraph.prototypeConfig,
+      ...(typeof fallbackAllowExt === 'boolean'
+        ? { allowExternalAssets: fallbackAllowExt }
+        : {}),
+    };
   }
 
   const agentChangedActiveScreen = Boolean(
