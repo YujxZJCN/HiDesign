@@ -16,6 +16,12 @@ import {
 } from '../packages/shared/src/index';
 import { ZH_TO_EN_EXACT } from '../packages/shared/src/i18nCatalog';
 import { readDefaultSketchToolColor } from '../packages/open-design-kit/src/sketch/sketch-colors';
+import {
+  parseSketchWorkspaceDocument,
+  sanitizeExcalidrawAppState,
+  serializeExcalidrawSketchScene,
+  STRIPPED_EXCALIDRAW_APP_STATE_KEYS,
+} from '../packages/open-design-kit/src/sketch/sketch-model';
 import { findHeadlessBrowserBinary } from '../packages/agent-core/src/websiteBrowserCapture';
 import {
   renderRootLayoutDocument,
@@ -1329,10 +1335,23 @@ function readPngPixel(
 }
 
 test('SketchCanvasHost syncLiveExcalidrawTheme pins Excalidraw Fiber theme across initializeScene & updateScene resets, maps dark host backgrounds, and preserves light-paper Spec PDF / SVG exports', () => {
-  // 1. Exact W3C invert(93%) + hue-rotate(180deg) dark host ground mapping across all wireframe templates
+  // 1. Exact W3C invert(93%) + hue-rotate(180deg) dark host ground mapping across all wireframe templates + CSS Color 4 / HSL / Named colors
   assert.equal(computeExcalidrawDarkHostBgColor('#ffffff'), '#121212');
   assert.equal(computeExcalidrawDarkHostBgColor('#fff'), '#121212');
   assert.equal(computeExcalidrawDarkHostBgColor('rgb(255, 255, 255)'), '#121212');
+  assert.equal(computeExcalidrawDarkHostBgColor('rgb(251 246 236)'), '#1d1910');
+  assert.equal(computeExcalidrawDarkHostBgColor('rgb(251 246 236 / 0.9)'), '#1d1910');
+  assert.equal(computeExcalidrawDarkHostBgColor('rgb(100%, 100%, 100%)'), '#121212');
+  assert.equal(computeExcalidrawDarkHostBgColor('hsl(210, 100%, 95%)'), '#15202b');
+  assert.equal(computeExcalidrawDarkHostBgColor('hsl(210deg 100% 95% / 1)'), '#15202b');
+  assert.equal(computeExcalidrawDarkHostBgColor('hsl(0.5turn, 0%, 100%)'), '#121212');
+  assert.equal(computeExcalidrawDarkHostBgColor('transparent'), '#121212');
+  assert.equal(computeExcalidrawDarkHostBgColor('#ffffff00'), '#121212');
+  assert.equal(computeExcalidrawDarkHostBgColor('rgba(0, 0, 0, 0)'), '#121212');
+  assert.equal(computeExcalidrawDarkHostBgColor('white'), '#121212');
+  assert.equal(computeExcalidrawDarkHostBgColor('whitesmoke'), '#1a1a1a');
+  assert.equal(computeExcalidrawDarkHostBgColor('aliceblue'), '#131a20');
+  assert.equal(computeExcalidrawDarkHostBgColor('ivory'), '#141407');
   assert.equal(computeExcalidrawDarkHostBgColor('#fcfbf9'), '#161513');
   assert.equal(computeExcalidrawDarkHostBgColor('#fbf6ec'), '#1d1910');
   assert.equal(computeExcalidrawDarkHostBgColor('#f5f5f7'), '#1a1a1c');
@@ -1340,6 +1359,31 @@ test('SketchCanvasHost syncLiveExcalidrawTheme pins Excalidraw Fiber theme acros
   assert.equal(computeExcalidrawDarkHostBgColor(''), '#121212');
   assert.equal(computeExcalidrawDarkHostBgColor(null), '#121212');
   assert.equal(computeExcalidrawDarkHostBgColor('var(--custom)'), '#121212');
+
+  // 1b. Model-layer STRIPPED_EXCALIDRAW_APP_STATE_KEYS strips ephemeral `theme` on import, sanitize, and serialize
+  assert.equal(STRIPPED_EXCALIDRAW_APP_STATE_KEYS.has('theme'), true);
+  const importedDarkExcalidrawDoc = parseSketchWorkspaceDocument(
+    JSON.stringify({
+      type: 'excalidraw',
+      version: 2,
+      elements: [],
+      appState: { viewBackgroundColor: '#ffffff', theme: 'dark', gridSize: 20 },
+      files: {},
+    })
+  );
+  assert.equal('theme' in (importedDarkExcalidrawDoc.scene.appState || {}), false);
+  assert.equal(
+    'theme' in sanitizeExcalidrawAppState({ viewBackgroundColor: '#ffffff', theme: 'dark' }),
+    false
+  );
+  const serializedScene = JSON.parse(
+    serializeExcalidrawSketchScene({
+      elements: [],
+      appState: { viewBackgroundColor: '#ffffff', theme: 'dark' },
+      files: {},
+    })
+  );
+  assert.equal('theme' in (serializedScene.appState || {}), false);
 
   // 2. Graceful false return on empty / unmounted containers
   assert.equal(syncLiveExcalidrawTheme(null, 'dark'), false);
@@ -1405,6 +1449,54 @@ test('SketchCanvasHost syncLiveExcalidrawTheme pins Excalidraw Fiber theme acros
   assert.equal(syncLiveExcalidrawTheme(mockRoot, 'dark'), true);
   assert.equal(mockStateNode.state.theme, 'dark');
   assert.equal(classes.has('theme--dark'), true);
+
+  // 3b. Excalidraw built-in MainMenu / CommandPalette (`executeAction(toggleTheme)`) & Alt+Shift+D (`actions.toggleTheme.perform`) bridge to Studio theme
+  const userToggledThemes: string[] = [];
+  const moduleToggleAction = {
+    name: 'toggleTheme',
+    perform: (_els: unknown, appState: Record<string, unknown>, val: unknown) => ({
+      appState: {
+        ...appState,
+        theme:
+          typeof val === 'string' && val
+            ? val
+            : appState.theme === 'dark'
+              ? 'light'
+              : 'dark',
+      },
+    }),
+  };
+  const mockActionManager = {
+    actions: {
+      toggleTheme: moduleToggleAction,
+    },
+    executeAction(action: { name?: string; perform?: typeof moduleToggleAction.perform }) {
+      const res = action.perform?.([], mockStateNode.state, undefined);
+      if (res?.appState) {
+        mockStateNode.setState(res.appState);
+      }
+    },
+  };
+  (mockStateNode as Record<string, unknown>).actionManager = mockActionManager;
+
+  assert.equal(
+    syncLiveExcalidrawTheme(mockRoot, 'dark', (next) => userToggledThemes.push(next)),
+    true
+  );
+  // Click Excalidraw MainMenu `[data-testid="toggle-dark-mode"]` -> `executeAction(moduleToggleAction)`
+  mockActionManager.executeAction(moduleToggleAction);
+  assert.equal(mockStateNode.state.theme, 'light');
+  assert.equal(classes.has('theme--dark'), false);
+  assert.deepEqual(userToggledThemes, ['light']);
+
+  // Press `Alt+Shift+D` -> `actionManager.actions.toggleTheme.perform` directly via ActionManager.handleKeyDown
+  const keyRes = mockActionManager.actions.toggleTheme.perform([], mockStateNode.state, undefined);
+  if (keyRes?.appState) {
+    mockStateNode.setState(keyRes.appState);
+  }
+  assert.equal(mockStateNode.state.theme, 'dark');
+  assert.equal(classes.has('theme--dark'), true);
+  assert.deepEqual(userToggledThemes, ['light', 'dark']);
 
   // Simulate Excalidraw's async initializeScene() microtask attempting to restore default `theme: 'light'`
   mockStateNode.setState({ isLoading: false, theme: 'light', scrollX: 48 });
@@ -1948,6 +2040,8 @@ test('Headless Chromium compositor screenshot & pixel/contrast audit verifies da
   .bg-\\[\\#f4f3ef\\] { background-color: #f4f3ef; }
   .bg-\\[\\#141413\\] { background-color: #141413; }
   .bg-\\[\\#181715\\] { background-color: #181715; }
+  .bg-amber-300 { background-color: #fcd34d; }
+  .bg-amber-400 { background-color: #fbbf24; }
   .text-white { color: #ffffff; }
   .text-\\[\\#181715\\] { color: #181715; }
   .text-\\[\\#666560\\] { color: #666560; }
@@ -1974,16 +2068,21 @@ test('Headless Chromium compositor screenshot & pixel/contrast audit verifies da
     <div id="thumb-card-wrap" class="bg-white border border-black/[0.08] rounded-[8px] overflow-hidden" style="width:340px;">
       ${thumbMarkup}
     </div>
-    <div id="prepaint-host" data-hidesign-sketch-host="true" style="position:relative;width:340px;height:84px;background-color:#ffffff;">
+    <div id="prepaint-host" data-hidesign-sketch-host="true" style="position:relative;width:340px;height:54px;background-color:#ffffff;">
       <div id="prepaint-backdrop" data-hidesign-sketch-backdrop="true" style="position:absolute;inset:0;width:170px;background-image:url('${whiteCachedCanvasPng}');background-size:100% 100%;"></div>
     </div>
-    <div style="display:flex;gap:8px;align-items:center;">
+    <div id="prepaint-hsl-host" data-hidesign-sketch-host="true" style="--od-sketch-dark-host-bg:${computeExcalidrawDarkHostBgColor('hsl(210, 100%, 95%)')};position:relative;width:340px;height:36px;background-color:hsl(210, 100%, 95%);">
+      <div id="prepaint-hsl-backdrop" data-hidesign-sketch-backdrop="true" style="position:absolute;inset:0;width:170px;background-color:hsl(210, 100%, 95%);"></div>
+    </div>
+    <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
       <div id="inv-pill-14" class="bg-[#141413] border border-[#141413] text-white rounded-[7px] px-2.5 py-1.5 inline-flex items-center gap-1.5">
         <span id="inv-swatch-15" class="h-2.5 w-2.5 rounded-full border border-black/15" style="background:#ffffff;display:inline-block;"></span>
+        <span id="inv-amber-300" class="bg-amber-300 rounded-full" style="width:6px;height:6px;display:inline-block;"></span>
         <span>Vercel Light</span>
       </div>
       <div id="inv-pill-18" class="bg-[#181715] border border-[#181715] text-white rounded-[7px] px-2.5 py-1.5 inline-flex items-center gap-1.5">
         <span id="inv-swatch-10" class="h-2.5 w-2.5 rounded-full border border-black/10 ring-black/15" style="background:#f4f3ef;display:inline-block;"></span>
+        <span id="inv-amber-400" class="bg-amber-400 rounded-full" style="width:6px;height:6px;display:inline-block;"></span>
         <span>Minimal</span>
       </div>
       <div id="inv-pill-brand" class="od-brand-pill-active border rounded-[7px] px-2.5 py-1.5 inline-flex items-center gap-1.5">
@@ -2155,6 +2254,8 @@ test('Headless Chromium compositor screenshot & pixel/contrast audit verifies da
           invSwatch10Border: cs('inv-swatch-10').borderTopColor,
           invSwatch10Ring: cs('inv-swatch-10').getPropertyValue('--tw-ring-color').trim(),
           invSwatchBrandBorder: cs('inv-swatch-brand').borderTopColor,
+          invAmber300Bg: cs('inv-amber-300').backgroundColor,
+          invAmber400Bg: cs('inv-amber-400').backgroundColor,
           normalCardSwatchBorder: cs('normal-card-swatch').borderTopColor,
           thumbBadgeBg: getComputedStyle(thumbBadge).backgroundColor,
           thumbBadgeFg: getComputedStyle(thumbBadge).color,
@@ -2167,6 +2268,8 @@ test('Headless Chromium compositor screenshot & pixel/contrast audit verifies da
             .map((r) => rectOf(r)),
           prepaintHostRect: rectOf(document.getElementById('prepaint-host')),
           prepaintBackdropRect: rectOf(document.getElementById('prepaint-backdrop')),
+          prepaintHslHostRect: rectOf(document.getElementById('prepaint-hsl-host')),
+          prepaintHslBackdropRect: rectOf(document.getElementById('prepaint-hsl-backdrop')),
           overlayBoardRect: rectOf(overlayBoard),
           overlayRects: overlayPolysAndRects,
           blackLogo: slotInfo('asset-black-logo'),
@@ -2215,13 +2318,23 @@ test('Headless Chromium compositor screenshot & pixel/contrast audit verifies da
       );
     }
     assert.match(L.invSwatch10Ring, /rgba\(20,\s*20,\s*18,\s*0\.20?\)/);
+    for (const [dotLabel, dotBg] of [
+      ['.bg-[#141413] > .bg-amber-300', L.invAmber300Bg],
+      ['.bg-[#181715] > .bg-amber-400', L.invAmber400Bg],
+    ] as const) {
+      const dotRgb = parseRgbString(dotBg).slice(0, 3) as [number, number, number];
+      assert.ok(
+        contrastRatio(pillIvoryRgb, dotRgb) >= 5.5,
+        `Expected ${dotLabel} inside #edeae3 inverted pill to achieve >= 5.5:1 WCAG AA contrast, got ${dotBg} (${contrastRatio(pillIvoryRgb, dotRgb)}:1)`
+      );
+    }
     const normalSwatchRgba = parseRgbString(L.normalCardSwatchBorder);
     assert.ok(
       normalSwatchRgba[0] >= 240 && normalSwatchRgba[3] >= 0.2,
       `Normal dark-card swatch border must remain subtle white, got ${L.normalCardSwatchBorder}`
     );
 
-    // B. SketchCanvasHost pre-paint zero-white-flash: BOTH cold host ground (right half) and filtered white cached bitmap (left half) render dark #121212
+    // B. SketchCanvasHost pre-paint zero-white-flash: BOTH cold host ground (right half) and filtered white/HSL cached bitmap (left half) match 1:1
     const coldHostPx = readPngPixel(
       darkImg,
       L.prepaintHostRect.x + L.prepaintHostRect.w * 0.78,
@@ -2239,6 +2352,22 @@ test('Headless Chromium compositor screenshot & pixel/contrast audit verifies da
     assert.ok(
       cachedBackdropPx[0] <= 24 && cachedBackdropPx[1] <= 24 && cachedBackdropPx[2] <= 24,
       `Expected white sessionStorage cached preview backdrop pixel to filter to dark #121212, got rgba(${cachedBackdropPx.join(',')})`
+    );
+    const hslHostPx = readPngPixel(
+      darkImg,
+      L.prepaintHslHostRect.x + L.prepaintHslHostRect.w * 0.78,
+      L.prepaintHslHostRect.y + L.prepaintHslHostRect.h * 0.5
+    );
+    const hslBackdropPx = readPngPixel(
+      darkImg,
+      L.prepaintHslBackdropRect.x + L.prepaintHslBackdropRect.w * 0.5,
+      L.prepaintHslBackdropRect.y + L.prepaintHslBackdropRect.h * 0.5
+    );
+    assert.ok(
+      Math.abs(hslHostPx[0] - hslBackdropPx[0]) <= 2 &&
+        Math.abs(hslHostPx[1] - hslBackdropPx[1]) <= 2 &&
+        Math.abs(hslHostPx[2] - hslBackdropPx[2]) <= 2,
+      `Expected hsl(210, 100%, 95%) computeExcalidrawDarkHostBgColor pre-paint ground rgba(${hslHostPx.join(',')}) to match CSS-filtered backdrop rgba(${hslBackdropPx.join(',')}) within <= 2 RGB`
     );
 
     // C. ProjectThumbnailCover sketch card: dark obsidian board + high-contrast light wireframe strokes + dark frosted footer badge
@@ -3082,6 +3211,200 @@ test(
         `document.documentElement.getAttribute('data-studio-theme') === 'dark' &&
          document.querySelector('.excalidraw.excalidraw-container')?.classList.contains('theme--dark') === true`
       );
+
+      // Verify Excalidraw's own internal MainMenu `[data-testid="toggle-dark-mode"]` bridges cleanly to Studio theme (never a dead button!)
+      await evalJs(`(() => {
+        const burger = document.querySelector('.excalidraw [data-testid="main-menu-trigger"], .excalidraw .dropdown-menu-button');
+        if (burger) burger.click();
+      })()`);
+      await waitFor(
+        'Excalidraw MainMenu opened with [data-testid="toggle-dark-mode"]',
+        `Boolean(document.querySelector('.excalidraw [data-testid="toggle-dark-mode"]'))`
+      );
+      await evalJs(`document.querySelector('.excalidraw [data-testid="toggle-dark-mode"]').click()`);
+      await waitFor(
+        'Excalidraw MainMenu toggle-dark-mode switched both Studio & Excalidraw to Light Mode',
+        `document.documentElement.getAttribute('data-studio-theme') === 'light' &&
+         document.querySelector('.excalidraw.excalidraw-container')?.classList.contains('theme--dark') === false`
+      );
+
+      // Toggle back to Dark Mode via Excalidraw's own MainMenu `[data-testid="toggle-dark-mode"]`
+      await evalJs(`(() => {
+        let item = document.querySelector('.excalidraw [data-testid="toggle-dark-mode"]');
+        if (!item) {
+          const burger = document.querySelector('.excalidraw [data-testid="main-menu-trigger"], .excalidraw .dropdown-menu-button');
+          if (burger) burger.click();
+        }
+      })()`);
+      await waitFor(
+        'Excalidraw MainMenu toggle-dark-mode visible in Light Mode',
+        `Boolean(document.querySelector('.excalidraw [data-testid="toggle-dark-mode"]'))`
+      );
+      await evalJs(`document.querySelector('.excalidraw [data-testid="toggle-dark-mode"]').click()`);
+      await waitFor(
+        'Excalidraw MainMenu toggle-dark-mode switched both Studio & Excalidraw back to Dark Mode',
+        `document.documentElement.getAttribute('data-studio-theme') === 'dark' &&
+         document.querySelector('.excalidraw.excalidraw-container')?.classList.contains('theme--dark') === true`
+      );
+
+      // Multi-client real-time WebSocket/SSE collaboration: User A in Dark Mode + User B in Light Mode simultaneously editing Stage 2!
+      const peerProfileDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'hidesign-light-peer-chrome-'));
+      let peerProc: ChildProcess | null = null;
+      try {
+        let peerStderr = '';
+        let peerPort = 0;
+        peerProc = spawn(
+          browser.executablePath,
+          [
+            '--headless=new',
+            '--disable-gpu',
+            '--no-first-run',
+            '--no-default-browser-check',
+            '--no-proxy-server',
+            ...(process.platform === 'linux' ? ['--no-sandbox', '--disable-dev-shm-usage'] : []),
+            `--user-data-dir=${peerProfileDir}`,
+            '--remote-debugging-port=0',
+            'about:blank',
+          ],
+          { stdio: ['ignore', 'pipe', 'pipe'] }
+        );
+        peerProc.stderr?.on('data', (chunk: Buffer) => {
+          peerStderr += chunk.toString('utf8');
+          if (!peerPort) {
+            const m = peerStderr.match(/DevTools listening on ws:\/\/[^:/]+:(\d+)\//);
+            if (m) peerPort = Number(m[1]);
+          }
+        });
+
+        let peerWsUrl = '';
+        const peerDl = Date.now() + 15_000;
+        while (Date.now() < peerDl) {
+          if (peerPort > 0) {
+            try {
+              const list = (await fetch(`http://127.0.0.1:${peerPort}/json/list`).then((r) =>
+                r.json()
+              )) as Array<{ type: string; webSocketDebuggerUrl?: string }>;
+              const pg = list.find((p) => p.type === 'page' && p.webSocketDebuggerUrl);
+              if (pg?.webSocketDebuggerUrl) {
+                peerWsUrl = pg.webSocketDebuggerUrl;
+                break;
+              }
+            } catch {
+              // retry
+            }
+          }
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        assert.ok(peerWsUrl, `Failed to attach Light Peer Chrome CDP: ${peerStderr.slice(0, 300)}`);
+
+        const peerWs = new WebSocket(peerWsUrl);
+        await new Promise((res, rej) => {
+          peerWs.addEventListener('open', res, { once: true });
+          peerWs.addEventListener('error', rej, { once: true });
+        });
+        let peerSeq = 0;
+        const peerPending = new Map<
+          number,
+          { resolve: (v: unknown) => void; reject: (e: Error) => void }
+        >();
+        peerWs.addEventListener('message', (ev) => {
+          const msg = JSON.parse(String(ev.data)) as {
+            id?: number;
+            result?: unknown;
+            error?: { message: string };
+          };
+          if (msg.id && peerPending.has(msg.id)) {
+            const h = peerPending.get(msg.id)!;
+            peerPending.delete(msg.id);
+            if (msg.error) h.reject(new Error(msg.error.message));
+            else h.resolve(msg.result);
+          }
+        });
+        const sendPeerCdp = (method: string, params: Record<string, unknown> = {}) => {
+          const id = ++peerSeq;
+          return new Promise<Record<string, unknown>>((resolve, reject) => {
+            peerPending.set(id, { resolve: resolve as (v: unknown) => void, reject });
+            peerWs.send(JSON.stringify({ id, method, params }));
+          });
+        };
+        const evalPeerJs = async <T = unknown>(expression: string): Promise<T> => {
+          const r = (await sendPeerCdp('Runtime.evaluate', {
+            expression,
+            returnByValue: true,
+            awaitPromise: true,
+          })) as { result?: { value?: T } };
+          return r.result?.value as T;
+        };
+
+        await sendPeerCdp('Page.enable');
+        await sendPeerCdp('Runtime.enable');
+        await sendPeerCdp('Network.enable');
+        await sendPeerCdp('Emulation.setDeviceMetricsOverride', {
+          width: 1280,
+          height: 800,
+          deviceScaleFactor: 1,
+          mobile: false,
+        });
+        await sendPeerCdp('Network.setCookie', {
+          name: STUDIO_THEME_COOKIE_NAME,
+          value: 'light',
+          url: baseUrl,
+          path: '/',
+        });
+        await sendPeerCdp('Network.setCookie', {
+          name: STUDIO_THEME_RESOLVED_COOKIE_NAME,
+          value: 'light',
+          url: baseUrl,
+          path: '/',
+        });
+
+        const countBeforeCollab = await evalJs<number>(`(() => {
+          const txt = document.querySelector('[data-hidesign-top-region="sketch-stamp-bar"]')?.textContent || '';
+          const m = txt.match(/\\((\\d+)\\)/);
+          return m ? Number(m[1]) : 0;
+        })()`);
+
+        await sendPeerCdp('Page.navigate', {
+          url: `${baseUrl}/p/${encodeURIComponent(projectId)}?stage=sketch`,
+        });
+        const peerMountDl = Date.now() + 15_000;
+        while (Date.now() < peerMountDl) {
+          const ok = await evalPeerJs<boolean>(
+            `document.documentElement.getAttribute('data-studio-theme') === 'light' &&
+             Boolean(document.querySelector('.excalidraw.excalidraw-container')) &&
+             !document.querySelector('.excalidraw.excalidraw-container').classList.contains('theme--dark')`
+          );
+          if (ok) break;
+          await new Promise((r) => setTimeout(r, 120));
+        }
+
+        // Light Mode User B inserts "移动框架" stamp -> streams CRDT ops to Dark Mode User A!
+        await evalPeerJs(`(() => {
+          const btn = [...document.querySelectorAll('[data-hidesign-top-region="sketch-stamp-bar"] button')]
+            .find((b) => (b.textContent || '').includes('移动框架'));
+          if (btn) btn.click();
+        })()`);
+
+        await waitFor(
+          'Dark Mode User A received live CRDT elements from Light Mode User B while keeping .theme--dark pinned',
+          `(() => {
+            const txt = document.querySelector('[data-hidesign-top-region="sketch-stamp-bar"]')?.textContent || '';
+            const m = txt.match(/\\((\\d+)\\)/);
+            const cnt = m ? Number(m[1]) : 0;
+            const isDark = document.querySelector('.excalidraw.excalidraw-container')?.classList.contains('theme--dark') === true;
+            return cnt > ${countBeforeCollab} && isDark;
+          })()`
+        );
+        const peerStayedLight = await evalPeerJs<boolean>(
+          `document.documentElement.getAttribute('data-studio-theme') === 'light' &&
+           document.querySelector('.excalidraw.excalidraw-container')?.classList.contains('theme--dark') === false`
+        );
+        assert.equal(peerStayedLight, true, 'Light Mode peer must remain in Light Mode during Dark peer sync');
+        peerWs.close();
+      } finally {
+        peerProc?.kill('SIGKILL');
+        await fsp.rm(peerProfileDir, { recursive: true, force: true }).catch(() => {});
+      }
 
       // Hard reload `/p/[id]?stage=sketch` in Dark Mode to verify sessionStorage SKETCH_PREVIEW_PREPAINT_SCRIPT + Frame-0 zero-white-flash
       await evalJs(`window.__hdPreReloadMarker = true`);

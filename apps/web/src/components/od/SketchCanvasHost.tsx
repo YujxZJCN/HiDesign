@@ -117,11 +117,83 @@ function resolveSketchBgColor(appState: Record<string, unknown> | null | undefin
   return typeof raw === 'string' && raw.trim() ? raw.trim() : '#ffffff';
 }
 
-function parseCssHexOrRgbToChannels(raw: string): [number, number, number] | null {
+const NAMED_CSS_BG_COLORS: Record<string, [number, number, number]> = {
+  transparent: [255, 255, 255],
+  white: [255, 255, 255],
+  black: [0, 0, 0],
+  ivory: [255, 255, 240],
+  snow: [255, 250, 250],
+  floralwhite: [255, 250, 240],
+  oldlace: [253, 245, 230],
+  linen: [250, 240, 230],
+  seashell: [255, 245, 238],
+  ghostwhite: [248, 248, 255],
+  whitesmoke: [245, 245, 245],
+  beige: [245, 245, 220],
+  cornsilk: [255, 248, 220],
+  lemonchiffon: [255, 250, 205],
+  aliceblue: [240, 248, 255],
+  azure: [240, 255, 255],
+  mintcream: [245, 255, 250],
+  honeydew: [240, 255, 240],
+  lavenderblush: [255, 240, 245],
+  mistyrose: [255, 228, 225],
+  papayawhip: [255, 239, 213],
+  antiquewhite: [250, 235, 215],
+  lightyellow: [255, 255, 224],
+  lightcyan: [224, 255, 255],
+};
+
+function parseCssAlphaValue(token: string | undefined): number | null {
+  if (!token) return null;
+  const trimmed = token.trim();
+  if (!trimmed) return null;
+  if (trimmed.endsWith('%')) {
+    const pct = Number(trimmed.slice(0, -1));
+    return Number.isFinite(pct) ? Math.max(0, Math.min(1, pct / 100)) : null;
+  }
+  const num = Number(trimmed);
+  return Number.isFinite(num) ? Math.max(0, Math.min(1, num)) : null;
+}
+
+function hslToRgbChannels(hDeg: number, sPct: number, lPct: number): [number, number, number] {
+  const h = (((hDeg % 360) + 360) % 360) / 360;
+  const s = Math.max(0, Math.min(1, sPct / 100));
+  const l = Math.max(0, Math.min(1, lPct / 100));
+  if (s === 0) {
+    const v = Math.round(l * 255);
+    return [v, v, v];
+  }
+  const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+  const p = 2 * l - q;
+  const hue2rgb = (tInput: number) => {
+    let t = tInput;
+    if (t < 0) t += 1;
+    if (t > 1) t -= 1;
+    if (t < 1 / 6) return p + (q - p) * 6 * t;
+    if (t < 1 / 2) return q;
+    if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
+    return p;
+  };
+  return [
+    Math.round(hue2rgb(h + 1 / 3) * 255),
+    Math.round(hue2rgb(h) * 255),
+    Math.round(hue2rgb(h - 1 / 3) * 255),
+  ];
+}
+
+function parseCssColorToChannels(raw: string): [number, number, number] | null {
   const clean = raw.trim().toLowerCase();
+  if (!clean) return null;
+  if (Object.prototype.hasOwnProperty.call(NAMED_CSS_BG_COLORS, clean)) {
+    return NAMED_CSS_BG_COLORS[clean];
+  }
   if (clean.startsWith('#')) {
     const hex = clean.slice(1);
     if ((hex.length === 3 || hex.length === 4) && /^[0-9a-f]+$/.test(hex)) {
+      if (hex.length === 4 && parseInt(hex[3] + hex[3], 16) === 0) {
+        return [255, 255, 255];
+      }
       return [
         parseInt(hex[0] + hex[0], 16),
         parseInt(hex[1] + hex[1], 16),
@@ -129,6 +201,9 @@ function parseCssHexOrRgbToChannels(raw: string): [number, number, number] | nul
       ];
     }
     if ((hex.length === 6 || hex.length === 8) && /^[0-9a-f]+$/.test(hex)) {
+      if (hex.length === 8 && parseInt(hex.slice(6, 8), 16) === 0) {
+        return [255, 255, 255];
+      }
       return [
         parseInt(hex.slice(0, 2), 16),
         parseInt(hex.slice(2, 4), 16),
@@ -137,18 +212,68 @@ function parseCssHexOrRgbToChannels(raw: string): [number, number, number] | nul
     }
     return null;
   }
-  const rgbMatch = /^rgba?\(\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)/.exec(clean);
-  if (rgbMatch) {
-    const r = Number(rgbMatch[1]);
-    const g = Number(rgbMatch[2]);
-    const b = Number(rgbMatch[3]);
-    if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
-      return [
-        Math.max(0, Math.min(255, r)),
-        Math.max(0, Math.min(255, g)),
-        Math.max(0, Math.min(255, b)),
-      ];
+  const rgbFn = /^rgba?\(\s*([^)]+)\s*\)$/.exec(clean);
+  if (rgbFn) {
+    const body = rgbFn[1];
+    const [channelsPart, slashAlpha] = body.split('/');
+    const parts = channelsPart.includes(',')
+      ? channelsPart.split(',').map((s) => s.trim())
+      : channelsPart.trim().split(/\s+/);
+    if (parts.length >= 3) {
+      const alpha = parseCssAlphaValue(slashAlpha ?? parts[3]);
+      if (alpha === 0) return [255, 255, 255];
+      const parseRgbChan = (tok: string): number => {
+        if (tok.endsWith('%')) {
+          const pct = Number(tok.slice(0, -1));
+          return Number.isFinite(pct) ? (pct / 100) * 255 : NaN;
+        }
+        return Number(tok);
+      };
+      const r = parseRgbChan(parts[0]);
+      const g = parseRgbChan(parts[1]);
+      const b = parseRgbChan(parts[2]);
+      if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+        return [
+          Math.max(0, Math.min(255, r)),
+          Math.max(0, Math.min(255, g)),
+          Math.max(0, Math.min(255, b)),
+        ];
+      }
     }
+    return null;
+  }
+  const hslFn = /^hsla?\(\s*([^)]+)\s*\)$/.exec(clean);
+  if (hslFn) {
+    const body = hslFn[1];
+    const [channelsPart, slashAlpha] = body.split('/');
+    const parts = channelsPart.includes(',')
+      ? channelsPart.split(',').map((s) => s.trim())
+      : channelsPart.trim().split(/\s+/);
+    if (parts.length >= 3 && parts[1].endsWith('%') && parts[2].endsWith('%')) {
+      const alpha = parseCssAlphaValue(slashAlpha ?? parts[3]);
+      if (alpha === 0) return [255, 255, 255];
+      let hRaw = parts[0];
+      let hFactor = 1;
+      if (hRaw.endsWith('turn')) {
+        hRaw = hRaw.slice(0, -4);
+        hFactor = 360;
+      } else if (hRaw.endsWith('grad')) {
+        hRaw = hRaw.slice(0, -4);
+        hFactor = 0.9;
+      } else if (hRaw.endsWith('rad')) {
+        hRaw = hRaw.slice(0, -3);
+        hFactor = 180 / Math.PI;
+      } else if (hRaw.endsWith('deg')) {
+        hRaw = hRaw.slice(0, -3);
+      }
+      const h = Number(hRaw) * hFactor;
+      const s = Number(parts[1].slice(0, -1));
+      const l = Number(parts[2].slice(0, -1));
+      if (Number.isFinite(h) && Number.isFinite(s) && Number.isFinite(l)) {
+        return hslToRgbChannels(h, s, l);
+      }
+    }
+    return null;
   }
   return null;
 }
@@ -160,7 +285,7 @@ function parseCssHexOrRgbToChannels(raw: string): [number, number, number] | nul
  * with zero white flash across cold loads, refreshes, and template switches.
  */
 export function computeExcalidrawDarkHostBgColor(lightColor: string | null | undefined): string {
-  const rgb = typeof lightColor === 'string' ? parseCssHexOrRgbToChannels(lightColor) : null;
+  const rgb = typeof lightColor === 'string' ? parseCssColorToChannels(lightColor) : null;
   if (!rgb) return '#121212';
   const c0 = 0.93 - 0.86 * (rgb[0] / 255);
   const c1 = 0.93 - 0.86 * (rgb[1] / 255);
@@ -190,9 +315,27 @@ function stripEphemeralThemeFromSketchScene<T extends HiDesignSketchCanvasProps[
   };
 }
 
+interface ExcalidrawToggleThemeAction {
+  name?: string;
+  perform?: (
+    elements: unknown,
+    appState: Record<string, unknown>,
+    value: unknown,
+    app: unknown
+  ) => { appState?: { theme?: string } } | null | undefined;
+  [key: string]: unknown;
+}
+
+interface ExcalidrawActionManagerLike {
+  actions?: Record<string, ExcalidrawToggleThemeAction | undefined>;
+  executeAction?: (action: ExcalidrawToggleThemeAction | null | undefined, source?: string, value?: unknown) => void;
+  __hidesignThemeActionPatched?: boolean;
+}
+
 interface ExcalidrawThemeableStateNode {
   state?: { theme?: string; selectedElementIds?: Record<string, boolean> };
   scene?: unknown;
+  actionManager?: ExcalidrawActionManagerLike;
   setState?: (
     updater:
       | Record<string, unknown>
@@ -201,17 +344,21 @@ interface ExcalidrawThemeableStateNode {
   ) => void;
   __hidesignPinnedTheme?: ResolvedStudioTheme;
   __hidesignThemeSetStatePatched?: boolean;
+  __hidesignOnUserToggleTheme?: ((nextTheme: ResolvedStudioTheme) => void) | undefined;
 }
 
 /**
  * Synchronizes Studio's resolved theme (`'dark' | 'light'`) into a mounted Excalidraw
  * `.excalidraw-container` via its React Fiber `stateNode` without touching `HiDesignSketchCanvas.tsx`,
- * and guards `stateNode.setState` so internal `initializeScene()` / `api.updateScene({ appState })`
- * calls (which default `theme` to `'light'` when `<Excalidraw theme={undefined}>`) never clobber dark mode.
+ * guards `stateNode.setState` so internal `initializeScene()` / `api.updateScene({ appState })`
+ * calls (which default `theme` to `'light'` when `<Excalidraw theme={undefined}>`) never clobber dark mode,
+ * and bridges Excalidraw's built-in `toggleTheme` action (`MainMenu`, `Alt+Shift+D`, `CommandPalette`)
+ * back to Studio's global theme controller so user clicks inside Excalidraw stay 100% functional.
  */
 export function syncLiveExcalidrawTheme(
   root: HTMLElement | null,
-  theme: ResolvedStudioTheme
+  theme: ResolvedStudioTheme,
+  onUserToggleTheme?: (nextTheme: ResolvedStudioTheme) => void
 ): boolean {
   if (!root) return false;
   const targetTheme: ResolvedStudioTheme = theme === 'dark' ? 'dark' : 'light';
@@ -245,6 +392,7 @@ export function syncLiveExcalidrawTheme(
         Boolean(stateNode.scene))
     ) {
       stateNode.__hidesignPinnedTheme = targetTheme;
+      stateNode.__hidesignOnUserToggleTheme = onUserToggleTheme;
       if (!stateNode.__hidesignThemeSetStatePatched) {
         const origSetState = stateNode.setState.bind(stateNode);
         stateNode.__hidesignThemeSetStatePatched = true;
@@ -271,6 +419,65 @@ export function syncLiveExcalidrawTheme(
           }
           origSetState(updater, callback);
         };
+      }
+
+      const am = stateNode.actionManager;
+      if (am && typeof am === 'object' && !am.__hidesignThemeActionPatched) {
+        am.__hidesignThemeActionPatched = true;
+        let inExecuteToggle = false;
+        const commitUserThemeChoice = (nextTheme: ResolvedStudioTheme) => {
+          stateNode.__hidesignPinnedTheme = nextTheme;
+          container.classList?.toggle?.('theme--dark', nextTheme === 'dark');
+          stateNode.__hidesignOnUserToggleTheme?.(nextTheme);
+        };
+        if (typeof am.executeAction === 'function') {
+          const origExecute = am.executeAction.bind(am);
+          am.executeAction = (action, source, value) => {
+            if (action && action.name === 'toggleTheme') {
+              const nextTheme: ResolvedStudioTheme =
+                value === 'dark' || value === 'light'
+                  ? value
+                  : stateNode.state?.theme === 'dark'
+                    ? 'light'
+                    : 'dark';
+              stateNode.__hidesignPinnedTheme = nextTheme;
+              inExecuteToggle = true;
+              try {
+                origExecute(action, source, value);
+              } finally {
+                inExecuteToggle = false;
+              }
+              commitUserThemeChoice(nextTheme);
+              return;
+            }
+            origExecute(action, source, value);
+          };
+        }
+        const origToggleAction = am.actions?.toggleTheme;
+        if (
+          am.actions &&
+          origToggleAction &&
+          typeof origToggleAction.perform === 'function'
+        ) {
+          const origPerform = origToggleAction.perform;
+          am.actions.toggleTheme = {
+            ...origToggleAction,
+            perform: (elements, appState, value, app) => {
+              const res = origPerform(elements, appState, value, app);
+              if (!inExecuteToggle) {
+                const rawNext = res?.appState?.theme;
+                const nextTheme: ResolvedStudioTheme =
+                  rawNext === 'dark' || rawNext === 'light'
+                    ? rawNext
+                    : stateNode.state?.theme === 'dark'
+                      ? 'light'
+                      : 'dark';
+                commitUserThemeChoice(nextTheme);
+              }
+              return res;
+            },
+          };
+        }
       }
 
       if (stateNode.state.theme !== targetTheme) {
@@ -302,7 +509,15 @@ export const SketchCanvasHost: React.FC<SketchCanvasHostProps> = React.memo(({
   ...restProps
 }) => {
   const { localizeNode } = useI18n();
-  const { resolvedTheme } = useStudioTheme();
+  const { resolvedTheme, setThemeMode } = useStudioTheme();
+  const resolvedThemeRef = useRef(resolvedTheme);
+  resolvedThemeRef.current = resolvedTheme;
+  const handleExcalidrawUserToggleTheme = useCallback(
+    (nextTheme: ResolvedStudioTheme) => {
+      setThemeMode(nextTheme);
+    },
+    [setThemeMode]
+  );
   const [CanvasComp, setCanvasComp] = useState<SketchCanvasComponent | null>(() =>
     clientHydrated ? cachedSketchCanvas : null
   );
@@ -319,7 +534,8 @@ export const SketchCanvasHost: React.FC<SketchCanvasHostProps> = React.memo(({
   onRemoteSketchAppliedRef.current = onRemoteSketchApplied;
   const onReadyExporterRef = useRef(onReadyExporter);
   onReadyExporterRef.current = onReadyExporter;
-  const hostBgColor = resolveSketchBgColor(scene.appState);
+  const cleanScene = useMemo(() => stripEphemeralThemeFromSketchScene(scene), [scene]);
+  const hostBgColor = resolveSketchBgColor(cleanScene.appState);
   const darkHostBgColor = useMemo(
     () => computeExcalidrawDarkHostBgColor(hostBgColor),
     [hostBgColor]
@@ -486,33 +702,49 @@ export const SketchCanvasHost: React.FC<SketchCanvasHostProps> = React.memo(({
         onReadyExporterRef.current?.(null);
         return;
       }
-      onReadyExporterRef.current?.({
+      syncLiveExcalidrawTheme(
+        liveCanvasWrapperRef.current,
+        resolvedThemeRef.current,
+        handleExcalidrawUserToggleTheme
+      );
+      if (!onReadyExporterRef.current) return;
+      onReadyExporterRef.current({
         ...handle,
         getLatestScene: () => stripEphemeralThemeFromSketchScene(handle.getLatestScene()),
         applyRemoteSketchOps: (delta) => {
-          const updated = handle.applyRemoteSketchOps(delta);
+          let cleanDelta = delta;
+          if (
+            delta.appStateVisual &&
+            typeof delta.appStateVisual === 'object' &&
+            'theme' in delta.appStateVisual
+          ) {
+            const restVisual = { ...delta.appStateVisual };
+            delete restVisual.theme;
+            cleanDelta = { ...delta, appStateVisual: restVisual };
+          }
+          const updated = handle.applyRemoteSketchOps(cleanDelta);
           return updated ? stripEphemeralThemeFromSketchScene(updated) : null;
         },
       });
     },
-    []
+    [handleExcalidrawUserToggleTheme]
   );
 
   useIsomorphicLayoutEffect(() => {
     const wrapper = liveCanvasWrapperRef.current;
     if (!wrapper || !CanvasComp || deferCanvasMount) return;
-    if (syncLiveExcalidrawTheme(wrapper, resolvedTheme)) {
+    if (syncLiveExcalidrawTheme(wrapper, resolvedTheme, handleExcalidrawUserToggleTheme)) {
       return undefined;
     }
     if (typeof MutationObserver === 'undefined') return undefined;
     const mo = new MutationObserver(() => {
-      if (syncLiveExcalidrawTheme(wrapper, resolvedTheme)) {
+      if (syncLiveExcalidrawTheme(wrapper, resolvedTheme, handleExcalidrawUserToggleTheme)) {
         mo.disconnect();
       }
     });
     mo.observe(wrapper, { childList: true, subtree: true });
     return () => mo.disconnect();
-  }, [CanvasComp, deferCanvasMount, resolvedTheme, projectId]);
+  }, [CanvasComp, deferCanvasMount, resolvedTheme, handleExcalidrawUserToggleTheme, projectId]);
 
   useEffect(() => {
     const wrapper = liveCanvasWrapperRef.current;
@@ -544,12 +776,12 @@ export const SketchCanvasHost: React.FC<SketchCanvasHostProps> = React.memo(({
     return (
       <div ref={liveCanvasWrapperRef} className="h-full w-full" style={hostThemeVarsStyle}>
         <CanvasComp
-          scene={scene}
+          scene={cleanScene}
           sceneRevision={sceneRevision}
           onSceneChange={onSceneChange ? handleCleanSceneChange : undefined}
           onSave={onSave ? handleCleanSave : undefined}
           onRemoteSketchApplied={onRemoteSketchApplied ? handleCleanRemoteSketchApplied : undefined}
-          onReadyExporter={onReadyExporter ? handleCleanReadyExporter : undefined}
+          onReadyExporter={handleCleanReadyExporter}
           saving={saving}
           readOnly={readOnly}
           backdropProjectId={projectId}

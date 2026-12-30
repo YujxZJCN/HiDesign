@@ -1162,6 +1162,33 @@ html[data-studio-theme="dark"]
       .excalidraw *
     )
   )
+  :is(.bg-amber-300, .bg-amber-400) {
+  background-color: #92400e;
+}
+
+html[data-studio-theme="dark"]
+  :is(
+    .bg-\[\#181715\],
+    .bg-\[\#141413\],
+    .bg-neutral-900,
+    .od-send-btn,
+    .od-brand-pill-active
+  ):not(
+    :where(
+      [data-studio-dark-zone="true"],
+      [data-studio-dark-zone="true"] *,
+      [data-hidesign-fullscreen-overlay="deck"],
+      [data-hidesign-fullscreen-overlay="deck"] *,
+      [data-hidesign-sketch-host="true"],
+      [data-hidesign-sketch-host="true"] *,
+      [data-comment-pin="true"],
+      [data-comment-pin="true"] *,
+      [data-curtain-divider-line="true"],
+      [data-draw-text-label="true"],
+      .excalidraw,
+      .excalidraw *
+    )
+  )
   :is(.hover\:bg-white\/10:hover, .hover\:bg-white\/15:hover) {
   background-color: rgba(20, 20, 18, 0.15);
 }
