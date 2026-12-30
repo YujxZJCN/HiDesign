@@ -76,6 +76,7 @@ import {
 import { StudioSelect } from './StudioSelect';
 import { InfoTip } from './InfoTip';
 import { RawText, useI18n } from '../../lib/i18n';
+import { buildBranchTintBackground, resolveBranchUiColor } from '../../lib/studioTheme';
 
 const LIVE_TARGET_ID = '__LIVE_CANVAS__';
 const ALL_PROTOTYPE_TARGET_KEY = '__ALL_PROTOTYPE__';
@@ -351,7 +352,7 @@ const TreeRailCell: React.FC<{
             y1={0}
             x2={cx(pt.lane)}
             y2={68}
-            stroke={pt.color}
+            stroke={resolveBranchUiColor(pt.color)}
             strokeWidth={1.6}
             strokeOpacity={0.55}
             vectorEffect="non-scaling-stroke"
@@ -364,7 +365,7 @@ const TreeRailCell: React.FC<{
             y1={0}
             x2={nodeX}
             y2={midY}
-            stroke={row.color}
+            stroke={resolveBranchUiColor(row.color)}
             strokeWidth={1.6}
             strokeOpacity={effectiveLanes === 1 ? 0.22 : 0.72}
             vectorEffect="non-scaling-stroke"
@@ -377,7 +378,7 @@ const TreeRailCell: React.FC<{
             y1={midY}
             x2={nodeX}
             y2={68}
-            stroke={row.color}
+            stroke={resolveBranchUiColor(row.color)}
             strokeWidth={1.6}
             strokeOpacity={effectiveLanes === 1 ? 0.22 : 0.72}
             vectorEffect="non-scaling-stroke"
@@ -392,7 +393,7 @@ const TreeRailCell: React.FC<{
               key={`in-${idx}`}
               d={`M ${x1} 0 C ${x1} ${midY * 0.65}, ${x2} ${midY * 0.35}, ${x2} ${midY}`}
               fill="none"
-              stroke={c.color}
+              stroke={resolveBranchUiColor(c.color)}
               strokeWidth={1.8}
               strokeOpacity={0.8}
               vectorEffect="non-scaling-stroke"
@@ -404,7 +405,7 @@ const TreeRailCell: React.FC<{
           <path
             d={`M ${cx(row.outgoingCurve.fromLane)} ${midY} C ${cx(row.outgoingCurve.fromLane)} ${midY + 22}, ${cx(row.outgoingCurve.toLane)} ${midY + 12}, ${cx(row.outgoingCurve.toLane)} 68`}
             fill="none"
-            stroke={row.outgoingCurve.color}
+            stroke={resolveBranchUiColor(row.outgoingCurve.color)}
             strokeWidth={1.8}
             strokeOpacity={0.8}
             vectorEffect="non-scaling-stroke"
@@ -420,15 +421,17 @@ const TreeRailCell: React.FC<{
         {row.kind === 'burst' ? (
           <span
             className="block h-2.5 w-2.5 rounded-[3px] border bg-white"
-            style={{ borderColor: row.color }}
+            style={{ borderColor: resolveBranchUiColor(row.color) }}
           />
         ) : row.kind === 'group' ? (
           row.hasPinnedMember ? (
             <span
               className="grid h-3.5 w-3.5 place-items-center rounded-full border-2 border-white shadow-xs"
               style={{
-                backgroundColor: selected ? '#181715' : '#b84a27',
-                boxShadow: selected ? '0 0 0 2px rgba(24,23,21,0.22)' : undefined,
+                backgroundColor: selected
+                  ? 'var(--branch-main, #181715)'
+                  : 'var(--studio-accent, #b84a27)',
+                boxShadow: selected ? '0 0 0 2px var(--border-strong, rgba(24,23,21,0.22))' : undefined,
               }}
             >
               <span className="h-1 w-1 rounded-full bg-white" />
@@ -437,8 +440,10 @@ const TreeRailCell: React.FC<{
             <span
               className="grid h-3 w-3 place-items-center rounded-full border-[1.75px] border-white"
               style={{
-                backgroundColor: row.color,
-                boxShadow: selected ? `0 0 0 2px ${row.color}40` : '0 0 0 1px rgba(24,23,21,0.18)',
+                backgroundColor: resolveBranchUiColor(row.color),
+                boxShadow: selected
+                  ? `0 0 0 2px color-mix(in srgb, ${resolveBranchUiColor(row.color)} 32%, transparent)`
+                  : '0 0 0 1px var(--border-strong, rgba(24,23,21,0.18))',
               }}
             >
               <span className="h-1 w-1 rounded-full bg-white" />
@@ -448,8 +453,10 @@ const TreeRailCell: React.FC<{
           <span
             className="grid h-3.5 w-3.5 place-items-center rounded-full border-2 border-white shadow-xs"
             style={{
-              backgroundColor: selected ? '#181715' : '#b84a27',
-              boxShadow: selected ? '0 0 0 2px rgba(24,23,21,0.22)' : undefined,
+              backgroundColor: selected
+                ? 'var(--branch-main, #181715)'
+                : 'var(--studio-accent, #b84a27)',
+              boxShadow: selected ? '0 0 0 2px var(--border-strong, rgba(24,23,21,0.22))' : undefined,
             }}
           >
             <span className="h-1 w-1 rounded-full bg-white" />
@@ -458,26 +465,30 @@ const TreeRailCell: React.FC<{
           <span
             className="block h-2.5 w-2.5 rounded-full border-[1.75px] bg-white"
             style={{
-              borderColor: selected ? '#181715' : row.color,
-              boxShadow: selected ? '0 0 0 2px rgba(24,23,21,0.18)' : undefined,
+              borderColor: selected
+                ? 'var(--branch-main, #181715)'
+                : resolveBranchUiColor(row.color),
+              boxShadow: selected ? '0 0 0 2px var(--border-strong, rgba(24,23,21,0.18))' : undefined,
             }}
           />
         ) : row.meta.isBranchPoint || row.meta.isForkRoot ? (
           <span
             className="block h-3 w-3 rounded-full border-2 border-white"
             style={{
-              backgroundColor: row.color,
+              backgroundColor: resolveBranchUiColor(row.color),
               boxShadow: selected
-                ? `0 0 0 2px ${row.color}`
-                : `0 0 0 1.5px ${row.color}55`,
+                ? `0 0 0 2px ${resolveBranchUiColor(row.color)}`
+                : `0 0 0 1.5px color-mix(in srgb, ${resolveBranchUiColor(row.color)} 36%, transparent)`,
             }}
           />
         ) : (
           <span
             className="block h-2.5 w-2.5 rounded-full border-[1.5px] border-white"
             style={{
-              backgroundColor: row.color,
-              boxShadow: selected ? `0 0 0 2px ${row.color}40` : undefined,
+              backgroundColor: resolveBranchUiColor(row.color),
+              boxShadow: selected
+                ? `0 0 0 2px color-mix(in srgb, ${resolveBranchUiColor(row.color)} 32%, transparent)`
+                : undefined,
             }}
           />
         )}
@@ -2995,8 +3006,12 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
                                 <span
                                   className="inline-flex items-center gap-1 rounded-[4px] px-1.5 py-px font-medium"
                                   style={{
-                                    backgroundColor: `${getBranchColor(preferredMember.branchName)}14`,
-                                    color: getBranchColor(preferredMember.branchName),
+                                    backgroundColor: buildBranchTintBackground(
+                                      getBranchColor(preferredMember.branchName)
+                                    ),
+                                    color: resolveBranchUiColor(
+                                      getBranchColor(preferredMember.branchName)
+                                    ),
                                   }}
                                 >
                                   <RawText>
@@ -3156,8 +3171,8 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
                               <span
                                 className="inline-flex items-center gap-1 rounded-[4px] px-1.5 py-px font-medium"
                                 style={{
-                                  backgroundColor: `${branchColor}14`,
-                                  color: branchColor,
+                                  backgroundColor: buildBranchTintBackground(branchColor),
+                                  color: resolveBranchUiColor(branchColor),
                                 }}
                               >
                                 <RawText>{getBranchDisplayLabel(v.branchName, locale)}</RawText>
@@ -3374,8 +3389,12 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
                           <span
                             className="inline-flex items-center gap-1 rounded-[4px] px-1.5 py-px text-[10.5px] font-medium"
                             style={{
-                              backgroundColor: `${getBranchColor(selectedVer.branchName)}14`,
-                              color: getBranchColor(selectedVer.branchName),
+                              backgroundColor: buildBranchTintBackground(
+                                getBranchColor(selectedVer.branchName)
+                              ),
+                              color: resolveBranchUiColor(
+                                getBranchColor(selectedVer.branchName)
+                              ),
                             }}
                           >
                             <RawText>{getBranchDisplayLabel(selectedVer.branchName, locale)}</RawText>

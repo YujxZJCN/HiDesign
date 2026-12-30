@@ -26,6 +26,7 @@ import {
   type NotificationWorkspaceSyncEvent,
 } from './NotificationBell';
 import { LanguageSwitcher } from './LanguageSwitcher';
+import { ThemeSwitcher } from './ThemeSwitcher';
 import { HiDesignMark } from './HiDesignMark';
 import { RawText, useI18n } from '../../lib/i18n';
 import type { HomeSection } from '../../lib/studioRouting';
@@ -239,6 +240,7 @@ export const WorkspaceChrome: React.FC<WorkspaceChromeProps> = React.memo(({
           />
         </button>
 
+        <ThemeSwitcher variant="chrome" />
         <LanguageSwitcher variant="chrome" />
 
         {showProtectedControl && authMode === 'password' && (

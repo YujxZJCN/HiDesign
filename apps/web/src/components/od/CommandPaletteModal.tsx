@@ -46,6 +46,7 @@ import {
   getDesignSystemCommandSearchText,
 } from '../../lib/designSystemDisplay';
 import { RawText, useI18n } from '../../lib/i18n';
+import { useStudioTheme } from '../../lib/studioTheme';
 
 interface CommandItem {
   id: string;
@@ -126,6 +127,11 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   activeThemePolarity,
 }) => {
   const { locale, isEn, toggleLocale, t, localizeNode } = useI18n();
+  const {
+    mode: studioThemeMode,
+    resolvedTheme: resolvedStudioTheme,
+    setThemeMode: setStudioThemeMode,
+  } = useStudioTheme();
   const [query, setQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
   const dialogRef = useRef<HTMLDivElement | null>(null);
@@ -565,6 +571,41 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       });
     }
 
+    list.push(
+      {
+        id: 'act-studio-theme-dark',
+        group: '界面外观',
+        label: '界面外观：深色模式',
+        hint: studioThemeMode === 'dark' ? '当前' : undefined,
+        searchText: 'appearance dark mode night theme 界面 外观 深色 模式 暗色 夜间',
+        icon: <Moon className="h-3.5 w-3.5" />,
+        run: () => setStudioThemeMode('dark'),
+      },
+      {
+        id: 'act-studio-theme-light',
+        group: '界面外观',
+        label: '界面外观：浅色模式',
+        hint: studioThemeMode === 'light' ? '当前' : undefined,
+        searchText: 'appearance light mode day theme 界面 外观 浅色 模式 亮色 日间',
+        icon: <Sun className="h-3.5 w-3.5" />,
+        run: () => setStudioThemeMode('light'),
+      },
+      {
+        id: 'act-studio-theme-system',
+        group: '界面外观',
+        label: '界面外观：跟随系统',
+        hint:
+          studioThemeMode === 'system'
+            ? resolvedStudioTheme === 'dark'
+              ? '跟随系统（深色）'
+              : '跟随系统（浅色）'
+            : undefined,
+        searchText: 'appearance system auto os theme 界面 外观 跟随 系统 自动',
+        icon: <SunMoon className="h-3.5 w-3.5" />,
+        run: () => setStudioThemeMode('system'),
+      }
+    );
+
     if (canWriteDesignSystem && onEditDesignSystem) {
       const activeProjSlug = (activeProject?.productGraph.designSystemSlug || '').trim();
       const activeDsEntry = activeProjSlug
@@ -658,6 +699,9 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     locale,
     isEn,
     toggleLocale,
+    studioThemeMode,
+    resolvedStudioTheme,
+    setStudioThemeMode,
     t,
   ]);
 

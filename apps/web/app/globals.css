@@ -38,6 +38,24 @@
   --brand-border: rgba(24, 23, 21, 0.2);
   --send-ground: #ffffff;
   --send-ink: #181715;
+  --focus-ring: rgba(24, 23, 21, 0.32);
+  --color-swatch-border: rgba(24, 23, 21, 0.14);
+
+  --studio-flow-dot: rgba(24, 23, 21, 0.12);
+  --studio-flow-edge: #181715;
+  --studio-flow-edge-return: #6e6b63;
+  --studio-flow-edge-broken: #c2410c;
+
+  --branch-main: #181715;
+  --branch-sketch: #15803d;
+  --branch-manual: #2f5d8a;
+  --branch-backup: #8a8880;
+  --branch-fork-0: #b84a27;
+  --branch-fork-2: #0f766e;
+  --branch-fork-3: #a16207;
+  --branch-fork-4: #6b4c35;
+  --branch-fork-5: #3f6212;
+  --branch-pill-alpha: 10%;
 
   --shadow-xs: 0 1px 1px rgba(24, 23, 21, 0.03);
   --shadow-sm: 0 1px 2px rgba(24, 23, 21, 0.05), 0 0 0 1px rgba(24, 23, 21, 0.04);
@@ -84,7 +102,7 @@
 
   button:not(.excalidraw *):focus-visible,
   a:not(.excalidraw *):focus-visible {
-    outline: 2px solid rgba(24, 23, 21, 0.32);
+    outline: 2px solid var(--focus-ring, rgba(24, 23, 21, 0.32));
     outline-offset: 1px;
   }
 
@@ -93,7 +111,7 @@
     -webkit-appearance: none;
     appearance: none;
     padding: 0;
-    border: 1px solid rgba(24, 23, 21, 0.14);
+    border: 1px solid var(--color-swatch-border, rgba(24, 23, 21, 0.14));
     border-radius: 4px;
     background: transparent;
     overflow: hidden;
@@ -486,4 +504,1587 @@ html:lang(en) body {
 html:lang(en) .studio-title,
 html:lang(en) .od-serif-title {
   line-height: 1.28;
+}
+
+/* ============================================================
+   Prototype Document Surface Isolation & Zero-FOUC Theme Icons
+   Preserves user prototype light/dark polarity independently of
+   the HiDesign Studio Workbench appearance.
+   ============================================================ */
+.od-proto-surface-light {
+  background-color: #ffffff;
+}
+
+.od-proto-surface-dark {
+  background-color: #141413;
+}
+
+.od-proto-thumb-light {
+  background-color: #f8f8f7;
+}
+
+.od-theme-icon-sun {
+  display: none;
+}
+
+.od-theme-icon-moon {
+  display: block;
+}
+
+html[data-studio-theme="dark"] .od-theme-icon-sun {
+  display: block;
+}
+
+html[data-studio-theme="dark"] .od-theme-icon-moon {
+  display: none;
+}
+
+/* ============================================================
+   HiDesign Studio Dark Mode — Warm Architectural Obsidian
+   Scoped strictly to `html[data-studio-theme="dark"]` while
+   isolating Excalidraw canvases, user prototype iframes/surfaces,
+   sketch drafting vellum boards, wireframe specimens, and
+   already-dark code/diff/deck theaters via zero-specificity :where().
+   ============================================================ */
+html[data-studio-theme="dark"] {
+  color-scheme: dark;
+
+  --bg: #121210;
+  --bg-app: #121210;
+  --bg-surface: #1e1e1b;
+  --bg-panel: #161614;
+  --bg-subtle: #23221e;
+  --bg-muted: #2c2b26;
+  --bg-fill-tertiary: rgba(255, 255, 255, 0.045);
+  --bg-fill-secondary: rgba(255, 255, 255, 0.085);
+
+  --border: rgba(255, 255, 255, 0.11);
+  --border-soft: rgba(255, 255, 255, 0.075);
+  --border-strong: rgba(255, 255, 255, 0.24);
+  --border-card: rgba(255, 255, 255, 0.105);
+
+  --text: #d8d5cd;
+  --text-strong: #f2f0ea;
+  --text-muted: #a8a59c;
+  --text-soft: #8a877f;
+  --text-faint: #66645d;
+
+  --studio-accent: #d96640;
+  --brand-ink: #f2f0ea;
+  --brand-surface: #23221e;
+  --brand-border: rgba(255, 255, 255, 0.22);
+  --send-ground: #141412;
+  --send-ink: #edeae3;
+  --focus-ring: rgba(242, 240, 234, 0.42);
+  --color-swatch-border: rgba(255, 255, 255, 0.22);
+
+  --studio-flow-dot: rgba(255, 255, 255, 0.10);
+  --studio-flow-edge: #e8e5de;
+  --studio-flow-edge-return: #96938a;
+  --studio-flow-edge-broken: #fb923c;
+
+  --branch-main: #e8e5de;
+  --branch-sketch: #4ade80;
+  --branch-manual: #60a5fa;
+  --branch-backup: #9c9a92;
+  --branch-fork-0: #f07b54;
+  --branch-fork-2: #2dd4bf;
+  --branch-fork-3: #facc15;
+  --branch-fork-4: #d6a887;
+  --branch-fork-5: #a3e635;
+  --branch-pill-alpha: 17%;
+
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.36);
+  --shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.42), 0 0 0 1px rgba(255, 255, 255, 0.05);
+  --shadow-md: 0 10px 28px -6px rgba(0, 0, 0, 0.56), 0 2px 8px rgba(0, 0, 0, 0.35);
+  --shadow-lg: 0 20px 48px -10px rgba(0, 0, 0, 0.68), 0 4px 14px rgba(0, 0, 0, 0.42);
+}
+
+/* Adaptive HiDesignMark monogram flips cleanly to warm ivory tile on dark Studio surfaces */
+html[data-studio-theme="dark"]
+  svg[data-hidesign-mark-adaptive="true"]:not(
+    :where(
+      [data-studio-dark-zone="true"] *,
+      [data-hidesign-fullscreen-overlay="deck"] *
+    )
+  )
+  [data-mark-part="bg"] {
+  fill: #f2f0ea;
+}
+
+html[data-studio-theme="dark"]
+  svg[data-hidesign-mark-adaptive="true"]:not(
+    :where(
+      [data-studio-dark-zone="true"] *,
+      [data-hidesign-fullscreen-overlay="deck"] *
+    )
+  )
+  :is([data-mark-part="rim"], [data-mark-part="reg"]) {
+  stroke: #181715;
+}
+
+html[data-studio-theme="dark"]
+  svg[data-hidesign-mark-adaptive="true"]:not(
+    :where(
+      [data-studio-dark-zone="true"] *,
+      [data-hidesign-fullscreen-overlay="deck"] *
+    )
+  )
+  [data-mark-part="bridge"] {
+  fill: #181715;
+  fill-opacity: 0.36;
+}
+
+html[data-studio-theme="dark"]
+  svg[data-hidesign-mark-adaptive="true"]:not(
+    :where(
+      [data-studio-dark-zone="true"] *,
+      [data-hidesign-fullscreen-overlay="deck"] *
+    )
+  )
+  [data-mark-part="fg"] {
+  fill: #181715;
+}
+
+/* Studio component helpers in dark mode */
+html[data-studio-theme="dark"] .od-send-btn:hover:not(:disabled) {
+  background: #ffffff;
+}
+
+html[data-studio-theme="dark"] .od-send-btn:disabled {
+  background: #282723;
+  color: #6c6a63;
+}
+
+html[data-studio-theme="dark"] .od-brand-pill-active {
+  background: #edeae3;
+  color: #141412;
+  border-color: #edeae3;
+}
+
+html[data-studio-theme="dark"] .od-tick {
+  background: #2a2924;
+  color: #f2f0ea;
+}
+
+html[data-studio-theme="dark"] .thin-scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+html[data-studio-theme="dark"] .thin-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+/* Sketch SVG drafting paper boards: soft glare-free vellum preserving >14:1 contrast for #1c1b1a wireframe strokes */
+html[data-studio-theme="dark"] [data-sketch-paper-board="true"] {
+  background-color: #ece9e1;
+  border-color: rgba(255, 255, 255, 0.09);
+}
+
+/* Public Share outer stage mat when hosting a Light prototype inside Dark Studio Workbench */
+html[data-studio-theme="dark"] .od-share-stage-light {
+  background-color: #171715;
+  background-image: radial-gradient(rgba(255, 255, 255, 0.065) 1px, transparent 1px);
+}
+
+/* Dark-zone outer borders (Code blocks, Handoff code viewer) */
+html[data-studio-theme="dark"] [data-studio-dark-zone="true"].border-black\/\[0\.08\],
+html[data-studio-theme="dark"] [data-studio-dark-zone="true"].border-black\/\[0\.1\] {
+  border-color: rgba(255, 255, 255, 0.11);
+}
+
+/* Native <option> / <optgroup> legibility inside StudioSelect across Windows/Linux/macOS */
+html[data-studio-theme="dark"] select option,
+html[data-studio-theme="dark"] select optgroup {
+  background-color: #1e1e1b;
+  color: #f2f0ea;
+}
+
+@media (min-width: 640px) and (max-height: 560px) {
+  html[data-studio-theme="dark"] .od-landscape-side-inspector {
+    box-shadow: 0 18px 44px rgba(0, 0, 0, 0.6);
+  }
+}
+
+/* ------------------------------------------------------------
+   1. Studio Surface & Elevation Hierarchy
+   ------------------------------------------------------------ */
+
+/* Level 0: App & Canvas Ground */
+html[data-studio-theme="dark"]
+  :is(.bg-\[\#fcfbf9\], .bg-\[\#f6f5f2\]):not(
+    :where(
+      [data-studio-dark-zone="true"],
+      [data-studio-dark-zone="true"] *,
+      [data-hidesign-fullscreen-overlay="deck"],
+      [data-hidesign-fullscreen-overlay="deck"] *,
+      [data-hidesign-sketch-host="true"],
+      [data-hidesign-sketch-host="true"] *,
+      [data-sketch-paper-board="true"],
+      [data-sketch-paper-board="true"] *,
+      [data-hidesign-wireframe-specimen="true"],
+      [data-hidesign-wireframe-specimen="true"] *,
+      [data-comment-pin="true"],
+      [data-comment-pin="true"] *,
+      [data-draw-text-label="true"],
+      .excalidraw,
+      .excalidraw *
+    )
+  ) {
+  background-color: #121210;
+}
+
+/* Level 1: Chrome Bars, Sidebar Rails, Recessed Tracks & Backdrop Wells */
+html[data-studio-theme="dark"]
+  :is(
+    .bg-\[\#f4f3ef\],
+    .bg-\[\#f4f4f2\],
+    .bg-\[\#f4f4f1\],
+    .bg-\[\#f5f4f0\],
+    .bg-\[\#f1f1ef\],
+    .bg-\[\#f1f0ec\],
+    .bg-\[\#efefec\],
+    .bg-\[\#efeee9\],
+    .bg-\[\#ebe9e3\],
+    .bg-\[\#eae8e1\]
+  ):not(
+    :where(
+      [data-studio-dark-zone="true"],
+      [data-studio-dark-zone="true"] *,
+      [data-hidesign-fullscreen-overlay="deck"],
+      [data-hidesign-fullscreen-overlay="deck"] *,
+      [data-hidesign-sketch-host="true"],
+      [data-hidesign-sketch-host="true"] *,
+      [data-sketch-paper-board="true"],
+      [data-sketch-paper-board="true"] *,
+      [data-hidesign-wireframe-specimen="true"],
+      [data-hidesign-wireframe-specimen="true"] *,
+      [data-comment-pin="true"],
+      [data-comment-pin="true"] *,
+      [data-draw-text-label="true"],
+      .excalidraw,
+      .excalidraw *
+    )
+  ) {
+  background-color: #161614;
+}
+
+/* Inline tag/metadata chips using stone fills inside elevated #1e1e1b cards */
+html[data-studio-theme="dark"]
+  :is(
+    span.bg-\[\#f4f3ef\],
+    span.bg-\[\#f4f4f1\],
+    span.bg-\[\#efefec\],
+    span.bg-\[\#ebe9e3\],
+    code.bg-\[\#f4f3ef\]
+  ):not(
+    :where(
+      [data-studio-dark-zone="true"] *,
+      [data-hidesign-fullscreen-overlay="deck"] *,
+      [data-hidesign-sketch-host="true"] *,
+      [data-sketch-paper-board="true"] *,
+      [data-hidesign-wireframe-specimen="true"] *,
+      .excalidraw *
+    )
+  ) {
+  background-color: #272622;
+}
+
+/* Level 1.5: Inset Sub-Cards, Modal Headers/Footers, Docked Bars & Unfocused Inputs */
+html[data-studio-theme="dark"]
+  :is(
+    .bg-\[\#faf9f6\],
+    .bg-\[\#fafaf9\],
+    .bg-\[\#fafaf8\],
+    .bg-\[\#f8f8f7\],
+    .bg-\[\#f8f8f6\],
+    .bg-\[\#f8f7f4\],
+    .bg-\[\#f7f6f2\]
+  ):not(
+    :where(
+      [data-studio-dark-zone="true"],
+      [data-studio-dark-zone="true"] *,
+      [data-hidesign-fullscreen-overlay="deck"],
+      [data-hidesign-fullscreen-overlay="deck"] *,
+      [data-hidesign-sketch-host="true"],
+      [data-hidesign-sketch-host="true"] *,
+      [data-sketch-paper-board="true"],
+      [data-sketch-paper-board="true"] *,
+      [data-hidesign-wireframe-specimen="true"],
+      [data-hidesign-wireframe-specimen="true"] *,
+      [data-comment-pin="true"],
+      [data-comment-pin="true"] *,
+      [data-draw-text-label="true"],
+      .excalidraw,
+      .excalidraw *
+    )
+  ) {
+  background-color: #171715;
+}
+
+html[data-studio-theme="dark"]
+  .bg-\[\#faf9f6\]\/95:not(
+    :where(
+      [data-studio-dark-zone="true"] *,
+      [data-hidesign-fullscreen-overlay="deck"] *,
+      .excalidraw *
+    )
+  ) {
+  background-color: rgba(25, 25, 22, 0.95);
+}
+
+/* Warm vermilion-tinted unread notification / highlight rows */
+html[data-studio-theme="dark"]
+  :is(.bg-\[\#fdf8f5\], .bg-\[\#faf5f0\]):not(
+    :where(
+      [data-studio-dark-zone="true"] *,
+      [data-hidesign-fullscreen-overlay="deck"] *,
+      .excalidraw *
+    )
+  ) {
+  background-color: rgba(208, 92, 54, 0.12);
+}
+
+/* Level 2: Primary Elevated Cards, Modals, Drawers & Popovers */
+html[data-studio-theme="dark"]
+  .bg-white:not(
+    :where(
+      [data-studio-dark-zone="true"],
+      [data-studio-dark-zone="true"] *,
+      [data-hidesign-fullscreen-overlay="deck"],
+      [data-hidesign-fullscreen-overlay="deck"] *,
+      [data-hidesign-sketch-host="true"],
+      [data-hidesign-sketch-host="true"] *,
+      [data-sketch-paper-board="true"],
+      [data-sketch-paper-board="true"] *,
+      [data-hidesign-wireframe-specimen="true"],
+      [data-hidesign-wireframe-specimen="true"] *,
+      [data-comment-pin="true"],
+      [data-comment-pin="true"] *,
+      [data-draw-text-label="true"],
+      .excalidraw,
+      .excalidraw *
+    )
+  ) {
+  background-color: #1e1e1b;
+}
+
+/* Tactile raised keycaps: secondary buttons, active chrome tabs, and active segmented-control pills */
+html[data-studio-theme="dark"]
+  :is(
+    button.bg-white,
+    a.bg-white,
+    [data-hidesign-lang-switcher="true"] span.bg-white,
+    [role="group"] .bg-white,
+    [aria-current="page"].bg-white
+  ):not(
+    :where(
+      [data-studio-dark-zone="true"] *,
+      [data-hidesign-fullscreen-overlay="deck"] *,
+      [data-hidesign-sketch-host="true"] *,
+      [data-sketch-paper-board="true"] *,
+      [data-comment-pin="true"],
+      .excalidraw *
+    )
+  ) {
+  background-color: #282723;
+}
+
+/* Text inputs & textareas with explicit bg-white inside dark cards use crisp recessed field ground */
+html[data-studio-theme="dark"]
+  :is(input.bg-white, textarea.bg-white):not(
+    :where(
+      [data-studio-dark-zone="true"] *,
+      [data-hidesign-fullscreen-overlay="deck"] *,
+      [data-hidesign-sketch-host="true"] *,
+      .excalidraw *
+    )
+  ) {
+  background-color: #151513;
+}
+
+/* Translucent floating HUDs & frosted cards (note: bg-white/5..25 stay untouched for dark theaters) */
+html[data-studio-theme="dark"]
+  :is(.bg-white\/96, .bg-white\/95, .bg-white\/90):not(
+    :where(
+      [data-studio-dark-zone="true"] *,
+      [data-hidesign-fullscreen-overlay="deck"] *,
+      [data-hidesign-sketch-host="true"] *,
+      [data-sketch-paper-board="true"] *,
+      .excalidraw *
+    )
+  ) {
+  background-color: rgba(34, 33, 29, 0.95);
+}
+
+html[data-studio-theme="dark"]
+  :is(.bg-white\/80, .bg-white\/75, .bg-white\/70):not(
+    :where(
+      [data-studio-dark-zone="true"] *,
+      [data-hidesign-fullscreen-overlay="deck"] *,
+      [data-hidesign-sketch-host="true"] *,
+      [data-sketch-paper-board="true"] *,
+      .excalidraw *
+    )
+  ) {
+  background-color: rgba(35, 34, 30, 0.82);
+}
+
+html[data-studio-theme="dark"]
+  :is(.bg-white\/60, .bg-white\/40):not(
+    :where(
+      [data-studio-dark-zone="true"] *,
+      [data-hidesign-fullscreen-overlay="deck"] *,
+      [data-hidesign-sketch-host="true"] *,
+      [data-sketch-paper-board="true"] *,
+      .excalidraw *
+    )
+  ) {
+  background-color: rgba(35, 34, 30, 0.56);
+}
+
+/* Primary High-Contrast Studio Ink Fills (#181715 / #141413) -> Warm Ivory Keycap (#edeae3) with Dark Ink (#141412) */
+html[data-studio-theme="dark"]
+  :is(.bg-\[\#181715\], .bg-\[\#141413\], .bg-neutral-900):not(
+    :where(
+      [data-studio-dark-zone="true"],
+      [data-studio-dark-zone="true"] *,
+      [data-hidesign-fullscreen-overlay="deck"],
+      [data-hidesign-fullscreen-overlay="deck"] *,
+      [data-hidesign-sketch-host="true"],
+      [data-hidesign-sketch-host="true"] *,
+      [data-sketch-paper-board="true"],
+      [data-sketch-paper-board="true"] *,
+      [data-hidesign-wireframe-specimen="true"],
+      [data-hidesign-wireframe-specimen="true"] *,
+      [data-comment-pin="true"],
+      [data-comment-pin="true"] *,
+      [data-draw-text-label="true"],
+      .excalidraw,
+      .excalidraw *
+    )
+  ) {
+  background-color: #edeae3;
+  color: #141412;
+}
+
+html[data-studio-theme="dark"]
+  :is(.bg-\[\#181715\], .bg-\[\#141413\], .bg-neutral-900):not(
+    :where(
+      [data-studio-dark-zone="true"],
+      [data-studio-dark-zone="true"] *,
+      [data-hidesign-fullscreen-overlay="deck"],
+      [data-hidesign-fullscreen-overlay="deck"] *,
+      [data-hidesign-sketch-host="true"],
+      [data-hidesign-sketch-host="true"] *,
+      [data-sketch-paper-board="true"],
+      [data-sketch-paper-board="true"] *,
+      [data-comment-pin="true"],
+      [data-comment-pin="true"] *,
+      [data-draw-text-label="true"],
+      .excalidraw,
+      .excalidraw *
+    )
+  )
+  :is(.text-white, .animate-spin) {
+  color: #141412;
+}
+
+/* Floating Studio Toasts (bg-[#141413]/95, bg-[#181715]/90) */
+html[data-studio-theme="dark"]
+  :is(.bg-\[\#141413\]\/95, .bg-\[\#181715\]\/90):not(
+    :where([data-studio-dark-zone="true"] *, [data-hidesign-fullscreen-overlay="deck"] *)
+  ) {
+  background-color: rgba(38, 37, 33, 0.96);
+  color: #f2f0ea;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.58), 0 0 0 1px rgba(255, 255, 255, 0.14);
+}
+
+/* Translucent Neutral Micro-Overlays, Dividers & Hover States */
+html[data-studio-theme="dark"]
+  :is(.bg-black\/\[0\.03\], .bg-black\/\[0\.035\], .bg-black\/\[0\.04\], .bg-black\/\[0\.045\]):not(
+    :where(
+      [data-studio-dark-zone="true"] *,
+      [data-hidesign-fullscreen-overlay="deck"] *,
+      [data-hidesign-sketch-host="true"] *,
+      [data-sketch-paper-board="true"] *,
+      .excalidraw *
+    )
+  ) {
+  background-color: rgba(255, 255, 255, 0.055);
+}
+
+html[data-studio-theme="dark"]
+  :is(
+    .bg-black\/\[0\.05\],
+    .bg-black\/\[0\.055\],
+    .bg-black\/\[0\.06\],
+    .bg-black\/\[0\.07\],
+    .bg-\[\#141413\]\/\[0\.07\],
+    .bg-\[\#181715\]\/\[0\.07\],
+    .bg-\[\#181715\]\/\[0\.08\]
+  ):not(
+    :where(
+      [data-studio-dark-zone="true"] *,
+      [data-hidesign-fullscreen-overlay="deck"] *,
+      [data-hidesign-sketch-host="true"] *,
+      [data-sketch-paper-board="true"] *,
+      .excalidraw *
+    )
+  ) {
+  background-color: rgba(255, 255, 255, 0.085);
+}
+
+html[data-studio-theme="dark"]
+  :is(.bg-black\/\[0\.08\], .bg-black\/\[0\.09\], .bg-black\/\[0\.1\], .bg-black\/20):not(
+    :where(
+      [data-studio-dark-zone="true"] *,
+      [data-hidesign-fullscreen-overlay="deck"] *,
+      [data-hidesign-sketch-host="true"] *,
+      [data-sketch-paper-board="true"] *,
+      .excalidraw *
+    )
+  ) {
+  background-color: rgba(255, 255, 255, 0.12);
+}
+
+/* Muted Stone Dots & Inactive Pills */
+html[data-studio-theme="dark"]
+  :is(
+    .bg-\[\#c5c4be\],
+    .bg-\[\#bdbcb6\],
+    .bg-\[\#b8b5ad\],
+    .bg-\[\#b5b3ab\],
+    .bg-\[\#9c9a92\],
+    .bg-\[\#9b9a94\],
+    .bg-\[\#9a9890\],
+    .bg-\[\#8e8d87\]
+  ):not(
+    :where(
+      [data-studio-dark-zone="true"] *,
+      [data-hidesign-fullscreen-overlay="deck"] *,
+      [data-comment-pin="true"],
+      .excalidraw *
+    )
+  ) {
+  background-color: #626059;
+}
+
+/* Modal & Drawer Backdrop Scrims */
+html[data-studio-theme="dark"] .bg-black\/25 {
+  background-color: rgba(0, 0, 0, 0.52);
+}
+
+html[data-studio-theme="dark"] .bg-black\/35 {
+  background-color: rgba(0, 0, 0, 0.64);
+}
+
+html[data-studio-theme="dark"] .bg-black\/45 {
+  background-color: rgba(0, 0, 0, 0.72);
+}
+
+/* Surface Hover, Focus & Disabled States */
+html[data-studio-theme="dark"]
+  :is(
+    .hover\:bg-\[\#f4f3ef\]:hover,
+    .hover\:bg-\[\#f4f4f2\]:hover,
+    .hover\:bg-\[\#f8f8f7\]:hover,
+    .hover\:bg-\[\#faf9f6\]:hover,
+    .hover\:bg-\[\#faf9f5\]:hover,
+    .hover\:bg-\[\#f2f0ea\]:hover,
+    .hover\:bg-neutral-100:hover,
+    .hover\:bg-zinc-100:hover
+  ):not(
+    :where(
+      [data-studio-dark-zone="true"] *,
+      [data-hidesign-fullscreen-overlay="deck"] *,
+      [data-hidesign-sketch-host="true"] *,
+      [data-sketch-paper-board="true"] *,
+      .excalidraw *
+    )
+  ) {
+  background-color: #262521;
+}
+
+html[data-studio-theme="dark"]
+  :is(.hover\:bg-white:hover, .hover\:bg-white\/90:hover, .hover\:bg-white\/80:hover):not(
+    :where(
+      [data-studio-dark-zone="true"] *,
+      [data-hidesign-fullscreen-overlay="deck"] *,
+      [data-hidesign-sketch-host="true"] *,
+      [data-sketch-paper-board="true"] *,
+      .excalidraw *
+    )
+  ) {
+  background-color: #2c2b26;
+}
+
+html[data-studio-theme="dark"]
+  :is(
+    .hover\:bg-black\/\[0\.03\]:hover,
+    .hover\:bg-black\/\[0\.04\]:hover,
+    .hover\:bg-black\/\[0\.05\]:hover,
+    .hover\:bg-black\/\[0\.055\]:hover,
+    .hover\:bg-black\/\[0\.06\]:hover,
+    .hover\:bg-black\/\[0\.07\]:hover,
+    .hover\:bg-black\/\[0\.08\]:hover
+  ):not(
+    :where(
+      [data-studio-dark-zone="true"] *,
+      [data-hidesign-fullscreen-overlay="deck"] *,
+      [data-hidesign-sketch-host="true"] *,
+      [data-sketch-paper-board="true"] *,
+      .excalidraw *
+    )
+  ) {
+  background-color: rgba(255, 255, 255, 0.085);
+}
+
+html[data-studio-theme="dark"]
+  :is(
+    .hover\:bg-black\/\[0\.1\]:hover,
+    .hover\:bg-black\/\[0\.11\]:hover,
+    .hover\:bg-black\/\[0\.12\]:hover,
+    .hover\:bg-black\/15:hover,
+    .hover\:bg-\[\#181715\]\/\[0\.14\]:hover
+  ):not(
+    :where(
+      [data-studio-dark-zone="true"] *,
+      [data-hidesign-fullscreen-overlay="deck"] *,
+      [data-hidesign-sketch-host="true"] *,
+      [data-sketch-paper-board="true"] *,
+      .excalidraw *
+    )
+  ) {
+  background-color: rgba(255, 255, 255, 0.14);
+}
+
+html[data-studio-theme="dark"]
+  :is(.hover\:bg-\[\#2e2c29\]:hover, .hover\:bg-\[\#2b2b28\]:hover):not(
+    :where(
+      [data-studio-dark-zone="true"] *,
+      [data-hidesign-fullscreen-overlay="deck"] *,
+      [data-hidesign-sketch-host="true"] *,
+      [data-comment-pin="true"],
+      .excalidraw *
+    )
+  ) {
+  background-color: #ffffff;
+}
+
+html[data-studio-theme="dark"]
+  :is(.focus\:bg-white:focus, .focus-within\:bg-white:focus-within):not(
+    :where(
+      [data-studio-dark-zone="true"] *,
+      [data-hidesign-fullscreen-overlay="deck"] *,
+      [data-hidesign-sketch-host="true"] *,
+      .excalidraw *
+    )
+  ) {
+  background-color: #21201d;
+}
+
+html[data-studio-theme="dark"]
+  .focus-within\:bg-black\/\[0\.04\]:focus-within:not(
+    :where([data-studio-dark-zone="true"] *, [data-hidesign-fullscreen-overlay="deck"] *)
+  ) {
+  background-color: rgba(255, 255, 255, 0.065);
+}
+
+html[data-studio-theme="dark"]
+  .disabled\:bg-\[\#e5e5e2\]:disabled:not(
+    :where([data-studio-dark-zone="true"] *, [data-hidesign-fullscreen-overlay="deck"] *)
+  ) {
+  background-color: #282723;
+}
+
+/* ------------------------------------------------------------
+   2. Typography & Ink Hierarchy (WCAG AA / AAA Contrast)
+   ------------------------------------------------------------ */
+
+/* Tier 1: Strong Display & Control Ink -> Warm Alabaster (#f2f0ea) */
+html[data-studio-theme="dark"]
+  :is(
+    .text-\[\#181715\],
+    .text-\[\#141413\],
+    .text-\[\#252421\],
+    .text-\[\#2b2b28\],
+    .text-\[\#2e2c29\]
+  ):not(
+    :where(
+      .bg-\[\#181715\],
+      .bg-\[\#141413\],
+      .bg-neutral-900,
+      [data-studio-dark-zone="true"],
+      [data-studio-dark-zone="true"] *,
+      [data-hidesign-fullscreen-overlay="deck"],
+      [data-hidesign-fullscreen-overlay="deck"] *,
+      [data-hidesign-sketch-host="true"],
+      [data-hidesign-sketch-host="true"] *,
+      [data-sketch-paper-board="true"],
+      [data-sketch-paper-board="true"] *,
+      [data-hidesign-wireframe-specimen="true"],
+      [data-hidesign-wireframe-specimen="true"] *,
+      [data-comment-pin="true"],
+      [data-comment-pin="true"] *,
+      .excalidraw,
+      .excalidraw *
+    )
+  ) {
+  color: #f2f0ea;
+}
+
+/* Tier 2: Body & Editorial Copy -> Warm Ivory Stone (#d8d5cd) */
+html[data-studio-theme="dark"]
+  :is(
+    .text-\[\#3a3935\],
+    .text-\[\#3d3c37\],
+    .text-\[\#3d3d3a\],
+    .text-\[\#4a4944\]
+  ):not(
+    :where(
+      [data-studio-dark-zone="true"],
+      [data-studio-dark-zone="true"] *,
+      [data-hidesign-fullscreen-overlay="deck"],
+      [data-hidesign-fullscreen-overlay="deck"] *,
+      [data-hidesign-sketch-host="true"],
+      [data-hidesign-sketch-host="true"] *,
+      [data-sketch-paper-board="true"],
+      [data-sketch-paper-board="true"] *,
+      [data-hidesign-wireframe-specimen="true"],
+      [data-hidesign-wireframe-specimen="true"] *,
+      .excalidraw,
+      .excalidraw *
+    )
+  ) {
+  color: #d8d5cd;
+}
+
+/* Tier 3: Secondary UI Labels & Inactive Controls -> Warm Silver Stone (#a8a59c) */
+html[data-studio-theme="dark"]
+  :is(
+    .text-\[\#57554e\],
+    .text-\[\#575652\],
+    .text-\[\#64625b\],
+    .text-\[\#666560\],
+    .text-\[\#68665f\],
+    .text-neutral-600,
+    .text-zinc-500
+  ):not(
+    :where(
+      [data-studio-dark-zone="true"],
+      [data-studio-dark-zone="true"] *,
+      [data-hidesign-fullscreen-overlay="deck"],
+      [data-hidesign-fullscreen-overlay="deck"] *,
+      [data-hidesign-sketch-host="true"],
+      [data-hidesign-sketch-host="true"] *,
+      [data-sketch-paper-board="true"],
+      [data-sketch-paper-board="true"] *,
+      [data-hidesign-wireframe-specimen="true"],
+      [data-hidesign-wireframe-specimen="true"] *,
+      .excalidraw,
+      .excalidraw *
+    )
+  ) {
+  color: #a8a59c;
+}
+
+/* Tier 4: Metadata, Captions & Quiet Icons -> Warm Ash (#8d8a81) */
+html[data-studio-theme="dark"]
+  :is(
+    .text-\[\#78766e\],
+    .text-\[\#7a7972\],
+    .text-\[\#7a7973\],
+    .text-\[\#7b7870\],
+    .text-\[\#7c7a74\],
+    .text-\[\#8a8880\],
+    .text-\[\#8e8c84\],
+    .text-\[\#8e8d87\]
+  ):not(
+    :where(
+      [data-studio-dark-zone="true"],
+      [data-studio-dark-zone="true"] *,
+      [data-hidesign-fullscreen-overlay="deck"],
+      [data-hidesign-fullscreen-overlay="deck"] *,
+      [data-hidesign-sketch-host="true"],
+      [data-hidesign-sketch-host="true"] *,
+      [data-sketch-paper-board="true"],
+      [data-sketch-paper-board="true"] *,
+      [data-hidesign-wireframe-specimen="true"],
+      [data-hidesign-wireframe-specimen="true"] *,
+      .excalidraw,
+      .excalidraw *
+    )
+  ) {
+  color: #8d8a81;
+}
+
+/* Tier 5: Subtle Hints, Placeholders & List Markers -> Warm Pewter (#706d66) */
+html[data-studio-theme="dark"]
+  :is(
+    .text-\[\#9b9991\],
+    .text-\[\#9b9a94\],
+    .text-\[\#9c9a92\],
+    .text-\[\#a2a19b\],
+    .text-\[\#b2b0a9\],
+    .text-\[\#b5b4ae\],
+    .text-\[\#c7c6c0\]
+  ):not(
+    :where(
+      [data-studio-dark-zone="true"],
+      [data-studio-dark-zone="true"] *,
+      [data-hidesign-fullscreen-overlay="deck"],
+      [data-hidesign-fullscreen-overlay="deck"] *,
+      [data-hidesign-sketch-host="true"],
+      [data-hidesign-sketch-host="true"] *,
+      [data-sketch-paper-board="true"],
+      [data-sketch-paper-board="true"] *,
+      .excalidraw,
+      .excalidraw *
+    )
+  ) {
+  color: #706d66;
+}
+
+html[data-studio-theme="dark"]
+  :is(
+    .placeholder\:text-\[\#9c9a92\]::placeholder,
+    .placeholder\:text-\[\#a2a19b\]::placeholder,
+    .placeholder\:text-\[\#9b9991\]::placeholder
+  ) {
+  color: #6c6a63;
+}
+
+html[data-studio-theme="dark"] :is(.marker\:text-\[\#8e8d87\], .marker\:text-\[\#a2a19b\]) ::marker,
+html[data-studio-theme="dark"] :is(.marker\:text-\[\#8e8d87\], .marker\:text-\[\#a2a19b\])::marker {
+  color: #7e7b73;
+}
+
+/* Vermilion Accent Ink */
+html[data-studio-theme="dark"]
+  .text-\[\#b84a27\]:not(
+    :where([data-studio-dark-zone="true"] *, [data-hidesign-fullscreen-overlay="deck"] *)
+  ) {
+  color: #e67650;
+}
+
+html[data-studio-theme="dark"]
+  :is(.bg-\[\#b84a27\]\/10, .bg-\[\#b84a27\]\/12):not(
+    :where([data-studio-dark-zone="true"] *, [data-hidesign-fullscreen-overlay="deck"] *)
+  ) {
+  background-color: rgba(217, 102, 64, 0.18);
+}
+
+html[data-studio-theme="dark"]
+  :is(.border-\[\#b84a27\]\/30, .border-\[\#b84a27\]\/40):not(
+    :where([data-studio-dark-zone="true"] *, [data-hidesign-fullscreen-overlay="deck"] *)
+  ) {
+  border-color: rgba(230, 118, 80, 0.42);
+}
+
+/* Group-Hover, Hover & Disabled Text States (ordered group-hover -> hover -> disabled:hover) */
+html[data-studio-theme="dark"]
+  :is(:where(.group):hover .group-hover\:text-\[\#57554e\]):not(
+    :where([data-studio-dark-zone="true"] *, [data-hidesign-fullscreen-overlay="deck"] *)
+  ) {
+  color: #c2bfb6;
+}
+
+html[data-studio-theme="dark"]
+  :is(:where(.group):hover .group-hover\:text-black):not(
+    :where([data-studio-dark-zone="true"] *, [data-hidesign-fullscreen-overlay="deck"] *)
+  ) {
+  color: #f2f0ea;
+}
+
+html[data-studio-theme="dark"]
+  :is(
+    .hover\:text-\[\#181715\]:hover,
+    .hover\:text-\[\#141413\]:hover,
+    .hover\:text-\[\#3a3935\]:hover,
+    .hover\:text-\[\#575652\]:hover,
+    .hover\:text-zinc-900:hover
+  ):not(
+    :where(
+      [data-studio-dark-zone="true"] *,
+      [data-hidesign-fullscreen-overlay="deck"] *,
+      [data-hidesign-sketch-host="true"] *,
+      [data-sketch-paper-board="true"] *,
+      .excalidraw *
+    )
+  ) {
+  color: #f2f0ea;
+}
+
+html[data-studio-theme="dark"]
+  :is(
+    .disabled\:hover\:text-\[\#666560\]:disabled:hover,
+    .disabled\:hover\:text-\[\#8e8d87\]:disabled:hover,
+    .disabled\:text-\[\#a2a19b\]:disabled
+  ):not(
+    :where([data-studio-dark-zone="true"] *, [data-hidesign-fullscreen-overlay="deck"] *)
+  ) {
+  color: #706d66;
+}
+
+/* Text Underlines */
+html[data-studio-theme="dark"]
+  :is(.decoration-black\/20, .decoration-black\/25):not(
+    :where([data-studio-dark-zone="true"] *, [data-hidesign-fullscreen-overlay="deck"] *)
+  ) {
+  text-decoration-color: rgba(242, 240, 234, 0.28);
+}
+
+html[data-studio-theme="dark"]
+  .hover\:decoration-\[\#141413\]:hover:not(
+    :where([data-studio-dark-zone="true"] *, [data-hidesign-fullscreen-overlay="deck"] *)
+  ) {
+  text-decoration-color: #f2f0ea;
+}
+
+/* ------------------------------------------------------------
+   3. 1px Architectural Borders, Dividers, Rings, Accents & Shadows
+   ------------------------------------------------------------ */
+
+/* Soft Hairlines */
+html[data-studio-theme="dark"]
+  :is(
+    .border-black\/\[0\.05\],
+    .border-black\/\[0\.06\],
+    .border-black\/\[0\.07\],
+    .border-\[\#ededed\]
+  ):not(
+    :where(
+      [data-studio-dark-zone="true"],
+      [data-studio-dark-zone="true"] *,
+      [data-hidesign-fullscreen-overlay="deck"],
+      [data-hidesign-fullscreen-overlay="deck"] *,
+      [data-hidesign-sketch-host="true"],
+      [data-hidesign-sketch-host="true"] *,
+      [data-sketch-paper-board="true"],
+      [data-sketch-paper-board="true"] *,
+      [data-hidesign-wireframe-specimen="true"],
+      [data-hidesign-wireframe-specimen="true"] *,
+      .excalidraw,
+      .excalidraw *
+    )
+  ) {
+  border-color: rgba(255, 255, 255, 0.075);
+}
+
+/* Standard Card & Control Hairlines */
+html[data-studio-theme="dark"]
+  :is(
+    .border-black\/\[0\.08\],
+    .border-black\/\[0\.09\],
+    .border-black\/\[0\.1\],
+    .border-black\/10,
+    .border-black\/\[0\.11\],
+    .border-black\/\[0\.12\],
+    .border-black\/\[0\.13\]
+  ):not(
+    :where(
+      [data-studio-dark-zone="true"],
+      [data-studio-dark-zone="true"] *,
+      [data-hidesign-fullscreen-overlay="deck"],
+      [data-hidesign-fullscreen-overlay="deck"] *,
+      [data-hidesign-sketch-host="true"],
+      [data-hidesign-sketch-host="true"] *,
+      [data-sketch-paper-board="true"],
+      [data-sketch-paper-board="true"] *,
+      [data-hidesign-wireframe-specimen="true"],
+      [data-hidesign-wireframe-specimen="true"] *,
+      .excalidraw,
+      .excalidraw *
+    )
+  ) {
+  border-color: rgba(255, 255, 255, 0.115);
+}
+
+/* Emphasized & Dashed Control Borders */
+html[data-studio-theme="dark"]
+  :is(
+    .border-black\/\[0\.14\],
+    .border-black\/\[0\.15\],
+    .border-black\/15,
+    .border-black\/\[0\.16\],
+    .border-black\/\[0\.18\],
+    .border-black\/\[0\.2\],
+    .border-black\/20,
+    .border-black\/\[0\.22\],
+    .border-black\/25,
+    .border-black\/\[0\.28\],
+    .border-black\/\[0\.32\]
+  ):not(
+    :where(
+      [data-studio-dark-zone="true"],
+      [data-studio-dark-zone="true"] *,
+      [data-hidesign-fullscreen-overlay="deck"],
+      [data-hidesign-fullscreen-overlay="deck"] *,
+      [data-hidesign-sketch-host="true"],
+      [data-hidesign-sketch-host="true"] *,
+      [data-sketch-paper-board="true"],
+      [data-sketch-paper-board="true"] *,
+      [data-hidesign-wireframe-specimen="true"],
+      [data-hidesign-wireframe-specimen="true"] *,
+      .excalidraw,
+      .excalidraw *
+    )
+  ) {
+  border-color: rgba(255, 255, 255, 0.21);
+}
+
+@media (min-width: 640px) {
+  html[data-studio-theme="dark"]
+    .sm\:border-black\/\[0\.2\]:not(
+      :where([data-studio-dark-zone="true"] *, [data-hidesign-fullscreen-overlay="deck"] *)
+    ) {
+    border-color: rgba(255, 255, 255, 0.18);
+  }
+}
+
+/* Selected & Active Strong Ink Borders */
+html[data-studio-theme="dark"]
+  :is(.border-\[\#181715\], .border-\[\#141413\]):not(
+    :where(
+      [data-studio-dark-zone="true"] *,
+      [data-hidesign-fullscreen-overlay="deck"] *,
+      [data-hidesign-sketch-host="true"] *,
+      [data-sketch-paper-board="true"] *,
+      [data-comment-pin="true"],
+      .excalidraw *
+    )
+  ) {
+  border-color: #e8e5de;
+}
+
+html[data-studio-theme="dark"]
+  :is(.border-\[\#181715\]\/70, .border-\[\#181715\]\/60):not(
+    :where([data-studio-dark-zone="true"] *, [data-hidesign-fullscreen-overlay="deck"] *)
+  ) {
+  border-color: rgba(232, 229, 222, 0.62);
+}
+
+html[data-studio-theme="dark"]
+  :is(.border-\[\#181715\]\/30, .border-\[\#181715\]\/25, .border-\[\#181715\]\/15):not(
+    :where([data-studio-dark-zone="true"] *, [data-hidesign-fullscreen-overlay="deck"] *)
+  ) {
+  border-color: rgba(232, 229, 222, 0.30);
+}
+
+/* Commit-node / avatar cutout rings using border-white on light cards (excluding comment pins & dark theaters) */
+html[data-studio-theme="dark"]
+  .border-white:not(
+    :where(
+      [data-studio-dark-zone="true"] *,
+      [data-hidesign-fullscreen-overlay="deck"] *,
+      [data-hidesign-sketch-host="true"] *,
+      [data-sketch-paper-board="true"] *,
+      [data-comment-pin="true"],
+      [data-comment-pin="true"] *,
+      .excalidraw *
+    )
+  ) {
+  border-color: #1e1e1b;
+}
+
+/* Dividers (divide-black/*) */
+html[data-studio-theme="dark"]
+  :where(
+    .divide-black\/\[0\.05\] > :not(:last-child),
+    .divide-black\/\[0\.06\] > :not(:last-child),
+    .divide-black\/\[0\.08\] > :not(:last-child)
+  ):not(
+    :where(
+      [data-studio-dark-zone="true"] *,
+      [data-hidesign-fullscreen-overlay="deck"] *,
+      .excalidraw *
+    )
+  ) {
+  border-color: rgba(255, 255, 255, 0.075);
+}
+
+/* Hover & Focus Borders */
+html[data-studio-theme="dark"]
+  :is(
+    :where(.group):hover .group-hover\:border-\[\#181715\],
+    :where(.group):hover .group-hover\:border-\[\#181715\]\/60
+  ):not(:where([data-studio-dark-zone="true"] *, [data-hidesign-fullscreen-overlay="deck"] *)) {
+  border-color: rgba(232, 229, 222, 0.55);
+}
+
+html[data-studio-theme="dark"]
+  :is(
+    .hover\:border-black\/\[0\.09\]:hover,
+    .hover\:border-black\/\[0\.14\]:hover,
+    .hover\:border-black\/\[0\.18\]:hover,
+    .hover\:border-black\/\[0\.2\]:hover,
+    .hover\:border-black\/\[0\.22\]:hover,
+    .hover\:border-black\/\[0\.24\]:hover,
+    .hover\:border-black\/\[0\.25\]:hover,
+    .hover\:border-black\/\[0\.26\]:hover,
+    .hover\:border-black\/\[0\.28\]:hover,
+    .hover\:border-black\/\[0\.3\]:hover,
+    .hover\:border-black\/\[0\.32\]:hover,
+    .hover\:border-\[\#181715\]\/40:hover
+  ):not(
+    :where(
+      [data-studio-dark-zone="true"] *,
+      [data-hidesign-fullscreen-overlay="deck"] *,
+      [data-hidesign-sketch-host="true"] *,
+      [data-sketch-paper-board="true"] *,
+      .excalidraw *
+    )
+  ) {
+  border-color: rgba(255, 255, 255, 0.26);
+}
+
+html[data-studio-theme="dark"]
+  .hover\:border-\[\#181715\]:hover:not(
+    :where([data-studio-dark-zone="true"] *, [data-hidesign-fullscreen-overlay="deck"] *)
+  ) {
+  border-color: #e8e5de;
+}
+
+html[data-studio-theme="dark"]
+  .disabled\:hover\:border-black\/\[0\.08\]:disabled:hover:not(
+    :where([data-studio-dark-zone="true"] *, [data-hidesign-fullscreen-overlay="deck"] *)
+  ) {
+  border-color: rgba(255, 255, 255, 0.115);
+}
+
+html[data-studio-theme="dark"]
+  :is(
+    .focus\:border-black\/\[0\.28\]:focus,
+    .focus\:border-black\/\[0\.3\]:focus,
+    .focus\:border-black\/\[0\.32\]:focus,
+    .focus\:border-black\/\[0\.35\]:focus,
+    .focus-within\:border-black\/\[0\.25\]:focus-within,
+    .focus-within\:border-black\/\[0\.28\]:focus-within,
+    .focus-within\:border-black\/\[0\.3\]:focus-within,
+    .focus-within\:border-black\/\[0\.32\]:focus-within
+  ):not(
+    :where(
+      [data-studio-dark-zone="true"] *,
+      [data-hidesign-fullscreen-overlay="deck"] *,
+      [data-hidesign-sketch-host="true"] *,
+      .excalidraw *
+    )
+  ) {
+  border-color: rgba(255, 255, 255, 0.34);
+}
+
+html[data-studio-theme="dark"]
+  :is(
+    .focus\:border-\[\#181715\]:focus,
+    .focus\:border-\[\#141413\]:focus,
+    .focus-within\:border-\[\#181715\]:focus-within,
+    .focus-within\:border-\[\#141413\]:focus-within
+  ):not(
+    :where(
+      [data-studio-dark-zone="true"] *,
+      [data-hidesign-fullscreen-overlay="deck"] *,
+      [data-hidesign-sketch-host="true"] *,
+      .excalidraw *
+    )
+  ) {
+  border-color: #edeae3;
+}
+
+/* Rings (--tw-ring-color preserves composable --tw-shadow) */
+html[data-studio-theme="dark"]
+  :is(
+    .ring-black\/\[0\.08\],
+    .ring-black\/\[0\.09\],
+    .ring-black\/\[0\.1\],
+    .ring-black\/10,
+    .ring-black\/\[0\.15\],
+    .ring-black\/15,
+    .ring-\[\#181715\]\/15,
+    .ring-\[\#181715\]\/25,
+    .ring-\[\#141413\]\/15,
+    .ring-\[\#141413\]\/25,
+    .focus-within\:ring-black\/15:focus-within
+  ):not(
+    :where(
+      [data-studio-dark-zone="true"] *,
+      [data-hidesign-fullscreen-overlay="deck"] *,
+      [data-comment-pin="true"],
+      .excalidraw *
+    )
+  ) {
+  --tw-ring-color: rgba(255, 255, 255, 0.18);
+}
+
+html[data-studio-theme="dark"]
+  :is(
+    .ring-\[\#181715\],
+    .ring-\[\#141413\],
+    .focus-visible\:ring-black\/25:focus-visible,
+    .focus-visible\:ring-\[\#181715\]:focus-visible,
+    .focus-visible\:ring-\[\#181715\]\/25:focus-visible,
+    .focus-visible\:ring-\[\#181715\]\/40:focus-visible,
+    .focus-visible\:ring-\[\#181715\]\/45:focus-visible
+  ):not(
+    :where(
+      [data-studio-dark-zone="true"] *,
+      [data-hidesign-fullscreen-overlay="deck"] *,
+      [data-comment-pin="true"],
+      .excalidraw *
+    )
+  ) {
+  --tw-ring-color: rgba(242, 240, 234, 0.42);
+}
+
+/* Native Range / Checkbox / Radio Accent Color */
+html[data-studio-theme="dark"]
+  :is(.accent-\[\#181715\], .accent-\[\#141413\]):not(
+    :where([data-studio-dark-zone="true"] *, [data-hidesign-fullscreen-overlay="deck"] *)
+  ) {
+  accent-color: #edeae3;
+}
+
+/* Scroll Edge Fade Gradients (ChatMarkdown wide tables & FlowCanvas compact headers) */
+html[data-studio-theme="dark"]
+  .from-white:not(
+    :where([data-studio-dark-zone="true"] *, [data-hidesign-fullscreen-overlay="deck"] *)
+  ) {
+  --tw-gradient-from: #1e1e1b;
+}
+
+html[data-studio-theme="dark"]
+  .via-white\/75:not(
+    :where([data-studio-dark-zone="true"] *, [data-hidesign-fullscreen-overlay="deck"] *)
+  ) {
+  --tw-gradient-via: rgba(30, 30, 27, 0.78);
+}
+
+html[data-studio-theme="dark"]
+  .from-\[\#faf9f6\]:not(
+    :where([data-studio-dark-zone="true"] *, [data-hidesign-fullscreen-overlay="deck"] *)
+  ) {
+  --tw-gradient-from: #171715;
+}
+
+html[data-studio-theme="dark"]
+  .via-\[\#faf9f6\]:not(
+    :where([data-studio-dark-zone="true"] *, [data-hidesign-fullscreen-overlay="deck"] *)
+  ) {
+  --tw-gradient-via: #171715;
+}
+
+/* Ambient Occlusion Shadows on Dark Surfaces (--tw-shadow keeps rings intact) */
+html[data-studio-theme="dark"]
+  :is(
+    .shadow-xs,
+    .shadow-\[0_1px_2px_rgba\(20\,20\,19\,0\.03\)\],
+    .shadow-\[0_1px_2px_rgba\(20\,20\,19\,0\.06\)\],
+    .shadow-\[0_1px_2px_rgba\(20\,20\,19\,0\.08\)\],
+    .shadow-\[0_1px_2px_rgba\(24\,23\,21\,0\.04\)\],
+    .shadow-\[0_1px_2px_rgba\(24\,23\,21\,0\.06\)\],
+    .shadow-\[0_1px_2px_rgba\(24\,23\,21\,0\.08\)\],
+    .shadow-\[0_1px_3px_rgba\(20\,20\,19\,0\.04\)\],
+    .shadow-\[0_1px_3px_rgba\(24\,23\,21\,0\.05\)\],
+    .shadow-\[0_1px_4px_rgba\(20\,20\,19\,0\.08\)\],
+    .shadow-\[0_1px_4px_rgba\(24\,23\,21\,0\.08\)\]
+  ):not(:where([data-studio-dark-zone="true"] *, [data-sketch-paper-board="true"] *)) {
+  --tw-shadow: 0 1px 2px rgba(0, 0, 0, 0.42);
+}
+
+html[data-studio-theme="dark"]
+  :is(
+    .shadow-sm,
+    .shadow-md,
+    .shadow-\[0_2px_10px_-4px_rgba\(24\,23\,21\,0\.08\)\],
+    .shadow-\[0_2px_10px_-4px_rgba\(24\,23\,21\,0\.12\)\],
+    .shadow-\[0_2px_10px_-4px_rgba\(24\,23\,21\,0\.14\)\],
+    .shadow-\[0_2px_10px_rgba\(20\,20\,19\,0\.12\)\],
+    .shadow-\[0_2px_10px_rgba\(24\,23\,21\,0\.08\)\],
+    .shadow-\[0_2px_12px_-4px_rgba\(24\,23\,21\,0\.16\)\],
+    .shadow-\[0_4px_14px_rgba\(24\,23\,21\,0\.08\)\],
+    .shadow-\[0_4px_16px_rgba\(24\,23\,21\,0\.08\)\],
+    .shadow-\[0_6px_18px_rgba\(20\,20\,19\,0\.1\)\],
+    .shadow-\[0_6px_18px_rgba\(20\,20\,19\,0\.12\)\],
+    .shadow-\[0_6px_18px_rgba\(24\,23\,21\,0\.1\)\],
+    .shadow-\[0_6px_18px_rgba\(24\,23\,21\,0\.14\)\],
+    .shadow-\[0_6px_20px_-6px_rgba\(24\,23\,21\,0\.08\)\],
+    .shadow-\[0_6px_24px_rgba\(24\,23\,21\,0\.1\)\],
+    .shadow-\[0_8px_22px_rgba\(24\,23\,21\,0\.08\)\],
+    .shadow-\[0_8px_24px_rgba\(20\,20\,19\,0\.12\)\],
+    .shadow-\[0_8px_24px_rgba\(20\,20\,19\,0\.16\)\],
+    .hover\:shadow-\[0_6px_18px_-8px_rgba\(24\,23\,21\,0\.12\)\]:hover,
+    .focus-within\:shadow-\[0_6px_20px_-8px_rgba\(24\,23\,21\,0\.10\)\]:focus-within
+  ):not(:where([data-studio-dark-zone="true"] *, [data-sketch-paper-board="true"] *)) {
+  --tw-shadow: 0 8px 24px -4px rgba(0, 0, 0, 0.52), 0 2px 8px rgba(0, 0, 0, 0.36);
+}
+
+html[data-studio-theme="dark"]
+  :is(
+    .shadow-lg,
+    .shadow-xl,
+    .shadow-\[0_10px_28px_-6px_rgba\(24\,23\,21\,0\.16\)\,0_2px_6px_rgba\(24\,23\,21\,0\.06\)\],
+    .shadow-\[0_10px_28px_rgba\(20\,20\,19\,0\.12\)\],
+    .shadow-\[0_10px_28px_rgba\(24\,23\,21\,0\.12\)\],
+    .shadow-\[0_12px_28px_rgba\(24\,23\,21\,0\.12\)\],
+    .shadow-\[0_12px_32px_rgba\(20\,20\,19\,0\.12\)\],
+    .shadow-\[0_12px_32px_rgba\(20\,20\,19\,0\.14\)\],
+    .shadow-\[0_12px_32px_rgba\(20\,20\,19\,0\.16\)\],
+    .shadow-\[0_12px_32px_rgba\(24\,23\,21\,0\.14\)\],
+    .shadow-\[0_12px_32px_rgba\(24\,23\,21\,0\.16\)\],
+    .shadow-\[0_14px_34px_-8px_rgba\(24\,23\,21\,0\.18\)\,0_2px_8px_rgba\(24\,23\,21\,0\.06\)\],
+    .shadow-\[0_14px_34px_rgba\(24\,23\,21\,0\.14\)\],
+    .shadow-\[0_14px_36px_rgba\(20\,20\,19\,0\.16\)\],
+    .shadow-\[0_14px_36px_rgba\(24\,23\,21\,0\.14\)\],
+    .shadow-\[0_14px_38px_rgba\(24\,23\,21\,0\.16\)\],
+    .shadow-\[0_16px_38px_rgba\(20\,20\,19\,0\.2\)\],
+    .shadow-\[0_16px_42px_rgba\(24\,23\,21\,0\.18\)\],
+    .shadow-\[0_18px_44px_-14px_rgba\(24\,23\,21\,0\.16\)\,0_2px_8px_rgba\(24\,23\,21\,0\.05\)\],
+    .shadow-\[0_18px_48px_rgba\(24\,23\,21\,0\.1\)\],
+    .shadow-\[0_18px_48px_rgba\(24\,23\,21\,0\.16\)\],
+    .shadow-\[0_24px_64px_rgba\(24\,23\,21\,0\.22\)\]
+  ):not(:where([data-studio-dark-zone="true"] *, [data-sketch-paper-board="true"] *)) {
+  --tw-shadow: 0 20px 50px -10px rgba(0, 0, 0, 0.66), 0 4px 14px rgba(0, 0, 0, 0.42);
+}
+
+/* ------------------------------------------------------------
+   4. Semantic Status Alerts, Badges & Diff Tints
+      (Red, Amber, Emerald, Orange, Blue, Sky)
+   ------------------------------------------------------------ */
+
+/* Red / Error / Destructive Alerts */
+html[data-studio-theme="dark"]
+  :is(.bg-red-50, .bg-red-100):not(
+    :where([data-studio-dark-zone="true"] *, [data-hidesign-sketch-host="true"] *, .excalidraw *)
+  ) {
+  background-color: #2a1717;
+}
+
+html[data-studio-theme="dark"]
+  :is(
+    .bg-red-50\/40,
+    .bg-red-50\/50,
+    .bg-red-50\/60,
+    .bg-red-50\/70,
+    .bg-red-50\/75,
+    .bg-red-50\/80
+  ):not(:where([data-studio-dark-zone="true"] *, [data-hidesign-sketch-host="true"] *, .excalidraw *)) {
+  background-color: rgba(239, 68, 68, 0.13);
+}
+
+html[data-studio-theme="dark"]
+  .hover\:bg-red-50:hover:not(
+    :where([data-studio-dark-zone="true"] *, [data-hidesign-sketch-host="true"] *, .excalidraw *)
+  ) {
+  background-color: rgba(239, 68, 68, 0.17);
+}
+
+html[data-studio-theme="dark"]
+  :is(.border-red-200, .border-red-200\/70, .border-red-200\/80, .border-red-300):not(
+    :where([data-studio-dark-zone="true"] *, [data-hidesign-sketch-host="true"] *, .excalidraw *)
+  ) {
+  border-color: rgba(248, 113, 113, 0.30);
+}
+
+html[data-studio-theme="dark"]
+  :is(
+    .hover\:border-red-200:hover,
+    .hover\:border-red-300:hover,
+    .focus\:border-red-400:focus,
+    .focus\:border-red-500:focus,
+    .focus-within\:border-red-400:focus-within
+  ):not(:where([data-studio-dark-zone="true"] *, [data-hidesign-sketch-host="true"] *, .excalidraw *)) {
+  border-color: rgba(248, 113, 113, 0.52);
+}
+
+html[data-studio-theme="dark"]
+  :is(
+    .text-red-500,
+    .text-red-600,
+    .text-red-700,
+    .text-red-800,
+    .text-red-800\/80,
+    .text-red-800\/85,
+    .text-red-900,
+    .text-red-950,
+    .text-\[\#dc2626\],
+    .text-\[\#991b1b\],
+    .text-\[\#991b1b\]\/70
+  ):not(:where([data-studio-dark-zone="true"] *, [data-hidesign-sketch-host="true"] *, .excalidraw *)) {
+  color: #fca5a5;
+}
+
+html[data-studio-theme="dark"]
+  :is(.hover\:text-red-600:hover, .hover\:text-red-700:hover, .hover\:text-red-800:hover):not(
+    :where([data-studio-dark-zone="true"] *, [data-hidesign-sketch-host="true"] *, .excalidraw *)
+  ) {
+  color: #fecaca;
+}
+
+/* Amber / Warning / Drift Sync / In-Review Badges */
+html[data-studio-theme="dark"]
+  :is(.bg-amber-50, .bg-amber-100):not(
+    :where([data-studio-dark-zone="true"] *, [data-hidesign-sketch-host="true"] *, .excalidraw *)
+  ) {
+  background-color: #2b2113;
+}
+
+html[data-studio-theme="dark"]
+  :is(
+    .bg-amber-50\/55,
+    .bg-amber-50\/60,
+    .bg-amber-50\/70,
+    .bg-amber-50\/75,
+    .bg-amber-50\/80,
+    .bg-amber-50\/85
+  ):not(:where([data-studio-dark-zone="true"] *, [data-hidesign-sketch-host="true"] *, .excalidraw *)) {
+  background-color: rgba(245, 158, 11, 0.14);
+}
+
+/* Floating translucent amber bars/badges over live prototypes or thumbnails require solid dark-amber legibility */
+html[data-studio-theme="dark"]
+  :is(.bg-amber-50\/95, .bg-amber-100\/90):not(
+    :where([data-studio-dark-zone="true"] *, [data-hidesign-sketch-host="true"] *, .excalidraw *)
+  ) {
+  background-color: rgba(43, 33, 19, 0.95);
+}
+
+html[data-studio-theme="dark"]
+  :is(.hover\:bg-amber-50:hover, .hover\:bg-amber-100:hover, .hover\:bg-amber-100\/60:hover):not(
+    :where([data-studio-dark-zone="true"] *, [data-hidesign-sketch-host="true"] *, .excalidraw *)
+  ) {
+  background-color: rgba(245, 158, 11, 0.22);
+}
+
+html[data-studio-theme="dark"]
+  :is(
+    .border-amber-200,
+    .border-amber-200\/70,
+    .border-amber-200\/80,
+    .border-amber-200\/90,
+    .border-amber-300,
+    .border-amber-300\/70,
+    .border-amber-300\/80
+  ):not(:where([data-studio-dark-zone="true"] *, [data-hidesign-sketch-host="true"] *, .excalidraw *)) {
+  border-color: rgba(251, 191, 36, 0.32);
+}
+
+html[data-studio-theme="dark"]
+  .ring-amber-200:not(:where([data-studio-dark-zone="true"] *)) {
+  --tw-ring-color: rgba(251, 191, 36, 0.32);
+}
+
+html[data-studio-theme="dark"]
+  :is(
+    .text-amber-600,
+    .text-amber-700,
+    .text-amber-800,
+    .text-amber-900,
+    .text-amber-900\/85,
+    .text-amber-900\/90,
+    .text-amber-950,
+    .text-\[\#b45309\],
+    .hover\:text-amber-700:hover
+  ):not(:where([data-studio-dark-zone="true"] *, [data-hidesign-sketch-host="true"] *, .excalidraw *)) {
+  color: #fcd34d;
+}
+
+/* Emerald / Approved / Ready / Live Status */
+html[data-studio-theme="dark"]
+  :is(.bg-emerald-50, .bg-emerald-100):not(
+    :where([data-studio-dark-zone="true"] *, [data-hidesign-sketch-host="true"] *, .excalidraw *)
+  ) {
+  background-color: #14271d;
+}
+
+html[data-studio-theme="dark"]
+  :is(.bg-emerald-50\/90, .bg-emerald-100\/90):not(
+    :where([data-studio-dark-zone="true"] *, [data-hidesign-sketch-host="true"] *, .excalidraw *)
+  ) {
+  background-color: rgba(20, 39, 29, 0.95);
+}
+
+html[data-studio-theme="dark"]
+  :is(
+    .bg-emerald-50\/40,
+    .bg-emerald-50\/50,
+    .bg-emerald-50\/60,
+    .bg-emerald-50\/70,
+    .bg-emerald-50\/75,
+    .bg-emerald-50\/80,
+    .bg-\[\#15803d\]\/10
+  ):not(:where([data-studio-dark-zone="true"] *, [data-hidesign-sketch-host="true"] *, .excalidraw *)) {
+  background-color: rgba(16, 185, 129, 0.14);
+}
+
+html[data-studio-theme="dark"]
+  .hover\:bg-emerald-50:hover:not(:where([data-studio-dark-zone="true"] *)) {
+  background-color: rgba(16, 185, 129, 0.20);
+}
+
+html[data-studio-theme="dark"]
+  :is(
+    .border-emerald-200,
+    .border-emerald-200\/70,
+    .border-emerald-200\/80,
+    .border-emerald-200\/90,
+    .border-emerald-300,
+    .border-\[\#15803d\]\/30,
+    .border-\[\#15803d\]\/40
+  ):not(:where([data-studio-dark-zone="true"] *, [data-hidesign-sketch-host="true"] *, .excalidraw *)) {
+  border-color: rgba(52, 211, 153, 0.30);
+}
+
+html[data-studio-theme="dark"]
+  :is(
+    .text-emerald-600,
+    .text-emerald-700,
+    .text-emerald-800,
+    .text-emerald-800\/80,
+    .text-emerald-900,
+    .text-emerald-950,
+    .text-\[\#15803d\],
+    .text-\[\#14532d\],
+    .text-\[\#14532d\]\/70,
+    .hover\:text-emerald-950:hover
+  ):not(:where([data-studio-dark-zone="true"] *, [data-hidesign-sketch-host="true"] *, .excalidraw *)) {
+  color: #6ee7b7;
+}
+
+/* Orange / Broken-Link Flow Ghost Cards & Warnings */
+html[data-studio-theme="dark"]
+  :is(.bg-orange-50, .bg-orange-100):not(:where([data-studio-dark-zone="true"] *)) {
+  background-color: #2a1c13;
+}
+
+html[data-studio-theme="dark"]
+  .bg-orange-50\/90:not(:where([data-studio-dark-zone="true"] *)) {
+  background-color: rgba(42, 28, 19, 0.94);
+}
+
+html[data-studio-theme="dark"]
+  .hover\:bg-orange-100\/60:hover:not(:where([data-studio-dark-zone="true"] *)) {
+  background-color: rgba(249, 115, 22, 0.24);
+}
+
+html[data-studio-theme="dark"]
+  :is(.border-orange-300, .border-orange-400\/90):not(:where([data-studio-dark-zone="true"] *)) {
+  border-color: rgba(251, 146, 60, 0.45);
+}
+
+html[data-studio-theme="dark"]
+  :is(.text-orange-800, .text-orange-900, .text-orange-950):not(
+    :where([data-studio-dark-zone="true"] *)
+  ) {
+  color: #fdba74;
+}
+
+/* Blue & Sky Informational Pills */
+html[data-studio-theme="dark"]
+  :is(.bg-blue-50, .bg-sky-50):not(:where([data-studio-dark-zone="true"] *)) {
+  background-color: #142230;
+}
+
+html[data-studio-theme="dark"]
+  :is(.text-blue-700, .text-sky-800):not(:where([data-studio-dark-zone="true"] *)) {
+  color: #7dd3fc;
 }

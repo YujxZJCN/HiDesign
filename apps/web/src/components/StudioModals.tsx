@@ -89,6 +89,7 @@ import { InfoTip } from './od/InfoTip';
 import { HiDesignMark } from './od/HiDesignMark';
 import { StudioSelect } from './od/StudioSelect';
 import { LanguageSwitcher } from './od/LanguageSwitcher';
+import { ThemeSwitcher } from './od/ThemeSwitcher';
 import { RawText, useI18n } from '../lib/i18n';
 
 function normalizeUiBaseUrl(baseUrl?: string): string {
@@ -2657,6 +2658,7 @@ export const AuthModal: React.FC<{
             <span className="truncate">{modalTitle}</span>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
+            <ThemeSwitcher variant="surface" />
             <LanguageSwitcher variant="surface" />
             {canDismiss && (
               <button
@@ -5022,7 +5024,10 @@ const CodeBox: React.FC<{
     }
   }, [title]);
   return (
-    <div className="overflow-hidden rounded-[9px] border border-black/[0.1] bg-[#181715] text-[#ebe9e3]">
+    <div
+      data-studio-dark-zone="true"
+      className="overflow-hidden rounded-[9px] border border-black/[0.1] bg-[#181715] text-[#ebe9e3]"
+    >
       <div className="flex items-center justify-between gap-2 border-b border-white/10 bg-[#22211e] px-3.5 py-2 text-xs">
         <span className="min-w-0 truncate font-mono text-[11px] text-[#d6d3cb]" title={title}>
           <RawText>{title}</RawText>

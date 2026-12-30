@@ -1121,7 +1121,9 @@ export const ExtractUrlDesignSystemModal: React.FC<{
                   sandbox="allow-scripts"
                   onLoad={postExtractedSpecimenLiveUpdate}
                   className={`h-full w-full rounded-[8px] border border-black/[0.08] ${
-                    isDarkHexColor(draft.bgColor) ? 'bg-[#141413]' : 'bg-white'
+                    isDarkHexColor(draft.bgColor)
+                      ? 'od-proto-surface-dark'
+                      : 'od-proto-surface-light'
                   }`}
                 />
               </div>
@@ -2663,7 +2665,10 @@ export const DesignSystemSubscriptionsModal: React.FC<{
                     </li>
                   </ul>
                 )}
-                <pre className="thin-scroll max-h-40 overflow-auto rounded-[6px] bg-[#181715] p-3 font-mono text-[10.5px] leading-relaxed text-[#e7e5df]">
+                <pre
+                  data-studio-dark-zone="true"
+                  className="thin-scroll max-h-40 overflow-auto rounded-[6px] bg-[#181715] p-3 font-mono text-[10.5px] leading-relaxed text-[#e7e5df]"
+                >
                   {sampleFeedJson}
                 </pre>
               </div>

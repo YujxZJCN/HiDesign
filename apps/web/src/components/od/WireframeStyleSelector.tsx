@@ -1001,6 +1001,7 @@ export const WireframeStyleSelector: React.FC<WireframeStyleSelectorProps> = ({
               {/* Visual Specimen Preview */}
               <div
                 aria-hidden="true"
+                data-hidesign-wireframe-specimen="true"
                 style={layout?.specimenMaxHeight ? { height: layout.specimenMaxHeight } : undefined}
                 className={
                   layout?.specimenMaxHeight

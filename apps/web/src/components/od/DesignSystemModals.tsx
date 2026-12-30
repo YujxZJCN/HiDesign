@@ -1410,7 +1410,7 @@ export const DesignSystemPreviewModal: React.FC<{
               title={`${item.name}-specimen`}
               srcDoc={specimenSrcDoc}
               sandbox="allow-scripts"
-              className={`h-full w-full border-0 ${isDarkHexColor(item.swatch.bg) ? 'bg-[#141413]' : 'bg-white'}`}
+              className={`h-full w-full border-0 ${isDarkHexColor(item.swatch.bg) ? 'od-proto-surface-dark' : 'od-proto-surface-light'}`}
             />
           ) : tab === 'edit' && isCustom && draftForm ? (
             <div className="flex h-full min-h-0 flex-col overflow-y-auto lg:grid lg:grid-cols-[minmax(350px,430px)_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)] lg:overflow-hidden">
@@ -1742,7 +1742,9 @@ export const DesignSystemPreviewModal: React.FC<{
                 <div className="flex flex-1 min-h-0 justify-center overflow-hidden p-3">
                   <div
                     className={`h-full overflow-hidden rounded-[8px] border border-black/[0.08] ${
-                      isDarkHexColor(draftForm.bgColor || item.swatch.bg) ? 'bg-[#141413]' : 'bg-white'
+                      isDarkHexColor(draftForm.bgColor || item.swatch.bg)
+                        ? 'od-proto-surface-dark'
+                        : 'od-proto-surface-light'
                     } shadow-[0_1px_3px_rgba(24,23,21,0.05)] transition-[width] duration-150 ${
                       previewNarrow ? 'w-[390px] max-w-full' : 'w-full'
                     }`}
@@ -1755,7 +1757,9 @@ export const DesignSystemPreviewModal: React.FC<{
                       sandbox="allow-scripts"
                       onLoad={postLiveSpecimenUpdate}
                       className={`h-full w-full border-0 ${
-                        isDarkHexColor(draftForm.bgColor || item.swatch.bg) ? 'bg-[#141413]' : 'bg-white'
+                        isDarkHexColor(draftForm.bgColor || item.swatch.bg)
+                          ? 'od-proto-surface-dark'
+                          : 'od-proto-surface-light'
                       }`}
                     />
                   </div>
@@ -1780,13 +1784,17 @@ export const DesignSystemPreviewModal: React.FC<{
             )
           ) : canEditCustom ? (
             <textarea
+              data-studio-dark-zone="true"
               value={draftTokensCss}
               onChange={(e) => handleTokensCssTextChange(e.target.value)}
               spellCheck={false}
               className="thin-scroll h-full w-full resize-none bg-[#181715] p-6 font-mono text-[11.5px] leading-relaxed text-[#e7e5df] outline-none"
             />
           ) : (
-            <pre className="thin-scroll h-full overflow-auto bg-[#181715] p-6 font-mono text-[11.5px] leading-relaxed text-[#e7e5df]">
+            <pre
+              data-studio-dark-zone="true"
+              className="thin-scroll h-full overflow-auto bg-[#181715] p-6 font-mono text-[11.5px] leading-relaxed text-[#e7e5df]"
+            >
               <code>{bundle?.tokensCss || '/* No tokens.css */'}</code>
             </pre>
           )}

@@ -474,13 +474,13 @@ export const ProjectThumbnailCover: React.FC<ProjectThumbnailCoverProps> = React
         resolveEffectiveThemePolarity(effectiveTweaks, combinedTokensCss, explicitPol)
           .effectivePolarity === 'dark') ||
       (explicitPol !== 'light' && (isDarkHtmlSrcDoc(safeHtml) || isDarkHtmlSrcDoc(html)));
-    const thumbSurfaceBg = thumbDark ? 'bg-[#141413]' : 'bg-white';
+    const thumbSurfaceBg = thumbDark ? 'od-proto-surface-dark' : 'od-proto-surface-light';
     return (
       <div
         ref={containerRef}
         data-hidesign-thumb-kind="prototype"
         className={`relative aspect-[16/10] w-full overflow-hidden border-b border-[#ededed] [contain:layout_style_paint] ${
-          thumbDark ? 'bg-[#141413]' : 'bg-[#f8f8f7]'
+          thumbDark ? 'od-proto-surface-dark' : 'od-proto-thumb-light'
         }`}
       >
         {!effectiveTokensPending && safeHtml && (
@@ -513,6 +513,7 @@ export const ProjectThumbnailCover: React.FC<ProjectThumbnailCoverProps> = React
       <div
         ref={containerRef}
         data-hidesign-thumb-kind="sketch"
+        data-sketch-paper-board="true"
         className="relative flex aspect-[16/10] w-full flex-col overflow-hidden border-b border-[#ededed] bg-[#fcfbf9] [contain:layout_style_paint]"
         style={SKETCH_PAPER_DOT_STYLE}
       >
