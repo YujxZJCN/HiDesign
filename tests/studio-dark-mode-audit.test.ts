@@ -35,7 +35,11 @@ import {
 import { CommandPaletteModal } from '../apps/web/src/components/od/CommandPaletteModal';
 import { HiDesignMark } from '../apps/web/src/components/od/HiDesignMark';
 import { LanguageSwitcher } from '../apps/web/src/components/od/LanguageSwitcher';
+import { StudioErrorBoundary } from '../apps/web/src/components/od/StudioErrorBoundary';
 import { ThemeSwitcher } from '../apps/web/src/components/od/ThemeSwitcher';
+import NotFoundPage from '../apps/web/app/not-found';
+import RouteErrorBoundary from '../apps/web/app/error';
+import GlobalError from '../apps/web/app/global-error';
 
 const CJK_RE = /[\u4e00-\u9fff]/;
 
@@ -832,6 +836,371 @@ test('Headless Chromium verifies Frame-0 Zero-FOUC, concentric ThemeSwitcher par
         assert.equal(m.excalidrawFg, 'rgb(24, 23, 21)');
       }
     }
+
+    ws.close();
+  } finally {
+    chromeProc.kill('SIGKILL');
+    await fsp.rm(profileDir, { recursive: true, force: true }).catch(() => {});
+  }
+});
+
+test('NotFoundPage, RouteErrorBoundary, GlobalError, and StudioErrorBoundary provide ThemeSwitcher + LanguageSwitcher with 100% bilingual parity', () => {
+  const noop = () => {};
+  const sampleErr = new Error('连接模型接口超时或网络不可达');
+
+  for (const locale of ['zh', 'en'] as const) {
+    const wrap = (el: React.ReactElement) => {
+      const themed = React.createElement(
+        StudioThemeProvider,
+        { initialMode: 'dark', initialResolvedTheme: 'dark' },
+        el
+      );
+      return locale === 'en'
+        ? React.createElement(
+            EnglishI18nProvider,
+            null,
+            React.createElement(I18nProvider, { initialLocale: 'en' }, themed)
+          )
+        : React.createElement(I18nProvider, { initialLocale: 'zh' }, themed);
+    };
+
+    const notFoundHtml = renderToStaticMarkup(wrap(React.createElement(NotFoundPage)));
+    assert.match(notFoundHtml, /data-hidesign-not-found="true"/);
+    assert.match(notFoundHtml, /data-hidesign-theme-switcher="true"/);
+    assert.match(notFoundHtml, /data-hidesign-lang-switcher="true"/);
+
+    const routeErrHtml = renderToStaticMarkup(
+      wrap(React.createElement(RouteErrorBoundary, { error: sampleErr, reset: noop }))
+    );
+    assert.match(routeErrHtml, /data-hidesign-route-error="true"/);
+    assert.match(routeErrHtml, /data-hidesign-theme-switcher="true"/);
+    assert.match(routeErrHtml, /data-hidesign-lang-switcher="true"/);
+
+    // StudioErrorBoundary fallback state
+    const boundary = new StudioErrorBoundary({ children: null });
+    boundary.state = { hasError: true, message: '界面渲染出现异常' };
+    const studioErrHtml = renderToStaticMarkup(wrap(boundary.render() as React.ReactElement));
+    assert.match(studioErrHtml, /data-hidesign-theme-switcher="true"/);
+    assert.match(studioErrHtml, /data-hidesign-lang-switcher="true"/);
+
+    if (locale === 'en') {
+      for (const [name, html] of [
+        ['NotFoundPage', notFoundHtml],
+        ['RouteErrorBoundary', routeErrHtml],
+        ['StudioErrorBoundary', studioErrHtml],
+      ] as const) {
+        const stripped = html
+          .replace(/>中</g, '><')
+          .replace(/\(切换为中文\)/g, '');
+        assert.equal(
+          CJK_RE.test(stripped),
+          false,
+          `${name} leaked CJK in English mode: ${stripped}`
+        );
+      }
+      assert.ok(notFoundHtml.includes('Page Not Found'));
+      assert.ok(routeErrHtml.includes('Page Load Error'));
+      assert.ok(routeErrHtml.includes('Model API connection timed out or network unreachable'));
+    } else {
+      assert.ok(notFoundHtml.includes('页面不存在或已移除'));
+      assert.ok(routeErrHtml.includes('页面加载出现异常'));
+    }
+  }
+
+  // GlobalError renders its own <html> + prepaint Zero-FOUC script + ThemeSwitcher
+  const globalErrHtml = renderToStaticMarkup(
+    React.createElement(GlobalError, { error: sampleErr, reset: noop })
+  );
+  assert.match(globalErrHtml, /data-hidesign-global-error="true"/);
+  assert.match(globalErrHtml, /data-hidesign-theme-switcher="true"/);
+  assert.ok(
+    globalErrHtml.includes('hidesign_studio_theme'),
+    'GlobalError must inject Zero-FOUC theme prepaint script in <head>'
+  );
+});
+
+test('Headless Chromium verifies inverted-keycap descendant contrast, responsive shadow-none resets, dual-polarity curtain divider, Tier-5 WCAG AA contrast, and vermilion hover', async () => {
+  const browser = findHeadlessBrowserBinary();
+  if (!browser) return;
+
+  const repoRoot = process.cwd();
+  const globalsCss = fs.readFileSync(
+    path.join(repoRoot, 'apps/web/app/globals.css'),
+    'utf8'
+  );
+  const darkRulesOnly = globalsCss
+    .replace(/@import\s+["'][^"']+["']\s*;/g, '')
+    .replace(/@source\s+["'][^"']+["']\s*;/g, '')
+    .replace(/@theme\s+inline\s*\{[\s\S]*?\}/g, '');
+
+  const docHtml = `<!doctype html>
+<html lang="zh-CN" data-studio-theme="dark" data-studio-theme-mode="dark" style="color-scheme:dark">
+<head>
+<meta charset="utf-8" />
+<style>
+  *, *::before, *::after { box-sizing: border-box; border: 0 solid transparent; margin: 0; padding: 0; }
+  .bg-white { background-color: #ffffff; }
+  .bg-\\[\\#f4f3ef\\] { background-color: #f4f3ef; }
+  .bg-\\[\\#141413\\] { background-color: #141413; }
+  .bg-\\[\\#181715\\] { background-color: #181715; }
+  .bg-\\[\\#181715\\]\\/45 { background-color: rgba(24, 23, 21, 0.45); }
+  .bg-white\\/15 { background-color: rgba(255, 255, 255, 0.15); }
+  .bg-white\\/40 { background-color: rgba(255, 255, 255, 0.40); }
+  .bg-emerald-300 { background-color: #6ee7b7; }
+  .text-white { color: #ffffff; }
+  .text-white\\/85 { color: rgba(255, 255, 255, 0.85); }
+  .text-white\\/75 { color: rgba(255, 255, 255, 0.75); }
+  .text-white\\/70 { color: rgba(255, 255, 255, 0.70); }
+  .text-\\[\\#a2a19b\\] { color: #a2a19b; }
+  .text-\\[\\#9b9a94\\] { color: #9b9a94; }
+  .text-\\[\\#b84a27\\] { color: #b84a27; }
+  .border-2 { border-width: 2px; }
+  .border-white\\/30 { border-color: rgba(255, 255, 255, 0.30); }
+  .border-t-white { border-top-color: #ffffff; }
+  .shadow-xl { --tw-shadow: 0 20px 25px -5px rgba(0,0,0,0.1); box-shadow: var(--tw-shadow); }
+  .shadow-lg { --tw-shadow: 0 10px 15px -3px rgba(0,0,0,0.1); box-shadow: var(--tw-shadow); }
+  @media (min-width: 768px) { .md\\:shadow-none { --tw-shadow: 0 0 #0000; box-shadow: var(--tw-shadow); } }
+  @media (min-width: 1280px) { .xl\\:shadow-none { --tw-shadow: 0 0 #0000; box-shadow: var(--tw-shadow); } }
+  ${darkRulesOnly}
+</style>
+</head>
+<body style="background:var(--bg);color:var(--text);padding:24px;">
+  <!-- 1. Inverted active DS pill & View-State row with fractional white children -->
+  <div id="active-ds-pill" class="bg-[#141413] text-white" style="padding:8px;">
+    <span id="ds-badge" class="bg-white/15 text-white/85">自建</span>
+    <button id="ds-edit-btn" class="text-white/75 hover:bg-white/15 hover:text-white">Edit</button>
+    <div id="state-desc" class="text-white/70">完整业务数据视图</div>
+    <span id="state-dot-native" class="bg-emerald-300" style="display:inline-block;width:6px;height:6px;"></span>
+    <span id="state-dot-fallback" class="bg-white/40" style="display:inline-block;width:6px;height:6px;"></span>
+  </div>
+  <!-- 2. Create-project .od-send-btn spinner -->
+  <button id="send-btn" class="od-send-btn" style="padding:8px;">
+    <span id="send-spinner" class="animate-spin border-2 border-white/30 border-t-white" style="display:inline-block;width:12px;height:12px;"></span>
+  </button>
+  <!-- 3. Tier 5 stepper index on card & sidebar hint on rail -->
+  <div id="dark-card" class="bg-white" style="padding:8px;">
+    <span id="stepper-idx" class="text-[#a2a19b]">1</span>
+  </div>
+  <aside id="dark-rail" class="bg-[#f4f3ef] shadow-xl md:shadow-none" style="padding:8px;">
+    <span id="rail-hint" class="text-[#9b9a94]">原型</span>
+  </aside>
+  <aside id="docked-inspector" class="bg-white shadow-lg xl:shadow-none" style="padding:8px;">Inspector</aside>
+  <!-- 4. PrototypeCompareStage dual-polarity curtain divider & scroll rail thumb -->
+  <div id="curtain-line" data-curtain-divider-line="true" class="bg-[#181715]" style="width:2px;height:40px;"></div>
+  <div id="curtain-thumb" class="bg-[#181715]/45 hover:bg-[#181715]/70" style="width:10px;height:40px;"></div>
+  <!-- 5. VersionTreeModal archive vermilion hover button -->
+  <button id="archive-btn" class="bg-white text-[#b84a27] hover:bg-[#b84a27] hover:text-white" style="padding:4px 8px;">立即留档</button>
+</body>
+</html>`;
+
+  const profileDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'hidesign-darkmode-reg-'));
+  let stderrLog = '';
+  let resolvedPort = 0;
+  const chromeProc = spawn(
+    browser.executablePath,
+    [
+      '--headless=new',
+      '--disable-gpu',
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--no-proxy-server',
+      ...(process.platform === 'linux' ? ['--no-sandbox', '--disable-dev-shm-usage'] : []),
+      `--user-data-dir=${profileDir}`,
+      '--remote-debugging-port=0',
+      'about:blank',
+    ],
+    { stdio: ['ignore', 'pipe', 'pipe'] }
+  );
+  chromeProc.stderr?.on('data', (chunk: Buffer) => {
+    stderrLog += chunk.toString('utf8');
+    if (!resolvedPort) {
+      const m = stderrLog.match(/DevTools listening on ws:\/\/[^:/]+:(\d+)\//);
+      if (m) resolvedPort = Number(m[1]);
+    }
+  });
+
+  try {
+    let wsUrl = '';
+    const deadline = Date.now() + 20_000;
+    while (Date.now() < deadline) {
+      if (resolvedPort > 0) {
+        try {
+          const list = (await fetch(`http://127.0.0.1:${resolvedPort}/json/list`).then((r) =>
+            r.json()
+          )) as Array<{ type: string; webSocketDebuggerUrl?: string }>;
+          const page = list.find((p) => p.type === 'page');
+          if (page?.webSocketDebuggerUrl) {
+            wsUrl = page.webSocketDebuggerUrl;
+            break;
+          }
+        } catch {
+          // retry
+        }
+      }
+      await new Promise((r) => setTimeout(r, 120));
+    }
+    assert.ok(wsUrl, `Failed to attach CDP: ${stderrLog.slice(0, 400)}`);
+
+    const ws = new WebSocket(wsUrl);
+    await new Promise((res, rej) => {
+      ws.addEventListener('open', res, { once: true });
+      ws.addEventListener('error', rej, { once: true });
+    });
+
+    let seq = 0;
+    const pending = new Map<
+      number,
+      { resolve: (v: unknown) => void; reject: (e: Error) => void }
+    >();
+    ws.addEventListener('message', (ev) => {
+      const msg = JSON.parse(String(ev.data)) as {
+        id?: number;
+        result?: unknown;
+        error?: { message: string };
+      };
+      if (msg.id && pending.has(msg.id)) {
+        const h = pending.get(msg.id)!;
+        pending.delete(msg.id);
+        if (msg.error) h.reject(new Error(msg.error.message));
+        else h.resolve(msg.result);
+      }
+    });
+
+    const sendCdp = (method: string, params: Record<string, unknown> = {}) => {
+      const id = ++seq;
+      return new Promise<Record<string, unknown>>((resolve, reject) => {
+        pending.set(id, { resolve: resolve as (v: unknown) => void, reject });
+        ws.send(JSON.stringify({ id, method, params }));
+      });
+    };
+
+    await sendCdp('Page.enable');
+    await sendCdp('Runtime.enable');
+    await sendCdp('DOM.enable');
+    await sendCdp('CSS.enable');
+    await sendCdp('Emulation.setDeviceMetricsOverride', {
+      width: 1440,
+      height: 900,
+      deviceScaleFactor: 2,
+      mobile: false,
+    });
+    await sendCdp('Page.navigate', {
+      url: `data:text/html;charset=utf-8,${encodeURIComponent(docHtml)}`,
+    });
+    await new Promise((r) => setTimeout(r, 150));
+
+    const docRoot = (await sendCdp('DOM.getDocument')) as { root: { nodeId: number } };
+    const archiveNode = (await sendCdp('DOM.querySelector', {
+      nodeId: docRoot.root.nodeId,
+      selector: '#archive-btn',
+    })) as { nodeId: number };
+    await sendCdp('CSS.forcePseudoState', {
+      nodeId: archiveNode.nodeId,
+      forcedPseudoClasses: ['hover'],
+    });
+
+    const evalRes = (await sendCdp('Runtime.evaluate', {
+      returnByValue: true,
+      expression: `(() => {
+        const cs = (id) => getComputedStyle(document.getElementById(id));
+        return {
+          pillBg: cs('active-ds-pill').backgroundColor,
+          badgeBg: cs('ds-badge').backgroundColor,
+          badgeFg: cs('ds-badge').color,
+          editFg: cs('ds-edit-btn').color,
+          descFg: cs('state-desc').color,
+          nativeDotBg: cs('state-dot-native').backgroundColor,
+          fallbackDotBg: cs('state-dot-fallback').backgroundColor,
+          sendBg: cs('send-btn').backgroundColor,
+          spinnerTopBorder: cs('send-spinner').borderTopColor,
+          cardBg: cs('dark-card').backgroundColor,
+          stepperFg: cs('stepper-idx').color,
+          railBg: cs('dark-rail').backgroundColor,
+          railHintFg: cs('rail-hint').color,
+          railShadow: cs('dark-rail').boxShadow,
+          inspectorShadow: cs('docked-inspector').boxShadow,
+          curtainLineBg: cs('curtain-line').backgroundColor,
+          curtainThumbBg: cs('curtain-thumb').backgroundColor,
+          archiveHoverBg: cs('archive-btn').backgroundColor,
+          archiveHoverFg: cs('archive-btn').color,
+        };
+      })()`,
+    })) as { result?: { value?: Record<string, string> } };
+
+    const m = evalRes.result?.value;
+    assert.ok(m, 'Expected computed regression metrics');
+
+    // 1. Inverted warm-ivory pill children maintain high WCAG AA contrast
+    const pillBg = parseRgbString(m.pillBg).slice(0, 3) as [number, number, number];
+    const badgeEffBg = compositeOver(parseRgbString(m.badgeBg), pillBg);
+    const badgeEffFg = compositeOver(parseRgbString(m.badgeFg), badgeEffBg);
+    assert.ok(
+      contrastRatio(badgeEffFg, badgeEffBg) >= 5.5,
+      `Expected DS badge text contrast >= 5.5:1 on ivory pill, got ${contrastRatio(badgeEffFg, badgeEffBg)}`
+    );
+    const editEffFg = compositeOver(parseRgbString(m.editFg), pillBg);
+    assert.ok(
+      contrastRatio(editEffFg, pillBg) >= 6.0,
+      `Expected DS edit/preview icon contrast >= 6.0:1 on ivory pill, got ${contrastRatio(editEffFg, pillBg)}`
+    );
+    const descEffFg = compositeOver(parseRgbString(m.descFg), pillBg);
+    assert.ok(
+      contrastRatio(descEffFg, pillBg) >= 6.0,
+      `Expected View-State active description contrast >= 6.0:1 on ivory row, got ${contrastRatio(descEffFg, pillBg)}`
+    );
+    const nativeDotRgb = parseRgbString(m.nativeDotBg).slice(0, 3) as [number, number, number];
+    assert.ok(
+      contrastRatio(nativeDotRgb, pillBg) >= 4.0,
+      `Expected native emerald dot contrast >= 4.0:1 on ivory row, got ${contrastRatio(nativeDotRgb, pillBg)}`
+    );
+
+    // 2. .od-send-btn loading spinner top border is crisp dark ink on ivory button
+    const sendBg = parseRgbString(m.sendBg).slice(0, 3) as [number, number, number];
+    const spinnerTop = parseRgbString(m.spinnerTopBorder).slice(0, 3) as [number, number, number];
+    assert.ok(
+      contrastRatio(spinnerTop, sendBg) >= 11,
+      `Expected .od-send-btn spinner contrast >= 11:1, got ${contrastRatio(spinnerTop, sendBg)}`
+    );
+
+    // 3. Tier-5 stepper index & sidebar hint meet WCAG AA (>= 4.5:1)
+    const cardBg = parseRgbString(m.cardBg).slice(0, 3) as [number, number, number];
+    const stepperFg = parseRgbString(m.stepperFg).slice(0, 3) as [number, number, number];
+    assert.ok(
+      contrastRatio(stepperFg, cardBg) >= 4.5,
+      `Expected Tier-5 stepper index contrast >= 4.5:1 on card, got ${contrastRatio(stepperFg, cardBg)}`
+    );
+    const railBg = parseRgbString(m.railBg).slice(0, 3) as [number, number, number];
+    const railHintFg = parseRgbString(m.railHintFg).slice(0, 3) as [number, number, number];
+    assert.ok(
+      contrastRatio(railHintFg, railBg) >= 4.5,
+      `Expected Tier-5 sidebar hint contrast >= 4.5:1 on rail, got ${contrastRatio(railHintFg, railBg)}`
+    );
+
+    // 4. Docked md:shadow-none and xl:shadow-none are NOT crushed by unlayered dark shadow rules
+    assert.equal(m.railShadow, 'none', `Expected md:shadow-none to resolve to 'none', got ${m.railShadow}`);
+    assert.equal(
+      m.inspectorShadow,
+      'none',
+      `Expected xl:shadow-none to resolve to 'none', got ${m.inspectorShadow}`
+    );
+
+    // 5. Dual-polarity curtain divider stays dark #181715 (>15:1 on #ffffff light prototypes) & scroll thumb is visible on dark stage
+    assert.equal(m.curtainLineBg, 'rgb(24, 23, 21)');
+    const darkGround: [number, number, number] = [18, 18, 16];
+    const thumbEff = compositeOver(parseRgbString(m.curtainThumbBg), darkGround);
+    assert.ok(
+      contrastRatio(thumbEff, darkGround) >= 2.6,
+      `Expected curtain scroll rail thumb contrast >= 2.6:1 on dark ground, got ${contrastRatio(thumbEff, darkGround)}`
+    );
+
+    // 6. Vermilion archive button :hover transitions cleanly to vermilion fill + white ink
+    const hoverBg = parseRgbString(m.archiveHoverBg).slice(0, 3) as [number, number, number];
+    const hoverFg = parseRgbString(m.archiveHoverFg).slice(0, 3) as [number, number, number];
+    assert.equal(m.archiveHoverFg, 'rgb(255, 255, 255)');
+    assert.ok(
+      contrastRatio(hoverFg, hoverBg) >= 3.8,
+      `Expected vermilion hover button contrast >= 3.8:1, got ${contrastRatio(hoverFg, hoverBg)}`
+    );
 
     ws.close();
   } finally {

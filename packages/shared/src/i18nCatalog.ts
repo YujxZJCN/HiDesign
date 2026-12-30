@@ -39,6 +39,14 @@ export const ZH_TO_EN_EXACT: Readonly<Record<string, string>> = {
   '切换为浅色外观（当前跟随系统）': 'Switch to light appearance (currently following system)',
   '切换为深色外观（Option+点击跟随系统）': 'Switch to dark appearance (Option-click for system)',
   '切换为浅色外观（Option+点击跟随系统）': 'Switch to light appearance (Option-click for system)',
+  '页面不存在或已移除': 'Page Not Found',
+  '当前访问的地址不存在，请检查链接或返回工作台首页。':
+    'The requested address does not exist. Check the URL or return to the studio.',
+  '页面加载出现异常': 'Page Load Error',
+  '页面渲染出现未知异常，请重试或返回首页。':
+    'An unexpected error occurred while rendering this page. Retry or return home.',
+  '重试加载': 'Try Again',
+  '应用加载异常': 'Application Load Error',
   '收起侧栏': 'Collapse sidebar',
   '展开侧栏': 'Expand sidebar',
   '收起对话栏': 'Collapse chat pane',

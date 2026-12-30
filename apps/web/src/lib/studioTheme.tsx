@@ -282,7 +282,7 @@ export const StudioThemeProvider: React.FC<StudioThemeProviderProps> = ({
       setResolvedThemeState(nextResolved);
     };
     const onStorage = (e: StorageEvent) => {
-      if (e.key === STUDIO_THEME_STORAGE_KEY) {
+      if (e.key === STUDIO_THEME_STORAGE_KEY || e.key === null) {
         syncIncomingMode(e.newValue ?? DEFAULT_STUDIO_THEME_MODE);
       }
     };
