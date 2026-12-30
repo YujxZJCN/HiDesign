@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -432,16 +431,10 @@ test('LanguageSwitcher SSR bilingual parity & Headless Chromium 2x-Retina comput
   const browser = findHeadlessBrowserBinary();
   if (!browser) return;
 
-  const cdpPort = await new Promise<number>((resolve, reject) => {
-    const srv = net.createServer();
-    srv.listen(0, '127.0.0.1', () => {
-      const addr = srv.address();
-      srv.close(() => resolve(typeof addr === 'object' && addr ? addr.port : 0));
-    });
-    srv.on('error', reject);
-  });
   const profileDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'hidesign-concentric-cdp-'));
 
+  let stderrLog = '';
+  let resolvedPort = 0;
   const chromeProc = spawn(
     browser.executablePath,
     [
@@ -450,34 +443,42 @@ test('LanguageSwitcher SSR bilingual parity & Headless Chromium 2x-Retina comput
       '--no-first-run',
       '--no-default-browser-check',
       '--no-proxy-server',
-      '--window-size=960,640',
-      '--force-device-scale-factor=2',
       ...(process.platform === 'linux' ? ['--no-sandbox', '--disable-dev-shm-usage'] : []),
       `--user-data-dir=${profileDir}`,
-      `--remote-debugging-port=${cdpPort}`,
+      '--remote-debugging-port=0',
       'about:blank',
     ],
-    { stdio: 'ignore' }
+    { stdio: ['ignore', 'pipe', 'pipe'] }
   );
+  chromeProc.stderr?.on('data', (chunk: Buffer) => {
+    stderrLog += chunk.toString('utf8');
+    if (!resolvedPort) {
+      const m = stderrLog.match(/DevTools listening on ws:\/\/[^:/]+:(\d+)\//);
+      if (m) resolvedPort = Number(m[1]);
+    }
+  });
 
   try {
     let wsUrl = '';
-    for (let i = 0; i < 60; i += 1) {
-      try {
-        const list = (await fetch(`http://127.0.0.1:${cdpPort}/json/list`).then((r) =>
-          r.json()
-        )) as Array<{ type: string; webSocketDebuggerUrl?: string }>;
-        const page = list.find((p) => p.type === 'page');
-        if (page?.webSocketDebuggerUrl) {
-          wsUrl = page.webSocketDebuggerUrl;
-          break;
+    const attachDeadline = Date.now() + 20_000;
+    while (Date.now() < attachDeadline) {
+      if (resolvedPort > 0) {
+        try {
+          const list = (await fetch(`http://127.0.0.1:${resolvedPort}/json/list`).then((r) =>
+            r.json()
+          )) as Array<{ type: string; webSocketDebuggerUrl?: string }>;
+          const page = list.find((p) => p.type === 'page');
+          if (page?.webSocketDebuggerUrl) {
+            wsUrl = page.webSocketDebuggerUrl;
+            break;
+          }
+        } catch {
+          // retry until page target is ready
         }
-      } catch {
-        // retry
       }
-      await new Promise((r) => setTimeout(r, 100));
+      await new Promise((r) => setTimeout(r, 120));
     }
-    assert.ok(wsUrl, 'Failed to attach to Headless Chromium CDP');
+    assert.ok(wsUrl, `Failed to attach to Headless Chromium CDP (stderr: ${stderrLog.slice(0, 400)})`);
 
     const ws = new WebSocket(wsUrl);
     await new Promise((res, rej) => {
