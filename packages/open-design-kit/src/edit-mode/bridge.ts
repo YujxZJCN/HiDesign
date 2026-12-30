@@ -418,6 +418,13 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
   function isDiscoveryTarget(el){
     return !!(el && el.matches && el.matches(discoverySelector));
   }
+  function isCanvasOrHotkeyCaptureNode(node){
+    return !!(
+      node &&
+      (node.tagName === 'CANVAS' ||
+        (node.closest && node.closest('canvas,[data-hidesign-hotkey-capture="true"]')))
+    );
+  }
   var nonTextTags = { img: 1, svg: 1, video: 1, picture: 1, canvas: 1, hr: 1, input: 1, textarea: 1, select: 1 };
   var emptyTextCapableTags = { h1: 1, h2: 1, h3: 1, h4: 1, h5: 1, h6: 1, p: 1, span: 1, a: 1, button: 1, li: 1, label: 1, td: 1, th: 1, strong: 1, em: 1, b: 1, i: 1, u: 1, s: 1, small: 1, mark: 1, code: 1, kbd: 1, time: 1, figcaption: 1, dt: 1, dd: 1, summary: 1, blockquote: 1 };
   var inertTextSubtreeTags = { script: 1, style: 1, template: 1, svg: 1, noscript: 1 };
@@ -1206,7 +1213,7 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
       var foundIdx = pKids.indexOf(el);
       sibIdx = foundIdx >= 0 ? foundIdx : 0;
     }
-    return {
+    var targetPayload = {
       id: id,
       kind: kind,
       label: labelFor(el, id, kind),
@@ -1238,6 +1245,10 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
       children: includeOuterHtml ? childrenFor(el) : undefined,
       outerHtml: includeOuterHtml ? (el.outerHTML || '').replace(/\\sdata-od-runtime-id="[^"]*"/g, '').replace(/\\sdata-od-source-path="[^"]*"/g, '').replace(/\\sdata-od-id="(?:path-|od-dyn-)[^"]*"/g, '').replace(/\\sdata-od-edit-selected="[^"]*"/g, '') : ''
     };
+    if (isCanvasOrHotkeyCaptureNode(el)) {
+      targetPayload.capturesHotkeys = true;
+    }
+    return targetPayload;
   }
   function allTargets(){
     var nodes = document.body ? document.body.querySelectorAll(discoverySelector) : [];
@@ -2671,6 +2682,7 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
         finishActiveTextEdit(false, true);
       }
       if (!enabled) {
+        lastPostedCanvasFocus = null;
         if (resizeTargetsTimer) {
           clearTimeout(resizeTargetsTimer);
           resizeTargetsTimer = 0;
@@ -2691,7 +2703,12 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
         // after an exit -> enter cycle, so its green guides never came back.
         clearHoverTracking();
       }
-      if (enabled) setTimeout(postTargets, 0);
+      if (enabled) {
+        if (canvasInteractionFocused || isCanvasOrHotkeyCaptureNode(document.activeElement)) {
+          syncCanvasInteractionFocus(true);
+        }
+        setTimeout(postTargets, 0);
+      }
       return;
     }
     if (ev.data.type === 'od-edit-selected-target') {
@@ -2702,14 +2719,13 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
       if (activeTextEdit) finishActiveTextEdit(true);
       setSelectedTarget(selId);
       if (!selId) {
-        canvasInteractionFocused = false;
         clearGuidesLayer();
         if (ev.data.emitSelect) {
           postToParent({ type: 'od-edit-background' });
         }
       } else {
         var selEl = findById(selId);
-        canvasInteractionFocused = isCanvasOrHotkeyCaptureNode(selEl);
+        syncCanvasInteractionFocus(isCanvasOrHotkeyCaptureNode(selEl));
         if (selEl && ev.data.scrollIntoView && typeof selEl.getBoundingClientRect === 'function') {
           try {
             var pNode = selEl.parentElement;
@@ -3082,13 +3098,24 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
     return false;
   }
   var canvasInteractionFocused = false;
+  var lastPostedCanvasFocus = null;
   var lastLockOrFsExitAt = 0;
-  function isCanvasOrHotkeyCaptureNode(node){
-    return !!(
-      node &&
-      (node.tagName === 'CANVAS' ||
-        (node.closest && node.closest('canvas,[data-hidesign-hotkey-capture="true"]')))
-    );
+  function syncCanvasInteractionFocus(nextFocused){
+    var next = !!nextFocused;
+    canvasInteractionFocused = next;
+    if (
+      enabled &&
+      !next &&
+      document.activeElement &&
+      isCanvasOrHotkeyCaptureNode(document.activeElement) &&
+      typeof document.activeElement.blur === 'function'
+    ) {
+      try { document.activeElement.blur(); } catch (e) {}
+    }
+    if (enabled && lastPostedCanvasFocus !== next) {
+      lastPostedCanvasFocus = next;
+      postToParent({ type: 'od-edit-canvas-focus', focused: next });
+    }
   }
   function onLockOrFsTransition(){
     if (!document.pointerLockElement && !document.fullscreenElement && !document.webkitFullscreenElement) {
@@ -3105,10 +3132,10 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
     return lastLockOrFsExitAt > 0 && Date.now() - lastLockOrFsExitAt < 180;
   }
   document.addEventListener('mousedown', function(ev){
-    canvasInteractionFocused = isCanvasOrHotkeyCaptureNode(ev && ev.target);
+    syncCanvasInteractionFocus(isCanvasOrHotkeyCaptureNode(ev && ev.target));
   }, true);
   document.addEventListener('pointerdown', function(ev){
-    canvasInteractionFocused = isCanvasOrHotkeyCaptureNode(ev && ev.target);
+    syncCanvasInteractionFocus(isCanvasOrHotkeyCaptureNode(ev && ev.target));
     if (!enabled || inspectOnly || activeTextEdit) return;
     lastPointerType = String(ev.pointerType || '');
     clearTouchDblTapSuppression();
@@ -3285,6 +3312,7 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
     ev.preventDefault();
     ev.stopPropagation();
     var el = closestTarget(ev);
+    syncCanvasInteractionFocus(isCanvasOrHotkeyCaptureNode(el || (ev && ev.target)));
     if (!el) {
       if (activeTextEdit) finishActiveTextEdit(true);
       setSelectedTarget(null);
@@ -3398,6 +3426,7 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
           if (parentEl) {
             if (typeof ev.preventDefault === 'function') ev.preventDefault();
             if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
+            syncCanvasInteractionFocus(isCanvasOrHotkeyCaptureNode(parentEl));
             var pTarget = targetFrom(parentEl, true);
             setSelectedTarget(pTarget.id);
             renderSelectedChromeForCurrent();
@@ -3419,6 +3448,7 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
         if (firstKidEl) {
           if (typeof ev.preventDefault === 'function') ev.preventDefault();
           if (typeof ev.stopImmediatePropagation === 'function') ev.stopImmediatePropagation();
+          syncCanvasInteractionFocus(isCanvasOrHotkeyCaptureNode(firstKidEl));
           var kTarget = targetFrom(firstKidEl, true);
           setSelectedTarget(kTarget.id);
           renderSelectedChromeForCurrent();

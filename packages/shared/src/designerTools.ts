@@ -1854,6 +1854,35 @@ export function shouldRunMobile390FirstFrameProbe(
   return true;
 }
 
+export interface EditTargetHotkeyCaptureCandidate {
+  tagName?: string | null;
+  attributes?: Record<string, string> | null;
+  capturesHotkeys?: boolean;
+  ancestors?: ReadonlyArray<{ tagName?: string | null }> | null;
+}
+
+/**
+ * Returns `true` when a Direct Edit target represents a `<canvas>` or an element opted into
+ * `[data-hidesign-hotkey-capture="true"]` (including descendants inside such a capture subtree).
+ */
+export function isEditTargetCanvasOrHotkeyCapture(
+  target: EditTargetHotkeyCaptureCandidate | null | undefined
+): boolean {
+  if (!target) return false;
+  if (target.capturesHotkeys) return true;
+  if ((target.tagName || '').toUpperCase() === 'CANVAS') return true;
+  const captureAttr = target.attributes?.['data-hidesign-hotkey-capture'];
+  if (typeof captureAttr === 'string' && captureAttr.trim().toLowerCase() === 'true') {
+    return true;
+  }
+  if (Array.isArray(target.ancestors)) {
+    for (const anc of target.ancestors) {
+      if ((anc?.tagName || '').toUpperCase() === 'CANVAS') return true;
+    }
+  }
+  return false;
+}
+
 export interface HostPrototypeHistoryHotkeyGuardInput {
   defaultPrevented?: boolean;
   editMode: boolean;
@@ -1870,11 +1899,22 @@ export interface HostPrototypeHistoryHotkeyGuardInput {
   targetInsideCanvas?: boolean;
   activeElementInsideCanvas?: boolean;
   isCanvasGameHtml?: boolean;
+  /** Currently selected Direct Edit target (or its tag/capture metadata) inside the preview iframe. */
+  selectedEditTarget?: EditTargetHotkeyCaptureCandidate | null;
+  selectedEditTargetTagName?: string | null;
+  selectedEditTargetCapturesHotkeys?: boolean;
+  /**
+   * Whether the latest pointer/selection interaction inside the preview iframe is focused on
+   * `<canvas>` / `[data-hidesign-hotkey-capture="true"]` (`true`), on non-canvas HUD/DOM (`false`),
+   * or unknown/uninitialized (`undefined`).
+   */
+  iframeCanvasFocused?: boolean;
 }
 
 /**
- * Determines whether the host workspace window's prototype HTML Undo/Redo shortcut handler
- * (`Cmd/Ctrl+Z`, `Cmd/Ctrl+Shift+Z`, `Cmd/Ctrl+Y`) must yield instead of reverting prototype source HTML.
+ * Determines whether the host workspace window's prototype HTML Undo/Redo/Delete/Duplicate
+ * shortcut handlers (`Cmd/Ctrl+Z`, `Cmd/Ctrl+Shift+Z`, `Cmd/Ctrl+Y`, `Cmd/Ctrl+D`, `Delete`/`Backspace`)
+ * must yield instead of mutating prototype source HTML.
  */
 export function shouldSuppressHostPrototypeHistoryHotkey(
   input: HostPrototypeHistoryHotkeyGuardInput
@@ -1888,8 +1928,28 @@ export function shouldSuppressHostPrototypeHistoryHotkey(
   const tTag = (input.targetTagName || '').toUpperCase();
   const aTag = (input.activeElementTagName || '').toUpperCase();
   if (tTag === 'CANVAS' || aTag === 'CANVAS') return true;
+
+  const selTag = (
+    input.selectedEditTargetTagName ??
+    input.selectedEditTarget?.tagName ??
+    ''
+  ).toUpperCase();
+  const isSelectedCanvasOrCapture =
+    Boolean(input.selectedEditTargetCapturesHotkeys) ||
+    selTag === 'CANVAS' ||
+    isEditTargetCanvasOrHotkeyCapture(input.selectedEditTarget);
+  if (isSelectedCanvasOrCapture && !input.inManualEditPanel) return true;
+
   if (tTag === 'IFRAME' || aTag === 'IFRAME') {
-    if (!input.editMode || input.isCanvasGameHtml) return true;
+    if (!input.editMode) return true;
+    if (input.iframeCanvasFocused === true || isSelectedCanvasOrCapture) return true;
+    if (input.isCanvasGameHtml) {
+      const hasSelectedNonCanvasTarget =
+        (Boolean(selTag) || Boolean(input.selectedEditTarget)) && !isSelectedCanvasOrCapture;
+      if (!hasSelectedNonCanvasTarget && input.iframeCanvasFocused !== false) {
+        return true;
+      }
+    }
   }
   return false;
 }

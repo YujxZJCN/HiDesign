@@ -16,6 +16,7 @@ import {
   computeProjectPatch,
   deleteScreenFromProject,
   isDesktopFirstPrototypeViewport,
+  isEditTargetCanvasOrHotkeyCapture,
   isFullscreenOrCanvasGamePrototypeHtml,
   mergeAgentResultIntoLatestProject,
   mergeProductGraphThreeWay,
@@ -42,6 +43,8 @@ import {
   formatSelfHealPromptFromTelemetry,
   injectHiDesignPreviewBridges,
   injectReadOnlyPreviewBridges,
+  stampSourceIds,
+  type ManualEditTarget,
 } from '../packages/open-design-kit/src/edit-mode/index.ts';
 import {
   auditPrototypeHtml,
@@ -1073,6 +1076,126 @@ test('Fix 2: Preview, Deck, Share, Version Studio, and Interactive Bundle iframe
     false,
     'ManualEditPanel inputs must continue to drive workspace prototype undo/redo'
   );
+
+  // 5. Coexistence boundary matrix between Direct Edit HUD DOM elements and <canvas> / [data-hidesign-hotkey-capture="true"]:
+  assert.equal(isEditTargetCanvasOrHotkeyCapture(null), false);
+  assert.equal(isEditTargetCanvasOrHotkeyCapture({ tagName: 'h1', attributes: {} }), false);
+  assert.equal(isEditTargetCanvasOrHotkeyCapture({ tagName: 'button', attributes: {} }), false);
+  assert.equal(isEditTargetCanvasOrHotkeyCapture({ tagName: 'canvas', attributes: {} }), true);
+  assert.equal(
+    isEditTargetCanvasOrHotkeyCapture({
+      tagName: 'div',
+      attributes: { 'data-hidesign-hotkey-capture': 'true' },
+    }),
+    true
+  );
+  assert.equal(
+    isEditTargetCanvasOrHotkeyCapture({
+      tagName: 'span',
+      attributes: {},
+      capturesHotkeys: true,
+    }),
+    true,
+    'Descendant inside [data-hidesign-hotkey-capture="true"] marked capturesHotkeys=true must be recognized'
+  );
+
+  // (a) Game page with Direct Edit ON: selecting or interacting with non-<canvas> HUD DOM elements
+  //     (including pressing Cmd/Ctrl+Z right after deleting HUD <h1> when selectedEditTarget becomes null)
+  //     MUST NOT be suppressed by isCanvasGameHtml!
+  assert.equal(
+    shouldSuppressHostPrototypeHistoryHotkey({
+      editMode: true,
+      activeElementTagName: 'IFRAME',
+      isCanvasGameHtml: true,
+      selectedEditTarget: { tagName: 'h1', attributes: {} },
+      iframeCanvasFocused: false,
+    }),
+    false,
+    'Iframe Direct Edit hotkey on HUD <h1> inside a <canvas> game page must NOT be suppressed'
+  );
+  assert.equal(
+    shouldSuppressHostPrototypeHistoryHotkey({
+      editMode: true,
+      activeElementTagName: 'IFRAME',
+      isCanvasGameHtml: true,
+      selectedEditTarget: { tagName: 'button', attributes: {} },
+    }),
+    false,
+    'Host window keydown while a non-<canvas> HUD <button> is selected in Direct Edit must NOT be suppressed'
+  );
+  assert.equal(
+    shouldSuppressHostPrototypeHistoryHotkey({
+      editMode: true,
+      activeElementTagName: 'IFRAME',
+      isCanvasGameHtml: true,
+      selectedEditTarget: null,
+      iframeCanvasFocused: false,
+    }),
+    false,
+    'Immediate Cmd/Ctrl+Z right after deleting HUD <h1> (selectedEditTarget === null, iframeCanvasFocused === false) must NOT be suppressed'
+  );
+  assert.equal(
+    shouldSuppressHostPrototypeHistoryHotkey({
+      editMode: true,
+      activeElementTagName: 'IFRAME',
+      isCanvasGameHtml: true,
+      selectedEditTarget: null,
+      iframeCanvasFocused: true,
+    }),
+    true,
+    'Pressing Escape after clicking <canvas> (selectedEditTarget === null, iframeCanvasFocused === true) must still keep in-game Cmd/Ctrl+Z with the game'
+  );
+
+  // (b) Selecting <canvas> or [data-hidesign-hotkey-capture="true"] in Direct Edit and clicking host blank area
+  //     MUST suppress host Delete / Backspace / Cmd+D / Cmd+Z (even on pages where isCanvasGameHtml is false)
+  assert.equal(
+    shouldSuppressHostPrototypeHistoryHotkey({
+      editMode: true,
+      activeElementTagName: 'DIV',
+      targetTagName: 'DIV',
+      isCanvasGameHtml: true,
+      selectedEditTarget: { tagName: 'canvas', attributes: {} },
+    }),
+    true,
+    'Host blank area focus while <canvas> is selected must suppress host Delete/Duplicate/Undo hotkeys'
+  );
+  assert.equal(
+    shouldSuppressHostPrototypeHistoryHotkey({
+      editMode: true,
+      activeElementTagName: 'DIV',
+      targetTagName: 'DIV',
+      isCanvasGameHtml: false,
+      selectedEditTarget: {
+        tagName: 'div',
+        attributes: { 'data-hidesign-hotkey-capture': 'true' },
+      },
+    }),
+    true,
+    'Host blank area focus while [data-hidesign-hotkey-capture="true"] is selected must suppress host hotkeys'
+  );
+  assert.equal(
+    shouldSuppressHostPrototypeHistoryHotkey({
+      editMode: true,
+      activeElementTagName: 'INPUT',
+      targetTagName: 'INPUT',
+      inManualEditPanel: true,
+      inEditableField: true,
+      selectedEditTarget: { tagName: 'canvas', attributes: {} },
+    }),
+    false,
+    'Editing <canvas> CSS fields inside ManualEditPanel must still allow Cmd/Ctrl+Z style undo'
+  );
+
+  assert.match(
+    prwSrc,
+    /!isEditTargetCanvasOrHotkeyCapture\(selectedEditTarget\)/,
+    'ProjectRightWorkspace host Delete/Backspace and Cmd/Ctrl+D handlers must guard against selected <canvas> / hotkey-capture targets'
+  );
+  assert.match(
+    prwSrc,
+    /msg\.type === 'od-edit-canvas-focus'/,
+    'ProjectRightWorkspace message bridge must track od-edit-canvas-focus transitions per screen'
+  );
 });
 
 test('Fix 3: First-frame narrow-screen 390px probe skips desktop-first viewports and fullscreen/engine <canvas> games while keeping primary runtime audit and responsive/mobile 390px checks intact', () => {
@@ -1931,6 +2054,890 @@ test('Real Headless Chromium verification: sandboxed game srcdoc iframe enforces
       [],
       'Escape right after pointerlockchange exit must not prematurely post HIDESIGN_IFRAME_ESCAPE'
     );
+  } finally {
+    chrome.kill('SIGKILL');
+    await new Promise<void>((resolve) => srv.close(() => resolve()));
+    await fs.rm(profileDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+});
+
+test('Real Headless Chromium E2E: Direct Edit (editMode: true) coexistence on a single <canvas> game page between <canvas> focus/selection and HUD <h1>/<button> Delete, Duplicate, and Cmd/Ctrl+Z Undo/Redo', async (t) => {
+  const chromeBin = findChromeBinary();
+  if (!chromeBin) {
+    t.skip('No Chrome/Chromium binary found on host');
+    return;
+  }
+
+  const initialGameHtml = `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <style>
+    body { margin: 0; background: #111; color: #fff; font-family: sans-serif; }
+    .hud { padding: 12px 16px; display: flex; align-items: center; gap: 16px; background: #222; }
+    #hud-title { margin: 0; padding: 4px 8px; font-size: 20px; line-height: 28px; }
+    .hud-btn { padding: 8px 16px; font-size: 14px; cursor: pointer; }
+    #arena { display: block; width: 420px; height: 260px; background: #0a2540; }
+    #hotkey-zone { width: 180px; height: 42px; background: #2c2416; display: flex; align-items: center; }
+    #hotkey-zone-child { padding: 6px 10px; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <div class="hud">
+    <h1 id="hud-title">STARFIGHTER</h1>
+    <button id="hud-pause" class="hud-btn" type="button">PAUSE</button>
+    <div id="hotkey-zone" data-hidesign-hotkey-capture="true">
+      <span id="hotkey-zone-child">CAPTURE ZONE</span>
+    </div>
+  </div>
+  <canvas id="arena" tabindex="0" width="420" height="260"></canvas>
+  <script>
+    const cv = document.getElementById('arena');
+    const ctx = cv.getContext('2d');
+    ctx.fillStyle = '#0f6';
+    ctx.fillRect(20, 20, 60, 60);
+    window.__GAME_CAPTURED_KEYS__ = [];
+    window.addEventListener('keydown', (ev) => {
+      if (!ev.defaultPrevented) {
+        const mods = [
+          ev.ctrlKey ? 'ctrl' : '',
+          ev.metaKey ? 'meta' : '',
+          ev.shiftKey ? 'shift' : '',
+        ].filter(Boolean).join('+');
+        window.__GAME_CAPTURED_KEYS__.push((mods ? mods + '+' : '') + ev.key);
+      }
+    });
+    window.addEventListener('message', (ev) => {
+      if (!ev.data || typeof ev.data !== 'object') return;
+      if (ev.data.type === '__TEST_CLEAR_GAME_KEYS__') {
+        window.__GAME_CAPTURED_KEYS__.length = 0;
+        return;
+      }
+      if (ev.data.type === '__TEST_QUERY_STATE__') {
+        const centerOf = (el) => {
+          if (!el) return null;
+          const r = el.getBoundingClientRect();
+          return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+        };
+        const h1 = document.querySelector('h1');
+        const btn = document.querySelector('button.hud-btn');
+        const liveCv = document.getElementById('arena');
+        const cap = document.getElementById('hotkey-zone-child');
+        parent.postMessage({
+          type: '__TEST_STATE_REPORT__',
+          reqId: ev.data.reqId,
+          hudTitle: centerOf(h1),
+          hudButton: centerOf(btn),
+          arenaCanvas: centerOf(liveCv),
+          captureChild: centerOf(cap),
+          domCounts: {
+            h1: document.querySelectorAll('h1').length,
+            h1Text: h1 ? (h1.textContent || '').trim() : '',
+            buttons: document.querySelectorAll('button.hud-btn').length,
+            canvas: document.querySelectorAll('canvas#arena').length,
+            captureChild: document.querySelectorAll('#hotkey-zone-child').length,
+          },
+          gameKeys: Array.from(window.__GAME_CAPTURED_KEYS__),
+          iframeActiveTag: document.activeElement ? document.activeElement.tagName : '',
+        }, '*');
+      }
+    });
+    function loop() { requestAnimationFrame(loop); }
+    loop();
+  </script>
+</body>
+</html>`;
+
+  assert.equal(
+    isFullscreenOrCanvasGamePrototypeHtml(initialGameHtml),
+    true,
+    'Fixture must be classified as a <canvas> game prototype'
+  );
+
+  // Real Node-backed host workspace state machine running the exact production guard + patcher functions
+  let rawHtml = initialGameHtml;
+  const editMode = true;
+  let selectedEditTarget: ManualEditTarget | null = null;
+  let iframeCanvasFocused: boolean | undefined = undefined;
+  const latestTargetsById = new Map<string, ManualEditTarget>();
+  const undoStack: Array<{ beforeHtml: string; afterHtml: string }> = [];
+  const redoStack: Array<{ beforeHtml: string; afterHtml: string }> = [];
+
+  const buildPreviewSrcDoc = (html: string) =>
+    injectHiDesignPreviewBridges(stampSourceIds(html), {
+      allowExternalAssets: true,
+      alreadyStamped: true,
+      editModeEnabled: editMode,
+      filePath: 'index.html',
+    });
+
+  type IframeSyncCommand =
+    | { kind: 'post'; payload: Record<string, unknown> }
+    | {
+        kind: 'browser-patch';
+        action: 'remove-element' | 'duplicate-element';
+        targetId: string;
+        beforeHtml: string;
+        baseStampedHtml: string;
+      }
+    | { kind: 'reload-srcdoc'; srcDoc: string; focusHostStage: boolean };
+
+  const requestBrowserPatch = (
+    action: 'remove-element' | 'duplicate-element',
+    targetId: string
+  ): IframeSyncCommand[] => {
+    const beforeHtml = rawHtml;
+    const baseStampedHtml = stampSourceIds(beforeHtml);
+    if (action === 'remove-element') {
+      selectedEditTarget = null;
+    }
+    return [{ kind: 'browser-patch', action, targetId, beforeHtml, baseStampedHtml }];
+  };
+
+  const runHostUndo = (focusHostStage: boolean): IframeSyncCommand[] => {
+    const entry = undoStack.pop();
+    if (!entry) return [];
+    redoStack.push({ beforeHtml: entry.beforeHtml, afterHtml: rawHtml });
+    rawHtml = entry.beforeHtml;
+    return [{ kind: 'reload-srcdoc', srcDoc: buildPreviewSrcDoc(rawHtml), focusHostStage }];
+  };
+
+  const runHostRedo = (focusHostStage: boolean): IframeSyncCommand[] => {
+    const entry = redoStack.pop();
+    if (!entry) return [];
+    undoStack.push({ beforeHtml: rawHtml, afterHtml: entry.afterHtml });
+    rawHtml = entry.afterHtml;
+    return [{ kind: 'reload-srcdoc', srcDoc: buildPreviewSrcDoc(rawHtml), focusHostStage }];
+  };
+
+  const lookupTarget = (id: string | undefined | null): ManualEditTarget | null => {
+    if (!id) return null;
+    if (selectedEditTarget?.id === id) return selectedEditTarget;
+    return latestTargetsById.get(id) ?? null;
+  };
+
+  const hostPageHtml = `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <style>
+    body { margin: 0; background: #f4f3ef; }
+    #host-stage { padding: 48px; outline: none; }
+    #host-blank { height: 48px; margin-bottom: 12px; background: #e5e3dc; display: flex; align-items: center; padding: 0 12px; font: 12px sans-serif; }
+    #preview-frame { width: 560px; height: 430px; border: 1px solid #ccc; display: block; background: #000; }
+  </style>
+</head>
+<body>
+  <div id="host-stage" tabindex="-1" data-prototype-stage="true">
+    <div id="host-blank">Host Workspace Blank Chrome (click here to move focus outside iframe)</div>
+    <iframe
+      id="preview-frame"
+      sandbox="allow-scripts allow-forms allow-pointer-lock"
+      allow="fullscreen"
+    ></iframe>
+  </div>
+  <script>
+    const frame = document.getElementById('preview-frame');
+    const hostStage = document.getElementById('host-stage');
+    window.__FRAME_LOAD_SEQ__ = 0;
+    window.__RPC_PENDING__ = 0;
+    window.__RPC_ERRORS__ = [];
+    let rpcChain = Promise.resolve();
+
+    frame.addEventListener('load', () => {
+      window.__FRAME_LOAD_SEQ__ += 1;
+    });
+    frame.srcdoc = ${JSON.stringify(buildPreviewSrcDoc(rawHtml)).replace(/</g, '\\u003c')};
+
+    function enqueueRpc(body) {
+      window.__LAST_RPC_BODY__ = body;
+      window.__RPC_PENDING__ += 1;
+      rpcChain = rpcChain
+        .then(async () => {
+          const resp = await fetch('/rpc', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+          }).then((r) => r.json());
+          for (const cmd of resp.commands || []) {
+            if (cmd.kind === 'post' && frame.contentWindow) {
+              frame.contentWindow.postMessage(cmd.payload, '*');
+            } else if (cmd.kind === 'browser-patch') {
+              const doc = new DOMParser().parseFromString(cmd.baseStampedHtml, 'text/html');
+              const el = doc.querySelector('[data-od-id="' + CSS.escape(cmd.targetId) + '"]');
+              if (el && el.parentElement) {
+                if (cmd.action === 'remove-element') {
+                  el.remove();
+                  if (frame.contentWindow) {
+                    frame.contentWindow.postMessage({ type: 'od-edit-remove-element', id: cmd.targetId }, '*');
+                  }
+                } else if (cmd.action === 'duplicate-element') {
+                  const clone = el.cloneNode(true);
+                  const stripOd = (node) => {
+                    if (node.removeAttribute) node.removeAttribute('data-od-id');
+                    for (const ch of node.children || []) stripOd(ch);
+                  };
+                  stripOd(clone);
+                  el.parentElement.insertBefore(clone, el.nextSibling);
+                }
+                const nextHtml = '<!doctype html>\\n' + doc.documentElement.outerHTML;
+                const commitResp = await fetch('/commit-patch', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ beforeHtml: cmd.beforeHtml, nextHtml }),
+                }).then((r) => r.json());
+                if (cmd.action === 'duplicate-element' && frame.contentWindow) {
+                  frame.contentWindow.postMessage(
+                    { type: 'od-edit-sync-structural-html', html: commitResp.stampedHtml },
+                    '*'
+                  );
+                }
+              }
+            } else if (cmd.kind === 'reload-srcdoc') {
+              if (cmd.focusHostStage && document.activeElement === frame) {
+                hostStage.focus({ preventScroll: true });
+              }
+              await new Promise((resolve) => {
+                frame.addEventListener('load', () => resolve(), { once: true });
+                frame.srcdoc = cmd.srcDoc;
+              });
+            }
+          }
+        })
+        .catch((err) => {
+          window.__RPC_ERRORS__.push(String(err && err.stack ? err.stack : err));
+        })
+        .finally(() => {
+          window.__RPC_PENDING__ -= 1;
+        });
+      return rpcChain;
+    }
+
+    window.addEventListener('message', (ev) => {
+      if (ev.source !== frame.contentWindow || !ev.data || typeof ev.data !== 'object') return;
+      const t = ev.data.type;
+      if (
+        t === 'od-edit-targets' ||
+        t === 'od-edit-canvas-focus' ||
+        t === 'od-edit-select' ||
+        t === 'od-edit-background' ||
+        t === 'od-edit-history-hotkey' ||
+        t === 'od-edit-delete-hotkey' ||
+        t === 'od-edit-duplicate-hotkey' ||
+        t === 'HIDESIGN_IFRAME_ESCAPE'
+      ) {
+        enqueueRpc({ source: 'iframe-message', msg: ev.data });
+      }
+    });
+
+    window.addEventListener('keydown', (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      const target = e.target;
+      const activeEl = document.activeElement;
+      const keyLower = String(e.key || '').toLowerCase();
+      const isMod = (e.metaKey || e.ctrlKey) && !e.altKey;
+      const isHistory = isMod && (keyLower === 'z' || (!e.shiftKey && keyLower === 'y'));
+      const isDup = isMod && !e.shiftKey && keyLower === 'd';
+      const isDel = !e.metaKey && !e.ctrlKey && !e.altKey && (e.key === 'Delete' || e.key === 'Backspace');
+      if (!isHistory && !isDup && !isDel) return;
+      e.preventDefault();
+      enqueueRpc({
+        source: 'host-keydown',
+        key: e.key,
+        metaKey: e.metaKey,
+        ctrlKey: e.ctrlKey,
+        shiftKey: e.shiftKey,
+        altKey: e.altKey,
+        defaultPrevented: false,
+        targetTagName: target && target.tagName ? target.tagName : null,
+        activeElementTagName: activeEl && activeEl.tagName ? activeEl.tagName : null,
+        focusWasFrame: activeEl === frame,
+      });
+    });
+  </script>
+</body>
+</html>`;
+
+  const srv = http.createServer((req, res) => {
+    if (req.method === 'POST' && req.url === '/commit-patch') {
+      let body = '';
+      req.on('data', (chunk) => {
+        body += String(chunk);
+      });
+      req.on('end', () => {
+        const { beforeHtml, nextHtml } = JSON.parse(body) as {
+          beforeHtml: string;
+          nextHtml: string;
+        };
+        const stampedNext = stampSourceIds(nextHtml);
+        rawHtml = stampedNext;
+        undoStack.push({ beforeHtml, afterHtml: stampedNext });
+        redoStack.length = 0;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, stampedHtml: stampedNext }));
+      });
+      return;
+    }
+    if (req.method === 'POST' && req.url === '/rpc') {
+      let body = '';
+      req.on('data', (chunk) => {
+        body += String(chunk);
+      });
+      req.on('end', () => {
+        const payload = JSON.parse(body) as
+          | { source: 'iframe-message'; msg: Record<string, unknown> }
+          | {
+              source: 'host-keydown';
+              key: string;
+              metaKey: boolean;
+              ctrlKey: boolean;
+              shiftKey: boolean;
+              altKey: boolean;
+              defaultPrevented: boolean;
+              targetTagName: string | null;
+              activeElementTagName: string | null;
+              focusWasFrame: boolean;
+            };
+        let commands: IframeSyncCommand[] = [];
+
+        if (payload.source === 'iframe-message') {
+          const msg = payload.msg;
+          if (msg.type === 'od-edit-targets' && Array.isArray(msg.targets)) {
+            for (const item of msg.targets as ManualEditTarget[]) {
+              if (item && typeof item.id === 'string') latestTargetsById.set(item.id, item);
+            }
+          } else if (msg.type === 'od-edit-canvas-focus') {
+            iframeCanvasFocused = Boolean(msg.focused);
+          } else if (msg.type === 'od-edit-select' && msg.target) {
+            const target = msg.target as ManualEditTarget;
+            latestTargetsById.set(target.id, target);
+            iframeCanvasFocused = isEditTargetCanvasOrHotkeyCapture(target);
+            selectedEditTarget = target;
+          } else if (msg.type === 'od-edit-background') {
+            selectedEditTarget = null;
+          } else if (msg.type === 'HIDESIGN_IFRAME_ESCAPE') {
+            if (selectedEditTarget) {
+              selectedEditTarget = null;
+              commands = [{ kind: 'post', payload: { type: 'od-edit-selected-target', id: null } }];
+            }
+          } else {
+            const isIframeSuppressed = (targetOverride?: ManualEditTarget | null) =>
+              shouldSuppressHostPrototypeHistoryHotkey({
+                editMode,
+                activeElementTagName: 'IFRAME',
+                isCanvasGameHtml: isFullscreenOrCanvasGamePrototypeHtml(rawHtml),
+                selectedEditTarget:
+                  targetOverride !== undefined ? targetOverride : selectedEditTarget,
+                iframeCanvasFocused: iframeCanvasFocused === true ? true : false,
+              });
+
+            if (msg.type === 'od-edit-history-hotkey') {
+              if (!isIframeSuppressed()) {
+                commands =
+                  msg.action === 'redo' ? runHostRedo(true) : runHostUndo(true);
+              }
+            } else if (msg.type === 'od-edit-delete-hotkey') {
+              const delId = (msg.id as string | undefined) || selectedEditTarget?.id;
+              const matched = lookupTarget(delId);
+              if (
+                delId &&
+                !isEditTargetCanvasOrHotkeyCapture(matched) &&
+                !isIframeSuppressed(matched)
+              ) {
+                commands = requestBrowserPatch('remove-element', delId);
+              }
+            } else if (msg.type === 'od-edit-duplicate-hotkey') {
+              const dupId = (msg.id as string | undefined) || selectedEditTarget?.id;
+              const matched = lookupTarget(dupId);
+              if (
+                dupId &&
+                !dupId.startsWith('od-dyn:') &&
+                !isEditTargetCanvasOrHotkeyCapture(matched) &&
+                !isIframeSuppressed(matched)
+              ) {
+                commands = requestBrowserPatch('duplicate-element', dupId);
+              }
+            }
+          }
+        } else if (payload.source === 'host-keydown') {
+          const guardInput = {
+            defaultPrevented: payload.defaultPrevented,
+            editMode,
+            targetTagName: payload.targetTagName,
+            activeElementTagName: payload.activeElementTagName,
+            isCanvasGameHtml: isFullscreenOrCanvasGamePrototypeHtml(rawHtml),
+            selectedEditTarget,
+            iframeCanvasFocused,
+          };
+          const keyLower = payload.key.toLowerCase();
+          const isMod = (payload.metaKey || payload.ctrlKey) && !payload.altKey;
+          if (isMod && (keyLower === 'z' || (!payload.shiftKey && keyLower === 'y'))) {
+            if (!shouldSuppressHostPrototypeHistoryHotkey(guardInput)) {
+              const isRedo = keyLower === 'y' || payload.shiftKey;
+              commands = isRedo
+                ? runHostRedo(payload.focusWasFrame)
+                : runHostUndo(payload.focusWasFrame);
+            }
+          } else if (
+            selectedEditTarget &&
+            !isEditTargetCanvasOrHotkeyCapture(selectedEditTarget) &&
+            isMod &&
+            !payload.shiftKey &&
+            keyLower === 'd' &&
+            !selectedEditTarget.id.startsWith('od-dyn:')
+          ) {
+            if (!shouldSuppressHostPrototypeHistoryHotkey(guardInput)) {
+              commands = requestBrowserPatch('duplicate-element', selectedEditTarget.id);
+            }
+          } else if (
+            selectedEditTarget &&
+            !isEditTargetCanvasOrHotkeyCapture(selectedEditTarget) &&
+            !payload.metaKey &&
+            !payload.ctrlKey &&
+            !payload.altKey &&
+            (payload.key === 'Delete' || payload.key === 'Backspace')
+          ) {
+            if (!shouldSuppressHostPrototypeHistoryHotkey(guardInput)) {
+              commands = requestBrowserPatch('remove-element', selectedEditTarget.id);
+            }
+          }
+        }
+
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, commands }));
+      });
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(hostPageHtml);
+  });
+
+  const [httpPort, cdpPort] = await Promise.all([getFreePort(), getFreePort()]);
+  await new Promise<void>((resolve) => srv.listen(httpPort, '127.0.0.1', () => resolve()));
+  const profileDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hd-game-hud-coexist-'));
+  const chrome = spawn(
+    chromeBin,
+    [
+      '--headless=new',
+      '--disable-gpu',
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--no-proxy-server',
+      '--window-size=1280,800',
+      ...(process.platform === 'linux' ? ['--no-sandbox', '--disable-dev-shm-usage'] : []),
+      `--remote-debugging-port=${cdpPort}`,
+      `--user-data-dir=${profileDir}`,
+      `http://127.0.0.1:${httpPort}/`,
+    ],
+    { stdio: 'ignore' }
+  );
+
+  try {
+    let wsUrl = '';
+    for (let i = 0; i < 60; i += 1) {
+      try {
+        const list = (await fetch(`http://127.0.0.1:${cdpPort}/json/list`).then((r) =>
+          r.json()
+        )) as Array<{ type?: string; webSocketDebuggerUrl?: string }>;
+        const page = list.find((it) => it.type === 'page' && it.webSocketDebuggerUrl);
+        if (page?.webSocketDebuggerUrl) {
+          wsUrl = page.webSocketDebuggerUrl;
+          break;
+        }
+      } catch {
+        // retry
+      }
+      await new Promise((r) => setTimeout(r, 80));
+    }
+    assert.ok(wsUrl, 'Failed to connect to headless Chrome CDP');
+
+    const ws = new WebSocket(wsUrl);
+    await new Promise<void>((resolve, reject) => {
+      ws.addEventListener('open', () => resolve(), { once: true });
+      ws.addEventListener('error', (e) => reject(e), { once: true });
+    });
+
+    let nextCdpId = 1;
+    const sendCdp = <T = unknown>(
+      method: string,
+      params: Record<string, unknown> = {}
+    ): Promise<T> => {
+      const id = nextCdpId++;
+      return new Promise<T>((resolve, reject) => {
+        const onMsg = (ev: MessageEvent) => {
+          const msg = JSON.parse(String(ev.data)) as {
+            id?: number;
+            error?: { message?: string };
+            result?: T;
+          };
+          if (msg.id !== id) return;
+          ws.removeEventListener('message', onMsg);
+          if (msg.error) {
+            reject(new Error(msg.error.message || JSON.stringify(msg.error)));
+            return;
+          }
+          resolve(msg.result as T);
+        };
+        ws.addEventListener('message', onMsg);
+        ws.send(JSON.stringify({ id, method, params }));
+      });
+    };
+
+    try {
+      await sendCdp('Emulation.setDeviceMetricsOverride', {
+        width: 1280,
+        height: 800,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+
+      const evalInHost = async <T>(expression: string): Promise<T> => {
+        const res = await sendCdp<{
+          result?: { value?: T };
+          exceptionDetails?: unknown;
+        }>('Runtime.evaluate', {
+          expression,
+          returnByValue: true,
+          awaitPromise: true,
+        });
+        if (res?.exceptionDetails) {
+          throw new Error(JSON.stringify(res.exceptionDetails));
+        }
+        return res?.result?.value as T;
+      };
+
+      const waitForIdle = async (label = '') => {
+        await new Promise((r) => setTimeout(r, 60));
+        for (let i = 0; i < 80; i += 1) {
+          const st = await evalInHost<{ seq: number; pending: number; last: unknown; errs: string[] }>(
+            `({ seq: window.__FRAME_LOAD_SEQ__, pending: window.__RPC_PENDING__, last: window.__LAST_RPC_BODY__, errs: window.__RPC_ERRORS__ })`
+          );
+          if (st.seq >= 1 && st.pending === 0) {
+            return;
+          }
+          if (i === 79) {
+            throw new Error('waitForIdle timeout at ' + label + ': ' + JSON.stringify(st));
+          }
+          await new Promise((r) => setTimeout(r, 30));
+        }
+      };
+
+      const getIframeTargetWsUrl = async (): Promise<string> => {
+        for (let i = 0; i < 50; i += 1) {
+          const list = (await fetch(`http://127.0.0.1:${cdpPort}/json/list`).then((r) =>
+            r.json()
+          )) as Array<{ type?: string; url?: string; webSocketDebuggerUrl?: string }>;
+          const hit = list.find(
+            (it) => it.type === 'iframe' && it.url === 'about:srcdoc' && it.webSocketDebuggerUrl
+          );
+          if (hit?.webSocketDebuggerUrl) return hit.webSocketDebuggerUrl;
+          await new Promise((r) => setTimeout(r, 40));
+        }
+        throw new Error('Failed to locate sandboxed about:srcdoc OOPIF CDP target');
+      };
+
+      const clickHostAt = async (x: number, y: number) => {
+        await sendCdp('Input.dispatchMouseEvent', {
+          type: 'mousePressed',
+          x,
+          y,
+          button: 'left',
+          buttons: 1,
+          clickCount: 1,
+        });
+        await sendCdp('Input.dispatchMouseEvent', {
+          type: 'mouseReleased',
+          x,
+          y,
+          button: 'left',
+          buttons: 0,
+          clickCount: 1,
+        });
+        await waitForIdle('clickHostAt');
+      };
+
+      const clickIframeAt = async (localX: number, localY: number) => {
+        await evalInHost(`document.getElementById('preview-frame').focus()`);
+        const iframeWsUrl = await getIframeTargetWsUrl();
+        const iws = new WebSocket(iframeWsUrl);
+        await new Promise<void>((resolve, reject) => {
+          iws.addEventListener('open', () => resolve(), { once: true });
+          iws.addEventListener('error', (e) => reject(e), { once: true });
+        });
+        const sendToIframe = (id: number, method: string, params: Record<string, unknown>) =>
+          new Promise<void>((resolve, reject) => {
+            const onMsg = (ev: MessageEvent) => {
+              const msg = JSON.parse(String(ev.data)) as { id?: number; error?: { message?: string } };
+              if (msg.id !== id) return;
+              iws.removeEventListener('message', onMsg);
+              if (msg.error) reject(new Error(msg.error.message || JSON.stringify(msg.error)));
+              else resolve();
+            };
+            iws.addEventListener('message', onMsg);
+            iws.send(JSON.stringify({ id, method, params }));
+          });
+        try {
+          const rx = Math.round(localX);
+          const ry = Math.round(localY);
+          await sendToIframe(1, 'Input.dispatchMouseEvent', {
+            type: 'mousePressed',
+            x: rx,
+            y: ry,
+            button: 'left',
+            buttons: 1,
+            clickCount: 1,
+          });
+          await sendToIframe(2, 'Input.dispatchMouseEvent', {
+            type: 'mouseReleased',
+            x: rx,
+            y: ry,
+            button: 'left',
+            buttons: 0,
+            clickCount: 1,
+          });
+        } finally {
+          iws.close();
+        }
+        await waitForIdle('clickIframeAt');
+      };
+
+      const pressKey = async (opts: {
+        key: string;
+        code: string;
+        vk: number;
+        ctrl?: boolean;
+        meta?: boolean;
+        shift?: boolean;
+      }) => {
+        const modifiers =
+          (opts.ctrl ? 2 : 0) | (opts.meta ? 4 : 0) | (opts.shift ? 8 : 0);
+        await sendCdp('Input.dispatchKeyEvent', {
+          type: 'rawKeyDown',
+          key: opts.key,
+          code: opts.code,
+          windowsVirtualKeyCode: opts.vk,
+          nativeVirtualKeyCode: opts.vk,
+          modifiers,
+        });
+        await sendCdp('Input.dispatchKeyEvent', {
+          type: 'keyUp',
+          key: opts.key,
+          code: opts.code,
+          windowsVirtualKeyCode: opts.vk,
+          nativeVirtualKeyCode: opts.vk,
+          modifiers,
+        });
+        await waitForIdle();
+      };
+
+      await waitForIdle();
+
+      // Measure real viewport coordinates of host blank chrome and elements inside the opaque-origin sandboxed srcdoc iframe
+      const getCoords = () =>
+        evalInHost<{
+          hostBlank: { x: number; y: number };
+          hudTitle: { x: number; y: number } | null;
+          hudButton: { x: number; y: number } | null;
+          arenaCanvas: { x: number; y: number } | null;
+          captureChild: { x: number; y: number } | null;
+          domCounts: { h1: number; h1Text: string; buttons: number; canvas: number; captureChild: number };
+          gameKeys: string[];
+          iframeActiveTag: string;
+          hostActiveId: string;
+          rpcErrors: string[];
+        }>(`new Promise((resolve, reject) => {
+          const blankR = document.getElementById('host-blank').getBoundingClientRect();
+          const frame = document.getElementById('preview-frame');
+          const fr = frame.getBoundingClientRect();
+          const reqId = 'q-' + Date.now() + '-' + Math.random();
+          const timer = setTimeout(() => {
+            window.removeEventListener('message', onMsg);
+            reject(new Error('Iframe __TEST_QUERY_STATE__ timeout'));
+          }, 4000);
+          function toLocal(pt) {
+            if (!pt) return null;
+            return {
+              x: Math.round(pt.x),
+              y: Math.round(pt.y),
+            };
+          }
+          function onMsg(ev) {
+            if (ev.source !== frame.contentWindow || !ev.data || ev.data.type !== '__TEST_STATE_REPORT__' || ev.data.reqId !== reqId) return;
+            clearTimeout(timer);
+            window.removeEventListener('message', onMsg);
+            resolve({
+              hostBlank: {
+                x: Math.round(blankR.left + blankR.width / 2),
+                y: Math.round(blankR.top + blankR.height / 2),
+              },
+              hudTitle: toLocal(ev.data.hudTitle),
+              hudButton: toLocal(ev.data.hudButton),
+              arenaCanvas: toLocal(ev.data.arenaCanvas),
+              captureChild: toLocal(ev.data.captureChild),
+              domCounts: ev.data.domCounts,
+              gameKeys: ev.data.gameKeys,
+              iframeActiveTag: ev.data.iframeActiveTag,
+              hostActiveId: document.activeElement ? (document.activeElement.id || document.activeElement.tagName) : '',
+              rpcErrors: Array.from(window.__RPC_ERRORS__ || []),
+            });
+          }
+          window.addEventListener('message', onMsg);
+          frame.contentWindow.postMessage({ type: '__TEST_QUERY_STATE__', reqId }, '*');
+        })`);
+
+      const clearGameKeys = () =>
+        evalInHost<void>(`(() => {
+          const win = document.getElementById('preview-frame').contentWindow;
+          if (win) win.postMessage({ type: '__TEST_CLEAR_GAME_KEYS__' }, '*');
+        })()`);
+
+      let snap = await getCoords();
+      assert.ok(snap.hudButton && snap.arenaCanvas && snap.hudTitle && snap.captureChild);
+      assert.deepEqual(snap.domCounts, {
+        h1: 1,
+        h1Text: 'STARFIGHTER',
+        buttons: 1,
+        canvas: 1,
+        captureChild: 1,
+      });
+
+      // Phase 1: Click HUD <button> on the game page & press Ctrl+D inside iframe -> duplicates <button> (seeds non-empty undoStack!)
+      await clickIframeAt(snap.hudButton!.x, snap.hudButton!.y);
+      assert.equal(selectedEditTarget?.tagName, 'button');
+      assert.equal(iframeCanvasFocused, false);
+      await pressKey({ key: 'd', code: 'KeyD', vk: 68, ctrl: true });
+      snap = await getCoords();
+      assert.equal(snap.domCounts.buttons, 2, 'Ctrl+D on HUD <button> in game page must duplicate the button');
+      assert.equal(undoStack.length, 1);
+
+      // Phase 2: Click <canvas id="arena"> on the SAME game page while undoStack is non-empty ->
+      //          Ctrl+Z, Ctrl+Y, Ctrl+Shift+Z, Ctrl+D, Delete, and Backspace must ALL go to the game and NEVER undo/delete/duplicate on host!
+      await clearGameKeys();
+      await clickIframeAt(snap.arenaCanvas!.x, snap.arenaCanvas!.y);
+      assert.equal(selectedEditTarget?.tagName, 'canvas');
+      assert.equal(selectedEditTarget?.capturesHotkeys, true);
+      assert.equal(iframeCanvasFocused, true);
+
+      await pressKey({ key: 'z', code: 'KeyZ', vk: 90, ctrl: true });
+      await pressKey({ key: 'y', code: 'KeyY', vk: 89, ctrl: true });
+      await pressKey({ key: 'Z', code: 'KeyZ', vk: 90, ctrl: true, shift: true });
+      await pressKey({ key: 'd', code: 'KeyD', vk: 68, ctrl: true });
+      await pressKey({ key: 'Delete', code: 'Delete', vk: 46 });
+      await pressKey({ key: 'Backspace', code: 'Backspace', vk: 8 });
+
+      snap = await getCoords();
+      assert.deepEqual(
+        snap.gameKeys,
+        ['ctrl+z', 'ctrl+y', 'ctrl+shift+Z', 'ctrl+d', 'Delete', 'Backspace'],
+        'When <canvas> is clicked in Direct Edit mode, all hotkeys must be delivered unprevented to the game'
+      );
+      assert.equal(snap.domCounts.canvas, 1, '<canvas> must neither be deleted nor duplicated');
+      assert.equal(snap.domCounts.buttons, 2, 'Non-empty host undoStack must NOT be undone while <canvas> is focused');
+      assert.equal(undoStack.length, 1);
+
+      // Phase 3: With <canvas> STILL selected, click host workspace blank chrome outside the iframe
+      //          and press Delete, Backspace, Ctrl+D, and Ctrl+Z -> ALL must be suppressed!
+      await clickHostAt(snap.hostBlank.x, snap.hostBlank.y);
+      snap = await getCoords();
+      assert.equal(snap.hostActiveId, 'host-stage');
+      assert.equal(selectedEditTarget?.tagName, 'canvas');
+
+      await pressKey({ key: 'Delete', code: 'Delete', vk: 46 });
+      await pressKey({ key: 'Backspace', code: 'Backspace', vk: 8 });
+      await pressKey({ key: 'd', code: 'KeyD', vk: 68, ctrl: true });
+      await pressKey({ key: 'z', code: 'KeyZ', vk: 90, ctrl: true });
+
+      snap = await getCoords();
+      assert.equal(snap.domCounts.canvas, 1, 'Host blank area Delete/Backspace/Ctrl+D must NOT delete or clone selected <canvas>');
+      assert.equal(snap.domCounts.buttons, 2, 'Host blank area Ctrl+Z must NOT undo HUD history while <canvas> is selected');
+      assert.equal(undoStack.length, 1);
+
+      // Phase 3b: Click descendant inside [data-hidesign-hotkey-capture="true"], then click host blank area and press Delete + Ctrl+D
+      assert.deepEqual(snap.rpcErrors, []);
+      await clickIframeAt(snap.captureChild!.x, snap.captureChild!.y);
+      assert.equal(selectedEditTarget?.tagName, 'span');
+      assert.equal(selectedEditTarget?.capturesHotkeys, true);
+      assert.equal(iframeCanvasFocused, true);
+      await clickHostAt(snap.hostBlank.x, snap.hostBlank.y);
+      await pressKey({ key: 'Delete', code: 'Delete', vk: 46 });
+      await pressKey({ key: 'd', code: 'KeyD', vk: 68, ctrl: true });
+      snap = await getCoords();
+      assert.equal(
+        snap.domCounts.captureChild,
+        1,
+        'Descendant inside [data-hidesign-hotkey-capture="true"] must also be protected from host Delete/Ctrl+D'
+      );
+
+      // Phase 4: Click HUD <h1>STARFIGHTER</h1> on the SAME game page (shifting away from <canvas tabindex="0">),
+      //          press Delete to remove <h1> (clearing selectedEditTarget to null), then IMMEDIATELY press Ctrl+Z to Undo!
+      await clearGameKeys();
+      await clickIframeAt(snap.hudTitle!.x, snap.hudTitle!.y);
+      assert.equal(selectedEditTarget?.tagName, 'h1');
+      assert.equal(iframeCanvasFocused, false);
+      snap = await getCoords();
+      assert.notEqual(
+        snap.iframeActiveTag,
+        'CANVAS',
+        'Selecting HUD <h1> in Direct Edit must blur previous <canvas tabindex="0"> focus'
+      );
+
+      await pressKey({ key: 'Delete', code: 'Delete', vk: 46 });
+      snap = await getCoords();
+      assert.equal(snap.domCounts.h1, 0, 'Delete on selected HUD <h1> must remove <h1> from the game page');
+      assert.equal(selectedEditTarget, null, 'Deleting HUD <h1> clears selectedEditTarget to null');
+      assert.equal(rawHtml.includes('STARFIGHTER'), false);
+
+      // Immediate Ctrl+Z while selectedEditTarget === null and focus is still inside the game iframe!
+      await pressKey({ key: 'z', code: 'KeyZ', vk: 90, ctrl: true });
+      snap = await getCoords();
+      assert.equal(
+        snap.domCounts.h1,
+        1,
+        'Immediate Ctrl+Z after deleting HUD <h1> must restore <h1> even though selectedEditTarget was null on a <canvas> game page'
+      );
+      assert.equal(snap.domCounts.h1Text, 'STARFIGHTER');
+      assert.equal(rawHtml.includes('STARFIGHTER'), true);
+
+      // Phase 5: Immediate Ctrl+Y (Redo) & Ctrl+Z (Undo) while focus moved to host stage after Undo reload
+      await pressKey({ key: 'y', code: 'KeyY', vk: 89, ctrl: true });
+      snap = await getCoords();
+      assert.equal(snap.domCounts.h1, 0, 'Ctrl+Y must redo the HUD <h1> deletion');
+      await pressKey({ key: 'z', code: 'KeyZ', vk: 90, ctrl: true });
+      snap = await getCoords();
+      assert.equal(snap.domCounts.h1, 1, 'Ctrl+Z must restore HUD <h1> again');
+
+      // Phase 6: Click HUD <button> -> press Backspace to delete -> press Ctrl+Z to undo
+      await clickIframeAt(snap.hudButton!.x, snap.hudButton!.y);
+      assert.equal(selectedEditTarget?.tagName, 'button');
+      await pressKey({ key: 'Backspace', code: 'Backspace', vk: 8 });
+      snap = await getCoords();
+      assert.equal(snap.domCounts.buttons, 1, 'Backspace on selected HUD <button> must delete it');
+      await pressKey({ key: 'z', code: 'KeyZ', vk: 90, ctrl: true });
+      snap = await getCoords();
+      assert.equal(snap.domCounts.buttons, 2, 'Immediate Ctrl+Z after deleting HUD <button> must restore it');
+
+      // Phase 7: Click <canvas> again (with non-empty undoStack), press Escape (deselecting <canvas> via od-edit-selected-target id=null),
+      //          and press Ctrl+Z inside the game -> Ctrl+Z must STILL belong to the game and NOT undo HUD history!
+      await clearGameKeys();
+      await clickIframeAt(snap.arenaCanvas!.x, snap.arenaCanvas!.y);
+      assert.equal(selectedEditTarget?.tagName, 'canvas');
+      assert.equal(iframeCanvasFocused, true);
+      await pressKey({ key: 'Escape', code: 'Escape', vk: 27 });
+      assert.equal(selectedEditTarget, null);
+      await pressKey({ key: 'z', code: 'KeyZ', vk: 90, ctrl: true });
+      snap = await getCoords();
+      assert.ok(
+        snap.gameKeys.includes('ctrl+z'),
+        'In-game Ctrl+Z after pressing Escape on <canvas> must still be delivered to the game'
+      );
+      assert.equal(
+        snap.domCounts.buttons,
+        2,
+        'Pressing Escape after clicking <canvas> must not leak subsequent in-game Ctrl+Z to host Undo'
+      );
+    } finally {
+      ws.close();
+    }
   } finally {
     chrome.kill('SIGKILL');
     await new Promise<void>((resolve) => srv.close(() => resolve()));
