@@ -979,11 +979,15 @@ export function collapseProjectToSingleScreen(
         changed: false,
       };
     }
+    const prevAllowExt = normalized.productGraph.prototypeConfig?.allowExternalAssets;
     const nextProject = normalizeProjectScreens({
       ...normalized,
       productGraph: {
         ...normalized.productGraph,
-        prototypeConfig: { architecture: 'single-spa' },
+        prototypeConfig: {
+          architecture: 'single-spa',
+          ...(typeof prevAllowExt === 'boolean' ? { allowExternalAssets: prevAllowExt } : {}),
+        },
       },
     });
     return {
@@ -1044,6 +1048,7 @@ export function collapseProjectToSingleScreen(
     };
   }
 
+  const prevAllowExt = current.productGraph.prototypeConfig?.allowExternalAssets;
   const nextProject = normalizeProjectScreens({
     ...current,
     activeScreenFilePath: keptFilePath,
@@ -1052,6 +1057,7 @@ export function collapseProjectToSingleScreen(
       prototypeConfig: {
         architecture: 'single-spa',
         entryFilePath: keptFilePath,
+        ...(typeof prevAllowExt === 'boolean' ? { allowExternalAssets: prevAllowExt } : {}),
       },
     },
   });

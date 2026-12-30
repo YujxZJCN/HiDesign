@@ -1476,11 +1476,12 @@ export default function PublicSharePage() {
                 </div>
               ) : (
               <iframe
-                key={`${project.id}-${activeFile}-${shareEnvRev}`}
+                key={`${project.id}-${activeFile}-${shareEnvRev}-${project.productGraph.prototypeConfig?.allowExternalAssets ? 'ext1' : 'ext0'}`}
                 ref={iframeRef}
                 title="Public Shared Prototype"
                 srcDoc={sharedSrcDoc}
-                sandbox="allow-scripts allow-forms"
+                sandbox="allow-scripts allow-forms allow-pointer-lock"
+                allow="fullscreen"
                 className={`block h-full w-full rounded-[inherit] border-0 ${shareSurfaceBgClass}`}
                 onLoad={(e) => {
                   const win = e.currentTarget.contentWindow || iframeRef.current?.contentWindow;

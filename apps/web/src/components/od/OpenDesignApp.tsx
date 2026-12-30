@@ -2240,6 +2240,8 @@ export const OpenDesignApp: React.FC<{
                           normalizedServer.productGraph.prototypeConfig?.architecture &&
                         existing.productGraph.prototypeConfig?.entryFilePath ===
                           normalizedServer.productGraph.prototypeConfig?.entryFilePath &&
+                        existing.productGraph.prototypeConfig?.allowExternalAssets ===
+                          normalizedServer.productGraph.prototypeConfig?.allowExternalAssets &&
                         existing.productGraph.wireframeConfig?.device ===
                           normalizedServer.productGraph.wireframeConfig?.device &&
                         existing.productGraph.wireframeConfig?.layout ===
@@ -6534,6 +6536,7 @@ export const OpenDesignApp: React.FC<{
         productGraph: {
           ...latest.productGraph,
           prototypeConfig: {
+            ...(latest.productGraph.prototypeConfig || {}),
             architecture: latest.productGraph.prototypeConfig?.architecture || 'auto',
             entryFilePath: filePath,
           },
@@ -6561,6 +6564,12 @@ export const OpenDesignApp: React.FC<{
           'entryFilePath' in patch
             ? patch.entryFilePath?.trim() || undefined
             : normalized.productGraph.prototypeConfig?.entryFilePath;
+        const nextAllowExt =
+          'allowExternalAssets' in patch
+            ? typeof patch.allowExternalAssets === 'boolean'
+              ? patch.allowExternalAssets
+              : undefined
+            : normalized.productGraph.prototypeConfig?.allowExternalAssets;
         return normalizeProjectScreens({
           ...normalized,
           productGraph: {
@@ -6568,6 +6577,9 @@ export const OpenDesignApp: React.FC<{
             prototypeConfig: {
               architecture: mergedArch,
               ...(nextEntry ? { entryFilePath: nextEntry } : {}),
+              ...(typeof nextAllowExt === 'boolean'
+                ? { allowExternalAssets: nextAllowExt }
+                : {}),
             },
           },
         });
@@ -9841,7 +9853,9 @@ export const OpenDesignApp: React.FC<{
 
       autoHealedRequestIdsRef.current.add(requestId);
       const loc = localeRef.current === 'en' ? 'en' : 'zh';
-      const heal = formatSelfHealPromptFromTelemetry(filePath, telemetry, loc);
+      const heal = formatSelfHealPromptFromTelemetry(filePath, telemetry, loc, {
+        allowExternalAssets: Boolean(proj.productGraph.prototypeConfig?.allowExternalAssets),
+      });
       void runAgentStream(proj, {
         stageOverride: 'prototype',
         isAutoHealPass: true,

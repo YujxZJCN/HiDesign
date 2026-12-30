@@ -3099,7 +3099,9 @@ export function buildPrototypeStageSystemRules(
     `  * If you use multi-page navigation via data-nav-target="<file>.html", you MUST create every referenced .html file via write_html in the same run; otherwise implement instant in-page view/tab/drawer switching so 100% of buttons respond immediately!`,
     `- CAPABILITY-DRIVEN DATA & INTERACTIVITY (ADAPTIVE TO DOMAIN):`,
     `  * Populate authentic, domain-specific ${opts.locale === 'en' ? 'English' : 'Chinese'} copy and an item count appropriate to the product's natural density (a focused utility or single-record workspace may show 1–4 items; a list, schedule, feed, or catalog may show 5–10 realistic records — never pad with filler items to hit an arbitrary quota).`,
-    `  * Use bespoke inline SVG icons, diagrams, or domain visuals only where they clarify the product; NEVER rely on external image, audio, script, or icon-font CDN URLs that are blocked by the sandbox or break offline.`,
+    opts.prototypeConfig?.allowExternalAssets
+      ? `  * EXTERNAL CDN & ASSET SANDBOX ESCAPE HATCH ENABLED (\`allowExternalAssets: true\`): This project's sandbox CSP explicitly permits external HTTPS scripts/modules (\`<script src="https://...">\`, \`<script type="importmap">\`, \`<script type="module">\`, e.g. \`Phaser\`, \`PixiJS\`, \`Three.js\`), external HTTPS stylesheets, and HTTPS image/audio/binary fetches when needed by the domain, while still preferring clean inline SVG icons for standard UI controls.`
+      : `  * Use bespoke inline SVG icons, diagrams, or domain visuals only where they clarify the product; NEVER rely on external image, audio, script, or icon-font CDN URLs that are blocked by the sandbox or break offline.`,
     `- WEB FONTS, ARTISTIC TYPOGRAPHY & MULTI-PAGE FONT CONSISTENCY:`,
     `  * HiDesign's prototype sandbox CSP natively permits webfont stylesheets from \`https://fonts.googleapis.com\` (as well as \`https://fonts.bunny.net\`, \`https://use.typekit.net\`, and \`https://fonts.font.im\`). Load web fonts via \`<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=...&display=swap">\` inside \`<head>\` (if using CSS \`@import\`, it MUST sit at the very top of \`<style>\` before \`:root\`).`,
     `  * Whenever the user asks for an artistic, calligraphic, handwritten, editorial, signage, or rounded typeface (e.g. "艺术字体", "手写体", "毛笔字", "招牌字", "圆体", "复古衬线") OR the active Design System specifies open-source web fonts, load a genuine Google Font rather than relying solely on plain OS Kaiti/Songti: e.g. Chinese expressive faces \`Ma Shan Zheng\` (马善政毛笔书), \`ZCOOL XiaoWei\` (站酷小薇体 — refined artistic signage), \`ZCOOL KuaiLe\` (站酷快乐体 — playful rounded signage), \`ZCOOL QingKe HuangYou\` (站酷庆科黄油体), \`LXGW WenKai TC\` (霞鹜文楷), \`Long Cang\` (龙藏体), \`Zhi Mang Xing\` (志莽行书), \`Liu Jian Mao Cao\` (流江毛草), \`Noto Serif SC\` (思源宋体 400/600/700); Latin faces \`Fraunces\`, \`Playfair Display\`, \`Newsreader\`, \`Source Serif 4\`, \`Syne\`, \`Bricolage Grotesque\`, \`Space Grotesk\`, \`Plus Jakarta Sans\`, \`Nunito\`, \`Fredoka\`, \`Mona Sans\`, \`Geist\`, \`Inter\`, \`JetBrains Mono\`.`,
@@ -6486,9 +6488,14 @@ export async function streamCloudDesignAgent(
                         : Object.keys(next.files).length > 0
                           ? resolveEntryScreenFilePath(next)
                           : undefined;
+                  const existingAllowExt =
+                    next.productGraph.prototypeConfig?.allowExternalAssets;
                   next.productGraph.prototypeConfig = {
                     architecture: normalizedArch,
                     ...(resolvedEntry ? { entryFilePath: resolvedEntry } : {}),
+                    ...(typeof existingAllowExt === 'boolean'
+                      ? { allowExternalAssets: existingAllowExt }
+                      : {}),
                   };
                   actionsTaken.push(`切换页面架构策略为「${archLabels[normalizedArch]}」`);
                   emit({ type: 'project_update', project: next });
@@ -7540,6 +7547,7 @@ export async function streamCloudDesignAgent(
           const currentArch = normalizePrototypeArchitecture(
             next.productGraph.prototypeConfig?.architecture
           );
+          const existingAllowExt = next.productGraph.prototypeConfig?.allowExternalAssets;
           if (
             finalFileCount === 1 &&
             shouldSyncSinglePageArchitecture(request.prompt) &&
@@ -7548,6 +7556,9 @@ export async function streamCloudDesignAgent(
             next.productGraph.prototypeConfig = {
               architecture: 'single-spa',
               entryFilePath: resolveEntryScreenFilePath(next),
+              ...(typeof existingAllowExt === 'boolean'
+                ? { allowExternalAssets: existingAllowExt }
+                : {}),
             };
             actionsTaken.push('已同步页面架构策略为「单文件 SPA」');
             archSynced = true;
@@ -7559,6 +7570,9 @@ export async function streamCloudDesignAgent(
             next.productGraph.prototypeConfig = {
               architecture: 'multi-page',
               entryFilePath: resolveEntryScreenFilePath(next),
+              ...(typeof existingAllowExt === 'boolean'
+                ? { allowExternalAssets: existingAllowExt }
+                : {}),
             };
             actionsTaken.push('已同步页面架构策略为「多页面流程」');
             archSynced = true;

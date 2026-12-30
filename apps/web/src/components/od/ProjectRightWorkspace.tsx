@@ -116,6 +116,7 @@ import {
   getDesignSystemSourceShortBadge,
   getTweaksThemePolarity,
   getWorkspaceRoleLabel,
+  isFullscreenOrCanvasGamePrototypeHtml,
   isLegacyMobileFlowSlug,
   lintProjectAntiSlop,
   normalizeProjectScreens,
@@ -130,6 +131,8 @@ import {
   resolveWireframeConfig,
   sanitizeIdeaSurfaceForDisplay,
   scanPrototypeScreenLinks,
+  shouldRunMobile390FirstFrameProbe,
+  shouldSuppressHostPrototypeHistoryHotkey,
   STAGE_META,
   threeWayMergeText,
   WIREFRAME_DEVICE_OPTIONS,
@@ -3158,6 +3161,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
   const iframeReloadRevByFileRef = useRef<Map<string, number>>(new Map());
   const warmSrcDocProjectIdRef = useRef<string>(project.id);
   const warmSrcDocPopstateRef = useRef<number>(popstateEpoch);
+  const warmSrcDocAllowExtRef = useRef<boolean>(allowExternalPrototypeAssets);
   useEffect(() => {
     if (!keepWarmPreviewPoolMounted) {
       inPlaceSyncedByFileRef.current.clear();
@@ -3172,6 +3176,19 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       inPlaceMap.clear();
       iframeReloadRevByFileRef.current.clear();
       warmSrcDocProjectIdRef.current = project.id;
+      warmSrcDocAllowExtRef.current = allowExternalPrototypeAssets;
+    }
+    if (warmSrcDocAllowExtRef.current !== allowExternalPrototypeAssets) {
+      warmSrcDocAllowExtRef.current = allowExternalPrototypeAssets;
+      const keysToBump = new Set<string>([...cache.keys(), ...inPlaceMap.keys()]);
+      for (const fpKey of keysToBump) {
+        iframeReloadRevByFileRef.current.set(
+          fpKey,
+          (iframeReloadRevByFileRef.current.get(fpKey) || 0) + 1
+        );
+      }
+      cache.clear();
+      inPlaceMap.clear();
     }
     const popstateAdvanced = warmSrcDocPopstateRef.current !== popstateEpoch;
     if (popstateAdvanced) {
@@ -3315,6 +3332,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     agentBusy,
     popstateEpoch,
     navEnvRev,
+    allowExternalPrototypeAssets,
   ]);
 
   const isDarkPreviewSurface =
@@ -3453,12 +3471,17 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     pushLatestStreamingHtmlToIframe();
   }, [pushLatestStreamingHtmlToIframe]);
 
-  // First-frame post-generation sandbox telemetry coordinator (live frame + hidden 390px mobile media-query frame)
+  // First-frame post-generation sandbox telemetry coordinator (live frame + conditional hidden 390px mobile media-query frame)
   const onFirstFrameTelemetryRef = useRef(onFirstFrameTelemetry);
   onFirstFrameTelemetryRef.current = onFirstFrameTelemetry;
+  const auditProjectRef = useRef(project);
+  auditProjectRef.current = project;
+  const auditViewportRef = useRef(viewport);
+  auditViewportRef.current = viewport;
   const pendingAuditSessionRef = useRef<{
     baseRequestId: string;
     filePath: string;
+    skipMobile390?: boolean;
     primary?: PrototypeFirstFrameTelemetry;
     mobile390?: PrototypeFirstFrameTelemetry;
     settled: boolean;
@@ -3522,7 +3545,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     } else {
       return;
     }
-    if (sess.primary && sess.mobile390) {
+    if (sess.primary && (sess.skipMobile390 || sess.mobile390)) {
       finalizePendingAuditSession();
     }
   };
@@ -3545,21 +3568,32 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     if (pendingAuditSessionRef.current?.baseRequestId === reqId) return;
     cancelPendingAuditSession();
 
+    const runMobileProbe = shouldRunMobile390FirstFrameProbe(
+      auditProjectRef.current,
+      targetFp,
+      { activeViewport: auditViewportRef.current }
+    );
+
     const session: NonNullable<typeof pendingAuditSessionRef.current> = {
       baseRequestId: reqId,
       filePath: targetFp,
+      skipMobile390: !runMobileProbe,
       settled: false,
       kickTimers: [],
       timer: null,
     };
     pendingAuditSessionRef.current = session;
 
-    // Mount offscreen 390x844 real-viewport mobile overflow probe
-    setActiveMobileProbe({
-      requestId: `${reqId}:mobile390`,
-      filePath: targetFp,
-      srcDoc: targetWarm.srcDoc,
-    });
+    // Mount offscreen 390x844 real-viewport mobile overflow probe only when mobile narrow-screen adaptation applies
+    if (runMobileProbe) {
+      setActiveMobileProbe({
+        requestId: `${reqId}:mobile390`,
+        filePath: targetFp,
+        srcDoc: targetWarm.srcDoc,
+      });
+    } else {
+      setActiveMobileProbe(null);
+    }
 
     const postPrimaryAuditRequest = () => {
       if (session.settled || session.primary) return;
@@ -3961,9 +3995,42 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       if (
         (e.metaKey || e.ctrlKey) &&
         !e.altKey &&
-        (keyLower === 'z' || (e.ctrlKey && !e.metaKey && !e.shiftKey && keyLower === 'y'))
+        (keyLower === 'z' || (!e.shiftKey && keyLower === 'y'))
       ) {
-        if (inEditableField && !isNonTextInput && !inManualEditPanel) return;
+        const activeEl =
+          typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null;
+        const docWithWebkitFs =
+          typeof document !== 'undefined'
+            ? (document as Document & { webkitFullscreenElement?: Element | null })
+            : null;
+        if (
+          shouldSuppressHostPrototypeHistoryHotkey({
+            defaultPrevented: e.defaultPrevented,
+            editMode,
+            deckMode,
+            flowCanvasMode,
+            drawOverlayOpen,
+            hasOpenModalDialog:
+              typeof document !== 'undefined' &&
+              Boolean(document.querySelector('[role="dialog"][aria-modal="true"]')),
+            hasPointerLockOrFullscreen: Boolean(
+              docWithWebkitFs &&
+                (docWithWebkitFs.pointerLockElement ||
+                  docWithWebkitFs.fullscreenElement ||
+                  docWithWebkitFs.webkitFullscreenElement)
+            ),
+            inManualEditPanel,
+            inEditableField,
+            isNonTextInput,
+            targetTagName: target?.tagName || null,
+            activeElementTagName: activeEl?.tagName || null,
+            targetInsideCanvas: Boolean(target?.closest?.('canvas')),
+            activeElementInsideCanvas: Boolean(activeEl?.closest?.('canvas')),
+            isCanvasGameHtml: isFullscreenOrCanvasGamePrototypeHtml(rawHtml),
+          })
+        ) {
+          return;
+        }
         const isRedo = keyLower === 'y' || e.shiftKey;
         if (inManualEditPanel) {
           // Always suppress browser-native per-input undo/redo inside ManualEditPanel so hitting
@@ -4039,6 +4106,9 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     showCode,
     inspectMetaFile,
     editMode,
+    deckMode,
+    flowCanvasMode,
+    drawOverlayOpen,
     selectedEditTarget,
     codeDraft,
     rawHtml,
@@ -10669,7 +10739,8 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                           key={`${project.id}::${fp}::${popstateEpoch}::${entry.reloadRev}`}
                           ref={getIframeRefCallback(fp)}
                           title={`${project.name}-${fp}`}
-                          sandbox="allow-scripts allow-forms"
+                          sandbox="allow-scripts allow-forms allow-pointer-lock"
+                          allow="fullscreen"
                           srcDoc={entry.srcDoc}
                           onLoad={(e) => {
                             syncIframeRuntime(e.currentTarget.contentWindow, fp);
@@ -11427,11 +11498,12 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
             </div>
             <div className="od-safe-deck-stage relative flex min-h-0 flex-1 items-center justify-center p-5">
               <iframe
-                key={`deck-${project.id}-${activeFilePath}-${navEnvRev}`}
+                key={`deck-${project.id}-${activeFilePath}-${navEnvRev}-${allowExternalPrototypeAssets ? 'ext1' : 'ext0'}`}
                 ref={deckIframeRef}
                 title={`deck-${activeFilePath}`}
                 srcDoc={deckSrcDoc}
-                sandbox="allow-scripts allow-forms"
+                sandbox="allow-scripts allow-forms allow-pointer-lock"
+                allow="fullscreen"
                 className={`h-full w-full border border-white/10 ${previewSurfaceBgClass} shadow-2xl transition-[max-width,border-radius] duration-200 ${
                   viewport === 'mobile'
                     ? 'max-w-[390px] rounded-[18px]'
