@@ -872,7 +872,7 @@ async function handleMcpRpcRequest(
       },
       serverInfo: {
         name: 'hidesign-mcp-handoff',
-        version: '0.3.0',
+        version: '0.3.1',
       },
       instructions:
         'HiDesign Live MCP Handoff Server. Use list_projects, get_project_handoff, get_design_tokens, and get_screen_dom to inspect specs/tokens/DOM; use update_screen_html, patch_screen_element, and resolve_review_feedback to sync updates back to HiDesign.',
@@ -1509,7 +1509,7 @@ export async function GET(request: Request) {
       protocolVersion: MCP_PROTOCOL_VERSION,
       serverInfo: {
         name: 'hidesign-mcp-handoff',
-        version: '0.3.0',
+        version: '0.3.1',
       },
       workspace: {
         id: authed.user.workspaceId,

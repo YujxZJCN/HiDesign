@@ -242,7 +242,7 @@ export async function startLocalMcpServer(
               },
               serverInfo: {
                 name: 'hidesign-local-mcp',
-                version: '0.3.0',
+                version: '0.3.1',
               },
             },
           },
