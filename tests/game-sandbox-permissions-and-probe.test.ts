@@ -1098,6 +1098,26 @@ test('Fix 2: Preview, Deck, Share, Version Studio, and Interactive Bundle iframe
     true,
     'Descendant inside [data-hidesign-hotkey-capture="true"] marked capturesHotkeys=true must be recognized'
   );
+  assert.equal(
+    isEditTargetCanvasOrHotkeyCapture({
+      tagName: 'span',
+      attributes: {},
+      ancestors: [{ tagName: 'div', attributes: { 'data-hidesign-hotkey-capture': 'true' } }],
+    }),
+    true,
+    'Descendant whose ancestor carries data-hidesign-hotkey-capture="true" must be recognized even without precomputed capturesHotkeys'
+  );
+  assert.equal(
+    shouldSuppressHostPrototypeHistoryHotkey({
+      editMode: false,
+      activeElementTagName: 'DIV',
+      targetTagName: 'DIV',
+      isCanvasGameHtml: true,
+      selectedEditTarget: { tagName: 'canvas', attributes: {} },
+    }),
+    false,
+    'Stale selectedEditTarget when Direct Edit is OFF (editMode === false) must never block host stage Undo/Redo'
+  );
 
   // (a) Game page with Direct Edit ON: selecting or interacting with non-<canvas> HUD DOM elements
   //     (including pressing Cmd/Ctrl+Z right after deleting HUD <h1> when selectedEditTarget becomes null)
@@ -1195,6 +1215,16 @@ test('Fix 2: Preview, Deck, Share, Version Studio, and Interactive Bundle iframe
     prwSrc,
     /msg\.type === 'od-edit-canvas-focus'/,
     'ProjectRightWorkspace message bridge must track od-edit-canvas-focus transitions per screen'
+  );
+  assert.match(
+    prwSrc,
+    /selectedEditTargetFileKeyRef/,
+    'ProjectRightWorkspace must scope selectedEditTarget ownership to the active screen fileKey across warm multi-screen switches'
+  );
+  assert.match(
+    prwSrc,
+    /canvasFocused:\s*trackedCanvasFocused/,
+    'ProjectRightWorkspace syncIframeRuntime must preserve tracked per-screen canvasFocused across Undo/Redo iframe reloads'
   );
 });
 
@@ -2096,6 +2126,8 @@ test('Real Headless Chromium E2E: Direct Edit (editMode: true) coexistence on a 
     const ctx = cv.getContext('2d');
     ctx.fillStyle = '#0f6';
     ctx.fillRect(20, 20, 60, 60);
+    // Real HTML5 keyboard games auto-focus <canvas tabindex="0"> on startup AND often attach capture-phase keydown listeners
+    cv.focus();
     window.__GAME_CAPTURED_KEYS__ = [];
     window.addEventListener('keydown', (ev) => {
       if (!ev.defaultPrevented) {
@@ -2104,9 +2136,18 @@ test('Real Headless Chromium E2E: Direct Edit (editMode: true) coexistence on a 
           ev.metaKey ? 'meta' : '',
           ev.shiftKey ? 'shift' : '',
         ].filter(Boolean).join('+');
-        window.__GAME_CAPTURED_KEYS__.push((mods ? mods + '+' : '') + ev.key);
+        const combo = (mods ? mods + '+' : '') + ev.key;
+        window.__GAME_CAPTURED_KEYS__.push(combo);
+        const lower = String(ev.key || '').toLowerCase();
+        if (
+          ev.key === 'Delete' ||
+          ev.key === 'Backspace' ||
+          ((ev.ctrlKey || ev.metaKey) && (lower === 'z' || lower === 'y' || lower === 'd'))
+        ) {
+          ev.preventDefault();
+        }
       }
-    });
+    }, true);
     window.addEventListener('message', (ev) => {
       if (!ev.data || typeof ev.data !== 'object') return;
       if (ev.data.type === '__TEST_CLEAR_GAME_KEYS__') {
@@ -2167,7 +2208,8 @@ test('Real Headless Chromium E2E: Direct Edit (editMode: true) coexistence on a 
     injectHiDesignPreviewBridges(stampSourceIds(html), {
       allowExternalAssets: true,
       alreadyStamped: true,
-      editModeEnabled: editMode,
+      // Mirror ProjectRightWorkspace.tsx: srcDoc mounts with editModeEnabled: false and enables Direct Edit via onLoad syncIframeRuntime
+      editModeEnabled: false,
       filePath: 'index.html',
     });
 
@@ -2246,6 +2288,7 @@ test('Real Headless Chromium E2E: Direct Edit (editMode: true) coexistence on a 
 
     frame.addEventListener('load', () => {
       window.__FRAME_LOAD_SEQ__ += 1;
+      enqueueRpc({ source: 'iframe-onload' });
     });
     frame.srcdoc = ${JSON.stringify(buildPreviewSrcDoc(rawHtml)).replace(/</g, '\\u003c')};
 
@@ -2385,6 +2428,7 @@ test('Real Headless Chromium E2E: Direct Edit (editMode: true) coexistence on a 
       });
       req.on('end', () => {
         const payload = JSON.parse(body) as
+          | { source: 'iframe-onload' }
           | { source: 'iframe-message'; msg: Record<string, unknown> }
           | {
               source: 'host-keydown';
@@ -2400,7 +2444,27 @@ test('Real Headless Chromium E2E: Direct Edit (editMode: true) coexistence on a 
             };
         let commands: IframeSyncCommand[] = [];
 
-        if (payload.source === 'iframe-message') {
+        if (payload.source === 'iframe-onload') {
+          commands = [
+            {
+              kind: 'post',
+              payload: {
+                type: 'od-edit-mode',
+                enabled: editMode,
+                inspectOnly: false,
+                ...(typeof iframeCanvasFocused === 'boolean'
+                  ? { canvasFocused: iframeCanvasFocused }
+                  : {}),
+              },
+            },
+            {
+              kind: 'post',
+              payload: selectedEditTarget
+                ? { type: 'od-edit-selected-target', id: selectedEditTarget.id, emitSelect: true }
+                : { type: 'od-edit-selected-target', id: null },
+            },
+          ];
+        } else if (payload.source === 'iframe-message') {
           const msg = payload.msg;
           if (msg.type === 'od-edit-targets' && Array.isArray(msg.targets)) {
             for (const item of msg.targets as ManualEditTarget[]) {
@@ -2656,7 +2720,11 @@ test('Real Headless Chromium E2E: Direct Edit (editMode: true) coexistence on a 
         await waitForIdle('clickHostAt');
       };
 
-      const clickIframeAt = async (localX: number, localY: number) => {
+      const clickIframeAt = async (
+        localX: number,
+        localY: number,
+        opts?: { shift?: boolean }
+      ) => {
         await evalInHost(`document.getElementById('preview-frame').focus()`);
         const iframeWsUrl = await getIframeTargetWsUrl();
         const iws = new WebSocket(iframeWsUrl);
@@ -2679,6 +2747,7 @@ test('Real Headless Chromium E2E: Direct Edit (editMode: true) coexistence on a 
         try {
           const rx = Math.round(localX);
           const ry = Math.round(localY);
+          const modifiers = opts?.shift ? 8 : 0;
           await sendToIframe(1, 'Input.dispatchMouseEvent', {
             type: 'mousePressed',
             x: rx,
@@ -2686,6 +2755,7 @@ test('Real Headless Chromium E2E: Direct Edit (editMode: true) coexistence on a 
             button: 'left',
             buttons: 1,
             clickCount: 1,
+            modifiers,
           });
           await sendToIframe(2, 'Input.dispatchMouseEvent', {
             type: 'mouseReleased',
@@ -2694,6 +2764,7 @@ test('Real Headless Chromium E2E: Direct Edit (editMode: true) coexistence on a 
             button: 'left',
             buttons: 0,
             clickCount: 1,
+            modifiers,
           });
         } finally {
           iws.close();
@@ -2898,13 +2969,26 @@ test('Real Headless Chromium E2E: Direct Edit (editMode: true) coexistence on a 
       assert.equal(snap.domCounts.h1Text, 'STARFIGHTER');
       assert.equal(rawHtml.includes('STARFIGHTER'), true);
 
-      // Phase 5: Immediate Ctrl+Y (Redo) & Ctrl+Z (Undo) while focus moved to host stage after Undo reload
+      // Phase 5: Immediate Ctrl+Y (Redo) & Ctrl+Z (Undo) both on host stage AND directly inside the reloaded iframe
+      //          (verifies startup cv.focus() during Undo reload did NOT hijack canvasInteractionFocused back to true!)
+      assert.equal(
+        iframeCanvasFocused,
+        false,
+        'Undo reload on a game calling cv.focus() on startup must preserve iframeCanvasFocused === false via syncIframeRuntime'
+      );
+      await evalInHost(`document.getElementById('preview-frame').focus()`);
       await pressKey({ key: 'y', code: 'KeyY', vk: 89, ctrl: true });
       snap = await getCoords();
-      assert.equal(snap.domCounts.h1, 0, 'Ctrl+Y must redo the HUD <h1> deletion');
+      assert.equal(snap.domCounts.h1, 0, 'Ctrl+Y inside reloaded iframe must redo the HUD <h1> deletion despite startup cv.focus()');
+      await evalInHost(`document.getElementById('preview-frame').focus()`);
       await pressKey({ key: 'z', code: 'KeyZ', vk: 90, ctrl: true });
       snap = await getCoords();
-      assert.equal(snap.domCounts.h1, 1, 'Ctrl+Z must restore HUD <h1> again');
+      assert.equal(snap.domCounts.h1, 1, 'Ctrl+Z inside reloaded iframe must restore HUD <h1> again');
+      assert.deepEqual(
+        snap.gameKeys,
+        [],
+        'Pre-author keyboard guard must prevent capture-phase game keydown listeners from intercepting HUD Delete/Undo/Redo'
+      );
 
       // Phase 6: Click HUD <button> -> press Backspace to delete -> press Ctrl+Z to undo
       await clickIframeAt(snap.hudButton!.x, snap.hudButton!.y);
@@ -2915,6 +2999,35 @@ test('Real Headless Chromium E2E: Direct Edit (editMode: true) coexistence on a 
       await pressKey({ key: 'z', code: 'KeyZ', vk: 90, ctrl: true });
       snap = await getCoords();
       assert.equal(snap.domCounts.buttons, 2, 'Immediate Ctrl+Z after deleting HUD <button> must restore it');
+
+      // Phase 6b: Multi-select Shift+Click toggle-off (<h1 selected> -> Shift+Click <canvas> -> Shift+Click <canvas> again to remove <canvas>)
+      //           must restore canvasInteractionFocused === false, blur <canvas>, and keep HUD <h1> Delete + Ctrl+Z working!
+      await clickIframeAt(snap.hudTitle!.x, snap.hudTitle!.y);
+      assert.equal(selectedEditTarget?.tagName, 'h1');
+      assert.equal(iframeCanvasFocused, false);
+      await clickIframeAt(snap.arenaCanvas!.x, snap.arenaCanvas!.y, { shift: true });
+      assert.equal(selectedEditTarget?.tagName, 'canvas');
+      assert.equal(iframeCanvasFocused, true);
+      await clickIframeAt(snap.arenaCanvas!.x, snap.arenaCanvas!.y, { shift: true });
+      assert.equal(selectedEditTarget?.tagName, 'h1');
+      assert.equal(
+        iframeCanvasFocused,
+        false,
+        'Shift+Click toggling <canvas> OFF from multi-selection must sync canvasInteractionFocused back to false'
+      );
+      snap = await getCoords();
+      assert.notEqual(
+        snap.iframeActiveTag,
+        'CANVAS',
+        'Shift+Click toggling <canvas> OFF must blur <canvas tabindex="0">'
+      );
+      await clearGameKeys();
+      await pressKey({ key: 'Delete', code: 'Delete', vk: 46 });
+      snap = await getCoords();
+      assert.equal(snap.domCounts.h1, 0, 'HUD <h1> Delete must work right after Shift+Click unselects <canvas>');
+      await pressKey({ key: 'z', code: 'KeyZ', vk: 90, ctrl: true });
+      snap = await getCoords();
+      assert.equal(snap.domCounts.h1, 1, 'Ctrl+Z must restore HUD <h1> after Shift+Click toggle-off Delete');
 
       // Phase 7: Click <canvas> again (with non-empty undoStack), press Escape (deselecting <canvas> via od-edit-selected-target id=null),
       //          and press Ctrl+Z inside the game -> Ctrl+Z must STILL belong to the game and NOT undo HUD history!
@@ -2944,3 +3057,532 @@ test('Real Headless Chromium E2E: Direct Edit (editMode: true) coexistence on a 
     await fs.rm(profileDir, { recursive: true, force: true }).catch(() => undefined);
   }
 });
+
+test(
+  'Real Live Next.js Production Server (RUN_CHROME_E2E=1): mounted <ProjectRightWorkspace /> multi-screen warm-iframe <canvas> + HUD Direct Edit coexistence across arena.html <-> settings.html',
+  { skip: process.env.RUN_CHROME_E2E !== '1' },
+  async () => {
+    const chromeBin = findChromeBinary();
+    assert.ok(chromeBin, 'Expected Chrome/Chromium binary when RUN_CHROME_E2E=1');
+    assert.ok(
+      fsSync.existsSync(path.join(ROOT, 'apps/web/.next/BUILD_ID')),
+      'Expected apps/web/.next/BUILD_ID (run `npm run build` before RUN_CHROME_E2E=1)'
+    );
+
+    const arenaHtml = `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <style>
+    body { margin: 0; background: #101218; color: #fff; font-family: sans-serif; }
+    .hud { padding: 16px; display: flex; align-items: center; gap: 16px; background: #1e2230; }
+    #hud-title { margin: 0; padding: 6px 10px; font-size: 22px; }
+    .hud-btn { padding: 8px 16px; font-size: 14px; }
+    #arena { display: block; width: 460px; height: 280px; background: #0a2540; }
+  </style>
+</head>
+<body>
+  <div class="hud">
+    <h1 id="hud-title">ARENA HUD</h1>
+    <button id="hud-pause" class="hud-btn" type="button">PAUSE</button>
+  </div>
+  <canvas id="arena" tabindex="0" width="460" height="280"></canvas>
+  <script>
+    const cv = document.getElementById('arena');
+    const ctx = cv.getContext('2d');
+    ctx.fillStyle = '#22c55e';
+    ctx.fillRect(24, 24, 80, 80);
+    cv.focus();
+    window.__ARENA_KEYS__ = [];
+    window.addEventListener('keydown', (ev) => {
+      if (!ev.defaultPrevented) {
+        const mods = [ev.ctrlKey ? 'ctrl' : '', ev.metaKey ? 'meta' : '', ev.shiftKey ? 'shift' : ''].filter(Boolean).join('+');
+        window.__ARENA_KEYS__.push((mods ? mods + '+' : '') + ev.key);
+        const lower = String(ev.key || '').toLowerCase();
+        if (ev.key === 'Delete' || ev.key === 'Backspace' || ((ev.ctrlKey || ev.metaKey) && (lower === 'z' || lower === 'y' || lower === 'd'))) {
+          ev.preventDefault();
+        }
+      }
+    }, true);
+    function tick() { requestAnimationFrame(tick); }
+    tick();
+  </script>
+</body>
+</html>`;
+
+    const settingsHtml = `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <style>
+    body { margin: 0; padding: 24px; background: #18181b; color: #fafafa; font-family: sans-serif; }
+    #settings-title { margin: 0 0 16px; padding: 6px 10px; font-size: 24px; }
+    #save-settings { padding: 10px 18px; font-size: 14px; }
+  </style>
+</head>
+<body>
+  <main class="settings-panel">
+    <h1 id="settings-title">AUDIO SETTINGS</h1>
+    <button id="save-settings" type="button">APPLY</button>
+  </main>
+</body>
+</html>`;
+
+    const tmpDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hd-live-next-game-hud-data-'));
+    const profileDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hd-live-next-game-hud-chrome-'));
+    const [nextPort, cdpPort] = await Promise.all([getFreePort(), getFreePort()]);
+
+    const seeded = makeBaseProject({
+      id: 'proj-live-multi-screen-game',
+      slug: 'starfighter-live-multi-screen',
+      name: 'Starfighter Multi-Screen Live E2E',
+      activeStage: 'prototype',
+      activeScreenFilePath: 'arena.html',
+      files: {
+        'arena.html': arenaHtml,
+        'settings.html': settingsHtml,
+      },
+      productGraph: {
+        brief: '桌面游戏 Arena + Settings 双屏验证',
+        activeTensionId: '',
+        tensionCards: [],
+        genuiSurfaces: [],
+        designSystemSlug: 'linear',
+        wireframeTemplateSlug: 'wireframe-sketch',
+        prototypeTemplateSlug: 'web-prototype',
+        tweaks: { densityScale: 1, fontMood: 'design-system', darkMode: true },
+        wireframeConfig: { device: 'desktop', layout: 'flow' },
+        prototypeConfig: {
+          architecture: 'multi-file',
+          entryFilePath: 'arena.html',
+          allowExternalAssets: true,
+        },
+        screens: [
+          {
+            id: 'scr-arena',
+            code: '01',
+            title: 'Arena',
+            route: '/arena',
+            filePath: 'arena.html',
+            purpose: 'Playable canvas arena',
+          },
+          {
+            id: 'scr-settings',
+            code: '02',
+            title: 'Settings',
+            route: '/settings',
+            filePath: 'settings.html',
+            purpose: 'Audio settings',
+          },
+        ],
+      },
+    });
+    await fs.writeFile(
+      path.join(tmpDataDir, 'projects.json'),
+      JSON.stringify({ projects: [seeded] }, null, 2),
+      'utf8'
+    );
+
+    const nextProc = spawn(
+      process.execPath,
+      ['server.mjs', '--prod', '--port', String(nextPort)],
+      {
+        cwd: path.join(ROOT, 'apps/web'),
+        env: {
+          ...process.env,
+          NODE_ENV: 'production',
+          NODE_OPTIONS: '--no-experimental-webstorage',
+          HIDESIGN_DATA_DIR: tmpDataDir,
+          HIDESIGN_AUTH_MODE: 'none',
+        },
+        stdio: 'ignore',
+      }
+    );
+
+    let chromeProc: ReturnType<typeof spawn> | null = null;
+    try {
+      let serverReady = false;
+      for (let i = 0; i < 80; i += 1) {
+        try {
+          const r = await fetch(`http://127.0.0.1:${nextPort}/api/health`);
+          if (r.ok) {
+            serverReady = true;
+            break;
+          }
+        } catch {
+          // wait
+        }
+        await new Promise((r) => setTimeout(r, 120));
+      }
+      assert.ok(serverReady, 'Next.js production server failed to become ready');
+
+      chromeProc = spawn(
+        chromeBin,
+        [
+          '--headless=new',
+          '--disable-gpu',
+          '--no-first-run',
+          '--no-default-browser-check',
+          '--no-proxy-server',
+          '--window-size=1440,920',
+          ...(process.platform === 'linux' ? ['--no-sandbox', '--disable-dev-shm-usage'] : []),
+          `--remote-debugging-port=${cdpPort}`,
+          `--user-data-dir=${profileDir}`,
+          `http://127.0.0.1:${nextPort}/p/${encodeURIComponent(seeded.id)}?stage=prototype`,
+        ],
+        { stdio: 'ignore' }
+      );
+
+      let wsUrl = '';
+      for (let i = 0; i < 60; i += 1) {
+        try {
+          const list = (await fetch(`http://127.0.0.1:${cdpPort}/json/list`).then((r) =>
+            r.json()
+          )) as Array<{ type?: string; webSocketDebuggerUrl?: string }>;
+          const page = list.find((it) => it.type === 'page' && it.webSocketDebuggerUrl);
+          if (page?.webSocketDebuggerUrl) {
+            wsUrl = page.webSocketDebuggerUrl;
+            break;
+          }
+        } catch {
+          // wait
+        }
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      assert.ok(wsUrl, 'Failed to connect to Headless Chrome page target');
+
+      const ws = new WebSocket(wsUrl);
+      await new Promise<void>((resolve, reject) => {
+        ws.addEventListener('open', () => resolve(), { once: true });
+        ws.addEventListener('error', (e) => reject(e), { once: true });
+      });
+
+      let nextId = 1;
+      const sendCdp = <T = unknown>(
+        method: string,
+        params: Record<string, unknown> = {}
+      ): Promise<T> => {
+        const id = nextId++;
+        return new Promise<T>((resolve, reject) => {
+          const onMsg = (ev: MessageEvent) => {
+            const msg = JSON.parse(String(ev.data)) as {
+              id?: number;
+              error?: { message?: string };
+              result?: T;
+            };
+            if (msg.id !== id) return;
+            ws.removeEventListener('message', onMsg);
+            if (msg.error) reject(new Error(msg.error.message || JSON.stringify(msg.error)));
+            else resolve(msg.result as T);
+          };
+          ws.addEventListener('message', onMsg);
+          ws.send(JSON.stringify({ id, method, params }));
+        });
+      };
+
+      try {
+        await sendCdp('Emulation.setDeviceMetricsOverride', {
+          width: 1440,
+          height: 920,
+          deviceScaleFactor: 1,
+          mobile: false,
+        });
+
+        const evalHost = async <T>(expression: string): Promise<T> => {
+          const res = await sendCdp<{ result?: { value?: T }; exceptionDetails?: unknown }>(
+            'Runtime.evaluate',
+            { expression, returnByValue: true, awaitPromise: true }
+          );
+          if (res?.exceptionDetails) throw new Error(JSON.stringify(res.exceptionDetails));
+          return res?.result?.value as T;
+        };
+
+        const waitForHost = async (label: string, predicateExpr: string) => {
+          for (let i = 0; i < 100; i += 1) {
+            try {
+              const ok = await evalHost<boolean>(`Boolean(${predicateExpr})`);
+              if (ok) return;
+            } catch {
+              // ignore transient navigation
+            }
+            await new Promise((r) => setTimeout(r, 100));
+          }
+          throw new Error(`Timed out waiting for host condition: ${label}`);
+        };
+
+        const evalInIframeMatching = async <T>(
+          predicateExpr: string,
+          evalExpr: string,
+          label: string
+        ): Promise<{ wsUrl: string; value: T }> => {
+          for (let attempt = 0; attempt < 60; attempt += 1) {
+            const list = (await fetch(`http://127.0.0.1:${cdpPort}/json/list`).then((r) =>
+              r.json()
+            )) as Array<{ type?: string; url?: string; webSocketDebuggerUrl?: string }>;
+            const iframes = list.filter(
+              (it) => it.type === 'iframe' && it.url === 'about:srcdoc' && it.webSocketDebuggerUrl
+            );
+            for (const f of [...iframes].reverse()) {
+              const iws = new WebSocket(f.webSocketDebuggerUrl!);
+              try {
+                await new Promise<void>((resolve, reject) => {
+                  iws.addEventListener('open', () => resolve(), { once: true });
+                  iws.addEventListener('error', (e) => reject(e), { once: true });
+                });
+                const evalInFrame = <R>(id: number, expr: string) =>
+                  new Promise<R>((resolve, reject) => {
+                    const onMsg = (ev: MessageEvent) => {
+                      const msg = JSON.parse(String(ev.data)) as {
+                        id?: number;
+                        error?: { message?: string };
+                        result?: { result?: { value?: R }; exceptionDetails?: unknown };
+                      };
+                      if (msg.id !== id) return;
+                      iws.removeEventListener('message', onMsg);
+                      if (msg.error) reject(new Error(msg.error.message));
+                      else if (msg.result?.exceptionDetails) reject(new Error('frame eval err'));
+                      else resolve(msg.result?.result?.value as R);
+                    };
+                    iws.addEventListener('message', onMsg);
+                    iws.send(
+                      JSON.stringify({
+                        id,
+                        method: 'Runtime.evaluate',
+                        params: { expression: expr, returnByValue: true, awaitPromise: true },
+                      })
+                    );
+                  });
+                const matched = await evalInFrame<boolean>(
+                  1,
+                  `Boolean((document.body?.getBoundingClientRect().width || 0) > 100 && (${predicateExpr}))`
+                );
+                if (matched) {
+                  const value = await evalInFrame<T>(2, evalExpr);
+                  return { wsUrl: f.webSocketDebuggerUrl!, value };
+                }
+              } catch {
+                // try next target
+              } finally {
+                iws.close();
+              }
+            }
+            await new Promise((r) => setTimeout(r, 100));
+          }
+          throw new Error(`Timed out locating visible OOPIF for: ${label}`);
+        };
+
+        const clickFrameTarget = async (frameWsUrl: string, x: number, y: number) => {
+          await evalHost(`(() => {
+            const frames = [...document.querySelectorAll('iframe')].filter((el) => {
+              const r = el.getBoundingClientRect();
+              return getComputedStyle(el).display !== 'none' && r.width > 100 && r.height > 100;
+            });
+            frames[frames.length - 1]?.focus();
+          })()`);
+          const iws = new WebSocket(frameWsUrl);
+          await new Promise<void>((resolve, reject) => {
+            iws.addEventListener('open', () => resolve(), { once: true });
+            iws.addEventListener('error', (e) => reject(e), { once: true });
+          });
+          const sendInput = (id: number, params: Record<string, unknown>) =>
+            new Promise<void>((resolve, reject) => {
+              const onMsg = (ev: MessageEvent) => {
+                const msg = JSON.parse(String(ev.data)) as { id?: number; error?: { message?: string } };
+                if (msg.id !== id) return;
+                iws.removeEventListener('message', onMsg);
+                if (msg.error) reject(new Error(msg.error.message));
+                else resolve();
+              };
+              iws.addEventListener('message', onMsg);
+              iws.send(JSON.stringify({ id, method: 'Input.dispatchMouseEvent', params }));
+            });
+          try {
+            await sendInput(1, {
+              type: 'mousePressed',
+              x: Math.round(x),
+              y: Math.round(y),
+              button: 'left',
+              buttons: 1,
+              clickCount: 1,
+            });
+            await sendInput(2, {
+              type: 'mouseReleased',
+              x: Math.round(x),
+              y: Math.round(y),
+              button: 'left',
+              buttons: 0,
+              clickCount: 1,
+            });
+          } finally {
+            iws.close();
+          }
+          await new Promise((r) => setTimeout(r, 140));
+        };
+
+        const pressKey = async (opts: {
+          key: string;
+          code: string;
+          vk: number;
+          ctrl?: boolean;
+        }) => {
+          const modifiers = opts.ctrl ? 2 : 0;
+          await sendCdp('Input.dispatchKeyEvent', {
+            type: 'rawKeyDown',
+            key: opts.key,
+            code: opts.code,
+            windowsVirtualKeyCode: opts.vk,
+            nativeVirtualKeyCode: opts.vk,
+            modifiers,
+          });
+          await sendCdp('Input.dispatchKeyEvent', {
+            type: 'keyUp',
+            key: opts.key,
+            code: opts.code,
+            windowsVirtualKeyCode: opts.vk,
+            nativeVirtualKeyCode: opts.vk,
+            modifiers,
+          });
+          await new Promise((r) => setTimeout(r, 180));
+        };
+
+        // 1. Wait for hydrated ProjectRightWorkspace Stage 3 toolbar & enable Direct Edit ("直改")
+        await waitForHost(
+          'Stage 3 Direct Edit button hydrated',
+          `Boolean(window.__odEarlyHydrated) && Boolean(document.querySelector('button[title="可视化直改"], button[title="Visual Direct Edit"]'))`
+        );
+        await waitForHost(
+          'Direct Edit enabled',
+          `(() => {
+            const btn = document.querySelector('button[title="可视化直改"], button[title="Visual Direct Edit"]');
+            if (!btn) return false;
+            if (btn.getAttribute('aria-pressed') === 'true') return true;
+            btn.click();
+            return btn.getAttribute('aria-pressed') === 'true';
+          })()`
+        );
+
+        const queryArena = () =>
+          evalInIframeMatching<{
+            h1: { x: number; y: number } | null;
+            btn: { x: number; y: number } | null;
+            canvas: { x: number; y: number } | null;
+            counts: { h1: number; buttons: number; canvas: number };
+            selectedIds: string[];
+            gameKeys: string[];
+          }>(
+            `Boolean(document.getElementById('arena')) && document.documentElement.hasAttribute('data-od-edit-mode')`,
+            `(() => {
+              const pt = (el) => {
+                if (!el) return null;
+                const r = el.getBoundingClientRect();
+                return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+              };
+              return {
+                h1: pt(document.querySelector('h1')),
+                btn: pt(document.querySelector('button.hud-btn')),
+                canvas: pt(document.getElementById('arena')),
+                counts: {
+                  h1: document.querySelectorAll('h1').length,
+                  buttons: document.querySelectorAll('button.hud-btn').length,
+                  canvas: document.querySelectorAll('canvas#arena').length,
+                },
+                selectedIds: [...document.querySelectorAll('[data-od-edit-selected]')].map((n) => n.getAttribute('data-od-id') || ''),
+                gameKeys: Array.from(window.__ARENA_KEYS__ || []),
+              };
+            })()`,
+            'arena.html in Direct Edit mode'
+          );
+
+        // 2. On arena.html: duplicate HUD <button> via Ctrl+D, then click <canvas> and verify Ctrl+Z & Delete stay with game
+        let arena = await queryArena();
+        await clickFrameTarget(arena.wsUrl, arena.value.btn!.x, arena.value.btn!.y);
+        await pressKey({ key: 'd', code: 'KeyD', vk: 68, ctrl: true });
+        await waitForHost('ManualEditPanel opened or clone committed', 'true');
+        arena = await queryArena();
+        assert.equal(arena.value.counts.buttons, 2, 'Live React workspace: Ctrl+D on HUD <button> must clone it');
+
+        await evalInIframeMatching(
+          `Boolean(document.getElementById('arena'))`,
+          `window.__ARENA_KEYS__.length = 0`,
+          'clear arena keys'
+        );
+        await clickFrameTarget(arena.wsUrl, arena.value.canvas!.x, arena.value.canvas!.y);
+        await pressKey({ key: 'z', code: 'KeyZ', vk: 90, ctrl: true });
+        await pressKey({ key: 'Delete', code: 'Delete', vk: 46 });
+        arena = await queryArena();
+        assert.equal(arena.value.counts.buttons, 2, 'Live React workspace: Ctrl+Z on <canvas> must NOT undo HUD button clone');
+        assert.equal(arena.value.counts.canvas, 1, 'Live React workspace: Delete on <canvas> must NOT remove <canvas>');
+        assert.deepEqual(arena.value.gameKeys, ['ctrl+z', 'Delete']);
+
+        // Focus host stage outside iframe while <canvas> is selected -> Delete, Ctrl+D, Ctrl+Z must all be suppressed
+        await evalHost(`document.querySelector('[data-prototype-stage="true"]')?.focus()`);
+        await pressKey({ key: 'Delete', code: 'Delete', vk: 46 });
+        await pressKey({ key: 'd', code: 'KeyD', vk: 68, ctrl: true });
+        await pressKey({ key: 'z', code: 'KeyZ', vk: 90, ctrl: true });
+        arena = await queryArena();
+        assert.equal(arena.value.counts.canvas, 1);
+        assert.equal(arena.value.counts.buttons, 2);
+
+        // 3. Switch from arena.html (<canvas> selected!) -> settings.html in warm multi-screen pool
+        await evalHost(`document.querySelector('button[title*="(settings.html)"]').click()`);
+        const querySettings = () =>
+          evalInIframeMatching<{
+            h1: { x: number; y: number } | null;
+            h1Count: number;
+            selectedCount: number;
+          }>(
+            `Boolean(document.querySelector('.settings-panel')) && document.documentElement.hasAttribute('data-od-edit-mode')`,
+            `(() => {
+              const h1 = document.querySelector('h1');
+              const r = h1 ? h1.getBoundingClientRect() : null;
+              return {
+                h1: r ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null,
+                h1Count: document.querySelectorAll('h1').length,
+                selectedCount: document.querySelectorAll('[data-od-edit-selected]').length,
+              };
+            })()`,
+            'settings.html in Direct Edit mode'
+          );
+        let settings = await querySettings();
+        assert.equal(
+          settings.value.selectedCount,
+          0,
+          'Switching from arena.html (<canvas> selected) to settings.html must NOT cross-select an overlapping data-od-id in settings.html'
+        );
+        await clickFrameTarget(settings.wsUrl, settings.value.h1!.x, settings.value.h1!.y);
+        await pressKey({ key: 'Delete', code: 'Delete', vk: 46 });
+        settings = await querySettings();
+        assert.equal(settings.value.h1Count, 0, 'Delete on settings.html <h1> must work cleanly');
+        await pressKey({ key: 'z', code: 'KeyZ', vk: 90, ctrl: true });
+        await new Promise((r) => setTimeout(r, 350));
+        settings = await querySettings();
+        assert.equal(settings.value.h1Count, 1, 'Ctrl+Z on settings.html must restore <h1>');
+
+        // 4. Switch BACK to warm arena.html -> click HUD <h1> -> Delete -> immediate Ctrl+Z Undo!
+        await evalHost(`document.querySelector('button[title*="(arena.html)"]').click()`);
+        arena = await queryArena();
+        assert.equal(
+          arena.value.selectedIds.length,
+          0,
+          'Switching back to warm arena.html must have no leaked selection from settings.html'
+        );
+        await clickFrameTarget(arena.wsUrl, arena.value.h1!.x, arena.value.h1!.y);
+        await pressKey({ key: 'Delete', code: 'Delete', vk: 46 });
+        arena = await queryArena();
+        assert.equal(arena.value.counts.h1, 0, 'Live React workspace: Delete on arena.html HUD <h1> must remove it');
+        await pressKey({ key: 'z', code: 'KeyZ', vk: 90, ctrl: true });
+        await new Promise((r) => setTimeout(r, 400));
+        arena = await queryArena();
+        assert.equal(arena.value.counts.h1, 1, 'Live React workspace: immediate Ctrl+Z after deleting arena.html HUD <h1> must restore it');
+      } finally {
+        ws.close();
+      }
+    } finally {
+      if (chromeProc) chromeProc.kill('SIGKILL');
+      nextProc.kill('SIGKILL');
+      await flushPendingProjectStoreWrites(tmpDataDir).catch(() => undefined);
+      await fs.rm(profileDir, { recursive: true, force: true }).catch(() => undefined);
+      await fs.rm(tmpDataDir, { recursive: true, force: true }).catch(() => undefined);
+    }
+  }
+);

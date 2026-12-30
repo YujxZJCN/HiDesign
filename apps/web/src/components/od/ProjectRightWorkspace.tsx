@@ -1771,6 +1771,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
   const [editMode, setEditMode] = useState(false);
   const [selectedEditTarget, setSelectedEditTarget] = useState<ManualEditTarget | null>(null);
   const [selectedEditIds, setSelectedEditIds] = useState<string[]>([]);
+  const selectedEditTargetFileKeyRef = useRef<string | null>(null);
   const iframeCanvasFocusedByFileRef = useRef<Record<string, boolean | undefined>>({});
   const [flowReorderMode, setFlowReorderMode] = useState(false);
   const [flowCanvasMode, setFlowCanvasMode] = useState(() =>
@@ -2313,6 +2314,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
 
   // Keep latest state in refs for iframe onLoad sync & cache-miss initialization without recreating srcdoc
   const syncStateRef = useRef({
+    projectId: project.id,
     locale,
     tokensCss,
     tweaks: liveTweaksPreviewRef.current,
@@ -2330,6 +2332,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     hasSamePrototypeScreenPeers,
   });
   syncStateRef.current = {
+    projectId: project.id,
     locale,
     tokensCss,
     tweaks: liveTweaksPreviewRef.current,
@@ -2350,7 +2353,9 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
   useEffect(() => {
     if (!canWriteProject) {
       setEditMode(false);
+      selectedEditTargetFileKeyRef.current = null;
       setSelectedEditTarget(null);
+      setSelectedEditIds([]);
       setDrawOverlayOpen(false);
       setShowTweaks(false);
       setAddingScreen(false);
@@ -2752,6 +2757,8 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       designSystemOverride: s.designSystemOverride,
     });
     const targetFp = filePathOverride || s.activeFilePath;
+    const targetFileKey = `${s.projectId}:${targetFp}`;
+    const trackedCanvasFocused = iframeCanvasFocusedByFileRef.current[targetFileKey];
     win.postMessage({ type: 'HIDESIGN_SET_LOCALE', locale: s.locale }, '*');
     win.postMessage({ type: 'HIDESIGN_UPDATE_DESIGN_TOKENS', css: s.tokensCss }, '*');
     win.postMessage(
@@ -2776,12 +2783,30 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       );
     }
     win.postMessage({ type: 'HIDESIGN_SET_STATE', mode: s.viewState }, '*');
-    win.postMessage({ type: 'od-edit-mode', enabled: s.editMode, inspectOnly: s.inspectOnly }, '*');
-    if (s.editMode && s.selectedEditTargetId) {
+    win.postMessage(
+      {
+        type: 'od-edit-mode',
+        enabled: s.editMode,
+        inspectOnly: s.inspectOnly,
+        ...(typeof trackedCanvasFocused === 'boolean'
+          ? { canvasFocused: trackedCanvasFocused }
+          : {}),
+      },
+      '*'
+    );
+    const activeTargetIdForScreen =
+      s.editMode &&
+      s.selectedEditTargetId &&
+      selectedEditTargetFileKeyRef.current === targetFileKey
+        ? s.selectedEditTargetId
+        : null;
+    if (activeTargetIdForScreen) {
       win.postMessage(
-        { type: 'od-edit-selected-target', id: s.selectedEditTargetId, emitSelect: true },
+        { type: 'od-edit-selected-target', id: activeTargetIdForScreen, emitSelect: true },
         '*'
       );
+    } else if (s.editMode) {
+      win.postMessage({ type: 'od-edit-selected-target', id: null }, '*');
     }
     win.postMessage({ type: 'HIDESIGN_COMMENT_MODE', enabled: s.commentMode }, '*');
     win.postMessage({ type: 'HIDESIGN_ANCHOR_TRACKING', enabled: s.needsAnchorTracking }, '*');
@@ -2890,7 +2915,9 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     navParamsRef.current = { query: '', hash: '' };
     setNavEnvRev(0);
     setEditMode(false);
+    selectedEditTargetFileKeyRef.current = null;
     setSelectedEditTarget(null);
+    setSelectedEditIds([]);
     iframeCanvasFocusedByFileRef.current = {};
     setDrawOverlayOpen(false);
     setCommentMode(false);
@@ -2982,7 +3009,9 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       else if (!inEditableField && editMode) {
         if (selectedEditTarget) {
           flushPendingManualEdit();
+          selectedEditTargetFileKeyRef.current = null;
           setSelectedEditTarget(null);
+          setSelectedEditIds([]);
           iframeRef.current?.contentWindow?.postMessage(
             { type: 'od-edit-selected-target', id: null },
             '*'
@@ -3742,21 +3771,38 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
   }, [viewState, broadcastToPreviewFrames]);
 
   useEffect(() => {
-    broadcastToPreviewFrames({
-      type: 'od-edit-mode',
-      enabled: effectiveIframeInspectMode,
-      inspectOnly: isIframeInspectOnly,
+    iframeMapRef.current.forEach((el, fp) => {
+      const tracked = iframeCanvasFocusedByFileRef.current[`${project.id}:${fp}`];
+      el.contentWindow?.postMessage(
+        {
+          type: 'od-edit-mode',
+          enabled: effectiveIframeInspectMode,
+          inspectOnly: isIframeInspectOnly,
+          ...(typeof tracked === 'boolean' ? { canvasFocused: tracked } : {}),
+        },
+        '*'
+      );
     });
+    deckIframeRef.current?.contentWindow?.postMessage(
+      {
+        type: 'od-edit-mode',
+        enabled: effectiveIframeInspectMode,
+        inspectOnly: isIframeInspectOnly,
+      },
+      '*'
+    );
     if (!(canWriteProject && editMode)) {
+      selectedEditTargetFileKeyRef.current = null;
       setSelectedEditTarget(null);
+      setSelectedEditIds([]);
       iframeCanvasFocusedByFileRef.current = {};
     }
   }, [
+    project.id,
     canWriteProject,
     editMode,
     effectiveIframeInspectMode,
     isIframeInspectOnly,
-    broadcastToPreviewFrames,
   ]);
 
   useEffect(() => {
@@ -3834,6 +3880,16 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
 
   // Undo / Redo helpers (ref-synced + 3-way collab merge safe)
   const fileKey = `${project.id}:${activeFilePath}`;
+  useEffect(() => {
+    if (
+      selectedEditTargetFileKeyRef.current &&
+      selectedEditTargetFileKeyRef.current !== fileKey
+    ) {
+      selectedEditTargetFileKeyRef.current = null;
+      setSelectedEditTarget(null);
+      setSelectedEditIds([]);
+    }
+  }, [fileKey]);
   const canUndo = (undoStacks[fileKey]?.length || 0) > 0;
   const canRedo = (redoStacks[fileKey]?.length || 0) > 0;
 
@@ -4042,6 +4098,8 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
 
       const activeEl =
         typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null;
+      const activeSelectedEditTarget =
+        selectedEditTargetFileKeyRef.current === fileKey ? selectedEditTarget : null;
       const buildHostHotkeyGuardInput = () => ({
         defaultPrevented: e.defaultPrevented,
         editMode,
@@ -4057,10 +4115,14 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
         isNonTextInput,
         targetTagName: target?.tagName || null,
         activeElementTagName: activeEl?.tagName || null,
-        targetInsideCanvas: Boolean(target?.closest?.('canvas')),
-        activeElementInsideCanvas: Boolean(activeEl?.closest?.('canvas')),
+        targetInsideCanvas: Boolean(
+          target?.closest?.('canvas,[data-hidesign-hotkey-capture="true"]')
+        ),
+        activeElementInsideCanvas: Boolean(
+          activeEl?.closest?.('canvas,[data-hidesign-hotkey-capture="true"]')
+        ),
         isCanvasGameHtml: isFullscreenOrCanvasGamePrototypeHtml(rawHtml),
-        selectedEditTarget,
+        selectedEditTarget: activeSelectedEditTarget,
         iframeCanvasFocused: iframeCanvasFocusedByFileRef.current[fileKey],
       });
 
@@ -4096,6 +4158,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
 
       if (
         editMode &&
+        activeSelectedEditTarget &&
         selectedEditTarget &&
         !isEditTargetCanvasOrHotkeyCapture(selectedEditTarget) &&
         !showCode &&
@@ -4104,22 +4167,23 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
         !e.shiftKey &&
         !e.altKey &&
         keyLower === 'd' &&
-        !selectedEditTarget.id.startsWith('od-dyn:')
+        !activeSelectedEditTarget.id.startsWith('od-dyn:')
       ) {
         if (shouldSuppressHostPrototypeHistoryHotkey(buildHostHotkeyGuardInput())) return;
         e.preventDefault();
         flushPendingManualEdit();
         applyEditPatchToSource(
-          { id: selectedEditTarget.id, kind: 'duplicate-element' },
+          { id: activeSelectedEditTarget.id, kind: 'duplicate-element' },
           localeRef.current === 'en'
-            ? `Duplicate <${selectedEditTarget.tagName}>`
-            : `克隆元素 <${selectedEditTarget.tagName}>`
+            ? `Duplicate <${activeSelectedEditTarget.tagName}>`
+            : `克隆元素 <${activeSelectedEditTarget.tagName}>`
         );
         return;
       }
 
       if (
         editMode &&
+        activeSelectedEditTarget &&
         selectedEditTarget &&
         !isEditTargetCanvasOrHotkeyCapture(selectedEditTarget) &&
         !showCode &&
@@ -4134,13 +4198,13 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
         e.preventDefault();
         applyEditPatchToSource(
           {
-            id: selectedEditTarget.id,
+            id: activeSelectedEditTarget.id,
             kind: 'remove-element',
-            meta: buildTargetPatchMeta(selectedEditTarget),
+            meta: buildTargetPatchMeta(activeSelectedEditTarget),
           },
           localeRef.current === 'en'
-            ? `Remove element <${selectedEditTarget.tagName}>`
-            : `移除元素 <${selectedEditTarget.tagName}>`
+            ? `Remove element <${activeSelectedEditTarget.tagName}>`
+            : `移除元素 <${activeSelectedEditTarget.tagName}>`
         );
       }
     };
@@ -4393,7 +4457,9 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
         );
         setTimeout(() => setEditNotice(null), 1800);
         if (removedSelected) {
+          selectedEditTargetFileKeyRef.current = null;
           setSelectedEditTarget(null);
+          setSelectedEditIds([]);
         }
       }
     },
@@ -4840,12 +4906,18 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
   useEffect(() => {
     const latestTargetsById = new Map<string, ManualEditTarget>();
     const lookupTargetForId = (
+      targetFileKey: string,
       id: string | null | undefined,
       currentSelected: ManualEditTarget | null
     ): ManualEditTarget | null => {
       if (!id) return null;
-      if (currentSelected?.id === id) return currentSelected;
-      return latestTargetsById.get(id) ?? null;
+      if (
+        currentSelected?.id === id &&
+        selectedEditTargetFileKeyRef.current === targetFileKey
+      ) {
+        return currentSelected;
+      }
+      return latestTargetsById.get(`${targetFileKey}::${id}`) ?? null;
     };
 
     const onMessage = (event: MessageEvent) => {
@@ -5080,7 +5152,9 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
         else if (state.editMode) {
           state.flushPendingManualEdit();
           if (state.selectedEditTarget) {
+            selectedEditTargetFileKeyRef.current = null;
             setSelectedEditTarget(null);
+            setSelectedEditIds([]);
             iframeRef.current?.contentWindow?.postMessage(
               { type: 'od-edit-selected-target', id: null },
               '*'
@@ -5164,9 +5238,22 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
         });
         return;
       }
+      let sourceFilePath = state.activeFilePath;
+      for (const [fp, el] of iframeMapRef.current.entries()) {
+        if (el?.contentWindow && event.source === el.contentWindow) {
+          sourceFilePath = fp;
+          break;
+        }
+      }
+      const sourceFileKey = `${state.projectId}:${sourceFilePath}`;
+      const activeScreenSelected =
+        selectedEditTargetFileKeyRef.current === sourceFileKey ? state.selectedEditTarget : null;
+
       if (msg.type === 'od-edit-targets' && Array.isArray(msg.targets)) {
         for (const t of msg.targets) {
-          if (t && typeof t.id === 'string') latestTargetsById.set(t.id, t);
+          if (t && typeof t.id === 'string') {
+            latestTargetsById.set(`${sourceFileKey}::${t.id}`, t);
+          }
         }
         if (state.flowReorderMode && event.source && 'postMessage' in event.source) {
           try {
@@ -5180,34 +5267,32 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
         }
         return;
       }
-      let sourceFilePath = state.activeFilePath;
-      for (const [fp, el] of iframeMapRef.current.entries()) {
-        if (el?.contentWindow && event.source === el.contentWindow) {
-          sourceFilePath = fp;
-          break;
-        }
-      }
-      const sourceFileKey = `${state.projectId}:${sourceFilePath}`;
 
       if (msg.type === 'od-edit-canvas-focus') {
         iframeCanvasFocusedByFileRef.current[sourceFileKey] = Boolean(msg.focused);
         return;
       }
       if (msg.type === 'od-edit-hover' && msg.target) {
-        if (typeof msg.target.id === 'string') latestTargetsById.set(msg.target.id, msg.target);
+        if (typeof msg.target.id === 'string') {
+          latestTargetsById.set(`${sourceFileKey}::${msg.target.id}`, msg.target);
+        }
         return;
       }
       if (msg.type === 'od-edit-select' && msg.target) {
-        if (typeof msg.target.id === 'string') latestTargetsById.set(msg.target.id, msg.target);
+        if (typeof msg.target.id === 'string') {
+          latestTargetsById.set(`${sourceFileKey}::${msg.target.id}`, msg.target);
+        }
         iframeCanvasFocusedByFileRef.current[sourceFileKey] =
           isEditTargetCanvasOrHotkeyCapture(msg.target);
+        if (sourceFilePath !== state.activeFilePath) return;
         if (state.showCode && typeof msg.target.id === 'string') {
           setCodeFocusOdRequest((prev) => ({
             odId: msg.target.id,
             seq: (prev?.seq || 0) + 1,
           }));
         }
-        if (!state.canWriteProject) return;
+        if (!state.canWriteProject || !state.editMode) return;
+        selectedEditTargetFileKeyRef.current = sourceFileKey;
         setSelectedEditTarget(msg.target);
         setSelectedEditIds(
           Array.isArray(msg.selectedIds) && msg.selectedIds.length > 0
@@ -5217,6 +5302,8 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
         return;
       }
       if (msg.type === 'od-edit-background') {
+        if (sourceFilePath !== state.activeFilePath) return;
+        selectedEditTargetFileKeyRef.current = null;
         setSelectedEditTarget(null);
         setSelectedEditIds([]);
         return;
@@ -5228,7 +5315,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
             clearTimeout(inlineSaveTimerRef.current);
             inlineSaveTimerRef.current = null;
           }
-          const matchedTarget = lookupTargetForId(msg.id, state.selectedEditTarget);
+          const matchedTarget = lookupTargetForId(sourceFileKey, msg.id, activeScreenSelected);
           const origVal =
             matchedTarget
               ? typeof msg.segmentIndex === 'number'
@@ -5237,7 +5324,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
               : undefined;
           inlineTextSessionRef.current = {
             projectId: state.projectId,
-            filePath: state.activeFilePath,
+            filePath: sourceFilePath,
             id: msg.id,
             segmentIndex: msg.segmentIndex,
             meta: buildTargetPatchMeta(matchedTarget),
@@ -5290,7 +5377,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
         if (!state.canWriteProject || !state.editMode) return;
         const curSession = inlineTextSessionRef.current;
         if (!curSession || curSession.id !== msg.id || curSession.segmentIndex !== msg.segmentIndex) {
-          const matchedTarget = lookupTargetForId(msg.id, state.selectedEditTarget);
+          const matchedTarget = lookupTargetForId(sourceFileKey, msg.id, activeScreenSelected);
           const origVal =
             matchedTarget
               ? typeof msg.segmentIndex === 'number'
@@ -5299,7 +5386,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
               : undefined;
           inlineTextSessionRef.current = {
             projectId: state.projectId,
-            filePath: state.activeFilePath,
+            filePath: sourceFilePath,
             id: msg.id,
             segmentIndex: msg.segmentIndex,
             meta: buildTargetPatchMeta(matchedTarget),
@@ -5352,7 +5439,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
           prevSession.hasUnflushedInput = false;
           prevSession.latestValue = msg.value;
         }
-        const matchedTarget = lookupTargetForId(msg.id, state.selectedEditTarget);
+        const matchedTarget = lookupTargetForId(sourceFileKey, msg.id, activeScreenSelected);
         const meta = prevSession?.meta ?? buildTargetPatchMeta(matchedTarget);
         const segIdx =
           typeof msg.segmentIndex === 'number' ? msg.segmentIndex : prevSession?.segmentIndex;
@@ -5373,14 +5460,14 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
             : `修改文案 (${msg.id})`,
           prevSession && prevSession.id === msg.id
             ? `${prevSession.projectId}:${prevSession.filePath}`
-            : `${state.projectId}:${state.activeFilePath}`
+            : sourceFileKey
         );
         return;
       }
       if (msg.type === 'od-edit-drag-commit') {
         if (!state.canWriteProject) return;
         if (!state.editMode) return;
-        const matchedTarget = lookupTargetForId(msg.id, state.selectedEditTarget);
+        const matchedTarget = lookupTargetForId(sourceFileKey, msg.id, activeScreenSelected);
         state.applyEditPatchToSource(
           {
             kind: 'set-style',
@@ -5393,13 +5480,15 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
           },
           syncStateRef.current.locale === 'en'
             ? `Adjust position (${msg.id})`
-            : `调整位移 (${msg.id})`
+            : `调整位移 (${msg.id})`,
+          sourceFileKey
         );
         return;
       }
       const isIframeEditHotkeySuppressed = (targetOverride?: ManualEditTarget | null) => {
+        if (sourceFilePath !== state.activeFilePath) return true;
         const effectiveTarget =
-          targetOverride !== undefined ? targetOverride : state.selectedEditTarget;
+          targetOverride !== undefined ? targetOverride : activeScreenSelected;
         const trackedCanvasFocus = iframeCanvasFocusedByFileRef.current[sourceFileKey];
         return shouldSuppressHostPrototypeHistoryHotkey({
           editMode: state.editMode,
@@ -5425,8 +5514,8 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       }
       if (msg.type === 'od-edit-delete-hotkey') {
         if (!state.canWriteProject || !state.editMode) return;
-        const delId = msg.id || state.selectedEditTarget?.id;
-        const matchedTarget = lookupTargetForId(delId, state.selectedEditTarget);
+        const delId = msg.id || activeScreenSelected?.id;
+        const matchedTarget = lookupTargetForId(sourceFileKey, delId, activeScreenSelected);
         if (
           isEditTargetCanvasOrHotkeyCapture(matchedTarget) ||
           isIframeEditHotkeySuppressed(matchedTarget)
@@ -5446,8 +5535,8 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       }
       if (msg.type === 'od-edit-duplicate-hotkey') {
         if (!state.canWriteProject || !state.editMode) return;
-        const dupId = msg.id || state.selectedEditTarget?.id;
-        const matchedTarget = lookupTargetForId(dupId, state.selectedEditTarget);
+        const dupId = msg.id || activeScreenSelected?.id;
+        const matchedTarget = lookupTargetForId(sourceFileKey, dupId, activeScreenSelected);
         if (
           isEditTargetCanvasOrHotkeyCapture(matchedTarget) ||
           isIframeEditHotkeySuppressed(matchedTarget)
@@ -5575,7 +5664,9 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       if (editMode) {
         flushPendingManualEdit();
         setEditMode(false);
+        selectedEditTargetFileKeyRef.current = null;
         setSelectedEditTarget(null);
+        setSelectedEditIds([]);
       }
       setDrawOverlayOpen(false);
       setDeckMode(false);

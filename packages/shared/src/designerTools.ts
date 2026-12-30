@@ -1858,7 +1858,11 @@ export interface EditTargetHotkeyCaptureCandidate {
   tagName?: string | null;
   attributes?: Record<string, string> | null;
   capturesHotkeys?: boolean;
-  ancestors?: ReadonlyArray<{ tagName?: string | null }> | null;
+  ancestors?: ReadonlyArray<{
+    tagName?: string | null;
+    attributes?: Record<string, string> | null;
+    capturesHotkeys?: boolean;
+  }> | null;
 }
 
 /**
@@ -1877,7 +1881,13 @@ export function isEditTargetCanvasOrHotkeyCapture(
   }
   if (Array.isArray(target.ancestors)) {
     for (const anc of target.ancestors) {
-      if ((anc?.tagName || '').toUpperCase() === 'CANVAS') return true;
+      if (!anc) continue;
+      if (anc.capturesHotkeys) return true;
+      if ((anc.tagName || '').toUpperCase() === 'CANVAS') return true;
+      const ancCaptureAttr = anc.attributes?.['data-hidesign-hotkey-capture'];
+      if (typeof ancCaptureAttr === 'string' && ancCaptureAttr.trim().toLowerCase() === 'true') {
+        return true;
+      }
     }
   }
   return false;
@@ -1938,7 +1948,7 @@ export function shouldSuppressHostPrototypeHistoryHotkey(
     Boolean(input.selectedEditTargetCapturesHotkeys) ||
     selTag === 'CANVAS' ||
     isEditTargetCanvasOrHotkeyCapture(input.selectedEditTarget);
-  if (isSelectedCanvasOrCapture && !input.inManualEditPanel) return true;
+  if (input.editMode && isSelectedCanvasOrCapture && !input.inManualEditPanel) return true;
 
   if (tTag === 'IFRAME' || aTag === 'IFRAME') {
     if (!input.editMode) return true;
