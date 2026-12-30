@@ -413,14 +413,14 @@ const ProjectGridCard: React.FC<ProjectGridCardProps> = React.memo(({
       {!isRenaming && !isDeleting && !isEditingMeta && (
         <div
           onClick={(e) => e.stopPropagation()}
-          className="od-hover-reveal absolute top-2 right-2 z-20 flex items-center gap-1 rounded-[7px] border border-black/[0.12] bg-white/95 p-0.5 opacity-100 shadow-[0_2px_10px_rgba(20,20,19,0.12)] transition-opacity duration-150 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100"
+          className="od-hover-reveal absolute top-2 right-2 z-20 flex items-center gap-0.5 rounded-[7px] border border-black/[0.12] bg-white/95 p-[2px] opacity-100 shadow-[0_2px_10px_rgba(20,20,19,0.12)] transition-opacity duration-150 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100"
         >
           {canWriteProject && (
             <>
               <button
                 type="button"
                 onClick={() => onStartRename(proj.id)}
-                className="rounded-[5px] p-1 text-[#3d3d3a] hover:bg-black/[0.06] hover:text-[#141413]"
+                className="rounded-[4px] p-1 text-[#3d3d3a] hover:bg-black/[0.06] hover:text-[#141413]"
                 title="重命名"
               >
                 <Pencil className="h-3 w-3" />
@@ -429,7 +429,7 @@ const ProjectGridCard: React.FC<ProjectGridCardProps> = React.memo(({
                 <button
                   type="button"
                   onClick={() => onStartEditMeta(proj.id)}
-                  className="rounded-[5px] p-1 text-[#3d3d3a] hover:bg-black/[0.06] hover:text-[#141413]"
+                  className="rounded-[4px] p-1 text-[#3d3d3a] hover:bg-black/[0.06] hover:text-[#141413]"
                   title="设置状态、文件夹与标签"
                 >
                   <Tag className="h-3 w-3" />
@@ -438,7 +438,7 @@ const ProjectGridCard: React.FC<ProjectGridCardProps> = React.memo(({
               <button
                 type="button"
                 onClick={() => void onDuplicateProject(proj.id)}
-                className="rounded-[5px] p-1 text-[#3d3d3a] hover:bg-black/[0.06] hover:text-[#141413]"
+                className="rounded-[4px] p-1 text-[#3d3d3a] hover:bg-black/[0.06] hover:text-[#141413]"
                 title="复制项目"
               >
                 <Copy className="h-3 w-3" />
@@ -449,7 +449,7 @@ const ProjectGridCard: React.FC<ProjectGridCardProps> = React.memo(({
             href={`/api/projects/${encodeURIComponent(proj.id)}/export?format=hidesign-json`}
             download
             onClick={(e) => e.stopPropagation()}
-            className="rounded-[5px] p-1 text-[#3d3d3a] hover:bg-black/[0.06] hover:text-[#141413]"
+            className="rounded-[4px] p-1 text-[#3d3d3a] hover:bg-black/[0.06] hover:text-[#141413]"
             title="导出 .hidesign.json 离线归档"
           >
             <Download className="h-3 w-3" />
@@ -458,7 +458,7 @@ const ProjectGridCard: React.FC<ProjectGridCardProps> = React.memo(({
             <button
               type="button"
               onClick={() => onRequestDelete(proj.id)}
-              className="rounded-[5px] p-1 text-[#3d3d3a] hover:bg-red-50 hover:text-red-600"
+              className="rounded-[4px] p-1 text-[#3d3d3a] hover:bg-red-50 hover:text-red-600"
               title="移入回收站"
             >
               <Trash2 className="h-3 w-3" />
@@ -1805,7 +1805,7 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
                     <span className="h-3.5 w-px bg-black/[0.08]" />
 
                     <div className="inline-flex items-center gap-1">
-                      <div className="inline-flex items-center rounded-[6px] bg-[#f4f4f2] p-0.5 text-[11.5px]">
+                      <div className="inline-flex h-7 items-center gap-0.5 rounded-[6px] bg-[#f4f4f2] p-[2px] text-[11.5px]">
                         {(
                           [
                             { id: 'idea', label: '1 想法' },
@@ -1820,7 +1820,7 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
                             onClick={() => {
                               if (canWriteProject) setStartStage(st.id);
                             }}
-                            className={`whitespace-nowrap rounded-[4px] px-2 py-0.5 transition disabled:cursor-not-allowed disabled:opacity-55 ${
+                            className={`inline-flex h-full items-center whitespace-nowrap rounded-[4px] px-2 transition disabled:cursor-not-allowed disabled:opacity-55 ${
                               startStage === st.id
                                 ? 'bg-white font-medium text-[#141413] shadow-[0_1px_2px_rgba(20,20,19,0.06)]'
                                 : 'text-[#666560] hover:text-[#141413] disabled:hover:text-[#666560]'
@@ -2433,7 +2433,7 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  <div className="inline-flex items-center rounded-[6px] bg-[#f4f3ef] p-0.5 text-[11px]">
+                  <div className="inline-flex h-8 items-center gap-0.5 rounded-[7px] bg-[#f4f3ef] p-[2px] text-[11px]">
                     {(
                       [
                         { id: 'all', label: '全极性' },
@@ -2446,7 +2446,7 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
                         key={pol.id}
                         type="button"
                         onClick={() => setDsPolarityFilter(pol.id)}
-                        className={`rounded-[4px] px-2 py-0.5 transition ${
+                        className={`inline-flex h-full items-center rounded-[5px] px-2.5 transition ${
                           dsPolarityFilter === pol.id
                             ? 'bg-white font-medium text-[#141413] shadow-xs'
                             : 'text-[#666560] hover:text-[#141413]'
@@ -2458,7 +2458,7 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
                   </div>
 
                   {customDesignSystemCount > 0 && (
-                    <div className="inline-flex flex-wrap items-center gap-1 rounded-[6px] bg-[#f4f3ef] p-0.5 text-[11px]">
+                    <div className="inline-flex flex-wrap items-center gap-0.5 rounded-[7px] bg-[#f4f3ef] p-[2px] text-[11px]">
                       {(
                         [
                           { id: 'all', label: '全部来源' },
@@ -2477,7 +2477,7 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
                             key={opt.id}
                             type="button"
                             onClick={() => setDsSourceFilter(opt.id)}
-                            className={`rounded-[4px] px-2 py-0.5 transition ${
+                            className={`inline-flex min-h-[22px] items-center rounded-[5px] px-2.5 py-0.5 transition ${
                               dsSourceFilter === opt.id
                                 ? 'bg-white font-medium text-[#141413] shadow-xs'
                                 : 'text-[#666560] hover:text-[#141413]'

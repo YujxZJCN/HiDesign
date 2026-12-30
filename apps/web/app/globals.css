@@ -87,6 +87,31 @@
     outline: 2px solid rgba(24, 23, 21, 0.32);
     outline-offset: 1px;
   }
+
+  /* Flush concentric color swatch: remove WebKit/Blink native 4px×2px swatch-wrapper gaps & gray bevel */
+  input[type="color"]:not(.excalidraw *) {
+    -webkit-appearance: none;
+    appearance: none;
+    padding: 0;
+    border: 1px solid rgba(24, 23, 21, 0.14);
+    border-radius: 4px;
+    background: transparent;
+    overflow: hidden;
+  }
+
+  input[type="color"]:not(.excalidraw *)::-webkit-color-swatch-wrapper {
+    padding: 0;
+  }
+
+  input[type="color"]:not(.excalidraw *)::-webkit-color-swatch {
+    border: none;
+    border-radius: 3px;
+  }
+
+  input[type="color"]:not(.excalidraw *)::-moz-color-swatch {
+    border: none;
+    border-radius: 3px;
+  }
 }
 
 /* Strictly isolate Excalidraw sketch canvas & WYSIWYG text editor from platform MiSans font */

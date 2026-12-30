@@ -502,7 +502,7 @@ const CurtainControlFooter: React.FC<{
     className="flex shrink-0 items-center justify-center border-t border-black/[0.06] bg-[#faf9f6] px-3 py-1.5"
   >
     <div className="inline-flex max-w-full flex-wrap items-center justify-center gap-2 rounded-[8px] border border-black/[0.1] bg-white px-2.5 py-1 text-[11.5px] shadow-xs">
-      <div className="inline-flex rounded-[6px] bg-[#f4f3ef] p-0.5">
+      <div className="inline-flex gap-0.5 rounded-[6px] bg-[#f4f3ef] p-[2px]">
         {(
           [
             { id: 'curtain', label: '卷帘滑块' },
@@ -514,7 +514,7 @@ const CurtainControlFooter: React.FC<{
             key={m.id}
             type="button"
             onClick={() => onChangeSubMode(m.id)}
-            className={`whitespace-nowrap rounded-[5px] px-2 py-0.5 text-[11px] transition ${
+            className={`whitespace-nowrap rounded-[4px] px-2 py-0.5 text-[11px] transition ${
               subMode === m.id
                 ? 'bg-white font-medium text-[#181715] shadow-xs'
                 : 'text-[#68665f] hover:text-[#181715]'
@@ -2808,7 +2808,7 @@ const SketchZoomControls: React.FC<{
   return localizeNode(
   <div
     data-sketch-zoom-controls="true"
-    className="inline-flex shrink-0 items-center gap-0.5 rounded-[6px] border border-black/[0.09] bg-[#faf9f6] p-0.5 text-[10.5px]"
+    className="inline-flex shrink-0 items-center gap-0.5 rounded-[6px] border border-black/[0.09] bg-[#faf9f6] p-[2px] text-[10.5px]"
   >
     <button
       type="button"
@@ -2816,7 +2816,7 @@ const SketchZoomControls: React.FC<{
       disabled={zoom <= SKETCH_ZOOM_MIN}
       aria-label="缩小草图"
       title="缩小草图"
-      className="rounded-[4px] p-1 text-[#57554e] transition hover:bg-white hover:text-[#181715] disabled:opacity-35"
+      className="rounded-[3px] p-1 text-[#57554e] transition hover:bg-white hover:text-[#181715] disabled:opacity-35"
     >
       <Minus className="h-3 w-3" />
     </button>
@@ -2829,7 +2829,7 @@ const SketchZoomControls: React.FC<{
       disabled={zoom >= SKETCH_ZOOM_MAX}
       aria-label="放大草图"
       title="放大草图"
-      className="rounded-[4px] p-1 text-[#57554e] transition hover:bg-white hover:text-[#181715] disabled:opacity-35"
+      className="rounded-[3px] p-1 text-[#57554e] transition hover:bg-white hover:text-[#181715] disabled:opacity-35"
     >
       <Plus className="h-3 w-3" />
     </button>
@@ -2838,7 +2838,7 @@ const SketchZoomControls: React.FC<{
       onClick={() => onChangeZoom(1)}
       disabled={zoom === 1}
       title="重置缩放至适配画布"
-      className="whitespace-nowrap rounded-[4px] px-1.5 py-0.5 text-[10px] font-medium text-[#57554e] transition hover:bg-white hover:text-[#181715] disabled:opacity-40"
+      className="whitespace-nowrap rounded-[3px] px-1.5 py-0.5 text-[10px] font-medium text-[#57554e] transition hover:bg-white hover:text-[#181715] disabled:opacity-40"
     >
       适配
     </button>
@@ -5133,7 +5133,7 @@ const CodeDiffView: React.FC<{
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          <div className="inline-flex rounded-[5px] bg-white/10 p-0.5">
+          <div className="inline-flex gap-0.5 rounded-[6px] bg-white/10 p-[2px]">
             <button
               type="button"
               onClick={() => setLayout('unified')}
@@ -5800,7 +5800,7 @@ export const VersionVisualStage: React.FC<VersionVisualStageProps> = React.memo(
         {onPreviewViewStateChange && (
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-[10.5px] text-[#8a8880]">视图态</span>
-            <div className="inline-flex rounded-[6px] bg-[#ebe9e3] p-0.5">
+            <div className="inline-flex gap-0.5 rounded-[6px] bg-[#ebe9e3] p-[2px]">
               {VERSION_PREVIEW_STATES.map((st) => {
                 const isSelected = resolvedViewState === st.id;
                 const hasNative =
@@ -5862,7 +5862,7 @@ export const VersionVisualStage: React.FC<VersionVisualStageProps> = React.memo(
         {onPreviewThemePolarityChange && (
           <div className="flex items-center gap-1.5">
             <span className="text-[10.5px] text-[#8a8880]">主题</span>
-            <div className="inline-flex rounded-[6px] bg-[#ebe9e3] p-0.5">
+            <div className="inline-flex gap-0.5 rounded-[6px] bg-[#ebe9e3] p-[2px]">
               {VERSION_THEME_POLARITIES.map((opt) => {
                 const isSelected = resolvedThemePolarity === opt.id;
                 return (

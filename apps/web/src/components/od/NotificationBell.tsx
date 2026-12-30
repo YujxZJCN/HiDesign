@@ -345,7 +345,7 @@ export const NotificationBell: React.NamedExoticComponent<NotificationBellProps>
         {unreadCount > 0 && (
           <span
             data-hidesign-notifications-badge="true"
-            className="absolute -top-0.5 -right-0.5 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-[#b84a27] px-1 font-mono text-[9px] font-semibold leading-none text-white"
+            className="absolute -top-0.5 -right-0.5 flex h-[14px] min-w-[14px] items-center justify-center rounded-full bg-[#b84a27] px-1 font-mono text-[9px] font-semibold leading-none text-white"
           >
             {unreadCount > 99 ? '99+' : unreadCount}
           </span>

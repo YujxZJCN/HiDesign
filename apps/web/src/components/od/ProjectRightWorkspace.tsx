@@ -6102,7 +6102,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
               {presenceMenuOpen && (
                 <div
                   data-hidesign-collab-popover="true"
-                  className="od-safe-presence-popover fixed top-[84px] right-3 z-50 w-60 max-w-[calc(100vw-24px)] rounded-[9px] border border-black/[0.12] bg-white p-2 text-[11.5px] shadow-[0_12px_32px_rgba(20,20,19,0.16)] sm:absolute sm:top-full sm:right-0 sm:mt-1.5"
+                  className="od-safe-presence-popover fixed top-[84px] right-3 z-50 w-60 max-w-[calc(100vw-24px)] rounded-[10px] border border-black/[0.12] bg-white p-2 text-[11.5px] shadow-[0_12px_32px_rgba(20,20,19,0.16)] sm:absolute sm:top-full sm:right-0 sm:mt-1.5"
                 >
                   <div className="flex items-center justify-between border-b border-black/[0.06] px-1.5 pb-1.5">
                     <span className="font-medium text-[#181715]">
@@ -6132,7 +6132,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                             }
                             setPresenceMenuOpen(false);
                           }}
-                          className="flex w-full items-center justify-between gap-2 rounded-[6px] px-1.5 py-1.5 text-left transition hover:bg-[#f4f3ef]"
+                          className="flex w-full items-center justify-between gap-2 rounded-[5px] px-2 py-1.5 text-left transition hover:bg-[#f4f3ef]"
                           title="点击跟随至对方所在阶段与页面"
                         >
                           <div className="flex min-w-0 items-center gap-2">
@@ -6196,7 +6196,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                 {reverseSyncMenuOpen && (
                   <div
                     data-hidesign-reverse-sync-menu="true"
-                    className="fixed top-[84px] right-3 z-50 flex w-[236px] max-w-[calc(100vw-24px)] flex-col gap-0.5 rounded-[8px] border border-black/[0.1] bg-white p-1.5 text-[11.5px] shadow-[0_12px_32px_rgba(20,20,19,0.14)] sm:absolute sm:top-full sm:right-0 sm:mt-1.5"
+                    className="fixed top-[84px] right-3 z-50 flex w-[236px] max-w-[calc(100vw-24px)] flex-col gap-0.5 rounded-[10px] border border-black/[0.1] bg-white p-1 text-[11.5px] shadow-[0_12px_32px_rgba(20,20,19,0.14)] sm:absolute sm:top-full sm:right-0 sm:mt-1.5"
                   >
                     <div className="px-2 py-1 text-[10.5px] font-medium text-[#8a8880]">
                       从定稿原型逆向更新上游阶段
@@ -7816,7 +7816,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                 className="flex items-center gap-1"
               >
                 <span className="text-[11px] text-[#8e8d87]">设备</span>
-                <div className="inline-flex items-center rounded-[6px] border border-black/[0.08] bg-black/[0.03] p-0.5">
+                <div className="inline-flex items-center gap-0.5 rounded-[6px] border border-black/[0.08] bg-black/[0.03] p-[2px]">
                   {WIREFRAME_DEVICE_OPTIONS.map((opt) => {
                     const active = wfResolved.requestedDevice === opt.id;
                     return (
@@ -7830,7 +7830,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                         onClick={() => {
                           if (canWriteProject) onChangeWireframeConfig?.({ device: opt.id });
                         }}
-                        className={`whitespace-nowrap rounded-[4px] px-1.5 py-0.5 text-[11px] leading-tight transition focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-black/25 disabled:cursor-not-allowed disabled:opacity-60 ${
+                        className={`whitespace-nowrap rounded-[3px] px-1.5 py-0.5 text-[11px] leading-tight transition focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-black/25 disabled:cursor-not-allowed disabled:opacity-60 ${
                           active
                             ? 'bg-white font-medium text-[#141413] shadow-[0_1px_2px_rgba(20,20,19,0.08)]'
                             : 'cursor-pointer text-[#666560] hover:text-[#141413] disabled:hover:text-[#666560]'
@@ -7850,7 +7850,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                 className="flex items-center gap-1"
               >
                 <span className="text-[11px] text-[#8e8d87]">布局</span>
-                <div className="inline-flex items-center rounded-[6px] border border-black/[0.08] bg-black/[0.03] p-0.5">
+                <div className="inline-flex items-center gap-0.5 rounded-[6px] border border-black/[0.08] bg-black/[0.03] p-[2px]">
                   {WIREFRAME_LAYOUT_OPTIONS.map((opt) => {
                     const active = wfResolved.requestedLayout === opt.id;
                     return (
@@ -7864,7 +7864,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                         onClick={() => {
                           if (canWriteProject) onChangeWireframeConfig?.({ layout: opt.id });
                         }}
-                        className={`whitespace-nowrap rounded-[4px] px-1.5 py-0.5 text-[11px] leading-tight transition focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-black/25 disabled:cursor-not-allowed disabled:opacity-60 ${
+                        className={`whitespace-nowrap rounded-[3px] px-1.5 py-0.5 text-[11px] leading-tight transition focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-black/25 disabled:cursor-not-allowed disabled:opacity-60 ${
                           active
                             ? 'bg-white font-medium text-[#141413] shadow-[0_1px_2px_rgba(20,20,19,0.08)]'
                             : 'cursor-pointer text-[#666560] hover:text-[#141413] disabled:hover:text-[#666560]'
@@ -8548,7 +8548,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                             setViewState(st.id);
                             setStateMenuOpen(false);
                           }}
-                          className={`flex w-full items-center gap-2 rounded-[6px] px-2 py-1.5 text-left transition ${
+                          className={`flex w-full items-center gap-2 rounded-[5px] px-2 py-1.5 text-left transition ${
                             isSelected
                               ? 'bg-[#141413] text-white'
                               : 'text-[#141413] hover:bg-[#f4f4f2]'
@@ -8588,7 +8588,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
               <div
                 role="group"
                 aria-label="主题明暗极性"
-                className={`inline-flex items-center rounded-[5px] border border-black/[0.08] bg-black/[0.03] p-0.5 ${
+                className={`inline-flex h-6 items-center gap-0.5 rounded-[6px] border border-black/[0.08] bg-black/[0.03] p-[2px] ${
                   !hasPrototypeFiles || !canWriteProject ? 'opacity-45' : ''
                 }`}
               >
@@ -8609,7 +8609,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                     }
                     aria-label={`主题：${opt.label}`}
                     aria-pressed={themePolarity === opt.id}
-                    className={`grid h-5 w-5 place-items-center rounded-[4px] transition disabled:cursor-not-allowed ${
+                    className={`grid h-full w-[18px] place-items-center rounded-[3px] transition disabled:cursor-not-allowed ${
                       themePolarity === opt.id
                         ? 'bg-white text-[#141413] shadow-xs'
                         : 'text-[#8e8d87] hover:text-[#141413] disabled:hover:text-[#8e8d87]'
@@ -9506,7 +9506,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
 
                 {/* Explicit Single/Multi-File Architecture Control (Bidirectional) */}
                 {canWriteProject && onUpdatePrototypeConfig && (
-                  <div className="mb-2.5 rounded-[7px] border border-black/[0.06] bg-[#fafaf9] p-1.5">
+                  <div className="mb-2.5 rounded-[11px] border border-black/[0.06] bg-[#fafaf9] p-1.5">
                     <div className="mb-1 flex items-center justify-between px-0.5 text-[10px] text-[#8e8d87]">
                       <span>页面架构策略</span>
                       <span>
@@ -9525,7 +9525,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                       role="group"
                       aria-label="页面架构策略"
                       data-hidesign-prototype-arch-group="true"
-                      className="grid grid-cols-3 gap-0.5 rounded-[5px] bg-black/[0.04] p-0.5 text-[10.5px]"
+                      className="grid grid-cols-3 gap-0.5 rounded-[6px] bg-black/[0.04] p-[2px] text-[10.5px]"
                     >
                       {PROTOTYPE_ARCH_OPTIONS.map((opt) => {
                         const isSelected = currentArch === opt.id;
@@ -9731,7 +9731,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                             }
                             setRenamingScreenFp(null);
                           }}
-                          className="space-y-1 rounded-[7px] border border-black/[0.14] bg-[#fafaf9] p-1.5"
+                          className="space-y-1 rounded-[9px] border border-black/[0.14] bg-[#fafaf9] p-1.5"
                         >
                           <input
                             autoFocus
@@ -10585,7 +10585,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                             <div
                               role="group"
                               aria-label="原型页面架构"
-                              className="inline-flex max-w-full flex-wrap items-center justify-center gap-1 rounded-[8px] border border-black/[0.08] bg-white p-1 text-[11.5px] shadow-[0_1px_2px_rgba(20,20,19,0.03)]"
+                              className="inline-flex max-w-full flex-wrap items-center justify-center gap-0.5 rounded-[8px] border border-black/[0.08] bg-white p-[3px] text-[11.5px] shadow-[0_1px_2px_rgba(20,20,19,0.03)]"
                             >
                               {PROTOTYPE_ARCH_OPTIONS.map((opt) => {
                                 const currentArch = normalizePrototypeArchitecture(
@@ -10602,7 +10602,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                                       onUpdatePrototypeConfig({ architecture: opt.id })
                                     }
                                     title={opt.hint}
-                                    className={`whitespace-nowrap rounded-[6px] px-2.5 py-1 transition ${
+                                    className={`whitespace-nowrap rounded-[4px] px-2.5 py-1 transition ${
                                       isSelected
                                         ? 'bg-[#141413] font-medium text-white'
                                         : 'text-[#666560] hover:bg-black/[0.04] hover:text-[#141413]'
@@ -11518,7 +11518,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                       onClick={() => selectDeckScreenFile(scr.filePath)}
                       title={`${scr.title || scr.filePath} (${scr.filePath})`}
                       aria-current={scr.filePath === activeFilePath ? 'page' : undefined}
-                      className={`shrink-0 whitespace-nowrap rounded-[6px] px-2.5 py-1 text-[11.5px] transition focus-visible:outline-white/45 ${
+                      className={`inline-flex h-7 shrink-0 items-center whitespace-nowrap rounded-[6px] px-2.5 text-[11.5px] transition focus-visible:outline-white/45 ${
                         scr.filePath === activeFilePath
                           ? 'bg-white font-medium text-[#141413]'
                           : 'text-white/60 hover:bg-white/10 hover:text-white'
@@ -11535,7 +11535,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                     role="group"
                     aria-label="演示页面切换"
                     data-hidesign-deck-nav="prev-next"
-                    className="inline-flex shrink-0 items-center gap-0.5 rounded-[6px] border border-white/15 bg-white/5 p-0.5"
+                    className="inline-flex h-7 shrink-0 items-center gap-0.5 rounded-[6px] border border-white/15 bg-white/5 p-[2px]"
                   >
                     <button
                       type="button"
@@ -11549,7 +11549,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                           : '已是第一页'
                       }
                       aria-label="上一页"
-                      className="grid h-6 w-6 place-items-center rounded-[5px] text-white/75 transition enabled:hover:bg-white/10 enabled:hover:text-white disabled:cursor-not-allowed disabled:opacity-30"
+                      className="grid h-full w-[22px] place-items-center rounded-[3px] text-white/75 transition enabled:hover:bg-white/10 enabled:hover:text-white disabled:cursor-not-allowed disabled:opacity-30"
                     >
                       <ArrowLeft className="h-3.5 w-3.5" />
                     </button>
@@ -11568,7 +11568,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                           : '已是最后一页'
                       }
                       aria-label="下一页"
-                      className="grid h-6 w-6 place-items-center rounded-[5px] text-white/75 transition enabled:hover:bg-white/10 enabled:hover:text-white disabled:cursor-not-allowed disabled:opacity-30"
+                      className="grid h-full w-[22px] place-items-center rounded-[3px] text-white/75 transition enabled:hover:bg-white/10 enabled:hover:text-white disabled:cursor-not-allowed disabled:opacity-30"
                     >
                       <ArrowRight className="h-3.5 w-3.5" />
                     </button>
@@ -11608,7 +11608,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                               setViewState(st.id);
                               setDeckStateMenuOpen(false);
                             }}
-                            className={`flex w-full items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-left transition ${
+                            className={`flex w-full items-center gap-2 rounded-[5px] px-2.5 py-1.5 text-left transition ${
                               viewState === st.id
                                 ? 'bg-white font-medium text-[#141413]'
                                 : 'text-white/80 hover:bg-white/10'
@@ -11633,7 +11633,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                   <div
                     role="group"
                     aria-label="演示主题极性"
-                    className="hidden shrink-0 items-center gap-0.5 rounded-[6px] border border-white/15 bg-white/5 p-0.5 sm:inline-flex"
+                    className="hidden h-7 shrink-0 items-center gap-0.5 rounded-[6px] border border-white/15 bg-white/5 p-[2px] sm:inline-flex"
                   >
                     {THEME_POLARITY_OPTIONS.map((opt) => (
                       <button
@@ -11643,7 +11643,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                         title={`主题：${opt.label}`}
                         aria-label={`主题：${opt.label}`}
                         aria-pressed={themePolarity === opt.id}
-                        className={`grid h-6 w-6 place-items-center rounded-[5px] transition ${
+                        className={`grid h-full w-[22px] place-items-center rounded-[3px] transition ${
                           themePolarity === opt.id
                             ? 'bg-white text-[#141413]'
                             : 'text-white/65 hover:bg-white/10 hover:text-white'
@@ -11664,7 +11664,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                 <div
                   role="group"
                   aria-label="演示设备尺寸"
-                  className="hidden shrink-0 items-center gap-0.5 rounded-[6px] border border-white/15 bg-white/5 p-0.5 sm:inline-flex"
+                  className="hidden h-7 shrink-0 items-center gap-0.5 rounded-[6px] border border-white/15 bg-white/5 p-[2px] sm:inline-flex"
                 >
                   {(
                     [
@@ -11683,7 +11683,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                       title={v.title}
                       aria-label={v.title}
                       aria-pressed={viewport === v.id}
-                      className={`grid h-6 w-6 place-items-center rounded-[5px] transition ${
+                      className={`grid h-full w-[22px] place-items-center rounded-[3px] transition ${
                         viewport === v.id
                           ? 'bg-white text-[#141413]'
                           : 'text-white/65 hover:bg-white/10 hover:text-white'
@@ -11699,7 +11699,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                     setDeckStateMenuOpen(false);
                     setDeckMode(false);
                   }}
-                  className="ml-0.5 shrink-0 whitespace-nowrap rounded-[6px] border border-white/15 px-2.5 py-1 text-[11.5px] text-white/75 hover:bg-white/10 md:ml-1.5"
+                  className="ml-0.5 inline-flex h-7 shrink-0 items-center whitespace-nowrap rounded-[6px] border border-white/15 px-2.5 text-[11.5px] text-white/75 hover:bg-white/10 md:ml-1.5"
                 >
                   退出 (ESC)
                 </button>

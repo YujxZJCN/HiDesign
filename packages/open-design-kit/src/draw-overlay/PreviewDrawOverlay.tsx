@@ -1357,7 +1357,7 @@ export const PreviewDrawOverlay: React.FC<PreviewDrawOverlayProps> = ({
                         width: toolbarWidthStyle,
                       }
                 }
-                className={`pointer-events-auto z-40 flex flex-wrap items-center gap-2 rounded-[10px] border border-black/[0.12] bg-white/96 p-1.5 backdrop-blur-md touch-none ${
+                className={`pointer-events-auto z-40 flex flex-wrap items-center gap-2 rounded-[11px] border border-black/[0.12] bg-white/96 p-1.5 backdrop-blur-md touch-none ${
                   draggingToolbar
                     ? 'cursor-grabbing select-none shadow-[0_16px_38px_rgba(20,20,19,0.2)] ring-1 ring-black/[0.08]'
                     : 'cursor-grab shadow-[0_10px_28px_rgba(20,20,19,0.12)]'
@@ -1379,7 +1379,7 @@ export const PreviewDrawOverlay: React.FC<PreviewDrawOverlayProps> = ({
                   <GripVertical className="h-3.5 w-3.5" />
                 </div>
 
-                <div className="flex shrink-0 items-center rounded-[7px] bg-[#f4f4f2] p-0.5">
+                <div className="flex shrink-0 items-center gap-0.5 rounded-[6px] bg-[#f4f4f2] p-[2px]">
                   {(
                     [
                       { id: 'box', icon: <Square className="h-3.5 w-3.5" />, title: tx('框选区域', 'Region Box') },
@@ -1394,7 +1394,7 @@ export const PreviewDrawOverlay: React.FC<PreviewDrawOverlayProps> = ({
                       onClick={() => setTool(item.id)}
                       title={item.title}
                       aria-label={item.title}
-                      className={`rounded-[5px] p-1.5 transition ${
+                      className={`rounded-[4px] p-1.5 transition ${
                         tool === item.id ? 'bg-[#141413] text-white' : 'text-[#666560] hover:text-[#141413]'
                       }`}
                     >
@@ -1408,12 +1408,12 @@ export const PreviewDrawOverlay: React.FC<PreviewDrawOverlayProps> = ({
                     value={note}
                     onChange={(e) => setNote(e.target.value)}
                     placeholder={tx('框选区域后，描述具体改动...', 'Mark an area and describe the change...')}
-                    className="min-w-0 flex-1 rounded-[7px] border border-black/[0.09] bg-[#f8f8f7] px-2.5 py-1.5 text-xs text-[#141413] outline-none focus:border-black/[0.28] focus:bg-white"
+                    className="min-w-0 flex-1 rounded-[6px] border border-black/[0.09] bg-[#f8f8f7] px-2.5 py-1.5 text-xs text-[#141413] outline-none focus:border-black/[0.28] focus:bg-white"
                   />
                   <button
                     type="submit"
                     disabled={submitting || (!note.trim() && marks.length === 0)}
-                    className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] bg-[#141413] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#2b2b28] disabled:bg-[#e5e5e2] disabled:text-[#a2a19b]"
+                    className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[6px] bg-[#141413] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#2b2b28] disabled:bg-[#e5e5e2] disabled:text-[#a2a19b]"
                   >
                     <Send className="h-3 w-3 shrink-0" />{' '}
                     {submitting ? tx('处理中...', 'Applying...') : tx('发送修改', 'Apply Edit')}
@@ -1480,7 +1480,7 @@ export const PreviewDrawOverlay: React.FC<PreviewDrawOverlayProps> = ({
               dataPopoverKind="draw-text-input"
               dataDrawChrome
               onPointerDown={(e) => e.stopPropagation()}
-              className="rounded-[8px] border border-black/[0.16] bg-white p-1 shadow-[0_8px_24px_rgba(20,20,19,0.16)]"
+              className="rounded-[9px] border border-black/[0.16] bg-white p-1 shadow-[0_8px_24px_rgba(20,20,19,0.16)]"
             >
               <form
                 data-draw-chrome="true"

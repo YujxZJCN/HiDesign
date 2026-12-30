@@ -1877,7 +1877,7 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
         <div className="flex shrink-0 items-center gap-1.5">
           {hasAnyMessages && (
             <div
-              className="inline-flex items-center rounded-[6px] bg-[#f4f4f2] p-0.5 text-[10.5px]"
+              className="inline-flex items-center gap-0.5 rounded-[6px] bg-[#f4f4f2] p-[2px] text-[10.5px]"
               title="筛选显示全部阶段或仅当前阶段对话"
             >
               <button
@@ -2506,7 +2506,7 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
 
         {/* @Context Picker Popover (anchored directly above composer container) */}
         {canWriteProject && atOpen && (
-          <div className="thin-scroll absolute bottom-full left-3 mb-2 z-40 max-h-[min(260px,calc(100dvh-205px-var(--od-safe-top,0px)-var(--od-safe-bottom,0px)))] w-80 max-w-[calc(100%-24px)] overflow-y-auto rounded-[10px] border border-black/[0.1] bg-white p-1.5 text-[12px] shadow-[0_12px_32px_rgba(20,20,19,0.12)]">
+          <div className="thin-scroll absolute bottom-full left-3 mb-2 z-40 max-h-[min(260px,calc(100dvh-205px-var(--od-safe-top,0px)-var(--od-safe-bottom,0px)))] w-80 max-w-[calc(100%-24px)] overflow-y-auto rounded-[11px] border border-black/[0.1] bg-white p-1.5 text-[12px] shadow-[0_12px_32px_rgba(20,20,19,0.12)]">
             <div className="flex items-center justify-between px-2 py-1 text-[10.5px] font-medium text-[#8e8d87]">
               <span>引用上下文</span>
               <span className="font-normal">
@@ -2536,7 +2536,7 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
                           value: '*',
                         })
                       }
-                      className="mb-0.5 flex w-full items-center gap-2 rounded-[6px] px-2 py-1.5 text-left text-[#141413] hover:bg-[#f4f4f2]"
+                      className="mb-0.5 flex w-full items-center gap-2 rounded-[5px] px-2 py-1.5 text-left text-[#141413] hover:bg-[#f4f4f2]"
                     >
                       <Layers className="h-3.5 w-3.5 shrink-0 text-[#666560]" />
                       <span className="truncate font-medium">{allScreensLabel}</span>
@@ -2563,7 +2563,7 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
                             value: scr.filePath,
                           })
                         }
-                        className="flex w-full items-center gap-2 rounded-[6px] px-2 py-1.5 text-left text-[#141413] hover:bg-[#f4f4f2]"
+                        className="flex w-full items-center gap-2 rounded-[5px] px-2 py-1.5 text-left text-[#141413] hover:bg-[#f4f4f2]"
                       >
                         <FileCode2 className="h-3.5 w-3.5 shrink-0 text-[#666560]" />
                         <span className="truncate font-medium text-[11.5px]">
@@ -2602,7 +2602,7 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
                   value: project.productGraph.designSystemSlug,
                 });
               }}
-              className="flex w-full items-center gap-2 rounded-[6px] px-2 py-1.5 text-left text-[#141413] hover:bg-[#f4f4f2]"
+              className="flex w-full items-center gap-2 rounded-[5px] px-2 py-1.5 text-left text-[#141413] hover:bg-[#f4f4f2]"
             >
               <SwatchBook className="h-3.5 w-3.5 shrink-0 text-[#666560]" />
               <span className="truncate">当前设计规范 (DESIGN.md)</span>
@@ -2627,7 +2627,7 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
                     value: 'sketch.excalidraw.json',
                   })
                 }
-                className="flex w-full items-center gap-2 rounded-[6px] px-2 py-1.5 text-left text-[#141413] hover:bg-[#f4f4f2]"
+                className="flex w-full items-center gap-2 rounded-[5px] px-2 py-1.5 text-left text-[#141413] hover:bg-[#f4f4f2]"
               >
                 <FileCode2 className="h-3.5 w-3.5 shrink-0 text-[#666560]" />
                 <span className="truncate">
@@ -2678,13 +2678,13 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
         {modelOpen && (
             <div
               data-hidesign-model-popover="true"
-              className="thin-scroll absolute bottom-full left-3 mb-2 z-40 max-h-[min(280px,calc(100dvh-205px-var(--od-safe-top,0px)-var(--od-safe-bottom,0px)))] w-68 max-w-[calc(100%-24px)] overflow-y-auto rounded-[10px] border border-black/[0.1] bg-white p-1.5 text-[12px] shadow-[0_14px_36px_rgba(24,23,21,0.14)]"
+              className="thin-scroll absolute bottom-full left-3 mb-2 z-40 max-h-[min(280px,calc(100dvh-205px-var(--od-safe-top,0px)-var(--od-safe-bottom,0px)))] w-68 max-w-[calc(100%-24px)] overflow-y-auto rounded-[11px] border border-black/[0.1] bg-white p-1.5 text-[12px] shadow-[0_14px_36px_rgba(24,23,21,0.14)]"
             >
               <div className="px-2 py-1 text-[10.5px] font-medium text-[#8a8880]">
                 {isEn ? 'Configured Models' : '已配置模型'}
               </div>
               {hasDistinctTaskRouting && (
-                <div className="mx-1 mb-1 rounded-[6px] bg-[#faf9f6] px-2 py-1 text-[10.5px] leading-snug text-[#68665f]">
+                <div className="mx-1 mb-1 rounded-[5px] bg-[#faf9f6] px-2 py-1 text-[10.5px] leading-snug text-[#68665f]">
                   已开启按任务分配，问答 / 生成按角色调用
                 </div>
               )}
@@ -2734,7 +2734,7 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
                             onSelectSavedModel(m.id);
                           }
                         }}
-                        className={`flex w-full items-center justify-between gap-2 rounded-[6px] px-2 py-1.5 text-left transition disabled:cursor-default disabled:opacity-55 ${
+                        className={`flex w-full items-center justify-between gap-2 rounded-[5px] px-2 py-1.5 text-left transition disabled:cursor-default disabled:opacity-55 ${
                           active
                             ? 'bg-[#181715] font-medium text-white'
                             : 'text-[#181715] hover:bg-[#f4f3ef]'
@@ -2763,7 +2763,7 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
                     setModelOpen(false);
                     onOpenModelSettings();
                   }}
-                  className="w-full rounded-[6px] px-2 py-1.5 text-left text-[11.5px] text-[#57554e] hover:bg-[#f4f3ef] hover:text-[#181715]"
+                  className="w-full rounded-[5px] px-2 py-1.5 text-left text-[11.5px] text-[#57554e] hover:bg-[#f4f3ef] hover:text-[#181715]"
                 >
                   {canManageVault
                     ? hasDistinctTaskRouting
@@ -2785,7 +2785,7 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
             className="mb-1.5 flex items-center justify-between gap-2 border-b border-black/[0.05] pb-1.5 text-[10.5px] text-[#8e8d87]"
           >
             <div className="inline-flex min-w-0 items-center gap-1">
-              <div className="inline-flex min-w-0 items-center gap-0.5 rounded-[6px] bg-[#f4f4f2] p-0.5">
+              <div className="inline-flex min-w-0 items-center gap-0.5 rounded-[6px] bg-[#f4f4f2] p-[2px]">
                 {(['idea', 'sketch', 'prototype'] as const).map((tabId) => {
                   const meta = STAGE_META[tabId];
                   const active = stage === tabId;
@@ -2805,7 +2805,7 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
                             ? `Switch to "${t(meta.shortTitle)}"`
                             : `切至「${meta.shortTitle}」`
                       }
-                      className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[5px] px-2 py-0.5 text-[10.5px] transition ${
+                      className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[4px] px-2 py-0.5 text-[10.5px] transition ${
                         active
                           ? 'bg-[#141413] font-medium text-white'
                           : 'text-[#666560] hover:bg-black/[0.05] hover:text-[#141413]'

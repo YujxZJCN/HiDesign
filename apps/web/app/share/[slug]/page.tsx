@@ -1173,7 +1173,7 @@ export default function PublicSharePage() {
                     type="button"
                     title={s.filePath}
                     onClick={() => navigateToScreen(s.filePath)}
-                    className={`shrink-0 rounded-[6px] px-2.5 py-1 text-[12px] whitespace-nowrap transition ${
+                    className={`inline-flex h-7 shrink-0 items-center rounded-[6px] px-2.5 text-[12px] whitespace-nowrap transition ${
                       activeFile === s.filePath
                         ? 'bg-[#181715] font-medium text-white'
                         : 'text-[#68665f] hover:bg-black/[0.04] hover:text-[#181715]'
@@ -1217,7 +1217,7 @@ export default function PublicSharePage() {
                             key={st.id}
                             type="button"
                             onClick={() => handleSelectViewState(st.id)}
-                            className={`flex w-full items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-left transition ${
+                            className={`flex w-full items-center gap-2 rounded-[5px] px-2.5 py-1.5 text-left transition ${
                               viewState === st.id
                                 ? 'bg-[#181715] font-medium text-white'
                                 : 'text-[#3d3c37] hover:bg-[#f4f3ef]'
@@ -1246,7 +1246,7 @@ export default function PublicSharePage() {
                 <div
                   role="group"
                   aria-label="主题明暗极性"
-                  className="inline-flex items-center rounded-[6px] border border-black/[0.08] bg-[#f4f3ef] p-0.5"
+                  className="inline-flex h-7 items-center gap-0.5 rounded-[6px] border border-black/[0.08] bg-[#f4f3ef] p-[2px]"
                 >
                   {SHARE_THEME_MODES.map((m) => (
                     <button
@@ -1256,7 +1256,7 @@ export default function PublicSharePage() {
                       title={`主题：${m.label}`}
                       aria-label={`主题：${m.label}`}
                       aria-pressed={themePolarity === m.id}
-                      className={`grid h-6 w-6 place-items-center rounded-[4px] transition ${
+                      className={`grid h-full w-[22px] place-items-center rounded-[3px] transition ${
                         themePolarity === m.id
                           ? 'bg-white text-[#181715] shadow-xs'
                           : 'text-[#8a8880] hover:text-[#181715]'
@@ -1280,7 +1280,7 @@ export default function PublicSharePage() {
             <div
               role="group"
               aria-label="预览设备尺寸"
-              className="inline-flex items-center rounded-[6px] border border-black/[0.08] bg-[#f4f3ef] p-0.5"
+              className="inline-flex h-7 items-center gap-0.5 rounded-[6px] border border-black/[0.08] bg-[#f4f3ef] p-[2px]"
             >
               {(
                 [
@@ -1311,7 +1311,7 @@ export default function PublicSharePage() {
                   title={v.title}
                   aria-label={v.title}
                   aria-pressed={viewport === v.id}
-                  className={`inline-flex h-6 items-center gap-1 rounded-[4px] px-1.5 text-[11px] whitespace-nowrap transition ${
+                  className={`inline-flex h-full items-center gap-1 rounded-[3px] px-1.5 text-[11px] whitespace-nowrap transition ${
                     viewport === v.id
                       ? 'bg-white font-medium text-[#181715] shadow-xs'
                       : 'text-[#68665f] hover:text-[#181715]'
@@ -1411,18 +1411,18 @@ export default function PublicSharePage() {
               data-share-device-shell={viewport}
               className={`relative mx-auto flex h-full w-full flex-col transition-[max-width,max-height,border-radius,padding,box-shadow] duration-200 ${
                 viewport === 'mobile'
-                  ? `max-h-[846px] max-w-[392px] overflow-hidden rounded-[14px] border sm:max-h-[856px] sm:max-w-[402px] sm:overflow-visible sm:rounded-[20px] sm:p-[5px] ${
+                  ? `max-h-[846px] max-w-[392px] overflow-hidden rounded-[7px] border sm:max-h-[856px] sm:max-w-[402px] sm:overflow-visible sm:rounded-[20px] sm:p-[5px] ${
                       shareEffectiveDark
                         ? 'border-white/[0.16] sm:border-white/[0.18] sm:bg-[#2a2926] sm:shadow-[0_22px_52px_-14px_rgba(0,0,0,0.62),0_4px_14px_-2px_rgba(0,0,0,0.35),inset_0_1px_0_rgba(255,255,255,0.12)]'
                         : 'border-black/[0.13] sm:border-black/[0.2] sm:bg-[#2c2b28] sm:shadow-[0_22px_52px_-14px_rgba(24,23,21,0.24),0_4px_14px_-2px_rgba(24,23,21,0.09),inset_0_1px_0_rgba(255,255,255,0.14)]'
                     }`
                   : viewport === 'tablet'
-                    ? `max-h-[1026px] max-w-[770px] overflow-hidden rounded-[12px] border sm:max-h-[1036px] sm:max-w-[780px] sm:overflow-visible sm:rounded-[18px] sm:p-[5px] ${
+                    ? `max-h-[1026px] max-w-[770px] overflow-hidden rounded-[7px] border sm:max-h-[1036px] sm:max-w-[780px] sm:overflow-visible sm:rounded-[18px] sm:p-[5px] ${
                         shareEffectiveDark
                           ? 'border-white/[0.16] sm:border-white/[0.18] sm:bg-[#2a2926] sm:shadow-[0_20px_48px_-14px_rgba(0,0,0,0.58),0_4px_14px_-2px_rgba(0,0,0,0.32),inset_0_1px_0_rgba(255,255,255,0.11)]'
                           : 'border-black/[0.13] sm:border-black/[0.2] sm:bg-[#2c2b28] sm:shadow-[0_20px_48px_-14px_rgba(24,23,21,0.22),0_4px_14px_-2px_rgba(24,23,21,0.08),inset_0_1px_0_rgba(255,255,255,0.12)]'
                       }`
-                    : `max-w-full overflow-hidden rounded-[11px] border ${
+                    : `max-w-full overflow-hidden rounded-[7px] border sm:rounded-[10px] ${
                         shareEffectiveDark
                           ? 'border-white/[0.12] bg-[#181816] shadow-[0_20px_50px_-14px_rgba(0,0,0,0.48)]'
                           : 'border-black/[0.11] bg-white shadow-[0_18px_44px_-14px_rgba(24,23,21,0.16),0_2px_8px_rgba(24,23,21,0.05)]'
@@ -1459,9 +1459,9 @@ export default function PublicSharePage() {
                 data-share-viewport={viewport}
                 className={`relative h-full min-h-0 w-full flex-1 overflow-hidden border-0 ${shareSurfaceBgClass} ${
                   viewport === 'mobile'
-                    ? 'sm:rounded-[15px]'
+                    ? 'sm:rounded-[14px]'
                     : viewport === 'tablet'
-                      ? 'sm:rounded-[13px]'
+                      ? 'sm:rounded-[12px]'
                       : 'rounded-none'
                 }`}
               >

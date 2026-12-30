@@ -33,10 +33,10 @@ export const LanguageSwitcher: React.FC<LanguageSwitcherProps> = React.memo(
         onClick={toggleLocale}
         aria-label={label}
         title={label}
-        className={`inline-flex h-7 shrink-0 cursor-pointer select-none items-center gap-0.5 rounded-[6px] p-0.5 text-[11px] leading-none whitespace-nowrap transition ${shellClass} ${className}`}
+        className={`inline-flex h-7 shrink-0 cursor-pointer select-none items-center gap-0.5 rounded-[6px] p-[2px] text-[11px] leading-none whitespace-nowrap transition ${shellClass} ${className}`}
       >
         <span
-          className={`inline-flex h-[22px] min-w-[22px] items-center justify-center rounded-[4px] px-1.5 transition ${
+          className={`inline-flex h-full min-w-[20px] items-center justify-center rounded-[3px] px-1.5 transition ${
             !isEn
               ? 'bg-white font-semibold text-[#181715] shadow-[0_1px_2px_rgba(24,23,21,0.08)]'
               : 'font-medium text-[#68665f] hover:text-[#181715]'
@@ -45,7 +45,7 @@ export const LanguageSwitcher: React.FC<LanguageSwitcherProps> = React.memo(
           中
         </span>
         <span
-          className={`inline-flex h-[22px] min-w-[24px] items-center justify-center rounded-[4px] px-1.5 font-mono tracking-tight transition ${
+          className={`inline-flex h-full min-w-[22px] items-center justify-center rounded-[3px] px-1.5 font-mono tracking-tight transition ${
             isEn
               ? 'bg-white font-semibold text-[#181715] shadow-[0_1px_2px_rgba(24,23,21,0.08)]'
               : 'font-medium text-[#68665f] hover:text-[#181715]'
