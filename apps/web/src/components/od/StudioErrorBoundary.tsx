@@ -46,7 +46,7 @@ export class StudioErrorBoundary extends React.Component<
                     onClick={() => {
                       this.setState({ hasError: false, message: '' });
                     }}
-                    className="inline-flex items-center gap-1.5 rounded-[7px] bg-[#181715] px-3.5 py-1.5 text-[12px] font-medium whitespace-nowrap text-white hover:bg-[#2e2c29]"
+                    className="inline-flex items-center gap-1.5 rounded-[7px] border border-transparent bg-[#181715] px-3.5 py-1.5 text-[12px] font-medium whitespace-nowrap text-white hover:bg-[#2e2c29]"
                   >
                     <RotateCcw className="h-3.5 w-3.5" /> {tx('尝试恢复', 'Try Recovery')}
                   </button>

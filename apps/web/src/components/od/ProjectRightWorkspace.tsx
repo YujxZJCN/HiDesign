@@ -7749,7 +7749,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                     type="button"
                     disabled={agentBusy}
                     onClick={() => void onSyncSketchFromIdea()}
-                    className="rounded-[6px] bg-[#141413] px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-[#2b2b28] disabled:opacity-40"
+                    className="rounded-[6px] border border-transparent bg-[#141413] px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-[#2b2b28] disabled:opacity-40"
                     title="更新前会自动将当前草图存入版本历史，可随时恢复"
                   >
                     {agentBusy ? '更新中...' : '按新想法更新草图'}
@@ -7758,7 +7758,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                   <button
                     type="button"
                     onClick={onOpenModelSettings}
-                    className="rounded-[6px] bg-[#181715] px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-[#2e2c29]"
+                    className="rounded-[6px] border border-transparent bg-[#181715] px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-[#2e2c29]"
                   >
                     配置模型后同步
                   </button>
@@ -7816,7 +7816,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                 className="flex items-center gap-1"
               >
                 <span className="text-[11px] text-[#8e8d87]">设备</span>
-                <div className="inline-flex items-center gap-0.5 rounded-[6px] border border-black/[0.08] bg-black/[0.03] p-[2px]">
+                <div className="inline-flex h-7 items-center gap-0.5 rounded-[6px] border border-black/[0.08] bg-black/[0.03] p-[2px]">
                   {WIREFRAME_DEVICE_OPTIONS.map((opt) => {
                     const active = wfResolved.requestedDevice === opt.id;
                     return (
@@ -7830,7 +7830,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                         onClick={() => {
                           if (canWriteProject) onChangeWireframeConfig?.({ device: opt.id });
                         }}
-                        className={`whitespace-nowrap rounded-[3px] px-1.5 py-0.5 text-[11px] leading-tight transition focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-black/25 disabled:cursor-not-allowed disabled:opacity-60 ${
+                        className={`inline-flex h-full items-center whitespace-nowrap rounded-[3px] px-1.5 text-[11px] leading-tight transition focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-black/25 disabled:cursor-not-allowed disabled:opacity-60 ${
                           active
                             ? 'bg-white font-medium text-[#141413] shadow-[0_1px_2px_rgba(20,20,19,0.08)]'
                             : 'cursor-pointer text-[#666560] hover:text-[#141413] disabled:hover:text-[#666560]'
@@ -7850,7 +7850,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                 className="flex items-center gap-1"
               >
                 <span className="text-[11px] text-[#8e8d87]">布局</span>
-                <div className="inline-flex items-center gap-0.5 rounded-[6px] border border-black/[0.08] bg-black/[0.03] p-[2px]">
+                <div className="inline-flex h-7 items-center gap-0.5 rounded-[6px] border border-black/[0.08] bg-black/[0.03] p-[2px]">
                   {WIREFRAME_LAYOUT_OPTIONS.map((opt) => {
                     const active = wfResolved.requestedLayout === opt.id;
                     return (
@@ -7864,7 +7864,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                         onClick={() => {
                           if (canWriteProject) onChangeWireframeConfig?.({ layout: opt.id });
                         }}
-                        className={`whitespace-nowrap rounded-[3px] px-1.5 py-0.5 text-[11px] leading-tight transition focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-black/25 disabled:cursor-not-allowed disabled:opacity-60 ${
+                        className={`inline-flex h-full items-center whitespace-nowrap rounded-[3px] px-1.5 text-[11px] leading-tight transition focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-black/25 disabled:cursor-not-allowed disabled:opacity-60 ${
                           active
                             ? 'bg-white font-medium text-[#141413] shadow-[0_1px_2px_rgba(20,20,19,0.08)]'
                             : 'cursor-pointer text-[#666560] hover:text-[#141413] disabled:hover:text-[#666560]'
@@ -7882,7 +7882,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
               {!canWriteProject ? (
                 <span
                   data-sketch-readonly-badge="true"
-                  className="rounded-[5px] border border-black/[0.08] bg-white px-2 py-0.5 text-[11px] text-[#68665f]"
+                  className="inline-flex h-7 items-center rounded-[6px] border border-black/[0.08] bg-white px-2 text-[11px] text-[#68665f]"
                 >
                   只读画布
                 </span>
@@ -7901,10 +7901,10 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                         : '按当前样式、设备与布局配置重新生成线框'
                       : undefined
                   }
-                  className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[5px] px-2.5 py-0.5 text-[11.5px] font-medium transition disabled:opacity-40 ${
+                  className={`inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-[6px] border px-2.5 text-[11.5px] font-medium transition disabled:opacity-40 ${
                     sketchConfigMismatch.hasMismatch
-                      ? 'bg-[#141413] text-white hover:bg-[#2b2b28]'
-                      : 'border border-black/[0.12] bg-white text-[#141413] hover:border-black/[0.28]'
+                      ? 'border-transparent bg-[#141413] text-white hover:bg-[#2b2b28]'
+                      : 'border-black/[0.12] bg-white text-[#141413] hover:border-black/[0.28]'
                   }`}
                 >
                   {sketchConfigMismatch.hasMismatch ? (
@@ -9026,7 +9026,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                       );
                       onFillMissingStatesWithAi(missing.length > 0 ? missing : [viewState]);
                     }}
-                    className="rounded-[5px] bg-[#141413] px-2.5 py-0.5 text-[11px] font-medium text-white transition hover:bg-[#2b2b28] disabled:opacity-40"
+                    className="rounded-[5px] border border-transparent bg-[#141413] px-2.5 py-0.5 text-[11px] font-medium text-white transition hover:bg-[#2b2b28] disabled:opacity-40"
                   >
                     {agentBusy ? '处理中...' : '让 AI 补全真实业务态'}
                   </button>
@@ -9068,7 +9068,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                     setPendingCodeLeave(null);
                     executePendingCodeLeave(pending);
                   }}
-                  className="rounded-[5px] bg-[#141413] px-2.5 py-0.5 text-[11px] font-medium text-white hover:bg-[#2b2b28]"
+                  className="rounded-[5px] border border-transparent bg-[#141413] px-2.5 py-0.5 text-[11px] font-medium text-white hover:bg-[#2b2b28]"
                 >
                   保存并继续
                 </button>
@@ -9088,7 +9088,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                 <button
                   type="button"
                   onClick={() => setPendingCodeLeave(null)}
-                  className="rounded-[5px] px-2 py-0.5 text-[11px] text-amber-800 hover:bg-amber-100/60"
+                  className="rounded-[5px] border border-transparent px-2 py-0.5 text-[11px] text-amber-800 hover:bg-amber-100/60"
                 >
                   取消
                 </button>
@@ -9161,7 +9161,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                         ? onSyncPrototypeFromSketch()
                         : onSyncPrototypeFromIdea())
                     }
-                    className="rounded-[6px] bg-[#141413] px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-[#2b2b28] disabled:opacity-40"
+                    className="rounded-[6px] border border-transparent bg-[#141413] px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-[#2b2b28] disabled:opacity-40"
                     title="更新前会自动将当前原型存入版本历史，可随时回溯"
                   >
                     {agentBusy
@@ -9176,7 +9176,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                   <button
                     type="button"
                     onClick={onOpenModelSettings}
-                    className="rounded-[6px] bg-[#181715] px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-[#2e2c29]"
+                    className="rounded-[6px] border border-transparent bg-[#181715] px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-[#2e2c29]"
                   >
                     配置模型后同步
                   </button>
@@ -9244,7 +9244,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                     type="button"
                     disabled={agentBusy}
                     onClick={() => void onSyncPrototypeFromIdea()}
-                    className="rounded-[6px] bg-[#141413] px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-[#2b2b28] disabled:opacity-40"
+                    className="rounded-[6px] border border-transparent bg-[#141413] px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-[#2b2b28] disabled:opacity-40"
                     title="重绘前会自动将当前原型存入版本历史，可随时回溯"
                   >
                     {agentBusy ? '重绘中...' : '按新规范重绘原型'}
@@ -9253,7 +9253,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                   <button
                     type="button"
                     onClick={onOpenModelSettings}
-                    className="rounded-[6px] bg-[#181715] px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-[#2e2c29]"
+                    className="rounded-[6px] border border-transparent bg-[#181715] px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-[#2e2c29]"
                   >
                     配置模型后重绘
                   </button>
@@ -9471,7 +9471,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
               <aside
                 ref={filesDrawerRef}
                 data-workspace-drawer="left"
-                className="thin-scroll absolute inset-y-2 left-2 z-30 flex w-[248px] max-w-[calc(100%-16px)] shrink-0 flex-col overflow-y-auto rounded-[8px] border border-black/[0.08] bg-white p-2.5 text-[12px] shadow-xl xl:static xl:inset-auto xl:z-auto xl:shadow-none"
+                className="thin-scroll absolute inset-y-2 left-2 z-30 flex w-[248px] max-w-[calc(100%-16px)] shrink-0 flex-col overflow-y-auto rounded-[10px] border border-black/[0.08] bg-white p-2.5 text-[12px] shadow-xl xl:static xl:inset-auto xl:z-auto xl:shadow-none"
               >
                 <div className="mb-2 flex items-center justify-between px-1">
                   <span className="text-[11px] font-medium text-[#575652]">
@@ -9506,8 +9506,8 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
 
                 {/* Explicit Single/Multi-File Architecture Control (Bidirectional) */}
                 {canWriteProject && onUpdatePrototypeConfig && (
-                  <div className="mb-2.5 rounded-[11px] border border-black/[0.06] bg-[#fafaf9] p-1.5">
-                    <div className="mb-1 flex items-center justify-between px-0.5 text-[10px] text-[#8e8d87]">
+                  <div className="mb-2.5 rounded-[9px] border border-black/[0.06] bg-[#fafaf9] p-[3px]">
+                    <div className="mb-1 flex items-center justify-between px-1 pt-0.5 text-[10px] text-[#8e8d87]">
                       <span>页面架构策略</span>
                       <span>
                         {currentArch === 'auto'
@@ -9525,7 +9525,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                       role="group"
                       aria-label="页面架构策略"
                       data-hidesign-prototype-arch-group="true"
-                      className="grid grid-cols-3 gap-0.5 rounded-[6px] bg-black/[0.04] p-[2px] text-[10.5px]"
+                      className="grid grid-cols-3 gap-0.5 rounded-[5px] bg-black/[0.04] p-[2px] text-[10.5px]"
                     >
                       {PROTOTYPE_ARCH_OPTIONS.map((opt) => {
                         const isSelected = currentArch === opt.id;
@@ -9542,7 +9542,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                               onUpdatePrototypeConfig({ architecture: opt.id });
                             }}
                             title={opt.hint}
-                            className={`rounded-[4px] px-1 py-1 text-center transition ${
+                            className={`rounded-[3px] px-1 py-1 text-center transition ${
                               isSelected
                                 ? 'bg-white font-medium text-[#141413] shadow-xs'
                                 : 'text-[#666560] hover:text-[#141413]'
@@ -9612,7 +9612,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                           confirmCollapseSingle ? (
                             <div
                               data-hidesign-collapse-confirm="true"
-                              className="mt-1.5 rounded-[6px] border border-amber-200 bg-amber-50/85 p-2 text-[10.5px] text-amber-950"
+                              className="mt-1.5 rounded-[5px] border border-amber-200 bg-amber-50/85 p-2 text-[10.5px] text-amber-950"
                             >
                               <div className="font-medium leading-snug">
                                 {isEn ? (
@@ -9755,14 +9755,14 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                             />
                             <button
                               type="submit"
-                              className="shrink-0 rounded bg-[#141413] px-2 py-0.5 text-[10.5px] font-medium text-white"
+                              className="shrink-0 rounded border border-transparent bg-[#141413] px-2 py-0.5 text-[10.5px] font-medium text-white"
                             >
                               保存
                             </button>
                             <button
                               type="button"
                               onClick={() => setRenamingScreenFp(null)}
-                              className="shrink-0 rounded px-1.5 py-0.5 text-[10.5px] text-[#666560] hover:bg-black/[0.06]"
+                              className="shrink-0 rounded border border-transparent px-1.5 py-0.5 text-[10.5px] text-[#666560] hover:bg-black/[0.06]"
                             >
                               取消
                             </button>
@@ -11188,7 +11188,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                                   );
                                   setActivePinId(null);
                                 }}
-                                className="inline-flex flex-1 items-center justify-center rounded-[6px] bg-[#141413] py-1.5 text-[11px] font-medium text-white hover:bg-[#2b2b28]"
+                                className="inline-flex h-7 flex-1 items-center justify-center rounded-[6px] border border-transparent bg-[#141413] text-[11px] font-medium text-white hover:bg-[#2b2b28]"
                               >
                                 引用修改
                               </button>
@@ -11197,7 +11197,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                               <button
                                 type="button"
                                 onClick={() => void onResolveComment(cmt.id, !isResolved)}
-                                className="rounded-[6px] border border-black/[0.1] px-2 py-1.5 text-[11px] text-[#575652] hover:border-black/[0.25]"
+                                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] border border-black/[0.1] text-[11px] text-[#575652] hover:border-black/[0.25]"
                                 title={isResolved ? '重新打开' : '标记已解决'}
                               >
                                 <Check className="h-3 w-3" />
@@ -11211,7 +11211,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                                   setActivePinId(null);
                                   void onDeleteComment(cmt.id);
                                 }}
-                                className="rounded-[6px] border border-black/[0.1] px-2 py-1.5 text-[11px] text-[#8e8d87] hover:border-red-300 hover:text-red-600"
+                                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] border border-black/[0.1] text-[11px] text-[#8e8d87] hover:border-red-300 hover:text-red-600"
                                 title="删除评论"
                               >
                                 <Trash2 className="h-3 w-3" />

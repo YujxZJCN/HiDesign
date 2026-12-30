@@ -83,6 +83,10 @@ function parseJsxTree(src: string): JsxNode[] {
   let m: RegExpExecArray | null;
 
   while ((m = tagRe.exec(cleaned)) !== null) {
+    const prevSlice = cleaned.slice(Math.max(0, m.index - 30), m.index);
+    if (!m[1] && /[A-Za-z0-9_]$/.test(prevSlice)) {
+      continue;
+    }
     const isClose = m[1] === '/';
     const name = m[2];
     if (isClose) {
@@ -232,6 +236,8 @@ interface GeometryScanViolations {
   heightOverflows: string[];
   mixedUnitBadges: string[];
   concentricRadiusMismatches: string[];
+  invertedNestedCardRadii: string[];
+  samePyBorderHeightSteps: string[];
 }
 
 function auditSourceGeometry(
@@ -242,6 +248,8 @@ function auditSourceGeometry(
   const heightOverflows: string[] = [];
   const mixedUnitBadges: string[] = [];
   const concentricRadiusMismatches: string[] = [];
+  const invertedNestedCardRadii: string[] = [];
+  const samePyBorderHeightSteps: string[] = [];
 
   for (const node of parseJsxTree(src)) {
     const ph = parseTailwindSizePx(node.openTag, 'h', rootFontSizePx);
@@ -271,7 +279,7 @@ function auditSourceGeometry(
       }
     }
 
-    // 3. Concentric border-radius contract: R_inner ≈ max(0, R_outer - border - pad)
+    // 3. Strict concentric border-radius contract (<= 0.5px tolerance): R_inner ≈ max(0, R_outer - border - pad)
     if (
       pr &&
       pp.hasAny &&
@@ -283,23 +291,132 @@ function auditSourceGeometry(
       const idealInner = Math.max(0, pr.px - pb - pp.top);
       for (const child of node.children) {
         if (/\babsolute\b|\bfixed\b/.test(child.openTag)) continue;
-        if (!['button', 'input', 'span', 'div', 'a'].includes(child.name)) continue;
+        if (
+          ![
+            'button',
+            'input',
+            'span',
+            'div',
+            'a',
+            'img',
+            'p',
+            'section',
+            'header',
+            'footer',
+            'textarea',
+            'select',
+            'form',
+            'label',
+          ].includes(child.name)
+        ) {
+          continue;
+        }
         const cr = parseTailwindRadiusPx(child.openTag, rootFontSizePx);
         if (!cr || cr.px === 0 || cr.px >= 999) continue;
         const diff = cr.px - idealInner;
-        if (Math.abs(diff) > 1.15) {
+        if (Math.abs(diff) > 0.5) {
           concentricRadiusMismatches.push(
             `${relLabel}:${node.line}->${child.line} (outer ${pr.raw}=${pr.px}px border=${pb}px pad=${pp.top}px -> ideal=${idealInner.toFixed(2)}px vs child ${cr.raw}=${cr.px}px, diff=${diff > 0 ? '+' : ''}${diff.toFixed(2)}px)`
           );
         }
       }
     }
+
+    // 4. Asymmetric compact left-cap chips (e.g., p-[2px] pr-1.5 or px-1.5 py-0.5): child corner radius must not exceed max concentric cap
+    if (
+      pr &&
+      pp.hasAny &&
+      pr.px < 999 &&
+      Math.abs(pp.top - pp.left) > 0.01 &&
+      Math.min(pp.top, pp.left) > 0 &&
+      Math.max(pp.top, pp.left) <= 6
+    ) {
+      const maxConcentric = Math.max(0, pr.px - pb - Math.min(pp.top, pp.left));
+      for (const child of node.children) {
+        if (/\babsolute\b|\bfixed\b/.test(child.openTag)) continue;
+        const cr = parseTailwindRadiusPx(child.openTag, rootFontSizePx);
+        if (!cr || cr.px === 0 || cr.px >= 999) continue;
+        if (cr.px > maxConcentric + 0.5) {
+          concentricRadiusMismatches.push(
+            `${relLabel}:${node.line}->${child.line} (asymmetric outer ${pr.raw}=${pr.px}px border=${pb}px pad=(${pp.top},${pp.left}) -> maxConcentric=${maxConcentric.toFixed(2)}px < child ${cr.raw}=${cr.px}px)`
+          );
+        }
+      }
+    }
+
+    // 5. Inverted nested card radius: compact padded drawer/card must not wrap a child card with a larger border-radius
+    if (pr && pr.px >= 5 && pr.px <= 10 && pp.hasAny && pp.top > 0 && pp.top <= 9) {
+      for (const child of node.children) {
+        if (/\babsolute\b|\bfixed\b/.test(child.openTag)) continue;
+        if (!['div', 'section', 'form', 'aside'].includes(child.name)) continue;
+        const cr = parseTailwindRadiusPx(child.openTag, rootFontSizePx);
+        const cb = parseBorderWidthPx(child.openTag);
+        if (cr && cb > 0 && cr.px < 999 && cr.px > pr.px + 0.25) {
+          invertedNestedCardRadii.push(
+            `${relLabel}:${node.line}->${child.line} (parent ${pr.raw}=${pr.px}px < child ${cr.raw}=${cr.px}px)`
+          );
+        }
+      }
+    }
+
+    // 6. Horizontal flex row sibling controls sharing identical py-* where one has border (+2px) and the other has no border
+    if (
+      (/\bflex\b/.test(node.openTag) || /\binline-flex\b/.test(node.openTag)) &&
+      !/\bflex-col\b/.test(node.openTag)
+    ) {
+      const controls = node.children.filter((c) =>
+        ['button', 'a', 'input', 'StudioSelect'].includes(c.name)
+      );
+      if (controls.length >= 2) {
+        const analyzed = controls.map((b) => {
+          const hasFixedH =
+            /(?:^|[\s'"`])h-(?:\[[0-9.]+px\]|[0-9]+(?:\.5)?)(?=[\s'"`}]|$)/.test(b.openTag);
+          const hasBorder =
+            /(?:^|[\s'"`])border(?=[\s'"`}]|$)/.test(b.openTag) && !/border-0/.test(b.openTag);
+          const pyMatch = b.openTag.match(
+            /(?:^|[\s'"`])(p|py)-(\[[0-9.]+px\]|[0-9]+(?:\.5)?)(?=[\s'"`}]|$)/
+          );
+          const hasBg = /(?:^|[\s'"`])bg-(?!transparent)/.test(b.openTag);
+          return {
+            b,
+            hasFixedH,
+            hasBorder,
+            py: pyMatch ? `${pyMatch[1]}-${pyMatch[2]}` : null,
+            hasBg,
+          };
+        });
+        for (let i = 1; i < analyzed.length; i += 1) {
+          const x = analyzed[i - 1];
+          const y = analyzed[i];
+          if (
+            !x.hasFixedH &&
+            !y.hasFixedH &&
+            (x.hasBg || x.hasBorder) &&
+            (y.hasBg || y.hasBorder) &&
+            x.hasBorder !== y.hasBorder &&
+            x.py &&
+            y.py &&
+            x.py === y.py
+          ) {
+            samePyBorderHeightSteps.push(
+              `${relLabel}:${node.line} (${x.b.name}:${x.b.line} border=${x.hasBorder} ${x.py} vs ${y.b.name}:${y.b.line} border=${y.hasBorder} ${y.py})`
+            );
+          }
+        }
+      }
+    }
   }
 
-  return { heightOverflows, mixedUnitBadges, concentricRadiusMismatches };
+  return {
+    heightOverflows,
+    mixedUnitBadges,
+    concentricRadiusMismatches,
+    invertedNestedCardRadii,
+    samePyBorderHeightSteps,
+  };
 }
 
-test('Repo-wide 13px-root concentric UI geometry audit: zero child height overflow, zero squashed mixed-unit badges, and concentric nested radii across all TSX components', () => {
+test('Repo-wide 13px-root concentric UI geometry audit: zero child height overflow, zero squashed mixed-unit badges, zero 2px sibling border steps, and strict concentric nested radii across all TSX components', () => {
   const rootFontSizePx = readRootFontSizePx();
   assert.equal(rootFontSizePx, 13, 'Expected globals.css root font-size to be 13px');
 
@@ -317,6 +434,8 @@ test('Repo-wide 13px-root concentric UI geometry audit: zero child height overfl
   const allHeightOverflows: string[] = [];
   const allMixedUnitBadges: string[] = [];
   const allConcentricMismatches: string[] = [];
+  const allInvertedCardRadii: string[] = [];
+  const allSamePyBorderSteps: string[] = [];
 
   for (const file of files) {
     const src = fs.readFileSync(file, 'utf8');
@@ -325,6 +444,8 @@ test('Repo-wide 13px-root concentric UI geometry audit: zero child height overfl
     allHeightOverflows.push(...res.heightOverflows);
     allMixedUnitBadges.push(...res.mixedUnitBadges);
     allConcentricMismatches.push(...res.concentricRadiusMismatches);
+    allInvertedCardRadii.push(...res.invertedNestedCardRadii);
+    allSamePyBorderSteps.push(...res.samePyBorderHeightSteps);
   }
 
   assert.deepEqual(
@@ -341,6 +462,16 @@ test('Repo-wide 13px-root concentric UI geometry audit: zero child height overfl
     allConcentricMismatches,
     [],
     `Found non-concentric nested border-radius in compact padded container: ${allConcentricMismatches.join('; ')}`
+  );
+  assert.deepEqual(
+    allInvertedCardRadii,
+    [],
+    `Found child card with border-radius exceeding its parent drawer/card: ${allInvertedCardRadii.join('; ')}`
+  );
+  assert.deepEqual(
+    allSamePyBorderSteps,
+    [],
+    `Found 2px bordered-vs-borderless sibling control height step: ${allSamePyBorderSteps.join('; ')}`
   );
 });
 
@@ -373,7 +504,7 @@ test('Flush native <input type="color"> contract: globals.css strips WebKit/Mozi
   assert.ok(colorInputsChecked >= 6, `Expected >= 6 color inputs, got ${colorInputsChecked}`);
 });
 
-test('Audit engine negative self-tests catch pre-fix LanguageSwitcher overflow, squashed NotificationBell badge, and non-concentric segmented controls', () => {
+test('Audit engine negative self-tests catch pre-fix LanguageSwitcher overflow, squashed NotificationBell badge, non-concentric attachment/segmented controls, inverted drawer card radii, and 2px sibling border height steps', () => {
   const brokenSample = `
     export function BrokenControls() {
       return (
@@ -385,6 +516,16 @@ test('Audit engine negative self-tests catch pre-fix LanguageSwitcher overflow, 
           <div className="inline-flex rounded-[6px] border p-0.5">
             <button className="rounded-[5px] bg-white px-2 py-0.5">Next.js</button>
           </div>
+          <div className="inline-flex rounded-[7px] border p-1 pr-2">
+            <img src="x" className="h-6 w-6 rounded-[4px]" />
+          </div>
+          <aside className="rounded-[8px] border bg-white p-2.5">
+            <div className="rounded-[11px] border bg-[#fafaf9] p-1.5">Arch</div>
+          </aside>
+          <div className="flex items-center gap-2">
+            <button className="rounded-[7px] border bg-white px-3 py-1.5">取消</button>
+            <button className="rounded-[7px] bg-[#181715] px-3 py-1.5 text-white">保存</button>
+          </div>
         </div>
       );
     }
@@ -394,8 +535,18 @@ test('Audit engine negative self-tests catch pre-fix LanguageSwitcher overflow, 
   assert.equal(res.mixedUnitBadges.length, 1, 'Must catch h-3.5 (11.375px) + min-w-[14px] oval squash');
   assert.equal(
     res.concentricRadiusMismatches.length,
+    3,
+    'Must catch pre-fix LanguageSwitcher p-0.5, rounded-[5px] inside rounded-[6px] border p-0.5, AND img rounded-[4px] inside rounded-[7px] border p-1'
+  );
+  assert.equal(
+    res.invertedNestedCardRadii.length,
     1,
-    'Must catch rounded-[5px] inside rounded-[6px] border p-0.5'
+    'Must catch rounded-[11px] child card inside rounded-[8px] drawer'
+  );
+  assert.equal(
+    res.samePyBorderHeightSteps.length,
+    1,
+    'Must catch 2px bordered-vs-borderless sibling button height step'
   );
 });
 
@@ -412,6 +563,13 @@ test('LanguageSwitcher SSR bilingual parity & Headless Chromium 2x-Retina comput
       I18nProvider,
       { initialLocale: 'en' },
       React.createElement(LanguageSwitcher, { variant: 'surface' })
+    )
+  );
+  const customCompactHtml = renderToStaticMarkup(
+    React.createElement(
+      I18nProvider,
+      { initialLocale: 'en' },
+      React.createElement(LanguageSwitcher, { variant: 'chrome', className: 'h-6' })
     )
   );
   const customTallHtml = renderToStaticMarkup(
@@ -533,6 +691,7 @@ test('LanguageSwitcher SSR bilingual parity & Headless Chromium 2x-Retina comput
   .items-center { align-items: center; }
   .justify-center { justify-content: center; }
   .shrink-0 { flex-shrink: 0; }
+  .h-6 { height: calc(0.25rem * 6); }
   .h-7 { height: calc(0.25rem * 7); }
   .h-8 { height: calc(0.25rem * 8); }
   .h-4 { height: calc(0.25rem * 4); }
@@ -567,7 +726,10 @@ test('LanguageSwitcher SSR bilingual parity & Headless Chromium 2x-Retina comput
   <button id="sibling-btn" class="inline-flex h-7 items-center rounded-[6px] border bg-white px-2.5 text-[11px]">首页</button>
   <div id="sw-zh">${zhChromeHtml}</div>
   <div id="sw-en">${enSurfaceHtml}</div>
+  <div id="sw-compact">${customCompactHtml}</div>
   <div id="sw-tall">${customTallHtml}</div>
+  <button id="btn-cancel" class="inline-flex items-center rounded-[6px] border bg-white px-2.5" style="padding-block:calc(0.25rem * 1.5);font-size:12px;">取消</button>
+  <button id="btn-save" class="inline-flex items-center rounded-[6px] border px-2.5" style="border-color:transparent;background:#181715;color:#fff;padding-block:calc(0.25rem * 1.5);font-size:12px;">保存</button>
   <span id="badge-1" class="flex h-[14px] min-w-[14px] items-center justify-center rounded-full bg-[#b84a27] px-1 font-mono text-[9px] leading-none">3</span>
   <span id="badge-99" class="flex h-[14px] min-w-[14px] items-center justify-center rounded-full bg-[#b84a27] px-1 font-mono text-[9px] leading-none">99+</span>
   <input id="color-white" type="color" value="#ffffff" class="h-4 w-4 shrink-0 rounded-[4px]" />
@@ -576,105 +738,120 @@ test('LanguageSwitcher SSR bilingual parity & Headless Chromium 2x-Retina comput
 
     await sendCdp('Page.enable');
     await sendCdp('Runtime.enable');
-    await sendCdp('Emulation.setDeviceMetricsOverride', {
-      width: 960,
-      height: 640,
-      deviceScaleFactor: 2,
-      mobile: false,
-    });
-    await sendCdp('Page.navigate', {
-      url: `data:text/html;charset=utf-8,${encodeURIComponent(docHtml)}`,
-    });
-    await new Promise((r) => setTimeout(r, 150));
+    // Verify across 1x, 1.25x, 1.5x, and 2x deviceScaleFactors (fractional Windows DPI + Retina)
+    for (const dpr of [1, 1.25, 1.5, 2]) {
+      await sendCdp('Emulation.setDeviceMetricsOverride', {
+        width: 960,
+        height: 640,
+        deviceScaleFactor: dpr,
+        mobile: false,
+      });
+      if (dpr === 1) {
+        await sendCdp('Page.navigate', {
+          url: `data:text/html;charset=utf-8,${encodeURIComponent(docHtml)}`,
+        });
+      }
+      await new Promise((r) => setTimeout(r, 120));
 
-    const evalRes = (await sendCdp('Runtime.evaluate', {
-      returnByValue: true,
-      expression: `(() => {
-        const measureSwitcher = (rootSel, activeIdx) => {
-          const btn = document.querySelector(rootSel + ' button');
-          const seg = btn.querySelectorAll('span')[activeIdx];
-          const br = btn.getBoundingClientRect();
-          const sr = seg.getBoundingClientRect();
-          const bcs = getComputedStyle(btn);
-          const scs = getComputedStyle(seg);
-          return {
-            outerH: br.height,
-            segH: sr.height,
-            topInset: sr.top - br.top,
-            bottomInset: br.bottom - sr.bottom,
-            leftInset: sr.left - br.left,
-            rightInset: br.right - sr.right,
-            outerRadius: parseFloat(bcs.borderRadius),
-            innerRadius: parseFloat(scs.borderRadius),
-            borderW: parseFloat(bcs.borderTopWidth),
-            padW: parseFloat(bcs.paddingTop),
+      const evalRes = (await sendCdp('Runtime.evaluate', {
+        returnByValue: true,
+        expression: `(() => {
+          const measureSwitcher = (rootSel, activeIdx) => {
+            const btn = document.querySelector(rootSel + ' button');
+            const seg = btn.querySelectorAll('span')[activeIdx];
+            const br = btn.getBoundingClientRect();
+            const sr = seg.getBoundingClientRect();
+            const bcs = getComputedStyle(btn);
+            const scs = getComputedStyle(seg);
+            return {
+              outerH: br.height,
+              segH: sr.height,
+              topInset: sr.top - br.top,
+              bottomInset: br.bottom - sr.bottom,
+              leftInset: sr.left - br.left,
+              rightInset: br.right - sr.right,
+              outerRadius: parseFloat(bcs.borderRadius),
+              innerRadius: parseFloat(scs.borderRadius),
+              borderW: parseFloat(bcs.borderTopWidth),
+              padW: parseFloat(bcs.paddingTop),
+            };
           };
-        };
-        const sibH = document.getElementById('sibling-btn').getBoundingClientRect().height;
-        const b1 = document.getElementById('badge-1').getBoundingClientRect();
-        const b99 = document.getElementById('badge-99').getBoundingClientRect();
-        const colEl = document.getElementById('color-white');
-        const colR = colEl.getBoundingClientRect();
-        const colCs = getComputedStyle(colEl);
-        return {
-          sibH,
-          zh: measureSwitcher('#sw-zh', 0),
-          en: measureSwitcher('#sw-en', 1),
-          tall: measureSwitcher('#sw-tall', 0),
-          b1: { w: b1.width, h: b1.height },
-          b99: { w: b99.width, h: b99.height },
-          color: {
-            w: colR.width,
-            h: colR.height,
-            padTop: parseFloat(colCs.paddingTop),
-            borderTop: parseFloat(colCs.borderTopWidth),
-            radius: parseFloat(colCs.borderRadius),
-            overflow: colCs.overflow,
-          },
-        };
-      })()`,
-    })) as { result?: { value?: Record<string, any> } };
+          const sibH = document.getElementById('sibling-btn').getBoundingClientRect().height;
+          const cancelH = document.getElementById('btn-cancel').getBoundingClientRect().height;
+          const saveH = document.getElementById('btn-save').getBoundingClientRect().height;
+          const b1 = document.getElementById('badge-1').getBoundingClientRect();
+          const b99 = document.getElementById('badge-99').getBoundingClientRect();
+          const colEl = document.getElementById('color-white');
+          const colR = colEl.getBoundingClientRect();
+          const colCs = getComputedStyle(colEl);
+          return {
+            sibH,
+            cancelH,
+            saveH,
+            zh: measureSwitcher('#sw-zh', 0),
+            en: measureSwitcher('#sw-en', 1),
+            compact: measureSwitcher('#sw-compact', 1),
+            tall: measureSwitcher('#sw-tall', 0),
+            b1: { w: b1.width, h: b1.height },
+            b99: { w: b99.width, h: b99.height },
+            color: {
+              w: colR.width,
+              h: colR.height,
+              padTop: parseFloat(colCs.paddingTop),
+              borderTop: parseFloat(colCs.borderTopWidth),
+              radius: parseFloat(colCs.borderRadius),
+              overflow: colCs.overflow,
+            },
+          };
+        })()`,
+      })) as { result?: { value?: Record<string, any> } };
 
-    const m = evalRes.result?.value;
-    assert.ok(m, 'Expected browser geometry payload');
+      const m = evalRes.result?.value;
+      assert.ok(m, `Expected browser geometry payload at ${dpr}x DPR`);
 
-    // 1. Exact toolbar height parity (h-7 = 22.75px at 13px root) & 4-sided 3px (1px border + 2px pad) symmetric inset
-    assert.equal(m.zh.outerH, m.sibH);
-    assert.equal(m.zh.outerH, 22.75);
-    assert.equal(m.zh.topInset, 3);
-    assert.equal(m.zh.bottomInset, 3);
-    assert.equal(m.zh.leftInset, 3);
-    assert.equal(m.zh.innerRadius, m.zh.outerRadius - m.zh.borderW - m.zh.padW);
+      // At fractional DPRs (1.25x, 1.5x), CSS border/padding snap to 1/dpr CSS px increments;
+      // top, bottom, and active outer side insets must remain symmetric within <= (1 / dpr) + 0.05 CSS px.
+      const stepTol = 1 / dpr + 0.05;
+      assert.ok(Math.abs(m.zh.outerH - m.sibH) <= 0.05, `DPR=${dpr}: outerH=${m.zh.outerH} vs sibH=${m.sibH}`);
+      assert.ok(Math.abs(m.zh.topInset - m.zh.bottomInset) <= stepTol, `DPR=${dpr}: zh top=${m.zh.topInset} vs bot=${m.zh.bottomInset}`);
+      assert.ok(Math.abs(m.zh.leftInset - m.zh.topInset) <= stepTol, `DPR=${dpr}: zh left=${m.zh.leftInset} vs top=${m.zh.topInset}`);
+      assert.ok(m.zh.topInset >= 2.2, `DPR=${dpr}: expected >=2.2px top inset (no border overlap), got ${m.zh.topInset}`);
 
-    // 2. English active segment symmetric on top, bottom, and right
-    assert.equal(m.en.outerH, 22.75);
-    assert.equal(m.en.topInset, 3);
-    assert.equal(m.en.bottomInset, 3);
-    assert.equal(m.en.rightInset, 3);
+      assert.ok(Math.abs(m.en.topInset - m.en.bottomInset) <= stepTol, `DPR=${dpr}: en top=${m.en.topInset} vs bot=${m.en.bottomInset}`);
+      assert.ok(Math.abs(m.en.rightInset - m.en.topInset) <= stepTol, `DPR=${dpr}: en right=${m.en.rightInset} vs top=${m.en.topInset}`);
 
-    // 3. Custom h-8 (26px) className override stretches inner segment via h-full without breaking 3px insets
-    assert.equal(m.tall.outerH, 26);
-    assert.equal(m.tall.segH, 20);
-    assert.equal(m.tall.topInset, 3);
-    assert.equal(m.tall.bottomInset, 3);
-    assert.equal(m.tall.leftInset, 3);
+      // Custom h-6 (19.5px) and h-8 (26px) overrides stretch inner segment via h-full cleanly
+      assert.ok(Math.abs(m.compact.topInset - m.compact.bottomInset) <= stepTol, `DPR=${dpr}: h-6 top=${m.compact.topInset} vs bot=${m.compact.bottomInset}`);
+      assert.ok(m.compact.topInset >= 2.2, `DPR=${dpr}: h-6 topInset=${m.compact.topInset}`);
+      assert.ok(Math.abs(m.tall.topInset - m.tall.bottomInset) <= stepTol, `DPR=${dpr}: h-8 top=${m.tall.topInset} vs bot=${m.tall.bottomInset}`);
 
-    // 4. Notification badge is a true 14x14 circle for 1 digit and 14px-tall capsule for 99+
-    assert.equal(m.b1.w, 14);
-    assert.equal(m.b1.h, 14);
-    assert.equal(m.b99.h, 14);
-    assert.ok(m.b99.w > 18);
+      // Paired bordered + border-transparent py-1.5 buttons have 0px height step at every DPR
+      assert.ok(Math.abs(m.cancelH - m.saveH) <= 0.05, `DPR=${dpr}: cancelH=${m.cancelH} vs saveH=${m.saveH}`);
 
-    // 5. Color input swatch is flush (0px padding, 1px border, 4px radius, overflow hidden)
-    assert.equal(m.color.w, 13);
-    assert.equal(m.color.h, 13);
-    assert.equal(m.color.padTop, 0);
-    assert.equal(m.color.borderTop, 1);
-    assert.equal(m.color.radius, 4);
-    assert.ok(
-      m.color.overflow === 'hidden' || m.color.overflow === 'clip',
-      `Expected color input overflow to clip swatch corners, got ${m.color.overflow}`
-    );
+      if (dpr === 2) {
+        assert.equal(m.zh.outerH, 22.75);
+        assert.equal(m.zh.topInset, 3);
+        assert.equal(m.zh.bottomInset, 3);
+        assert.equal(m.zh.leftInset, 3);
+        assert.equal(m.zh.innerRadius, m.zh.outerRadius - m.zh.borderW - m.zh.padW);
+        assert.equal(m.compact.outerH, 19.5);
+        assert.equal(m.tall.outerH, 26);
+        assert.equal(m.tall.segH, 20);
+        assert.equal(m.b1.w, 14);
+        assert.equal(m.b1.h, 14);
+        assert.equal(m.b99.h, 14);
+        assert.ok(m.b99.w > 18);
+        assert.equal(m.color.w, 13);
+        assert.equal(m.color.h, 13);
+        assert.equal(m.color.padTop, 0);
+        assert.equal(m.color.borderTop, 1);
+        assert.equal(m.color.radius, 4);
+        assert.ok(
+          m.color.overflow === 'hidden' || m.color.overflow === 'clip',
+          `Expected color input overflow to clip swatch corners, got ${m.color.overflow}`
+        );
+      }
+    }
 
     ws.close();
   } finally {

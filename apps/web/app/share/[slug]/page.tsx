@@ -1108,7 +1108,7 @@ export default function PublicSharePage() {
             <span className="h-4 w-px shrink-0 bg-black/[0.08]" />
             <Link
               href={`/p/${encodeURIComponent(project.id)}`}
-              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[6px] border border-black/[0.1] px-2.5 py-1 text-[12px] text-[#57554e] hover:bg-[#f4f3ef] hover:text-[#181715]"
+              className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-[6px] border border-black/[0.1] px-2.5 text-[12px] text-[#57554e] hover:bg-[#f4f3ef] hover:text-[#181715]"
             >
               <ArrowLeft className="h-3.5 w-3.5 shrink-0" /> 返回工作区
             </Link>
@@ -1403,26 +1403,26 @@ export default function PublicSharePage() {
                 : 'bg-[#eae8e1] bg-[radial-gradient(rgba(24,23,21,0.075)_1px,transparent_1px)] [background-size:16px_16px]'
             } ${
               viewport === 'desktop'
-                ? 'p-1.5 sm:p-2.5 lg:p-3.5'
-                : 'p-1.5 sm:p-3.5 lg:px-6 lg:py-3.5'
+                ? 'p-[5px] sm:p-2.5 lg:p-3.5'
+                : 'p-[5px] sm:p-3.5 lg:px-6 lg:py-3.5'
             }`}
           >
             <div
               data-share-device-shell={viewport}
               className={`relative mx-auto flex h-full w-full flex-col transition-[max-width,max-height,border-radius,padding,box-shadow] duration-200 ${
                 viewport === 'mobile'
-                  ? `max-h-[846px] max-w-[392px] overflow-hidden rounded-[7px] border sm:max-h-[856px] sm:max-w-[402px] sm:overflow-visible sm:rounded-[20px] sm:p-[5px] ${
+                  ? `max-h-[846px] max-w-[392px] overflow-hidden rounded-[6px] border sm:max-h-[856px] sm:max-w-[402px] sm:overflow-visible sm:rounded-[20px] sm:p-[5px] ${
                       shareEffectiveDark
                         ? 'border-white/[0.16] sm:border-white/[0.18] sm:bg-[#2a2926] sm:shadow-[0_22px_52px_-14px_rgba(0,0,0,0.62),0_4px_14px_-2px_rgba(0,0,0,0.35),inset_0_1px_0_rgba(255,255,255,0.12)]'
                         : 'border-black/[0.13] sm:border-black/[0.2] sm:bg-[#2c2b28] sm:shadow-[0_22px_52px_-14px_rgba(24,23,21,0.24),0_4px_14px_-2px_rgba(24,23,21,0.09),inset_0_1px_0_rgba(255,255,255,0.14)]'
                     }`
                   : viewport === 'tablet'
-                    ? `max-h-[1026px] max-w-[770px] overflow-hidden rounded-[7px] border sm:max-h-[1036px] sm:max-w-[780px] sm:overflow-visible sm:rounded-[18px] sm:p-[5px] ${
+                    ? `max-h-[1026px] max-w-[770px] overflow-hidden rounded-[6px] border sm:max-h-[1036px] sm:max-w-[780px] sm:overflow-visible sm:rounded-[18px] sm:p-[5px] ${
                         shareEffectiveDark
                           ? 'border-white/[0.16] sm:border-white/[0.18] sm:bg-[#2a2926] sm:shadow-[0_20px_48px_-14px_rgba(0,0,0,0.58),0_4px_14px_-2px_rgba(0,0,0,0.32),inset_0_1px_0_rgba(255,255,255,0.11)]'
                           : 'border-black/[0.13] sm:border-black/[0.2] sm:bg-[#2c2b28] sm:shadow-[0_20px_48px_-14px_rgba(24,23,21,0.22),0_4px_14px_-2px_rgba(24,23,21,0.08),inset_0_1px_0_rgba(255,255,255,0.12)]'
                       }`
-                    : `max-w-full overflow-hidden rounded-[7px] border sm:rounded-[10px] ${
+                    : `max-w-full overflow-hidden rounded-[6px] border sm:rounded-[10px] ${
                         shareEffectiveDark
                           ? 'border-white/[0.12] bg-[#181816] shadow-[0_20px_50px_-14px_rgba(0,0,0,0.48)]'
                           : 'border-black/[0.11] bg-white shadow-[0_18px_44px_-14px_rgba(24,23,21,0.16),0_2px_8px_rgba(24,23,21,0.05)]'

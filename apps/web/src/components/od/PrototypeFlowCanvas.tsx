@@ -2566,7 +2566,7 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
                       type="button"
                       disabled={agentBusy}
                       onClick={() => onCreateBrokenLinkScreen(node.filePath, fromFp, true)}
-                      className="inline-flex flex-1 items-center justify-center gap-1 rounded-[7px] bg-[#181715] py-1.5 text-[11.5px] font-medium text-white hover:bg-[#2e2c29] disabled:opacity-45"
+                      className="inline-flex flex-1 items-center justify-center gap-1 rounded-[7px] border border-transparent bg-[#181715] py-1.5 text-[11.5px] font-medium text-white hover:bg-[#2e2c29] disabled:opacity-45"
                     >
                       <Wand2 className="h-3.5 w-3.5" /> AI 补全此页
                     </button>
@@ -2704,7 +2704,7 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
                       <button
                         type="button"
                         onClick={() => onSelectScreen(node.filePath, true)}
-                        className="inline-flex items-center gap-1 rounded-[5px] bg-[#181715] px-1.5 py-0.5 text-[10.5px] font-medium text-white hover:bg-[#2e2c29]"
+                        className="inline-flex items-center gap-1 rounded-[5px] border border-transparent bg-[#181715] px-1.5 py-0.5 text-[10.5px] font-medium text-white hover:bg-[#2e2c29]"
                         title="进入此页可视化直改模式"
                       >
                         <MousePointerClick className="h-3 w-3" /> 直改

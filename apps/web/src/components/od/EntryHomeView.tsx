@@ -542,14 +542,14 @@ const ProjectGridCard: React.FC<ProjectGridCardProps> = React.memo(({
               />
               <button
                 type="submit"
-                className="rounded-[5px] bg-[#141413] px-2 py-0.5 text-[11px] font-medium whitespace-nowrap text-white"
+                className="rounded-[5px] border border-transparent bg-[#141413] px-2 py-0.5 text-[11px] font-medium whitespace-nowrap text-white"
               >
                 保存
               </button>
               <button
                 type="button"
                 onClick={onCancelEditMeta}
-                className="rounded-[5px] px-1.5 py-0.5 text-[11px] whitespace-nowrap text-[#666560] hover:bg-black/[0.04]"
+                className="rounded-[5px] border border-transparent px-1.5 py-0.5 text-[11px] whitespace-nowrap text-[#666560] hover:bg-black/[0.04]"
               >
                 取消
               </button>
@@ -575,7 +575,7 @@ const ProjectGridCard: React.FC<ProjectGridCardProps> = React.memo(({
             />
             <button
               type="submit"
-              className="rounded-[5px] bg-[#141413] px-2 py-0.5 text-[11px] text-white"
+              className="rounded-[5px] border border-transparent bg-[#141413] px-2 py-0.5 text-[11px] text-white"
             >
               保存
             </button>
@@ -843,7 +843,7 @@ const DesignSystemGridCard: React.FC<DesignSystemGridCardProps> = React.memo(({
         <button
           type="button"
           onClick={() => onPreviewDesignSystem(ds)}
-          className="inline-flex flex-1 items-center justify-center gap-1 rounded-[6px] border border-black/[0.09] bg-white py-1 text-[11.5px] text-[#3d3d3a] transition-colors hover:border-black/[0.25] hover:text-[#141413]"
+          className="inline-flex h-7 flex-1 items-center justify-center gap-1 rounded-[6px] border border-black/[0.09] bg-white text-[11.5px] text-[#3d3d3a] transition-colors hover:border-black/[0.25] hover:text-[#141413]"
         >
           <Eye className="h-3 w-3" /> 预览
         </button>
@@ -854,7 +854,7 @@ const DesignSystemGridCard: React.FC<DesignSystemGridCardProps> = React.memo(({
               onClick={() =>
                 onEditDesignSystem ? onEditDesignSystem(ds) : onPreviewDesignSystem(ds)
               }
-              className="inline-flex flex-1 items-center justify-center gap-1 rounded-[6px] border border-black/[0.12] bg-[#faf9f6] py-1 text-[11.5px] font-medium text-[#181715] transition-colors hover:border-black/[0.28] hover:bg-white"
+              className="inline-flex h-7 flex-1 items-center justify-center gap-1 rounded-[6px] border border-black/[0.12] bg-[#faf9f6] text-[11.5px] font-medium text-[#181715] transition-colors hover:border-black/[0.28] hover:bg-white"
             >
               <Pencil className="h-3 w-3" /> 编辑
             </button>
@@ -867,7 +867,7 @@ const DesignSystemGridCard: React.FC<DesignSystemGridCardProps> = React.memo(({
               onClick={() => onDuplicateDesignSystem(ds)}
               title="复制为可编辑的自建规范"
               aria-label={`复制「${dsDisplayName}」为自建规范`}
-              className="inline-flex items-center justify-center rounded-[6px] border border-black/[0.09] bg-white px-2 py-1 text-[11.5px] text-[#575652] transition-colors hover:border-black/[0.25] hover:text-[#141413]"
+              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] border border-black/[0.09] bg-white text-[11.5px] text-[#575652] transition-colors hover:border-black/[0.25] hover:text-[#141413]"
             >
               <Copy className="h-3 w-3" />
             </button>
@@ -877,7 +877,7 @@ const DesignSystemGridCard: React.FC<DesignSystemGridCardProps> = React.memo(({
           <button
             type="button"
             onClick={() => onUseDesignSystem(ds.slug)}
-            className="rounded-[6px] bg-[#141413] px-2.5 py-1 text-[11.5px] font-medium text-white hover:bg-[#2b2b28]"
+            className="inline-flex h-7 shrink-0 items-center justify-center rounded-[6px] border border-transparent bg-[#141413] px-2.5 text-[11.5px] font-medium text-white hover:bg-[#2b2b28]"
           >
             选用
           </button>
@@ -1702,13 +1702,13 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
                     {heroAttachments.map((img) => (
                       <div
                         key={img.id}
-                        className="inline-flex items-center gap-1.5 rounded-[7px] border border-black/[0.08] bg-[#f8f8f7] p-1 pr-2 text-[11px]"
+                        className="inline-flex items-center gap-1.5 rounded-[7px] border border-black/[0.08] bg-[#f8f8f7] p-[3px] pr-2 text-[11px]"
                       >
                         <img
                           src={img.dataUrl}
                           alt={img.name}
                           data-i18n-raw="true"
-                          className="h-6 w-6 rounded-[4px] object-cover"
+                          className="h-6 w-6 rounded-[3px] object-cover"
                         />
                         <span className="max-w-[110px] truncate text-[#141413]">
                           <RawText>{img.name}</RawText>

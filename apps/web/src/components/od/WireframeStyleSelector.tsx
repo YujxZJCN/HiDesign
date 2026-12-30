@@ -918,7 +918,7 @@ export const WireframeStyleSelector: React.FC<WireframeStyleSelectorProps> = ({
             onClick={() => {
               if (!disabled) onSelect(tpl.id);
             }}
-            className={`rounded-[5px] px-2 py-0.5 text-[11.5px] whitespace-nowrap transition focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-black/25 disabled:cursor-not-allowed disabled:opacity-60 ${
+            className={`inline-flex h-7 items-center rounded-[6px] px-2 text-[11.5px] whitespace-nowrap transition focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-black/25 disabled:cursor-not-allowed disabled:opacity-60 ${
               active
                 ? 'bg-[#141413] font-medium text-white'
                 : 'cursor-pointer text-[#666560] hover:bg-black/[0.04] hover:text-[#141413] disabled:hover:bg-transparent disabled:hover:text-[#666560]'

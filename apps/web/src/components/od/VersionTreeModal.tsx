@@ -3348,14 +3348,14 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
                           />
                           <button
                             type="submit"
-                            className="shrink-0 whitespace-nowrap rounded-[6px] bg-[#181715] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#2e2c29]"
+                            className="shrink-0 whitespace-nowrap rounded-[6px] border border-transparent bg-[#181715] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#2e2c29]"
                           >
                             保存
                           </button>
                           <button
                             type="button"
                             onClick={() => setEditingLabel(false)}
-                            className="shrink-0 whitespace-nowrap rounded-[6px] px-2 py-1 text-[11px] text-[#68665f] hover:bg-black/[0.04]"
+                            className="shrink-0 whitespace-nowrap rounded-[6px] border border-transparent px-2 py-1 text-[11px] text-[#68665f] hover:bg-black/[0.04]"
                           >
                             取消
                           </button>
@@ -3990,14 +3990,14 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
                     <div
                       role="tablist"
                       aria-label="版本检视模式"
-                      className="inline-flex gap-0.5 rounded-[7px] bg-[#ebe9e3] p-[2px]"
+                      className="inline-flex h-7 items-center gap-0.5 rounded-[7px] bg-[#ebe9e3] p-[2px]"
                     >
                       <button
                         type="button"
                         role="tab"
                         aria-selected={viewMode === 'preview'}
                         onClick={() => setViewMode('preview')}
-                        className={`inline-flex items-center gap-1 whitespace-nowrap rounded-[5px] px-2.5 py-1 text-[11px] transition ${
+                        className={`inline-flex h-full items-center gap-1 whitespace-nowrap rounded-[5px] px-2.5 text-[11px] transition ${
                           viewMode === 'preview'
                             ? 'bg-white font-medium text-[#181715] shadow-xs'
                             : 'text-[#68665f] hover:text-[#181715]'
@@ -4016,7 +4016,7 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
                             enterVisualCompareMode();
                           }
                         }}
-                        className={`inline-flex items-center gap-1 whitespace-nowrap rounded-[5px] px-2.5 py-1 text-[11px] transition ${
+                        className={`inline-flex h-full items-center gap-1 whitespace-nowrap rounded-[5px] px-2.5 text-[11px] transition ${
                           isVisualCompareMode
                             ? 'bg-white font-medium text-[#181715] shadow-xs'
                             : 'text-[#68665f] hover:text-[#181715]'
@@ -4031,7 +4031,7 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
                         role="tab"
                         aria-selected={viewMode === 'summary'}
                         onClick={() => setViewMode('summary')}
-                        className={`inline-flex items-center gap-1 whitespace-nowrap rounded-[5px] px-2.5 py-1 text-[11px] transition ${
+                        className={`inline-flex h-full items-center gap-1 whitespace-nowrap rounded-[5px] px-2.5 text-[11px] transition ${
                           viewMode === 'summary'
                             ? 'bg-white font-medium text-[#181715] shadow-xs'
                             : 'text-[#68665f] hover:text-[#181715]'
@@ -4046,7 +4046,7 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
                         role="tab"
                         aria-selected={viewMode === 'code'}
                         onClick={() => setViewMode('code')}
-                        className={`inline-flex items-center gap-1 whitespace-nowrap rounded-[5px] px-2.5 py-1 text-[11px] transition ${
+                        className={`inline-flex h-full items-center gap-1 whitespace-nowrap rounded-[5px] px-2.5 text-[11px] transition ${
                           viewMode === 'code'
                             ? 'bg-white font-medium text-[#181715] shadow-xs'
                             : 'text-[#68665f] hover:text-[#181715]'
@@ -4066,7 +4066,7 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
                         />
                         <div
                           data-compare-submode-group="true"
-                          className="inline-flex gap-0.5 rounded-[6px] border border-black/[0.09] bg-white p-[2px]"
+                          className="inline-flex h-7 items-center gap-0.5 rounded-[6px] border border-black/[0.09] bg-white p-[2px]"
                         >
                           {selectedKind === 'sketch' && (
                             <button
@@ -4075,7 +4075,7 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
                                 lastSketchCompareModeRef.current = 'overlay';
                                 setViewMode('overlay');
                               }}
-                              className={`inline-flex items-center gap-1 whitespace-nowrap rounded-[3px] px-2 py-0.5 text-[10.5px] transition ${
+                              className={`inline-flex h-full items-center gap-1 whitespace-nowrap rounded-[3px] px-2 text-[10.5px] transition ${
                                 viewMode === 'overlay'
                                   ? 'bg-[#181715] font-medium text-white'
                                   : 'text-[#68665f] hover:text-[#181715]'
@@ -4095,7 +4095,7 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
                               }
                               setViewMode('split');
                             }}
-                            className={`inline-flex items-center gap-1 whitespace-nowrap rounded-[3px] px-2 py-0.5 text-[10.5px] transition ${
+                            className={`inline-flex h-full items-center gap-1 whitespace-nowrap rounded-[3px] px-2 text-[10.5px] transition ${
                               viewMode === 'split'
                                 ? 'bg-[#181715] font-medium text-white'
                                 : 'text-[#68665f] hover:text-[#181715]'
@@ -4114,7 +4114,7 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
                               }
                               setViewMode('slider');
                             }}
-                            className={`inline-flex items-center gap-1 whitespace-nowrap rounded-[3px] px-2 py-0.5 text-[10.5px] transition ${
+                            className={`inline-flex h-full items-center gap-1 whitespace-nowrap rounded-[3px] px-2 text-[10.5px] transition ${
                               viewMode === 'slider'
                                 ? 'bg-[#181715] font-medium text-white'
                                 : 'text-[#68665f] hover:text-[#181715]'
@@ -4130,7 +4130,7 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
                             type="button"
                             onClick={() => setSyncScroll((v) => !v)}
                             title="滚动一侧时自动同步另一侧滚动位置"
-                            className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[6px] border px-2 py-0.5 text-[10.5px] transition ${
+                            className={`inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-[6px] border px-2 text-[10.5px] transition ${
                               syncScroll
                                 ? 'border-[#181715]/25 bg-white font-medium text-[#181715]'
                                 : 'border-black/[0.08] bg-transparent text-[#8a8880] hover:text-[#181715]'
@@ -4149,7 +4149,7 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
                     {(viewMode === 'summary' || viewMode === 'code') && (
                       <div className="flex flex-wrap items-center gap-1">
                         <div
-                          className="flex max-w-[164px] items-center gap-1 overflow-hidden rounded-[6px] border border-black/[0.09] bg-white px-2 py-0.5"
+                          className="flex h-7 max-w-[164px] items-center gap-1 overflow-hidden rounded-[6px] border border-black/[0.09] bg-white px-2"
                           data-i18n-raw="true"
                           title={isEn ? `Base A: ${leftSide.label}` : `基准 A：${leftSide.label}`}
                         >
@@ -4176,7 +4176,7 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
                         <button
                           type="button"
                           onClick={handleSwapCompareSides}
-                          className="shrink-0 rounded-[5px] border border-black/[0.09] bg-white p-1 text-[#68665f] transition hover:border-black/[0.25] hover:text-[#181715]"
+                          className="grid h-7 w-7 shrink-0 place-items-center rounded-[6px] border border-black/[0.09] bg-white text-[#68665f] transition hover:border-black/[0.25] hover:text-[#181715]"
                           title="互换基准 A 与对比 B"
                           aria-label="互换基准 A 与对比 B"
                         >
@@ -4184,7 +4184,7 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
                         </button>
 
                         <div
-                          className="flex max-w-[164px] items-center gap-1 overflow-hidden rounded-[6px] border border-black/[0.09] bg-white px-2 py-0.5"
+                          className="flex h-7 max-w-[164px] items-center gap-1 overflow-hidden rounded-[6px] border border-black/[0.09] bg-white px-2"
                           data-i18n-raw="true"
                           title={isEn ? `Compare B: ${rightSide.label}` : `对比 B：${rightSide.label}`}
                         >
