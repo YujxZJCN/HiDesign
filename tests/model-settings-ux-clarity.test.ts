@@ -11,6 +11,7 @@ import test from 'node:test';
 import { formatModelErrorForUser } from '@hidesign/agent-core';
 import {
   buildVaultStatusFromEntry,
+  computeNextVaultEntryOnDeleteModel,
   computeNextVaultEntryOnSave,
   computeNextVaultEntryOnUpdateRouting,
   resolveByokConfigFromEntry,
@@ -1314,10 +1315,219 @@ test('Vault in-place editing & non-default additions: editingModelId updates pro
         { editingModelId: 'openai::gpt-4o', setAsDefault: false }
       )
     );
+
+    // 6. Endpoint collision guard during Edit: renaming `openai::gpt-4o` to collide with existing `openai::gpt-5.4` on `relay-a` rejects instead of destroying `gpt-4o` or clobbering Default
+    assert.throws(
+      () =>
+        computeNextVaultEntryOnSave(
+          'ws-edit-test',
+          entry,
+          {
+            provider: 'openai',
+            model: 'gpt-5.4',
+            baseUrl: 'https://relay-a.example.com/v1',
+            apiKey: '',
+            visionSupported: false,
+          },
+          '2026-12-30T01:05:00.000Z',
+          { editingModelId: 'openai::gpt-4o', setAsDefault: false }
+        ),
+      /列表中已存在相同供应商与接口地址的同名模型/
+    );
+
+    // 7. Concurrent multi-admin delete/rename guard: stale `editingModelId` rejects cleanly instead of silently stealing another profile's API key
+    assert.throws(
+      () =>
+        computeNextVaultEntryOnSave(
+          'ws-edit-test',
+          entry,
+          {
+            provider: 'openai',
+            model: 'gpt-5.4-mini',
+            baseUrl: 'https://relay-b.example.com/v1',
+            apiKey: '',
+          },
+          '2026-12-30T01:06:00.000Z',
+          { editingModelId: 'openai::deleted-by-other-admin', setAsDefault: false }
+        ),
+      /该模型已被修改或移除/
+    );
+    assert.equal(
+      resolveByokConfigFromEntry(entry, {
+        provider: 'openai',
+        model: 'gpt-5.4-mini',
+        baseUrl: 'https://relay-b.example.com/v1',
+        editingModelId: 'openai::deleted-by-other-admin',
+      }),
+      undefined
+    );
+
+    // 8. Cross-gateway 2-segment ID isolation: after deleting official `openai::gpt-4o`, stale 2-segment `openai::gpt-4o` must NOT delete or match 3-segment relay `openai::gpt-4o::<hash>`
+    let gwEntry = computeNextVaultEntryOnSave(
+      'ws-gw-isolation',
+      undefined,
+      {
+        provider: 'openai',
+        model: 'gpt-4o',
+        apiKey: 'sk-official-11111111',
+      },
+      '2026-12-30T01:10:00.000Z'
+    )!;
+    gwEntry = computeNextVaultEntryOnSave(
+      'ws-gw-isolation',
+      gwEntry,
+      {
+        provider: 'openai',
+        model: 'gpt-4o',
+        baseUrl: 'https://relay-gw.example.com/v1',
+        apiKey: 'sk-relay-22222222',
+      },
+      '2026-12-30T01:11:00.000Z',
+      { setAsDefault: false }
+    )!;
+    assert.equal(buildVaultStatusFromEntry(gwEntry).savedModels?.length, 2);
+    // Delete official 2-segment `openai::gpt-4o` -> leaves only 3-segment relay profile
+    gwEntry = computeNextVaultEntryOnDeleteModel(
+      'ws-gw-isolation',
+      gwEntry,
+      'openai::gpt-4o',
+      '2026-12-30T01:12:00.000Z'
+    )!;
+    const afterFirstDel = buildVaultStatusFromEntry(gwEntry);
+    assert.equal(afterFirstDel.savedModels?.length, 1);
+    assert.equal(afterFirstDel.savedModels?.[0]?.baseUrl, 'https://relay-gw.example.com/v1');
+    // Second stale delete or stale edit against deleted 2-segment `openai::gpt-4o` must NOT wipe out the 3-segment relay profile!
+    const afterStaleDel = computeNextVaultEntryOnDeleteModel(
+      'ws-gw-isolation',
+      gwEntry,
+      'openai::gpt-4o',
+      '2026-12-30T01:13:00.000Z'
+    );
+    assert.ok(afterStaleDel);
+    assert.equal(buildVaultStatusFromEntry(afterStaleDel!).savedModels?.length, 1);
+    assert.throws(
+      () =>
+        computeNextVaultEntryOnSave(
+          'ws-gw-isolation',
+          gwEntry,
+          { provider: 'openai', model: 'gpt-4.1', apiKey: '' },
+          '2026-12-30T01:14:00.000Z',
+          { editingModelId: 'openai::gpt-4o', setAsDefault: false }
+        ),
+      /该模型已被修改或移除/
+    );
   } finally {
     if (prevEncKey === undefined) delete process.env.HIDESIGN_ENCRYPTION_KEY;
     else process.env.HIDESIGN_ENCRYPTION_KEY = prevEncKey;
   }
+});
+
+test('Dialog hardening SSR checks: Add-mode duplicate notice, Edit-mode Auto vision heuristic across model/provider edits, and disabled Test Connection when provider lacks reusable key', async () => {
+  await ensureEnglishExactCatalogLoaded();
+
+  const existingVault: ByokVaultStatus = {
+    configured: true,
+    provider: 'openai',
+    model: 'deepseek-r1',
+    keyPreview: 'sk-open•••1111',
+    visionSupported: false,
+    activeModelId: 'openai::deepseek-r1',
+    savedModels: [
+      {
+        id: 'openai::deepseek-r1',
+        provider: 'openai',
+        model: 'deepseek-r1',
+        keyPreview: 'sk-open•••1111',
+        visionSupported: false,
+        updatedAt: '2026-12-30T02:00:00.000Z',
+      },
+    ],
+  };
+
+  // 1. Add Dialog shows duplicate hint in ZH & EN when draft matches an already-configured model
+  const addDupZh = renderModal('zh', {
+    open: true,
+    config: { provider: 'openai', model: 'deepseek-r1', baseUrl: '', apiKey: '' },
+    vaultStatus: existingVault,
+    initialEditorTarget: { mode: 'add' },
+    usage: null,
+    canManageVault: true,
+    onSaveVault: asyncNoop,
+    onClearVault: asyncNoop,
+    onClose: noop,
+  });
+  assert.ok(addDupZh.includes('data-model-duplicate-hint="true"'));
+  assert.ok(addDupZh.includes('已存在同配置模型，保存后将更新其参数'));
+
+  const addDupEn = renderModal('en', {
+    open: true,
+    config: { provider: 'openai', model: 'deepseek-r1', baseUrl: '', apiKey: '' },
+    vaultStatus: existingVault,
+    initialEditorTarget: { mode: 'add' },
+    usage: null,
+    canManageVault: true,
+    onSaveVault: asyncNoop,
+    onClearVault: asyncNoop,
+    onClose: noop,
+  });
+  assertZeroLeakedCjk('add-mode duplicate hint EN', addDupEn);
+  assert.ok(
+    addDupEn.includes('Matches an existing configured model — saving will update its settings.')
+  );
+
+  // 2. Add Dialog disables Test Connection when switching to unconfigured official Anthropic without API key
+  const addUnconfiguredProviderEn = renderModal('en', {
+    open: true,
+    config: { provider: 'anthropic', model: 'claude-sonnet-4-5', baseUrl: '', apiKey: '' },
+    vaultStatus: existingVault,
+    initialEditorTarget: { mode: 'add' },
+    usage: null,
+    canManageVault: true,
+    onSaveVault: asyncNoop,
+    onClearVault: asyncNoop,
+    onClose: noop,
+  });
+  assert.match(addUnconfiguredProviderEn, /<button[^>]*disabled=""[^>]*>[\s\S]*?Test Connection/);
+
+  // 3. Edit Dialog preserves the edited profile's own keyPreview even if draft.model temporarily collides with another saved profile
+  const twoKeyVault: ByokVaultStatus = {
+    configured: true,
+    provider: 'openai',
+    model: 'gpt-5.4',
+    keyPreview: 'sk-main•••1111',
+    activeModelId: 'openai::gpt-5.4',
+    savedModels: [
+      {
+        id: 'openai::gpt-5.4',
+        provider: 'openai',
+        model: 'gpt-5.4',
+        keyPreview: 'sk-main•••1111',
+        updatedAt: '2026-12-30T02:10:00.000Z',
+      },
+      {
+        id: 'openai::gpt-4o-mini',
+        provider: 'openai',
+        model: 'gpt-4o-mini',
+        keyPreview: 'sk-mini•••2222',
+        updatedAt: '2026-12-30T02:09:00.000Z',
+      },
+    ],
+  };
+  const editKeyPrecedenceEn = renderModal('en', {
+    open: true,
+    config: { provider: 'openai', model: 'gpt-4o-mini', baseUrl: '', apiKey: '' },
+    vaultStatus: twoKeyVault,
+    initialEditorTarget: { mode: 'edit', modelId: 'openai::gpt-4o-mini' },
+    usage: null,
+    canManageVault: true,
+    onSaveVault: asyncNoop,
+    onClearVault: asyncNoop,
+    onClose: noop,
+  });
+  const editChildHtml =
+    editKeyPrecedenceEn.split('data-hidesign-model-editor-dialog="edit"')[1] || '';
+  assert.ok(editChildHtml.includes('sk-mini•••2222'));
+  assert.equal(editChildHtml.includes('sk-main•••1111'), false);
 });
 
 function findChromeBinary(): string | null {
@@ -1865,6 +2075,157 @@ test(
       assert.equal(liveSyncAndChatCheck.hasQaRowBadge, true);
       assert.equal(liveSyncAndChatCheck.hasResetAfterClickReset, false);
       assert.equal(liveSyncAndChatCheck.hubClosedAfterSecondEscape, true);
+
+      // 4b. English API error localization + Child Dialog focus trap, inert Hub, drag-select backdrop immunity, Enter submit, and Cmd+K top-layer Escape priority
+      const enSaveErrRes = await fetch(`http://127.0.0.1:${nextPort}/api/settings/byok`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-hidesign-locale': 'en' },
+        body: JSON.stringify({
+          provider: 'anthropic',
+          model: 'claude-sonnet-4-5',
+          baseUrl: '',
+          apiKey: '',
+        }),
+      });
+      assert.equal(enSaveErrRes.status, 400);
+      const enSaveErrJson = (await enSaveErrRes.json()) as { error?: string };
+      assert.ok(enSaveErrJson.error);
+      assert.equal(CJK_RE.test(enSaveErrJson.error || ''), false);
+
+      const enStaleEditTestRes = await fetch(`http://127.0.0.1:${nextPort}/api/settings/byok/test`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-hidesign-locale': 'en' },
+        body: JSON.stringify({
+          provider: 'openai',
+          model: 'gpt-4.1',
+          baseUrl: 'https://very-long-enterprise-llm-gateway-primary.example.com/v1',
+          apiKey: '',
+          editingModelId: 'openai::non-existent-stale-id',
+        }),
+      });
+      const enStaleEditTestJson = (await enStaleEditTestRes.json()) as {
+        result?: { ok?: boolean; error?: string };
+      };
+      assert.equal(enStaleEditTestJson.result?.ok, false);
+      assert.equal(CJK_RE.test(enStaleEditTestJson.result?.error || ''), false);
+
+      const hardeningInteractions = await evalJs<{
+        focusedInsideEditOnOpen: boolean;
+        hubIsInertWhileChildOpen: boolean;
+        tabWrappedInsideChild: boolean;
+        shiftTabWrappedInsideChild: boolean;
+        stayedOpenAfterInputDragReleaseOnBackdrop: boolean;
+        cmdPaletteAboveChildZIndex: boolean;
+        cmdClosedChildKeptAfterFirstEscape: boolean;
+        focusRestoredToEditBtnAfterClose: boolean;
+        enterSubmittedAddForm: boolean;
+      }>(`(async () => {
+        // Reopen Model Settings Hub
+        document.querySelector("[data-hidesign-model-settings-trigger]")?.click();
+        await new Promise((r) => setTimeout(r, 250));
+
+        const hub = document.querySelector("[data-hidesign-model-hub-dialog=true]");
+        const editBtn = hub?.querySelector('[data-edit-saved-model="local-codex::gpt-5.2-pro"]');
+        if (!hub || !editBtn) throw new Error("Missing Hub or Edit button");
+        editBtn.click();
+        await new Promise((r) => setTimeout(r, 120));
+
+        const editDlg = document.querySelector('[data-hidesign-model-editor-dialog="edit"]');
+        if (!editDlg) throw new Error("Edit dialog not open");
+        const focusedInsideEditOnOpen = editDlg.contains(document.activeElement);
+        const hubIsInertWhileChildOpen = Boolean(hub.inert) && hub.getAttribute("aria-hidden") === "true";
+
+        // Verify Tab & Shift+Tab wrap strictly inside Child Dialog
+        const focusables = [...editDlg.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')].filter((el) => {
+          const r = el.getBoundingClientRect();
+          return r.width > 0 || r.height > 0;
+        });
+        const firstEl = focusables[0];
+        const lastEl = focusables[focusables.length - 1];
+        lastEl.focus();
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+        const tabWrappedInsideChild = document.activeElement === firstEl;
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true }));
+        const shiftTabWrappedInsideChild = document.activeElement === lastEl;
+
+        // Simulate drag-selecting inside input and releasing mouseup/click on child overlay backdrop -> must NOT close!
+        const childOverlay = editDlg.parentElement;
+        const modelInput = editDlg.querySelector("input");
+        modelInput.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+        childOverlay.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+        childOverlay.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+        await new Promise((r) => setTimeout(r, 80));
+        const stayedOpenAfterInputDragReleaseOnBackdrop = Boolean(
+          document.querySelector('[data-hidesign-model-editor-dialog="edit"]')
+        );
+
+        // Press Cmd+K while Child Dialog is open -> CommandPaletteModal must mount at higher z-index than Child Dialog, and Escape once closes ONLY CommandPaletteModal
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true, cancelable: true }));
+        await new Promise((r) => setTimeout(r, 150));
+        const cmdDlg = document.querySelector('[data-hidesign-cmd-palette="true"]');
+        const cmdOverlay = cmdDlg?.parentElement;
+        const cmdZ = Number(window.getComputedStyle(cmdOverlay).zIndex || 0);
+        const childZ = Number(window.getComputedStyle(childOverlay).zIndex || 0);
+        const cmdPaletteAboveChildZIndex = Boolean(cmdDlg) && cmdZ > childZ;
+
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        await new Promise((r) => setTimeout(r, 120));
+        const cmdClosedChildKeptAfterFirstEscape =
+          !document.querySelector('[data-hidesign-cmd-palette="true"]') &&
+          Boolean(document.querySelector('[data-hidesign-model-editor-dialog="edit"]'));
+
+        // Genuine direct click on child backdrop closes Child Dialog & restores focus to the Edit button
+        childOverlay.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+        childOverlay.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+        childOverlay.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+        await new Promise((r) => setTimeout(r, 120));
+        const focusRestoredToEditBtnAfterClose = document.activeElement === editBtn;
+
+        // Open + Add Model, type a model name, press Enter (form submit) -> saves & closes Child Dialog!
+        hub.querySelector("[data-open-add-model=true]")?.click();
+        await new Promise((r) => setTimeout(r, 120));
+        const addDlg = document.querySelector('[data-hidesign-model-editor-dialog="add"]');
+        const addModelInput = addDlg?.querySelector("input");
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+        setter.call(addModelInput, "gpt-5.4-nano");
+        addModelInput.dispatchEvent(new Event("input", { bubbles: true }));
+        const setDefBox = addDlg?.querySelector("[data-model-editor-set-default=true]");
+        if (setDefBox?.checked) setDefBox.click();
+        await new Promise((r) => setTimeout(r, 60));
+        addDlg?.querySelector("form")?.requestSubmit();
+        await new Promise((r) => setTimeout(r, 350));
+        const enterSubmittedAddForm =
+          !document.querySelector("[data-hidesign-model-editor-dialog]") &&
+          [...hub.querySelectorAll("[data-saved-model-row]")].some((r) =>
+            (r.textContent || "").includes("gpt-5.4-nano")
+          );
+
+        // Close Hub before desktop chat pane test
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        await new Promise((r) => setTimeout(r, 150));
+
+        return {
+          focusedInsideEditOnOpen,
+          hubIsInertWhileChildOpen,
+          tabWrappedInsideChild,
+          shiftTabWrappedInsideChild,
+          stayedOpenAfterInputDragReleaseOnBackdrop,
+          cmdPaletteAboveChildZIndex,
+          cmdClosedChildKeptAfterFirstEscape,
+          focusRestoredToEditBtnAfterClose,
+          enterSubmittedAddForm,
+        };
+      })()`);
+
+      assert.equal(hardeningInteractions.focusedInsideEditOnOpen, true);
+      assert.equal(hardeningInteractions.hubIsInertWhileChildOpen, true);
+      assert.equal(hardeningInteractions.tabWrappedInsideChild, true);
+      assert.equal(hardeningInteractions.shiftTabWrappedInsideChild, true);
+      assert.equal(hardeningInteractions.stayedOpenAfterInputDragReleaseOnBackdrop, true);
+      assert.equal(hardeningInteractions.cmdPaletteAboveChildZIndex, true);
+      assert.equal(hardeningInteractions.cmdClosedChildKeptAfterFirstEscape, true);
+      assert.equal(hardeningInteractions.focusRestoredToEditBtnAfterClose, true);
+      assert.equal(hardeningInteractions.enterSubmittedAddForm, true);
 
       // Switch to 1024px desktop viewport, reload & open the created project, shrink chat split-pane container to 260px minimum, and inspect inline model popover
       await send('Emulation.setDeviceMetricsOverride', {

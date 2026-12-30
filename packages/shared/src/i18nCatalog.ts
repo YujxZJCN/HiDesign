@@ -1562,6 +1562,12 @@ export const ZH_TO_EN_EXACT: Readonly<Record<string, string>> = {
   '保存后设为默认模型': 'Set as default model after saving',
   '同时设为默认模型': 'Also set as default model',
   '目标模型 ID 格式不正确': 'Invalid target model ID format',
+  '该模型已被修改或移除，请重新打开后再试':
+    'This model was modified or removed. Reopen it and try again.',
+  '列表中已存在相同供应商与接口地址的同名模型，请直接编辑该模型或修改名称/接口地址':
+    'A model with the same name, provider, and Base URL already exists. Edit that model directly or use a different name or Base URL.',
+  '已存在同配置模型，保存后将更新其参数':
+    'Matches an existing configured model — saving will update its settings.',
   '保存后加入列表并设为默认': 'Adds to list and sets as default',
   '· 保存后加入列表并设为默认': '· Adds to list and sets as default',
   '当前模型参数': 'Model Parameters',

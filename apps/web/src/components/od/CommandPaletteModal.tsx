@@ -653,7 +653,12 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (typeof document !== 'undefined' && document.querySelector('[data-hidesign-auth-mode]')) {
+          return;
+        }
         e.preventDefault();
+        e.stopImmediatePropagation();
+        e.stopPropagation();
         onClose();
       }
     };
@@ -671,13 +676,14 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
 
   return localizeNode(
     <div
-      className="od-safe-cmd-overlay fixed inset-0 z-50 flex flex-col items-center bg-black/35 px-4 pt-3 pb-3 sm:pt-[min(10vh,88px)]"
+      className="od-safe-cmd-overlay fixed inset-0 z-[55] flex flex-col items-center bg-black/35 px-4 pt-3 pb-3 sm:pt-[min(10vh,88px)]"
       onClick={onClose}
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-label="命令面板"
+        data-hidesign-cmd-palette="true"
         onClick={(e) => e.stopPropagation()}
         className="od-modal-max-h flex max-h-full w-full max-w-[600px] flex-col overflow-hidden rounded-[10px] border border-black/[0.12] bg-white shadow-[0_18px_48px_rgba(24,23,21,0.16)]"
       >

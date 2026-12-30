@@ -50,13 +50,13 @@ export async function POST(request: Request) {
       const retryAfter = Math.max(1, blocked.resetAtEpochSec - Math.floor(Date.now() / 1000));
       return NextResponse.json(
         {
-          error: '测试连接过于频繁，请稍后再试',
+          error: localizeRequestError(request, '测试连接过于频繁，请稍后再试'),
           result: {
             ok: false,
             provider: 'openrouter',
             model: '',
             visionSupported: false,
-            error: `测试连接过于频繁，请 ${retryAfter} 秒后再试`,
+            error: localizeRequestError(request, `测试连接过于频繁，请 ${retryAfter} 秒后再试`),
           },
         },
         {
@@ -92,8 +92,14 @@ export async function POST(request: Request) {
     if (rawObj.baseUrl !== undefined && rawObj.baseUrl !== null && typeof rawObj.baseUrl !== 'string') {
       return NextResponse.json(
         {
-          error: '自定义 Base URL 格式不正确，请填写完整的 http(s):// 地址',
-          hint: '请填写完整的 https:// 模型接口地址（如 https://api.openai.com/v1），且不要在 URL 中嵌入账号或密码。',
+          error: localizeRequestError(
+            request,
+            '自定义 Base URL 格式不正确，请填写完整的 http(s):// 地址'
+          ),
+          hint: localizeRequestError(
+            request,
+            '请填写完整的 https:// 模型接口地址（如 https://api.openai.com/v1），且不要在 URL 中嵌入账号或密码。'
+          ),
         },
         { status: 400 }
       );
@@ -123,6 +129,24 @@ export async function POST(request: Request) {
       baseUrl: body.baseUrl,
       ...(editingModelId ? { editingModelId } : {}),
     });
+    const effectiveTestProvider = body.provider || 'openrouter';
+    if (
+      editingModelId &&
+      !saved &&
+      !isLocalCliProvider(effectiveTestProvider) &&
+      !(body.apiKey || '').trim()
+    ) {
+      const staleErr = localizeRequestError(request, '该模型已被修改或移除，请重新打开后再试');
+      return NextResponse.json({
+        result: {
+          ok: false,
+          provider: effectiveTestProvider,
+          model: (body.model || '').trim(),
+          visionSupported: false,
+          error: staleErr,
+        },
+      });
+    }
     const resolved = resolveEffectiveByokForTest(body, saved);
 
     if (!resolved.ok) {
@@ -132,8 +156,8 @@ export async function POST(request: Request) {
           provider: resolved.provider,
           model: resolved.model,
           visionSupported: false,
-          error: resolved.error,
-          hint: resolved.hint,
+          error: localizeRequestError(request, resolved.error),
+          hint: localizeRequestError(request, resolved.hint),
         },
       });
     }
@@ -147,17 +171,19 @@ export async function POST(request: Request) {
           resolved.config.provider,
           resolved.config.model
         );
+        const localizedErr = localizeRequestError(request, diag.error);
+        const localizedHint = diag.hint ? localizeRequestError(request, diag.hint) : undefined;
         return NextResponse.json(
           {
-            error: diag.error,
-            hint: diag.hint,
+            error: localizedErr,
+            hint: localizedHint,
             result: {
               ok: false,
               provider: resolved.config.provider,
               model: resolved.config.model,
               visionSupported: false,
-              error: diag.error,
-              hint: diag.hint,
+              error: localizedErr,
+              hint: localizedHint,
             },
           },
           { status: 400 }

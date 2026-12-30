@@ -115,6 +115,55 @@ function extractUiEndpointHost(baseUrl?: string): string | null {
   }
 }
 
+function inferUiVisionCapable(
+  provider: AiProviderId,
+  modelId: string,
+  explicitOverride: boolean | undefined,
+  editingProfile?: SavedModelProfile
+): boolean {
+  if (typeof explicitOverride === 'boolean') return explicitOverride;
+  if (isLocalCliProvider(provider)) return true;
+  const trimmed = (modelId || '').trim();
+  if (
+    editingProfile &&
+    editingProfile.provider === provider &&
+    (!trimmed || trimmed === editingProfile.model.trim()) &&
+    typeof editingProfile.visionSupported === 'boolean'
+  ) {
+    return editingProfile.visionSupported;
+  }
+  const m = (trimmed || editingProfile?.model || '').toLowerCase();
+  if (
+    /(?:^|\/)(deepseek-(chat|reasoner|coder|r1|v3)|o1-mini|gpt-3\.5|text-|qwen-2\.5-coder)(?:$|:|-preview|-0\d)/i.test(
+      m
+    )
+  ) {
+    return false;
+  }
+  if (
+    provider === 'anthropic' ||
+    provider === 'google' ||
+    /claude|gemini|flash|gpt-(?:4o|4\.\d+|[5-9](?:\.\d+)?)|o3|o4|vision|vl|pixtral|glm-4\.?\d*v|doubao|kimi/i.test(
+      m
+    )
+  ) {
+    return true;
+  }
+  return provider !== 'deepseek';
+}
+
+function getDialogFocusableElements(container: HTMLElement): HTMLElement[] {
+  const nodes = container.querySelectorAll<HTMLElement>(
+    'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+  );
+  return Array.from(nodes).filter((el) => {
+    if (el.getAttribute('aria-hidden') === 'true') return false;
+    if (el.closest('[inert], [aria-hidden="true"]')) return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 || rect.height > 0 || el === document.activeElement;
+  });
+}
+
 export type VaultMutationOutcome = void | boolean | { ok: boolean; error?: string };
 
 export type ModelEditorInitialTarget =
@@ -378,6 +427,26 @@ export const ModelSettingsModal: React.FC<{
   editorModalRef.current = editorModal;
   const savingRef = useRef(false);
   savingRef.current = saving;
+  const hubDialogRef = useRef<HTMLDivElement | null>(null);
+  const editorDialogRef = useRef<HTMLDivElement | null>(null);
+  const editorReturnFocusIdRef = useRef<string | null>(null);
+  const hubBackdropDirectPressRef = useRef(true);
+  const editorBackdropDirectPressRef = useRef(true);
+
+  const focusModelInputSoon = () => {
+    if (typeof window === 'undefined') return;
+    window.requestAnimationFrame(() => {
+      const input = modelInputRef.current;
+      if (!input) return;
+      input.focus();
+      try {
+        const len = input.value.length;
+        input.setSelectionRange(len, len);
+      } catch {
+        // non-selectable input state
+      }
+    });
+  };
 
   const cancelPendingTest = () => {
     testSeqRef.current += 1;
@@ -395,12 +464,34 @@ export const ModelSettingsModal: React.FC<{
     setTestResult((prev) => (opts?.keepOkTest && prev?.ok ? prev : null));
   };
 
-  const closeEditorModal = () => {
+  const closeEditorModal = (opts?: { restoreFocus?: boolean }) => {
+    const returnTargetId = editorReturnFocusIdRef.current;
+    editorReturnFocusIdRef.current = null;
     cancelPendingTest();
     setSaveError(null);
     setSaveHint(null);
     setTestResult(null);
     setEditorModal(null);
+    if (opts?.restoreFocus !== false && typeof window !== 'undefined') {
+      window.requestAnimationFrame(() => {
+        const hubEl = hubDialogRef.current;
+        if (!wasOpenRef.current || !hubEl) return;
+        let targetBtn: HTMLElement | null = null;
+        if (returnTargetId && returnTargetId !== '__add__') {
+          const editBtns = hubEl.querySelectorAll<HTMLElement>('[data-edit-saved-model]');
+          for (const btn of editBtns) {
+            if (btn.getAttribute('data-edit-saved-model') === returnTargetId) {
+              targetBtn = btn;
+              break;
+            }
+          }
+        }
+        if (!targetBtn) {
+          targetBtn = hubEl.querySelector<HTMLElement>('[data-open-add-model="true"]');
+        }
+        targetBtn?.focus();
+      });
+    }
   };
 
   const fetchLocalRuntimes = async (forceRefresh = false, signal?: AbortSignal) => {
@@ -471,7 +562,8 @@ export const ModelSettingsModal: React.FC<{
       !saving &&
       !effectiveSavedModels.some((m) => m.id === editorModal.profileId)
     ) {
-      closeEditorModal();
+      closeEditorModal({ restoreFocus: true });
+      setHubError('该模型已被修改或移除，请重新打开后再试');
     }
   }, [open, effectiveSavedModels, resolvedActiveModelId, optimisticActiveId, editorModal, saving]);
 
@@ -525,18 +617,65 @@ export const ModelSettingsModal: React.FC<{
     return () => controller.abort();
   }, [open, canManageVault]);
 
+  const childDialogActive = Boolean(
+    open && canManageVault && effectiveSavedModels.length > 0 && editorModal !== null
+  );
+
+  useEffect(() => {
+    const hubEl = hubDialogRef.current as (HTMLDivElement & { inert?: boolean }) | null;
+    if (!hubEl) return;
+    hubEl.inert = childDialogActive;
+    return () => {
+      hubEl.inert = false;
+    };
+  }, [childDialogActive]);
+
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
+      if (
+        typeof document !== 'undefined' &&
+        document.querySelector('[data-hidesign-auth-mode], [data-hidesign-cmd-palette="true"]')
+      ) {
+        return;
+      }
       if (e.key === 'Escape') {
         e.preventDefault();
+        e.stopImmediatePropagation();
         e.stopPropagation();
         if (savingRef.current) return;
         if (editorModalRef.current !== null) {
-          closeEditorModal();
+          closeEditorModal({ restoreFocus: true });
           return;
         }
         onClose();
+        return;
+      }
+      if (e.key === 'Tab') {
+        const activeContainer =
+          editorModalRef.current !== null && editorDialogRef.current
+            ? editorDialogRef.current
+            : hubDialogRef.current;
+        if (!activeContainer) return;
+        const focusables = getDialogFocusableElements(activeContainer);
+        if (focusables.length === 0) {
+          e.preventDefault();
+          activeContainer.focus();
+          return;
+        }
+        const first = focusables[0]!;
+        const last = focusables[focusables.length - 1]!;
+        const activeEl = document.activeElement as HTMLElement | null;
+        const inside = Boolean(activeEl && activeContainer.contains(activeEl));
+        if (e.shiftKey) {
+          if (!inside || activeEl === first) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (!inside || activeEl === last) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     };
     window.addEventListener('keydown', onKey, true);
@@ -654,10 +793,10 @@ export const ModelSettingsModal: React.FC<{
       ) || cloudSavedModels.find((m) => m.provider === draft.provider)
     : undefined;
   const directReusableKeySource = !isLocalDraft
-    ? (matchedDraftSavedModel && !isLocalCliProvider(matchedDraftSavedModel.provider)
+    ? editableCloudSource ||
+      (matchedDraftSavedModel && !isLocalCliProvider(matchedDraftSavedModel.provider)
         ? matchedDraftSavedModel
         : undefined) ||
-      editableCloudSource ||
       sameBaseUrlCloudSaved ||
       sameProviderCloudSaved
     : undefined;
@@ -675,6 +814,7 @@ export const ModelSettingsModal: React.FC<{
 
   const handleOpenAddModal = () => {
     const { tab, nextDraft } = buildAddModalDraft();
+    editorReturnFocusIdRef.current = '__add__';
     setHubError(null);
     setConfirmClear(false);
     setAuthTab(tab);
@@ -682,15 +822,12 @@ export const ModelSettingsModal: React.FC<{
     setEditorSetAsDefault(true);
     setEditorModal({ mode: 'add' });
     clearFeedback();
-    if (typeof window !== 'undefined') {
-      window.requestAnimationFrame(() => {
-        modelInputRef.current?.focus();
-      });
-    }
+    focusModelInputSoon();
   };
 
   const handleOpenEditModal = (profile: SavedModelProfile) => {
     const { tab, nextDraft } = buildEditModalDraft(profile);
+    editorReturnFocusIdRef.current = profile.id;
     setHubError(null);
     setConfirmClear(false);
     setAuthTab(tab);
@@ -698,6 +835,7 @@ export const ModelSettingsModal: React.FC<{
     setEditorSetAsDefault(profile.id === resolvedActiveModelId);
     setEditorModal({ mode: 'edit', profileId: profile.id });
     clearFeedback();
+    focusModelInputSoon();
   };
 
   const switchToMode = (nextTab: 'cloud' | 'local') => {
@@ -781,8 +919,23 @@ export const ModelSettingsModal: React.FC<{
       setSaveError('请填写模型名称后再保存');
       return;
     }
-    if (!isLocalDraft && !draft.apiKey.trim() && !hasSavedCloudKey) {
-      setSaveError('请填写 API Key 后再保存');
+    if (!isLocalDraft && !draft.apiKey.trim() && !canReuseAnySavedKey) {
+      setSaveError(
+        hasSavedCloudKey
+          ? '切换至新供应商时请填写对应 API Key，或填写自定义 Base URL 复用中转密钥'
+          : '请填写 API Key 后再保存'
+      );
+      return;
+    }
+    if (
+      editorModal?.mode === 'edit' &&
+      editingProfile &&
+      matchedDraftSavedModel &&
+      matchedDraftSavedModel.id !== editingProfile.id
+    ) {
+      setSaveError(
+        '列表中已存在相同供应商与接口地址的同名模型，请直接编辑该模型或修改名称/接口地址'
+      );
       return;
     }
     const isPopupEditor = editorModal !== null && !isOnboardingEmpty;
@@ -809,7 +962,7 @@ export const ModelSettingsModal: React.FC<{
           : undefined
       );
       if (isPopupEditor) {
-        closeEditorModal();
+        closeEditorModal({ restoreFocus: true });
       } else {
         onClose();
       }
@@ -938,7 +1091,15 @@ export const ModelSettingsModal: React.FC<{
         Boolean(editingProfile && editingProfile.id !== resolvedActiveModelId));
 
     return (
-      <>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          if ((e.nativeEvent as KeyboardEvent | undefined)?.isComposing) return;
+          if (!saving && !localPolicyDisabled) {
+            void handleSave();
+          }
+        }}
+      >
         <div className="grid grid-cols-2 rounded-[7px] bg-[#f1f0ec] p-0.5 text-[12px]">
           <button
             type="button"
@@ -1115,6 +1276,11 @@ export const ModelSettingsModal: React.FC<{
                   }
                   className="mt-1 w-full rounded-[7px] border border-black/[0.1] bg-white px-3 py-2 font-mono text-[11.5px] outline-none focus:border-black/[0.3]"
                 />
+                {contextMode === 'add' && matchedDraftSavedModel && (
+                  <p data-model-duplicate-hint="true" className="mt-1 text-[11px] text-amber-800">
+                    已存在同配置模型，保存后将更新其参数
+                  </p>
+                )}
               </label>
 
               {selectedLocalRuntime?.suggestedModels &&
@@ -1216,6 +1382,11 @@ export const ModelSettingsModal: React.FC<{
                   placeholder={modelPlaceholders[draft.provider]}
                   className="mt-1 w-full rounded-[7px] border border-black/[0.1] bg-white px-3 py-2 font-mono text-[11.5px] outline-none focus:border-black/[0.3]"
                 />
+                {contextMode === 'add' && matchedDraftSavedModel && (
+                  <p data-model-duplicate-hint="true" className="mt-1 text-[11px] text-amber-800">
+                    已存在同配置模型，保存后将更新其参数
+                  </p>
+                )}
               </label>
 
               <div className="block">
@@ -1389,7 +1560,7 @@ export const ModelSettingsModal: React.FC<{
               testing ||
               saving ||
               localPolicyDisabled ||
-              (!isLocalDraft && !draft.apiKey.trim() && !hasSavedCloudKey)
+              (!isLocalDraft && !draft.apiKey.trim() && !canReuseAnySavedKey)
             }
             onClick={() => void handleTestConnectivity()}
             className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[7px] border border-black/[0.12] bg-white px-2.5 py-1.5 text-[12px] text-[#181715] hover:bg-[#f4f3ef] disabled:opacity-40 sm:px-3"
@@ -1406,15 +1577,18 @@ export const ModelSettingsModal: React.FC<{
             <button
               type="button"
               disabled={saving}
-              onClick={contextMode === 'onboarding' ? onClose : closeEditorModal}
+              onClick={
+                contextMode === 'onboarding'
+                  ? onClose
+                  : () => closeEditorModal({ restoreFocus: true })
+              }
               className="shrink-0 whitespace-nowrap rounded-[7px] border border-black/[0.1] bg-white px-3 py-1.5 text-[12px] text-[#57554e] hover:bg-[#f4f3ef] disabled:opacity-40 sm:px-3.5"
             >
               取消
             </button>
             <button
-              type="button"
+              type="submit"
               disabled={saving || localPolicyDisabled}
-              onClick={() => void handleSave()}
               className="shrink-0 whitespace-nowrap rounded-[7px] bg-[#181715] px-3 py-1.5 text-[12px] font-medium text-white hover:bg-[#2e2c29] disabled:opacity-40 sm:px-4"
             >
               {saving ? (
@@ -1434,7 +1608,7 @@ export const ModelSettingsModal: React.FC<{
             </button>
           </div>
         </div>
-      </>
+      </form>
     );
   };
 
@@ -1446,11 +1620,22 @@ export const ModelSettingsModal: React.FC<{
     <>
       <div
         className="od-safe-modal-overlay fixed inset-0 z-50 grid place-items-center bg-black/35 p-4"
-        onClick={onClose}
+        onMouseDown={(e) => {
+          hubBackdropDirectPressRef.current = e.target === e.currentTarget;
+        }}
+        onClick={(e) => {
+          const direct = hubBackdropDirectPressRef.current;
+          hubBackdropDirectPressRef.current = true;
+          if (e.target !== e.currentTarget || !direct || saving || showChildEditorModal) return;
+          onClose();
+        }}
       >
         <div
+          ref={hubDialogRef}
+          tabIndex={-1}
           role="dialog"
           aria-modal={showChildEditorModal ? undefined : 'true'}
+          aria-hidden={showChildEditorModal ? 'true' : undefined}
           aria-label="模型配置"
           data-hidesign-model-hub-dialog="true"
           onClick={(e) => e.stopPropagation()}
@@ -1915,7 +2100,7 @@ export const ModelSettingsModal: React.FC<{
                         type="button"
                         onClick={() => {
                           setConfirmClear(false);
-                          closeEditorModal();
+                          closeEditorModal({ restoreFocus: false });
                           runAsyncHubAction(() => onClearVault(), '清除模型配置失败');
                         }}
                         className="rounded bg-red-600 px-1.5 py-0.5 text-[10.5px] font-medium text-white hover:bg-red-700"
@@ -1963,13 +2148,21 @@ export const ModelSettingsModal: React.FC<{
       {/* Dedicated Secondary Popup Dialog for Adding / Editing a Model */}
       {showChildEditorModal && editorModal && (
         <div
-          className="od-safe-modal-overlay fixed inset-0 z-[60] grid place-items-center bg-black/35 p-4 backdrop-blur-[1.5px]"
+          className="od-safe-modal-overlay fixed inset-0 z-[52] grid place-items-center bg-black/35 p-4 backdrop-blur-[1.5px]"
+          onMouseDown={(e) => {
+            editorBackdropDirectPressRef.current = e.target === e.currentTarget;
+          }}
           onClick={(e) => {
             e.stopPropagation();
-            if (!saving) closeEditorModal();
+            const direct = editorBackdropDirectPressRef.current;
+            editorBackdropDirectPressRef.current = true;
+            if (e.target !== e.currentTarget || !direct || saving) return;
+            closeEditorModal({ restoreFocus: true });
           }}
         >
           <div
+            ref={editorDialogRef}
+            tabIndex={-1}
             role="dialog"
             aria-modal="true"
             aria-label={editorModal.mode === 'add' ? '新增模型' : '编辑模型'}
@@ -2006,7 +2199,7 @@ export const ModelSettingsModal: React.FC<{
                   type="button"
                   aria-label="关闭"
                   disabled={saving}
-                  onClick={closeEditorModal}
+                  onClick={() => closeEditorModal({ restoreFocus: true })}
                   className="rounded p-1 text-[#8a8880] hover:bg-black/[0.04] disabled:opacity-40"
                 >
                   <X className="h-4 w-4" />
@@ -2052,12 +2245,11 @@ export const ModelSettingsModal: React.FC<{
                     </span>
                   )}
                   <span className="rounded bg-black/[0.05] px-1.5 py-0.5">
-                    {(
-                      typeof draft.visionSupported === 'boolean'
-                        ? draft.visionSupported
-                        : editingProfile.provider === draft.provider
-                          ? editingProfile.visionSupported !== false
-                          : true
+                    {inferUiVisionCapable(
+                      draft.provider,
+                      normalizedDraftModel,
+                      draft.visionSupported,
+                      editingProfile
                     )
                       ? '支持图片'
                       : '仅文本'}
@@ -2175,6 +2367,8 @@ export const AuthModal: React.FC<{
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
+        e.stopImmediatePropagation();
+        e.stopPropagation();
         onClose();
       }
     };
@@ -2323,7 +2517,7 @@ export const AuthModal: React.FC<{
 
   return localizeNode(
     <div
-      className="od-safe-modal-overlay fixed inset-0 z-50 grid place-items-center bg-black/35 p-4"
+      className="od-safe-modal-overlay fixed inset-0 z-[58] grid place-items-center bg-black/35 p-4"
       onClick={() => {
         if (canDismiss) onClose();
       }}
