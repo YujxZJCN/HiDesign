@@ -48,6 +48,12 @@ import {
   type WorkspaceResourceRecord,
   type WorkspaceResourceSubscriptionRecord,
 } from '@hidesign/shared';
+import {
+  buildHiDesignAssetsRuntimeJs,
+  buildPrototypeSandboxCspMetaTag,
+  compilePrototypeResourceMarkup,
+  type PreInlinedResourceEntry,
+} from '@hidesign/open-design-kit/preview-runtime';
 import { copyTextToClipboard } from '../../lib/clipboard';
 import { formatDesignSystemCompactLabel } from '../../lib/designSystemDisplay';
 import { RawText, useI18n } from '../../lib/i18n';
@@ -97,6 +103,8 @@ export interface ResourceLibraryViewProps {
   subscriptions?: WorkspaceResourceSubscriptionRecord[];
   designSystems: DesignSystemCatalogItem[];
   tokensBySlug: Record<string, string>;
+  brandFontCss?: string;
+  resourceInlineMap?: Readonly<Record<string, PreInlinedResourceEntry>>;
   canWriteResources?: boolean;
   canManageOfficialLock?: boolean;
   canWriteProject?: boolean;
@@ -1159,11 +1167,22 @@ const ComponentOrMotionSpecimenBody: React.FC<{
   res: WorkspaceResourceRecord;
   designSystems: DesignSystemCatalogItem[];
   tokensBySlug: Record<string, string>;
+  brandFontCss?: string;
+  resourceInlineMap?: Readonly<Record<string, PreInlinedResourceEntry>>;
   onEnsureDesignSystemTokens?: (slug: string) => void;
-}> = ({ res, designSystems, tokensBySlug, onEnsureDesignSystemTokens }) => {
+}> = ({
+  res,
+  designSystems,
+  tokensBySlug,
+  brandFontCss = '',
+  resourceInlineMap,
+  onEnsureDesignSystemTokens,
+}) => {
   const { locale, localizeNode } = useI18n();
   const [previewDsSlug, setPreviewDsSlug] = useState<string>('claude');
   const [rawText, setRawText] = useState<string>(res.inlinePreviewText || '');
+  const [motionPlaying, setMotionPlaying] = useState(true);
+  const motionCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
     if (res.inlinePreviewText) {
@@ -1185,6 +1204,66 @@ const ComponentOrMotionSpecimenBody: React.FC<{
   }, [res.id, res.sha256, res.inlinePreviewText]);
 
   useEffect(() => {
+    if (res.kind !== 'motion' || res.metaJson.kind !== 'motion') return;
+    const canvas = motionCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    let layerCount = res.metaJson.layerCount || 3;
+    const durMs = Math.max(400, (res.metaJson.durationSec || 2) * 1000);
+    if (rawText && rawText.trim().startsWith('{')) {
+      try {
+        const parsed = JSON.parse(rawText) as { layers?: unknown[] };
+        if (Array.isArray(parsed.layers) && parsed.layers.length > 0) {
+          layerCount = Math.min(6, parsed.layers.length);
+        }
+      } catch {
+        // fallback to meta layerCount
+      }
+    }
+
+    const w = canvas.width || 160;
+    const h = canvas.height || 88;
+    const drawAt = (progress: number) => {
+      ctx.clearRect(0, 0, w, h);
+      const cx = w / 2;
+      const cy = h / 2;
+      const baseR = Math.min(w, h) * 0.34;
+      const stroke =
+        (typeof window !== 'undefined' &&
+          getComputedStyle(canvas).color) ||
+        '#181715';
+      for (let i = 0; i < Math.max(1, layerCount); i += 1) {
+        const phase = (progress + i * 0.18) % 1;
+        const rad = Math.max(3, baseR * (0.38 + 0.62 * Math.sin(phase * Math.PI)));
+        ctx.save();
+        ctx.globalAlpha = 0.22 + 0.68 * (1 - phase * 0.45);
+        ctx.strokeStyle = stroke;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+    };
+
+    drawAt(0.35);
+    if (!motionPlaying) return;
+    let rafId = 0;
+    let t0 = 0;
+    const tick = (ts: number) => {
+      if (!t0) t0 = ts;
+      drawAt(((ts - t0) % durMs) / durMs);
+      rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, [res.kind, res.metaJson, rawText, motionPlaying]);
+
+  useEffect(() => {
     if (previewDsSlug && !tokensBySlug[previewDsSlug]) {
       onEnsureDesignSystemTokens?.(previewDsSlug);
     }
@@ -1192,24 +1271,51 @@ const ComponentOrMotionSpecimenBody: React.FC<{
 
   if (res.kind === 'motion' && res.metaJson.kind === 'motion') {
     return localizeNode(
-      <div className="flex h-32 flex-col items-center justify-center gap-1.5 border-b border-black/[0.06] bg-[#faf9f6] p-3 text-center">
-        <Film className="h-5 w-5 text-[#575652]" />
-        <div className="font-mono text-[11px] font-medium text-[#181715]">
-          {res.metaJson.motionFormat.toUpperCase()} · {res.metaJson.width}×{res.metaJson.height}
+      <div className="border-b border-black/[0.06]">
+        <div className="flex h-28 items-center justify-center bg-[#faf9f6] p-3 text-[#181715]">
+          <canvas
+            ref={motionCanvasRef}
+            width={160}
+            height={88}
+            aria-label={res.name}
+            className="h-20 w-36"
+          />
         </div>
-        <div className="text-[10.5px] text-[#68665f]">
-          {res.metaJson.durationSec}s · {res.metaJson.fps}fps
+        <div className="flex items-center justify-between bg-[#faf9f6] px-2.5 py-1.5 text-[10.5px] text-[#68665f]">
+          <button
+            type="button"
+            onClick={() => setMotionPlaying((p) => !p)}
+            className="inline-flex h-6 items-center gap-1 rounded-[5px] border border-black/[0.1] bg-white px-2 text-[10px] font-medium text-[#181715]"
+          >
+            {motionPlaying ? <Pause className="h-2.5 w-2.5" /> : <Play className="h-2.5 w-2.5" />}
+            <span>{motionPlaying ? '暂停动效' : '播放动效'}</span>
+          </button>
+          <span className="font-mono">
+            {res.metaJson.motionFormat.toUpperCase()} · {res.metaJson.durationSec}s · {res.metaJson.fps}fps
+          </span>
         </div>
       </div>
     );
   }
 
   const dsTokens = tokensBySlug[previewDsSlug] || '';
-  const srcDoc = `<!doctype html><html><head><meta charset="utf-8"><style>
-${dsTokens}
+  const safeFontCss = brandFontCss.replace(/<\/(style)/gi, '<\\/$1');
+  const safeDsTokens = dsTokens.replace(/<\/(style)/gi, '<\\/$1');
+  const compiledBody = compilePrototypeResourceMarkup(rawText || '', {
+    renderProfile: 'live',
+    resourceInlineMap,
+  });
+  const cspMeta = buildPrototypeSandboxCspMetaTag({ allowExternalAssets: false });
+  const assetsBridgeJs = buildHiDesignAssetsRuntimeJs({
+    renderProfile: 'live',
+    resourceInlineMap,
+  });
+  const srcDoc = `<!doctype html><html><head><meta charset="utf-8">${cspMeta}<style>
+${safeFontCss}
+${safeDsTokens}
 *,*::before,*::after{box-sizing:border-box}
 body{margin:0;padding:12px;background:var(--bg,#faf9f6);color:var(--fg,#181715);font-family:var(--font-body,system-ui,-apple-system,sans-serif);display:flex;align-items:center;justify-content:center;min-height:112px}
-</style></head><body>${rawText || ''}</body></html>`;
+</style><script>${assetsBridgeJs}</script></head><body>${compiledBody}</body></html>`;
 
   return localizeNode(
     <div className="border-b border-black/[0.06]">
@@ -1363,7 +1469,9 @@ const StructuredMetaSpecimenBody: React.FC<{ res: WorkspaceResourceRecord }> = (
               key={ft.forbidden}
               className="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] text-amber-800"
             >
-              <RawText>{`${ft.forbidden} → ${ft.replacement}`}</RawText>
+              <RawText>
+                {ft.replacement ? `${ft.forbidden} → ${ft.replacement}` : `❌ ${ft.forbidden}`}
+              </RawText>
             </span>
           ))}
         </div>
@@ -1422,6 +1530,8 @@ export const ResourceLibraryView: React.FC<ResourceLibraryViewProps> = ({
   subscriptions = [],
   designSystems,
   tokensBySlug,
+  brandFontCss = '',
+  resourceInlineMap,
   canWriteResources = true,
   canManageOfficialLock = false,
   canWriteProject = true,
@@ -1768,6 +1878,8 @@ export const ResourceLibraryView: React.FC<ResourceLibraryViewProps> = ({
                       res={res}
                       designSystems={designSystems}
                       tokensBySlug={tokensBySlug}
+                      brandFontCss={brandFontCss}
+                      resourceInlineMap={resourceInlineMap}
                       onEnsureDesignSystemTokens={onEnsureDesignSystemTokens}
                     />
                   ) : res.kind === 'audio' || res.kind === 'video-loop' ? (

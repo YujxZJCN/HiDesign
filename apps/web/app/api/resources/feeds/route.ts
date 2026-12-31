@@ -116,7 +116,12 @@ export async function DELETE(request: Request) {
       );
     }
 
-    const ok = await deleteWorkspaceResourceFeed(targetId, user.workspaceId);
+    const ok = await deleteWorkspaceResourceFeed(targetId, user.workspaceId, {
+      userId: user.id,
+      userName: user.name,
+      role: user.role,
+      isWorkspaceOwner: user.isWorkspaceOwner,
+    });
     if (!ok) {
       return NextResponse.json(
         { error: localizeRequestError(request, '目标品牌套装订阅源不存在') },
@@ -131,6 +136,12 @@ export async function DELETE(request: Request) {
 
     return NextResponse.json({ ok: true });
   } catch (err) {
+    if (err instanceof ResourceActionError) {
+      return NextResponse.json(
+        { error: localizeRequestError(request, err.message), code: err.code },
+        { status: err.status }
+      );
+    }
     const rawMsg = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ error: localizeRequestError(request, rawMsg) }, { status: 400 });
   }

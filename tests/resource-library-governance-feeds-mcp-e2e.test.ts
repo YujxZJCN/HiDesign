@@ -14,11 +14,16 @@ import {
   createPersonalAccessToken,
   createWorkspaceResource,
   deleteWorkspaceResource,
+  deleteWorkspaceResourceFeed,
+  getCasBlobBuffer,
   listWorkspaceBrandKits,
   listWorkspaceResources,
+  putCasBlob,
   registerUser,
+  releaseCasBlobs,
   ResourceActionError,
   saveProject,
+  sweepZeroRefCasBlobs,
   updateWorkspaceResource,
   upsertWorkspaceBrandKit,
   upsertWorkspaceResourceFeed,
@@ -436,7 +441,7 @@ test('Dual-Channel Cross-Workspace Brand Kit Feeds (hidesign://feed/ Zero-Copy C
       officialLocked: true,
     });
 
-    await upsertWorkspaceResourceFeed({
+    const hqFeed = await upsertWorkspaceResourceFeed({
       workspaceId: hqWs,
       slug: 'hq-brand',
       name: 'HQ Enterprise Feed',
@@ -444,6 +449,20 @@ test('Dual-Channel Cross-Workspace Brand Kit Feeds (hidesign://feed/ Zero-Copy C
       visibility: 'public',
       actor: { userId: 'u-hq-owner', role: 'owner', isWorkspaceOwner: true },
     });
+
+    // Editor role MUST be blocked (403 OFFICIAL_LOCKED) from deleting a published corporate Brand Kit feed!
+    await assert.rejects(
+      () =>
+        deleteWorkspaceResourceFeed(hqFeed.id, hqWs, {
+          userId: 'u-hq-editor',
+          role: 'editor',
+          isWorkspaceOwner: false,
+        }),
+      (err: unknown) =>
+        err instanceof ResourceActionError &&
+        err.status === 403 &&
+        err.code === 'OFFICIAL_LOCKED'
+    );
 
     const blobsDir = path.join(tmpDir, 'blobs');
     const physicalFilesBeforeSub = await countFilesRecursive(blobsDir);
@@ -744,6 +763,18 @@ test('PostgreSQL 16 Parity: hidesign://feed/ Zero-Copy CAS Sharing, Brand Kit Su
     assert.equal(subKits.length, 1);
     assert.equal(subResources.length, 1);
     assert.equal(subResources[0]?.sha256, pgLogo.sha256);
+
+    // Verify PostgreSQL 16 atomic conditional DELETE in sweepZeroRefCasBlobs never unlinks a concurrently re-uploaded CAS blob
+    const pgRaceBuf = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path d="M4 4h24v24H4z"/></svg>');
+    const pgCas = await putCasBlob(pgRaceBuf, 'image/svg+xml');
+    await releaseCasBlobs([pgCas.sha256]);
+    await Promise.all([
+      sweepZeroRefCasBlobs(0, Date.now() + 10_000),
+      putCasBlob(pgRaceBuf, 'image/svg+xml'),
+    ]);
+    const pgRecovered = await getCasBlobBuffer(pgCas.sha256);
+    assert.ok(pgRecovered, 'PostgreSQL 16 CAS sweep racing putCasBlob must preserve live blob');
+    assert.equal(pgRecovered.buffer.toString('utf8'), pgRaceBuf.toString('utf8'));
   } finally {
     await closePgDb();
     if (prevDbUrl === undefined) delete process.env.DATABASE_URL;

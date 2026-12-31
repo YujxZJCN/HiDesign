@@ -5,6 +5,7 @@ import { and, desc, eq, inArray, lte, sql } from 'drizzle-orm';
 import {
   buildCanonicalResourceUri,
   computeProjectResourceClosure,
+  extractReferencedResourceUris,
   isWorkspaceResourceKind,
   normalizeResourceLicenseType,
   resolveWorkspaceResourceByUri,
@@ -194,6 +195,24 @@ export function decodeResourceInputToBuffer(input: {
   throw new ResourceActionError('缺少有效的资源文件内容', 400, 'EMPTY_PAYLOAD');
 }
 
+const casShaLockChains = new Map<string, Promise<unknown>>();
+function withCasShaLock<T>(sha256: string, fn: () => Promise<T>): Promise<T> {
+  const key = sha256.trim().toLowerCase();
+  const prev = casShaLockChains.get(key) || Promise.resolve();
+  const next = prev.then(fn, fn);
+  const tail = next.then(
+    () => undefined,
+    () => undefined
+  );
+  casShaLockChains.set(key, tail);
+  void tail.then(() => {
+    if (casShaLockChains.get(key) === tail) {
+      casShaLockChains.delete(key);
+    }
+  });
+  return next;
+}
+
 /**
  * Stores a binary buffer in Content-Addressed Storage (`blobs/sha256/<aa>/<sha256>`)
  * and increments its CAS reference count. Duplicate uploads across projects or workspaces
@@ -208,96 +227,103 @@ export async function putCasBlob(
   const byteSize = buffer.length;
   const storage = createBlobStorage();
 
-  const existsInStorage = await storage.hasObject(storageKey);
-  if (!existsInStorage) {
-    await storage.putObject(storageKey, buffer, mimeType);
-  }
-
-  const pgDb = getPgDb();
-  if (pgDb) {
-    const now = new Date();
-    await pgDb
-      .insert(schema.casBlobs)
-      .values({
-        sha256,
-        storageKey,
-        mimeType,
-        byteSize,
-        refCount: 1,
-        zeroRefSince: null,
-        createdAt: now,
-        updatedAt: now,
-      })
-      .onConflictDoUpdate({
-        target: schema.casBlobs.sha256,
-        set: {
-          refCount: sql`${schema.casBlobs.refCount} + 1`,
-          zeroRefSince: null,
-          updatedAt: now,
-        },
-      });
-    if (storage.kind === 'local') {
+  return withCasShaLock(sha256, async () => {
+    const pgDb = getPgDb();
+    if (pgDb) {
+      const now = new Date();
       await pgDb
-        .insert(schema.casBlobPayloads)
-        .values({ sha256, data: buffer })
-        .onConflictDoNothing();
+        .insert(schema.casBlobs)
+        .values({
+          sha256,
+          storageKey,
+          mimeType,
+          byteSize,
+          refCount: 1,
+          zeroRefSince: null,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .onConflictDoUpdate({
+          target: schema.casBlobs.sha256,
+          set: {
+            refCount: sql`${schema.casBlobs.refCount} + 1`,
+            zeroRefSince: null,
+            updatedAt: now,
+          },
+        });
+      // Write or re-verify physical blob AFTER cas_blobs row is live so a concurrent multi-process
+      // sweep can never unlink the backing file after ref_count is incremented.
+      if (!(await storage.hasObject(storageKey))) {
+        await storage.putObject(storageKey, buffer, mimeType);
+      }
+      if (storage.kind === 'local') {
+        await pgDb
+          .insert(schema.casBlobPayloads)
+          .values({ sha256, data: buffer })
+          .onConflictDoNothing();
+      }
+      return { sha256, storageKey, byteSize };
     }
+
+    await withResourcesLock(async () => {
+      if (!(await storage.hasObject(storageKey))) {
+        await storage.putObject(storageKey, buffer, mimeType);
+      }
+      const store = await readLocalResourcesStore();
+      const nowIso = new Date().toISOString();
+      const existing = store.casBlobs[sha256];
+      if (existing) {
+        existing.refCount = Math.max(0, existing.refCount || 0) + 1;
+        existing.zeroRefSince = null;
+        existing.updatedAt = nowIso;
+      } else {
+        store.casBlobs[sha256] = {
+          sha256,
+          storageKey,
+          mimeType,
+          byteSize,
+          refCount: 1,
+          zeroRefSince: null,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+      }
+      await writeLocalResourcesStore(store);
+    });
+
     return { sha256, storageKey, byteSize };
-  }
-
-  await withResourcesLock(async () => {
-    const store = await readLocalResourcesStore();
-    const nowIso = new Date().toISOString();
-    const existing = store.casBlobs[sha256];
-    if (existing) {
-      existing.refCount = Math.max(0, existing.refCount || 0) + 1;
-      existing.zeroRefSince = null;
-      existing.updatedAt = nowIso;
-    } else {
-      store.casBlobs[sha256] = {
-        sha256,
-        storageKey,
-        mimeType,
-        byteSize,
-        refCount: 1,
-        zeroRefSince: null,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      };
-    }
-    await writeLocalResourcesStore(store);
   });
-
-  return { sha256, storageKey, byteSize };
 }
 
 export async function retainCasBlob(sha256: string): Promise<boolean> {
   const clean = (sha256 || '').trim().toLowerCase();
   if (!/^[a-f0-9]{64}$/.test(clean)) return false;
 
-  const pgDb = getPgDb();
-  if (pgDb) {
-    const updated = await pgDb
-      .update(schema.casBlobs)
-      .set({
-        refCount: sql`${schema.casBlobs.refCount} + 1`,
-        zeroRefSince: null,
-        updatedAt: new Date(),
-      })
-      .where(eq(schema.casBlobs.sha256, clean))
-      .returning({ sha256: schema.casBlobs.sha256 });
-    return updated.length > 0;
-  }
+  return withCasShaLock(clean, async () => {
+    const pgDb = getPgDb();
+    if (pgDb) {
+      const updated = await pgDb
+        .update(schema.casBlobs)
+        .set({
+          refCount: sql`${schema.casBlobs.refCount} + 1`,
+          zeroRefSince: null,
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.casBlobs.sha256, clean))
+        .returning({ sha256: schema.casBlobs.sha256 });
+      return updated.length > 0;
+    }
 
-  return withResourcesLock(async () => {
-    const store = await readLocalResourcesStore();
-    const entry = store.casBlobs[clean];
-    if (!entry) return false;
-    entry.refCount = Math.max(0, entry.refCount || 0) + 1;
-    entry.zeroRefSince = null;
-    entry.updatedAt = new Date().toISOString();
-    await writeLocalResourcesStore(store);
-    return true;
+    return withResourcesLock(async () => {
+      const store = await readLocalResourcesStore();
+      const entry = store.casBlobs[clean];
+      if (!entry) return false;
+      entry.refCount = Math.max(0, entry.refCount || 0) + 1;
+      entry.zeroRefSince = null;
+      entry.updatedAt = new Date().toISOString();
+      await writeLocalResourcesStore(store);
+      return true;
+    });
   });
 }
 
@@ -392,6 +418,9 @@ export async function getCasBlobBuffer(
 
 /**
  * Sweeps CAS blobs whose `ref_count === 0` and whose `zero_ref_since` has aged past `gracePeriodMs`.
+ * Uses atomic conditional `DELETE ... WHERE ref_count <= 0 AND zero_ref_since <= cutoffDate RETURNING ...`
+ * in PostgreSQL and serialized `withResourcesLock` + per-`sha256` mutexes so concurrent `retainCasBlob` /
+ * `putCasBlob` writers can never suffer live-blob unlink races.
  */
 export async function sweepZeroRefCasBlobs(
   gracePeriodMs = DEFAULT_CAS_GC_GRACE_MS,
@@ -402,42 +431,58 @@ export async function sweepZeroRefCasBlobs(
 
   const pgDb = getPgDb();
   if (pgDb) {
-    const expired = await pgDb
-      .select()
-      .from(schema.casBlobs)
+    const deleted = await pgDb
+      .delete(schema.casBlobs)
       .where(
         and(
           lte(schema.casBlobs.refCount, 0),
           lte(schema.casBlobs.zeroRefSince, cutoffDate)
         )
-      );
-    if (expired.length === 0) return 0;
-    const shas = expired.map((e) => e.sha256);
-    await pgDb.delete(schema.casBlobs).where(inArray(schema.casBlobs.sha256, shas));
+      )
+      .returning({
+        sha256: schema.casBlobs.sha256,
+        storageKey: schema.casBlobs.storageKey,
+      });
+    if (deleted.length === 0) return 0;
     await Promise.all(
-      expired.map((e) => storage.deleteObject(e.storageKey).catch(() => undefined))
+      deleted.map((row) =>
+        withCasShaLock(row.sha256, async () => {
+          const [recreated] = await pgDb
+            .select({ sha256: schema.casBlobs.sha256 })
+            .from(schema.casBlobs)
+            .where(eq(schema.casBlobs.sha256, row.sha256))
+            .limit(1);
+          if (!recreated) {
+            await storage.deleteObject(row.storageKey).catch(() => undefined);
+          }
+        })
+      )
     );
-    return expired.length;
+    return deleted.length;
   }
 
-  let toUnlink: string[] = [];
+  let purgedCount = 0;
   await withResourcesLock(async () => {
     const store = await readLocalResourcesStore();
+    const toUnlink: Array<{ sha256: string; storageKey: string }> = [];
     for (const [sha, entry] of Object.entries(store.casBlobs)) {
       if ((entry.refCount || 0) <= 0 && entry.zeroRefSince) {
         const ts = Date.parse(entry.zeroRefSince);
         if (Number.isFinite(ts) && ts <= cutoffDate.getTime()) {
-          toUnlink.push(entry.storageKey);
+          toUnlink.push({ sha256: sha, storageKey: entry.storageKey });
           delete store.casBlobs[sha];
         }
       }
     }
     if (toUnlink.length > 0) {
       await writeLocalResourcesStore(store);
+      await Promise.all(
+        toUnlink.map((item) => storage.deleteObject(item.storageKey).catch(() => undefined))
+      );
+      purgedCount = toUnlink.length;
     }
   });
-  await Promise.all(toUnlink.map((k) => storage.deleteObject(k).catch(() => undefined)));
-  return toUnlink.length;
+  return purgedCount;
 }
 
 function toResourceSlugBase(name: string, kind: WorkspaceResourceKind): string {
@@ -723,13 +768,101 @@ export async function computeWorkspaceResourceUsageMap(
       }
     }
 
+    const addUriAndTransitiveRefs = (targetSet: Set<string>, rawUri: string) => {
+      const hit = resolveWorkspaceResourceByUri(rawUri, allRes);
+      if (!hit || targetSet.has(hit.resource.id)) return;
+      targetSet.add(hit.resource.id);
+      if (hit.resource.metaJson.kind === 'dataset') {
+        for (const child of hit.resource.metaJson.referencedResourceUris || []) {
+          addUriAndTransitiveRefs(targetSet, child);
+        }
+      }
+      if (hit.resource.inlinePreviewText) {
+        for (const child of extractReferencedResourceUris(hit.resource.inlinePreviewText)) {
+          addUriAndTransitiveRefs(targetSet, child);
+        }
+      }
+    };
+
+    // Include historical prototype_html snapshots (`version.resourceLock` & `version.content`)
+    // so Version Tree diffs and pinned historical shares can NEVER suffer broken assets on hard delete.
+    for (const ver of proj.versions || []) {
+      if (ver.resourceLock) {
+        for (const u of Object.keys(ver.resourceLock)) {
+          addUriAndTransitiveRefs(usedIds, u);
+        }
+      }
+      if (ver.kind === 'prototype_html' && typeof ver.content === 'string' && ver.content) {
+        for (const u of extractReferencedResourceUris(ver.content)) {
+          addUriAndTransitiveRefs(usedIds, u);
+        }
+      }
+    }
+
+    const publicShareUsedIds = new Set<string>();
+    if (proj.shareEnabled) {
+      const pinnedVerId = proj.shareConfig?.pinnedVersionId?.trim();
+      if (pinnedVerId) {
+        const targetIdx = (proj.versions || []).findIndex(
+          (v) => v.id === pinnedVerId && v.kind === 'prototype_html' && typeof v.content === 'string'
+        );
+        if (targetIdx >= 0) {
+          const targetVer = proj.versions[targetIdx]!;
+          const pinnedFiles: Record<string, string> = {};
+          const pinnedLock: Record<string, string> = {};
+          for (let i = 0; i <= targetIdx; i += 1) {
+            const v = proj.versions[i]!;
+            if (v.kind === 'prototype_html' && v.filePath && typeof v.content === 'string') {
+              if (v.filePath in proj.files || v.filePath === targetVer.filePath) {
+                pinnedFiles[v.filePath] = v.content;
+                if (v.resourceLock) Object.assign(pinnedLock, v.resourceLock);
+              }
+            }
+          }
+          if (targetVer.groupId) {
+            for (const v of proj.versions) {
+              if (
+                v.groupId === targetVer.groupId &&
+                v.kind === 'prototype_html' &&
+                v.filePath &&
+                typeof v.content === 'string'
+              ) {
+                pinnedFiles[v.filePath] = v.content;
+                if (v.resourceLock) Object.assign(pinnedLock, v.resourceLock);
+              }
+            }
+          }
+          if (targetVer.filePath) {
+            pinnedFiles[targetVer.filePath] = targetVer.content;
+            if (targetVer.resourceLock) Object.assign(pinnedLock, targetVer.resourceLock);
+          }
+          const pinnedClosure = computeProjectResourceClosure(
+            { ...proj, files: pinnedFiles },
+            allRes,
+            {
+              designSystemLinkedResources: dsItem?.linkedResources,
+              brandKits,
+              versionResourceLock: Object.keys(pinnedLock).length > 0 ? pinnedLock : undefined,
+            }
+          );
+          for (const r of pinnedClosure.resources) publicShareUsedIds.add(r.id);
+          for (const u of Object.keys(pinnedLock)) addUriAndTransitiveRefs(publicShareUsedIds, u);
+        }
+      } else {
+        for (const r of closure.resources) publicShareUsedIds.add(r.id);
+      }
+    }
+
     for (const id of usedIds) {
       const cur = usage.get(id);
       if (cur) {
         cur.projectRefCount += 1;
-        if (proj.shareEnabled) {
-          cur.publicShareRefCount += 1;
-        }
+      }
+    }
+    for (const id of publicShareUsedIds) {
+      const cur = usage.get(id);
+      if (cur) {
+        cur.publicShareRefCount += 1;
       }
     }
   }
@@ -1945,8 +2078,16 @@ export async function upsertWorkspaceResourceFeed(input: {
 
 export async function deleteWorkspaceResourceFeed(
   feedId: string,
-  workspaceId?: string
+  workspaceId?: string,
+  actor?: ResourceActorContext
 ): Promise<boolean> {
+  if (!canManageOfficialLock(actor)) {
+    throw new ResourceActionError(
+      '仅空间所有者或管理员可移除跨空间品牌订阅源',
+      403,
+      'OFFICIAL_LOCKED'
+    );
+  }
   const ws = (workspaceId || '').trim() || DEFAULT_WORKSPACE_ID;
   const pgDb = getPgDb();
   if (pgDb) {

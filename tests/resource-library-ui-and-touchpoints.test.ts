@@ -13,6 +13,7 @@ import {
   ensureEnglishExactCatalogLoaded,
   expandComponentResourceForCanvas,
   tokenizeHtmlColorsAgainstTokensCss,
+  upgradeExpandedComponentsInHtml,
   type DesignSystemCatalogItem,
   type WorkspaceBrandKitRecord,
   type WorkspaceResourceRecord,
@@ -30,6 +31,7 @@ import { buildManualEditBridge } from '@hidesign/open-design-kit/edit-mode';
 import { GET as assetsGet } from '../apps/web/app/api/assets/route';
 import { POST as assetsImportPost } from '../apps/web/app/api/assets/import/route';
 import { ResourceLibraryView } from '../apps/web/src/components/od/ResourceLibraryView';
+import { syncLiveExcalidrawStencilLibrary } from '../apps/web/src/components/od/SketchCanvasHost';
 import { ProjectResourceDrawer } from '../apps/web/src/components/od/ProjectResourceDrawer';
 import { WorkspaceChrome } from '../apps/web/src/components/od/WorkspaceChrome';
 import { I18nProvider } from '../apps/web/src/lib/i18n';
@@ -718,4 +720,340 @@ test('Stage 2 Stencil save/insert round-trip, Stage 3 component expansion + outd
   assert.equal(dropMsg.id, 'od-hero-img');
   assert.equal(dropMsg.tagName, 'img');
   assert.equal(dropMsg.resource.uri, 'res://vector/brand-logo');
+
+  // Verify dropping onto a child <path> inside an inline <svg> climbs to <svg> with preserved targetBox geometry
+  const fakeSvg: Record<string, unknown> = {
+    nodeType: 1,
+    tagName: 'svg',
+    attributes: new Map([
+      ['data-od-id', 'od-nav-svg'],
+      ['class', 'h-6 w-6 shrink-0'],
+      ['style', 'color:#181715'],
+    ]),
+    children: [],
+    getAttribute(k: string) {
+      return (this.attributes as Map<string, string>).get(k) ?? null;
+    },
+    setAttribute(k: string, v: string) {
+      (this.attributes as Map<string, string>).set(k, v);
+    },
+    hasAttribute(k: string) {
+      return (this.attributes as Map<string, string>).has(k);
+    },
+    removeAttribute(k: string) {
+      (this.attributes as Map<string, string>).delete(k);
+    },
+    getBoundingClientRect() {
+      return { left: 10, top: 10, width: 28, height: 28, right: 38, bottom: 38 };
+    },
+    closest(sel: string) {
+      return sel === 'svg' ? fakeSvg : null;
+    },
+    matches(sel: string) {
+      return sel.includes('svg');
+    },
+    parentElement: fakeBody,
+  };
+  const fakePath: Record<string, unknown> = {
+    nodeType: 1,
+    tagName: 'path',
+    attributes: new Map(),
+    children: [],
+    getAttribute(k: string) {
+      return (this.attributes as Map<string, string>).get(k) ?? null;
+    },
+    setAttribute(k: string, v: string) {
+      (this.attributes as Map<string, string>).set(k, v);
+    },
+    hasAttribute(k: string) {
+      return (this.attributes as Map<string, string>).has(k);
+    },
+    removeAttribute(k: string) {
+      (this.attributes as Map<string, string>).delete(k);
+    },
+    getBoundingClientRect() {
+      return { left: 12, top: 12, width: 20, height: 20, right: 32, bottom: 32 };
+    },
+    closest(sel: string) {
+      return sel === 'svg' ? fakeSvg : null;
+    },
+    matches() {
+      return false;
+    },
+    parentElement: fakeSvg,
+  };
+  (fakeSvg.children as unknown[]).push(fakePath);
+  sandboxDocument.elementFromPoint = () => fakePath as typeof fakeImg;
+  sandboxDocument.elementsFromPoint = () => [fakePath as typeof fakeImg, fakeSvg as typeof fakeImg, fakeBody];
+  postedMessages.length = 0;
+
+  for (const fn of dropHandlers) {
+    fn({
+      target: fakePath,
+      clientX: 18,
+      clientY: 18,
+      preventDefault() {},
+      stopPropagation() {},
+      dataTransfer: {
+        types: ['application/x-hidesign-resource'],
+        getData(mime: string) {
+          return mime === 'application/x-hidesign-resource'
+            ? JSON.stringify({
+                id: 'res-icon-cart',
+                kind: 'icon',
+                uri: 'res://icon/shop/cart',
+                name: 'Cart Icon',
+              })
+            : '';
+        },
+      },
+    });
+  }
+  const svgDropMsg = postedMessages.find(
+    (m) => Boolean(m && typeof m === 'object' && (m as { type?: string }).type === 'od-edit-drop-resource')
+  ) as {
+    id: string;
+    tagName: string;
+    targetBox?: { width?: number; height?: number; className?: string; style?: string };
+    resource: { uri: string };
+  } | undefined;
+  assert.ok(svgDropMsg, 'Dropping onto <path> inside <svg> must emit od-edit-drop-resource for owning <svg>');
+  assert.equal(svgDropMsg.id, 'od-nav-svg');
+  assert.equal(svgDropMsg.tagName, 'svg');
+  assert.equal(svgDropMsg.targetBox?.width, 28);
+  assert.equal(svgDropMsg.targetBox?.height, 28);
+  assert.equal(svgDropMsg.targetBox?.className, 'h-6 w-6 shrink-0');
+
+  // Verify Sync-to-Latest component DOM upgrade (reversed attr order + resourceLock shadow + user-edited [data-slot] preservation)
+  const compResV2: WorkspaceResourceRecord = {
+    id: 'res-comp-header',
+    workspaceId: 'ws-demo',
+    kind: 'component',
+    name: 'Hero Header',
+    slug: 'hero-header',
+    uri: 'res://component/hero-header',
+    mimeType: 'text/html',
+    byteSize: 220,
+    sha256: '2'.repeat(64),
+    officialLocked: false,
+    deprecated: false,
+    licenseType: 'enterprise-licensed',
+    version: 2,
+    metaJson: {
+      kind: 'component',
+      slots: ['headline', 'cta'],
+      consumedTokens: ['--surface', '--accent'],
+      hasScript: true,
+    },
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  const screenWithEditedSlotsAndReversedAttrs = `<main><header data-hd-component-sha="${'1'.repeat(
+    64
+  )}" data-hd-component="res://component/hero-header" class="v1-shell"><h2 data-od-id="od-1" data-slot="headline">手打桂花乌龙专场</h2><button data-slot="cta" class="old-btn">立即点单</button></header></main>`;
+  const notices = detectOutdatedProjectResources(
+    {
+      id: 'proj-comp-sync',
+      files: { 'index.html': screenWithEditedSlotsAndReversedAttrs },
+      resourceLock: { 'res://component/hero-header': '1'.repeat(64) },
+    },
+    [compResV2]
+  );
+  assert.equal(notices.length, 1);
+  assert.equal(
+    notices[0]?.isExpandedComponent,
+    true,
+    'detectOutdatedProjectResources must flag isExpandedComponent=true even when resourceLock also tracks component URI and attributes are reversed'
+  );
+
+  const expandedV2 = expandComponentResourceForCanvas(
+    compResV2,
+    `<header class="v2-upgraded-shell"><div class="badge">NEW</div><h2 data-slot="headline">默认标题 V2</h2><button data-slot="cta" class="v2-cta-pill">默认按钮</button><script>window.__heroV2=1;</script></header>`
+  );
+  const upgradedScreen = upgradeExpandedComponentsInHtml(
+    screenWithEditedSlotsAndReversedAttrs,
+    new Map([
+      [
+        compResV2.uri,
+        {
+          sha256: compResV2.sha256,
+          html: expandedV2,
+        },
+      ],
+    ])
+  );
+  assert.match(upgradedScreen, /class="v2-upgraded-shell"/);
+  assert.match(upgradedScreen, /window\.__heroV2=1;/);
+  assert.match(upgradedScreen, new RegExp(`data-hd-component-sha="${'2'.repeat(64)}"`));
+  assert.match(upgradedScreen, /<h2 data-slot="headline">手打桂花乌龙专场<\/h2>/);
+  assert.match(upgradedScreen, /<button data-slot="cta" class="v2-cta-pill">立即点单<\/button>/);
+
+  // Verify SketchCanvasHost syncLiveExcalidrawStencilLibrary Fiber bridge populates Excalidraw native libraryItems
+  const libraryCalls: Array<{ blobText: string; merge?: boolean; defaultStatus?: string }> = [];
+  const fakeExcalidrawStateNode = {
+    library: {
+      async updateLibrary(opts: {
+        libraryItems: Blob;
+        merge?: boolean;
+        defaultStatus?: string;
+      }) {
+        libraryCalls.push({
+          blobText: await opts.libraryItems.text(),
+          merge: opts.merge,
+          defaultStatus: opts.defaultStatus,
+        });
+      },
+    },
+  };
+  const fakeContainer: Record<string, unknown> = {
+    __reactFiber$test123: {
+      stateNode: null,
+      return: { stateNode: fakeExcalidrawStateNode },
+    },
+  };
+  const fakeHostRoot = {
+    querySelector(sel: string) {
+      return sel === '.excalidraw-container' ? fakeContainer : null;
+    },
+  } as unknown as HTMLElement;
+  const stencilResource: WorkspaceResourceRecord = {
+    id: 'res-stencil-checkout',
+    workspaceId: 'ws-demo',
+    kind: 'stencil',
+    name: '小程序结算卡片',
+    slug: 'checkout-stencil',
+    uri: 'res://stencil/checkout-stencil',
+    mimeType: 'application/json',
+    byteSize: 180,
+    sha256: 'c'.repeat(64),
+    inlinePreviewText: JSON.stringify({
+      type: 'excalidrawlib',
+      version: 2,
+      libraryItems: [
+        {
+          id: 'item-1',
+          status: 'published',
+          name: '底部结算条',
+          elements: [{ id: 'rect-1', type: 'rectangle', x: 0, y: 0, width: 375, height: 64 }],
+        },
+      ],
+    }),
+    officialLocked: false,
+    deprecated: false,
+    licenseType: 'enterprise-licensed',
+    version: 1,
+    metaJson: {
+      kind: 'stencil',
+      itemCount: 1,
+      itemNames: ['底部结算条'],
+      deviceTarget: 'mobile',
+      itemsSummary: [{ id: 'item-1', name: '底部结算条', width: 375, height: 64, elementCount: 1 }],
+    },
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  const syncedFirst = await syncLiveExcalidrawStencilLibrary(fakeHostRoot, [stencilResource]);
+  assert.equal(syncedFirst, true);
+  assert.equal(libraryCalls.length, 1);
+  assert.equal(libraryCalls[0]?.merge, true);
+  assert.equal(libraryCalls[0]?.defaultStatus, 'published');
+  const parsedLibPayload = JSON.parse(libraryCalls[0]!.blobText);
+  assert.equal(parsedLibPayload.libraryItems[0].id, 'hd-stencil-res-stencil-checkout-0');
+  assert.equal(parsedLibPayload.libraryItems[0].name, '底部结算条');
+  // Second sync with identical id:sha256 signature skips duplicate updateLibrary churn
+  await syncLiveExcalidrawStencilLibrary(fakeHostRoot, [stencilResource]);
+  assert.equal(libraryCalls.length, 1);
+
+  // Verify Glossary forbidden term without replacement renders zero "undefined", Motion renders <canvas>, and Component compiles res://
+  const glossaryNoReplacement: WorkspaceResourceRecord = {
+    id: 'res-glossary-clean',
+    workspaceId: 'ws-demo',
+    kind: 'glossary',
+    name: 'Clean Copy Glossary',
+    slug: 'clean-copy',
+    uri: 'res://glossary/clean-copy',
+    mimeType: 'text/markdown',
+    byteSize: 48,
+    sha256: 'd'.repeat(64),
+    officialLocked: false,
+    deprecated: false,
+    licenseType: 'open-commercial',
+    version: 1,
+    metaJson: {
+      kind: 'glossary',
+      preferredTerms: [{ term: 'Workspace' }],
+      forbiddenTerms: [{ forbidden: 'SynergySlop' }],
+      toneGuidelines: [],
+    },
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  const motionSpecimen: WorkspaceResourceRecord = {
+    id: 'res-motion-ring',
+    workspaceId: 'ws-demo',
+    kind: 'motion',
+    name: 'Pulse Ring Motion',
+    slug: 'pulse-ring',
+    uri: 'res://motion/pulse-ring',
+    mimeType: 'application/json',
+    byteSize: 96,
+    sha256: 'e'.repeat(64),
+    inlinePreviewText: '{"v":"5.7.0","fr":30,"ip":0,"op":60,"w":160,"h":88,"layers":[{"ty":4}]}',
+    officialLocked: false,
+    deprecated: false,
+    licenseType: 'open-commercial',
+    version: 1,
+    metaJson: {
+      kind: 'motion',
+      motionFormat: 'lottie',
+      durationSec: 2,
+      fps: 30,
+      width: 160,
+      height: 88,
+      seamlessLoop: true,
+    },
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  const compWithResLogo: WorkspaceResourceRecord = {
+    ...compResV2,
+    inlinePreviewText: '<div><img src="res://vector/brand-logo" alt="Logo" /></div>',
+  };
+  const specimenCheckHtml = renderToStaticMarkup(
+    React.createElement(
+      I18nProvider,
+      { initialLocale: 'en' },
+      React.createElement(ResourceLibraryView, {
+        resources: [glossaryNoReplacement, motionSpecimen, compWithResLogo],
+        brandKits: [],
+        designSystems: [{ slug: 'claude', name: 'Claude', category: 'Editorial', description: '', tags: [] }],
+        tokensBySlug: { claude: ':root { --bg: #faf9f6; --fg: #181715; }' },
+        brandFontCss: '@font-face { font-family: "BrandCustom"; src: url("data:font/woff2;base64,AA==") format("woff2"); }',
+        resourceInlineMap: {
+          'res://vector/brand-logo': {
+            uri: 'res://vector/brand-logo',
+            mimeType: 'image/svg+xml',
+            sha256: 'f'.repeat(64),
+            dataUrl: 'data:image/svg+xml;base64,PHN2Zy8+',
+          },
+        },
+        onCreateResource: async () => glossaryNoReplacement,
+        onUpdateResource: async () => glossaryNoReplacement,
+        onDeleteResource: async () => {},
+        onUpsertBrandKit: async () => ({} as WorkspaceBrandKitRecord),
+        onDeleteBrandKit: async () => {},
+      })
+    )
+  );
+  const visibleMarkupWithoutSrcDoc = specimenCheckHtml.replace(/\ssrcDoc="[^"]*"/gi, '');
+  assert.equal(
+    visibleMarkupWithoutSrcDoc.includes('undefined'),
+    false,
+    'Glossary card without replacement must never render "undefined" in visible DOM'
+  );
+  assert.match(specimenCheckHtml, /❌ SynergySlop/);
+  assert.match(specimenCheckHtml, /<canvas[^>]+width="160"/, 'Motion specimen card must render interactive <canvas>');
+  assert.match(specimenCheckHtml, /BrandCustom/, 'Component specimen iframe must receive workspace brandFontCss');
+  assert.match(specimenCheckHtml, /data-hd-res/, 'Component specimen iframe must compile res:// URIs');
+  assertZeroUnmarkedCjkInEnglishHtml('ResourceLibraryView regression cards EN', specimenCheckHtml);
 });

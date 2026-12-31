@@ -3,6 +3,8 @@ export type SandboxRenderProfile = 'live' | 'flow' | 'thumbnail' | 'pdf';
 export interface PreInlinedResourceEntry {
   uri: string;
   mimeType: string;
+  /** Content SHA-256 of this pre-inlined entry so `resourceLock` historical pins never silently inline a newer version */
+  sha256?: string;
   /** Synchronous `data:...` URI for `<24KB` vectors/icons or offline standalone/PDF compilation */
   dataUrl?: string;
   /** Optional raw UTF-8 text (for `dataset`, `svg`, `motion`, `glossary`) */
@@ -48,16 +50,31 @@ function splitRawScriptAndStyleSegments(
   return out;
 }
 
+function resolveLockedInlineEntry(
+  uri: string,
+  inlineMap?: Readonly<Record<string, PreInlinedResourceEntry>>,
+  resourceLock?: Readonly<Record<string, string>>
+): PreInlinedResourceEntry | undefined {
+  const hit = inlineMap?.[uri];
+  if (!hit) return undefined;
+  const lockedSha = resourceLock?.[uri];
+  if (lockedSha && hit.sha256 && lockedSha.toLowerCase() !== hit.sha256.toLowerCase()) {
+    return undefined;
+  }
+  return hit;
+}
+
 function rewriteCssResUrls(
   cssText: string,
-  inlineMap?: Readonly<Record<string, PreInlinedResourceEntry>>
+  inlineMap?: Readonly<Record<string, PreInlinedResourceEntry>>,
+  resourceLock?: Readonly<Record<string, string>>
 ): string {
   if (!cssText || !cssText.includes('res://') || !inlineMap) return cssText;
   return cssText.replace(
     /url\(\s*(?:"(res:\/\/[^"]+)"|'(res:\/\/[^']+)'|(res:\/\/[^)\s"']+))\s*\)/gi,
     (full, dq?: string, sq?: string, bare?: string) => {
       const uri = (dq || sq || bare || '').trim();
-      const hit = inlineMap[uri];
+      const hit = resolveLockedInlineEntry(uri, inlineMap, resourceLock);
       if (hit?.dataUrl) {
         return `url("${hit.dataUrl.replace(/"/g, '%22')}")`;
       }
@@ -70,6 +87,7 @@ export interface CompileResourceMarkupOptions {
   renderProfile?: SandboxRenderProfile;
   effectiveTheme?: 'light' | 'dark';
   resourceInlineMap?: Readonly<Record<string, PreInlinedResourceEntry>>;
+  resourceLock?: Readonly<Record<string, string>>;
 }
 
 /**
@@ -91,12 +109,13 @@ export function compilePrototypeResourceMarkup(
   const isStaticDegraded = profile === 'flow' || profile === 'thumbnail' || profile === 'pdf';
   const isDark = opts?.effectiveTheme === 'dark';
   const inlineMap = opts?.resourceInlineMap;
+  const resourceLock = opts?.resourceLock;
 
   return splitRawScriptAndStyleSegments(rawHtml)
     .map((seg) => {
       if (seg.isRaw) {
         if (seg.tag === 'style') {
-          return rewriteCssResUrls(seg.text, inlineMap);
+          return rewriteCssResUrls(seg.text, inlineMap, resourceLock);
         }
         return seg.text;
       }
@@ -108,7 +127,7 @@ export function compilePrototypeResourceMarkup(
           (full, prefix: string, dq?: string, sq?: string) => {
             const q = dq !== undefined ? '"' : "'";
             const body = dq ?? sq ?? '';
-            const nextBody = rewriteCssResUrls(body, inlineMap);
+            const nextBody = rewriteCssResUrls(body, inlineMap, resourceLock);
             return `${prefix}${q}${nextBody}${q}`;
           }
         );
@@ -130,7 +149,7 @@ export function compilePrototypeResourceMarkup(
           let attrs = rawAttrs;
           if (posterMatch) {
             const posterUri = (posterMatch[1] || posterMatch[2] || posterMatch[3] || '').trim();
-            const posterEntry = inlineMap?.[posterUri];
+            const posterEntry = resolveLockedInlineEntry(posterUri, inlineMap, resourceLock);
             const resolvedPoster = posterEntry?.posterDataUrl || posterEntry?.dataUrl;
             attrs = attrs.replace(
               posterAttrRe,
@@ -145,7 +164,7 @@ export function compilePrototypeResourceMarkup(
           }
 
           const uri = (srcMatch[1] || srcMatch[2] || srcMatch[3] || '').trim();
-          const pre = inlineMap?.[uri];
+          const pre = resolveLockedInlineEntry(uri, inlineMap, resourceLock);
 
           if (tag === 'img') {
             const isSprite = /^res:\/\/spritesheet\//i.test(uri);
@@ -257,10 +276,15 @@ export function buildHiDesignAssetsRuntimeJs(
 ): string {
   const profile: SandboxRenderProfile = opts?.renderProfile || 'live';
   const expectedOriginJson = JSON.stringify(opts?.parentOrigin || '*');
-  const lockJson = JSON.stringify(opts?.resourceLock || {}).replace(/<\//g, '<\\/');
+  const lockMap = opts?.resourceLock || {};
+  const lockJson = JSON.stringify(lockMap).replace(/<\//g, '<\\/');
   const inlineSeed: Record<string, PreInlinedResourceEntry> = {};
   if (opts?.resourceInlineMap) {
     for (const [k, v] of Object.entries(opts.resourceInlineMap)) {
+      const lockedSha = lockMap[k];
+      if (lockedSha && v.sha256 && lockedSha.toLowerCase() !== v.sha256.toLowerCase()) {
+        continue;
+      }
       inlineSeed[k] = v;
     }
   }
@@ -524,6 +548,35 @@ export function buildHiDesignAssetsRuntimeJs(
         });
       });
     }
+
+    var spriteUri = el.getAttribute('data-hd-sprite');
+    if (spriteUri && isResUri(spriteUri) && window.HiDesignAssets) {
+      var spriteAnim = el.getAttribute('data-hd-sprite-anim') || '';
+      var spriteSig = spriteUri.trim() + '|' + spriteAnim;
+      if (el.__hdSpriteSig !== spriteSig) {
+        if (typeof el.__hdSpriteStop === 'function') {
+          try { el.__hdSpriteStop(); } catch (e) {}
+        }
+        el.__hdSpriteSig = spriteSig;
+        el.__hdSpriteStop = window.HiDesignAssets.mountSprite(
+          el,
+          spriteUri.trim(),
+          spriteAnim || undefined
+        );
+      }
+    }
+
+    var motionUri = el.getAttribute('data-hd-motion');
+    if (motionUri && isResUri(motionUri) && window.HiDesignAssets) {
+      var cleanMotionUri = motionUri.trim();
+      if (el.__hdMotionUri !== cleanMotionUri) {
+        if (typeof el.__hdMotionStop === 'function') {
+          try { el.__hdMotionStop(); } catch (e) {}
+        }
+        el.__hdMotionUri = cleanMotionUri;
+        el.__hdMotionStop = window.HiDesignAssets.mountMotion(el, cleanMotionUri);
+      }
+    }
   }
 
   function hydrateStyleSheets(root) {
@@ -550,7 +603,7 @@ export function buildHiDesignAssetsRuntimeJs(
     if (!root) return;
     if (root.nodeType === 1) hydrateElement(root);
     if (!root.querySelectorAll) return;
-    var nodes = root.querySelectorAll('[data-hd-res],[src^="res://"],[poster^="res://"],[style*="res://"]');
+    var nodes = root.querySelectorAll('[data-hd-res],[data-hd-sprite],[data-hd-motion],[src^="res://"],[poster^="res://"],[style*="res://"]');
     for (var i = 0; i < nodes.length; i++) hydrateElement(nodes[i]);
     hydrateStyleSheets(root);
   }
@@ -650,15 +703,9 @@ export function buildHiDesignAssetsRuntimeJs(
         childList: true,
         subtree: true,
         attributes: true,
-        attributeFilter: ['src', 'poster', 'data-hd-res', 'style', 'data-theme', 'data-mode', 'class']
+        attributeFilter: ['src', 'poster', 'data-hd-res', 'data-hd-sprite', 'data-hd-sprite-anim', 'data-hd-motion', 'style', 'data-theme', 'data-mode', 'class']
       });
     }
-  }
-
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', startObservers, { once: true });
-  } else {
-    startObservers();
   }
 
   window.HiDesignAssets = {
@@ -822,7 +869,14 @@ export function buildHiDesignAssetsRuntimeJs(
         stopped = true;
         if (rafId) cancelAnimationFrame(rafId);
       };
-    }
+    },
+    hydrateDom: hydrateSubtree
   };
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', startObservers, { once: true });
+  } else {
+    startObservers();
+  }
 })();`;
 }

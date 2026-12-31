@@ -1071,6 +1071,56 @@ export function computeProjectResourceClosure(
   };
 }
 
+const HTML_VOID_TAGS = new Set([
+  'area',
+  'base',
+  'br',
+  'col',
+  'embed',
+  'hr',
+  'img',
+  'input',
+  'link',
+  'meta',
+  'source',
+  'track',
+  'wbr',
+]);
+
+function readHtmlOpenTagAttr(rawAttrs: string, targetLower: string): string | null {
+  const attrRe = /([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+  let m: RegExpExecArray | null;
+  while ((m = attrRe.exec(rawAttrs)) !== null) {
+    if (m[1]!.toLowerCase() === targetLower) {
+      return m[2] ?? m[3] ?? m[4] ?? '';
+    }
+  }
+  return null;
+}
+
+/**
+ * Extracts expanded component provenance stamps (`data-hd-component` + `data-hd-component-sha`)
+ * from HTML markup regardless of attribute order or quote style.
+ */
+export function extractExpandedComponentStamps(
+  html: string
+): Array<{ uri: string; sha256: string }> {
+  if (!html || !html.includes('data-hd-component')) return [];
+  const out: Array<{ uri: string; sha256: string }> = [];
+  const tagRe =
+    /<!--[\s\S]*?(?:-->|$)|<script\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?(?:<\/script\s*>|$)|<style\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?(?:<\/style\s*>|$)|<([a-zA-Z][a-zA-Z0-9:-]*)(\s(?:"[^"]*"|'[^']*'|[^>"'])*)?\s*\/?>/gi;
+  let tm: RegExpExecArray | null;
+  while ((tm = tagRe.exec(html)) !== null) {
+    if (!tm[1] || !tm[2] || !/data-hd-component/i.test(tm[2])) continue;
+    const rawUri = (readHtmlOpenTagAttr(tm[2], 'data-hd-component') || '').trim();
+    const rawSha = (readHtmlOpenTagAttr(tm[2], 'data-hd-component-sha') || '').trim().toLowerCase();
+    if (/^res:\/\/component\/[a-zA-Z0-9._-]+$/i.test(rawUri) && /^[a-f0-9]{16,64}$/.test(rawSha)) {
+      out.push({ uri: rawUri, sha256: rawSha });
+    }
+  }
+  return out;
+}
+
 /**
  * Computes a compact `resourceLock` (`{ "res://...": "<sha256>" }`) to stamp on a newly created
  * `ArtifactVersionRecord` snapshot so historical versions remain bit-for-bit immutable even when
@@ -1098,12 +1148,9 @@ export function buildSnapshotResourceLock(
     }
   }
 
-  // Also capture expanded components stamped via `data-hd-component="res://component/..."` + `data-hd-component-sha="..."`
-  const compStampRe =
-    /data-hd-component\s*=\s*["'](res:\/\/component\/[a-zA-Z0-9._-]+)["'][^>]*?data-hd-component-sha\s*=\s*["']([a-f0-9]{16,64})["']/gi;
-  let cm: RegExpExecArray | null;
-  while ((cm = compStampRe.exec(htmlOrContent)) !== null) {
-    lock[cm[1]!] = cm[2]!;
+  // Expanded components carry explicit per-instance `data-hd-component-sha` stamps (attribute-order independent)
+  for (const stamp of extractExpandedComponentStamps(htmlOrContent)) {
+    lock[stamp.uri] = stamp.sha256;
   }
 
   return Object.keys(lock).length > 0 ? lock : undefined;
@@ -1137,6 +1184,26 @@ export function detectOutdatedProjectResources(
   const seenIds = new Set<string>();
   const lock = project.resourceLock || {};
 
+  // Check expanded `data-hd-component` instances FIRST so `isExpandedComponent: true` is never
+  // shadowed by `extractReferencedResourceUris` matching `res://component/<slug>` in `lock`.
+  for (const stamp of extractExpandedComponentStamps(combinedHtml)) {
+    const hit = resolveWorkspaceResourceByUri(stamp.uri, allResources);
+    if (!hit || seenIds.has(hit.resource.id)) continue;
+    if (stamp.sha256 !== hit.resource.sha256) {
+      seenIds.add(hit.resource.id);
+      notices.push({
+        uri: hit.resource.uri,
+        resourceId: hit.resource.id,
+        name: hit.resource.name,
+        kind: hit.resource.kind,
+        lockedSha256: stamp.sha256,
+        latestSha256: hit.resource.sha256,
+        latestVersion: hit.resource.version,
+        isExpandedComponent: true,
+      });
+    }
+  }
+
   for (const uri of extractReferencedResourceUris(combinedHtml)) {
     const hit = resolveWorkspaceResourceByUri(uri, allResources);
     if (!hit || seenIds.has(hit.resource.id)) continue;
@@ -1152,29 +1219,9 @@ export function detectOutdatedProjectResources(
         lockedSha256: lockedSha,
         latestSha256: res.sha256,
         latestVersion: res.version,
-      });
-    }
-  }
-
-  const compRe =
-    /data-hd-component\s*=\s*["'](res:\/\/component\/[a-zA-Z0-9._-]+)["'][^>]*?data-hd-component-sha\s*=\s*["']([a-f0-9]{16,64})["']/gi;
-  let cm: RegExpExecArray | null;
-  while ((cm = compRe.exec(combinedHtml)) !== null) {
-    const compUri = cm[1]!;
-    const compSha = cm[2]!;
-    const hit = resolveWorkspaceResourceByUri(compUri, allResources);
-    if (!hit || seenIds.has(hit.resource.id)) continue;
-    if (compSha !== hit.resource.sha256) {
-      seenIds.add(hit.resource.id);
-      notices.push({
-        uri: hit.resource.uri,
-        resourceId: hit.resource.id,
-        name: hit.resource.name,
-        kind: hit.resource.kind,
-        lockedSha256: compSha,
-        latestSha256: hit.resource.sha256,
-        latestVersion: hit.resource.version,
-        isExpandedComponent: true,
+        ...(res.kind === 'component' && combinedHtml.includes('data-hd-component')
+          ? { isExpandedComponent: true }
+          : {}),
       });
     }
   }
@@ -1516,6 +1563,166 @@ export function expandComponentResourceForCanvas(
   const selfClose = openTagMatch[3] || '';
   const stampedOpen = `<${tagName}${existingAttrs} data-hd-component="${safeUri}" data-hd-component-sha="${safeSha}"${selfClose}>`;
   return `${stampedOpen}${trimmed.slice(openTagMatch[0].length)}`;
+}
+
+function findBalancedHtmlElementRange(
+  source: string,
+  openEnd: number,
+  tagLower: string,
+  isSelfClose: boolean
+): { innerStart: number; innerEnd: number; elemEnd: number } | null {
+  if (isSelfClose || HTML_VOID_TAGS.has(tagLower)) {
+    return { innerStart: openEnd, innerEnd: openEnd, elemEnd: openEnd };
+  }
+  const scanRe =
+    /<!--[\s\S]*?(?:-->|$)|<script\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?(?:<\/script\s*>|$)|<style\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?(?:<\/style\s*>|$)|<(\/?)([a-zA-Z][a-zA-Z0-9:-]*)\b(?:\s(?:"[^"]*"|'[^']*'|[^>"'])*)?\s*(\/?)>/gi;
+  scanRe.lastIndex = openEnd;
+  const stack: string[] = [tagLower];
+  let m: RegExpExecArray | null;
+  while ((m = scanRe.exec(source)) !== null) {
+    if (!m[2]) continue;
+    const isClosing = m[1] === '/';
+    const curLower = m[2].toLowerCase();
+    const curVoid = m[3] === '/' || HTML_VOID_TAGS.has(curLower);
+    if (!isClosing) {
+      if (!curVoid) stack.push(curLower);
+      continue;
+    }
+    const matchIdx = stack.lastIndexOf(curLower);
+    if (matchIdx === 0) {
+      return {
+        innerStart: openEnd,
+        innerEnd: m.index,
+        elemEnd: m.index + m[0].length,
+      };
+    }
+    if (matchIdx > 0) {
+      stack.length = matchIdx;
+    }
+  }
+  return null;
+}
+
+function stripEphemeralOdAttrs(fragment: string): string {
+  return fragment
+    .replace(
+      /\sdata-od-(?:id|edit-selected|editing|edit-touch-draggable)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]*)/gi,
+      ''
+    )
+    .replace(/\sdata-od-edit-selected(?=\s|>|\/)/gi, '');
+}
+
+function extractDataSlotInnerHtmlMap(fragmentHtml: string): Map<string, string> {
+  const slots = new Map<string, string>();
+  if (!fragmentHtml || !/data-slot/i.test(fragmentHtml)) return slots;
+  const openRe =
+    /<!--[\s\S]*?(?:-->|$)|<script\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?(?:<\/script\s*>|$)|<style\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?(?:<\/style\s*>|$)|<([a-zA-Z][a-zA-Z0-9:-]*)(\s(?:"[^"]*"|'[^']*'|[^>"'])*)?\s*(\/?)>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = openRe.exec(fragmentHtml)) !== null) {
+    if (!m[1] || !m[2] || !/data-slot/i.test(m[2])) continue;
+    const slotName = (readHtmlOpenTagAttr(m[2], 'data-slot') || '').trim();
+    if (!slotName || slots.has(slotName)) continue;
+    const range = findBalancedHtmlElementRange(
+      fragmentHtml,
+      m.index + m[0].length,
+      m[1].toLowerCase(),
+      m[3] === '/'
+    );
+    if (!range) continue;
+    slots.set(slotName, stripEphemeralOdAttrs(fragmentHtml.slice(range.innerStart, range.innerEnd)));
+  }
+  return slots;
+}
+
+function applyDataSlotInnerHtmlMap(
+  templateHtml: string,
+  slotMap: ReadonlyMap<string, string>
+): string {
+  if (slotMap.size === 0 || !/data-slot/i.test(templateHtml)) return templateHtml;
+  const edits: Array<{ start: number; end: number; replacement: string }> = [];
+  const openRe =
+    /<!--[\s\S]*?(?:-->|$)|<script\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?(?:<\/script\s*>|$)|<style\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?(?:<\/style\s*>|$)|<([a-zA-Z][a-zA-Z0-9:-]*)(\s(?:"[^"]*"|'[^']*'|[^>"'])*)?\s*(\/?)>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = openRe.exec(templateHtml)) !== null) {
+    if (!m[1] || !m[2] || !/data-slot/i.test(m[2])) continue;
+    const slotName = (readHtmlOpenTagAttr(m[2], 'data-slot') || '').trim();
+    if (!slotName || !slotMap.has(slotName)) continue;
+    const range = findBalancedHtmlElementRange(
+      templateHtml,
+      m.index + m[0].length,
+      m[1].toLowerCase(),
+      m[3] === '/'
+    );
+    if (!range || range.innerEnd < range.innerStart) continue;
+    edits.push({
+      start: range.innerStart,
+      end: range.innerEnd,
+      replacement: slotMap.get(slotName)!,
+    });
+    openRe.lastIndex = range.elemEnd;
+  }
+  if (edits.length === 0) return templateHtml;
+  let out = templateHtml;
+  for (let i = edits.length - 1; i >= 0; i -= 1) {
+    const e = edits[i]!;
+    out = `${out.slice(0, e.start)}${e.replacement}${out.slice(e.end)}`;
+  }
+  return out;
+}
+
+/**
+ * Upgrades expanded `[data-hd-component="res://component/<slug>"]` DOM blocks in a screen's HTML
+ * to their latest v2 expanded HTML/CSS/JS template when the user explicitly confirms "同步至新版",
+ * while preserving any user-customized `[data-slot="..."]` inner content edited via Direct Edit.
+ */
+export function upgradeExpandedComponentsInHtml(
+  html: string,
+  updatesByUri: ReadonlyMap<string, { sha256: string; html: string }>
+): string {
+  if (!html || updatesByUri.size === 0 || !html.includes('data-hd-component')) {
+    return html;
+  }
+  const normalizedUpdates = new Map<string, { sha256: string; html: string }>();
+  for (const [k, v] of updatesByUri.entries()) {
+    normalizedUpdates.set(k.trim().toLowerCase(), v);
+  }
+
+  const edits: Array<{ start: number; end: number; replacement: string }> = [];
+  const openRe =
+    /<!--[\s\S]*?(?:-->|$)|<script\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?(?:<\/script\s*>|$)|<style\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?(?:<\/style\s*>|$)|<([a-zA-Z][a-zA-Z0-9:-]*)(\s(?:"[^"]*"|'[^']*'|[^>"'])*)?\s*(\/?)>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = openRe.exec(html)) !== null) {
+    if (!m[1] || !m[2] || !/data-hd-component/i.test(m[2])) continue;
+    const compUri = (readHtmlOpenTagAttr(m[2], 'data-hd-component') || '').trim().toLowerCase();
+    const update = compUri ? normalizedUpdates.get(compUri) : undefined;
+    if (!update) continue;
+    const tagLower = m[1].toLowerCase();
+    if (tagLower === 'script' || tagLower === 'style') continue;
+    const range = findBalancedHtmlElementRange(
+      html,
+      m.index + m[0].length,
+      tagLower,
+      m[3] === '/'
+    );
+    if (!range) continue;
+    const existingInstanceHtml = html.slice(m.index, range.elemEnd);
+    const customizedSlots = extractDataSlotInnerHtmlMap(existingInstanceHtml);
+    const upgradedMarkup = applyDataSlotInnerHtmlMap(update.html, customizedSlots);
+    edits.push({
+      start: m.index,
+      end: range.elemEnd,
+      replacement: upgradedMarkup,
+    });
+    openRe.lastIndex = range.elemEnd;
+  }
+
+  if (edits.length === 0) return html;
+  let out = html;
+  for (let i = edits.length - 1; i >= 0; i -= 1) {
+    const e = edits[i]!;
+    out = `${out.slice(0, e.start)}${e.replacement}${out.slice(e.end)}`;
+  }
+  return out;
 }
 
 /**

@@ -1356,6 +1356,7 @@ export function buildPrototypeThumbnailSrcDoc(opts: BuildPrototypeThumbnailSrcDo
     renderProfile: profile,
     effectiveTheme: themeAttrs.effectivePolarity,
     resourceInlineMap: opts.resourceInlineMap,
+    resourceLock: opts.resourceLock,
   });
 
   const cspMetaTag = buildPrototypeSandboxCspMetaTag({

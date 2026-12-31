@@ -264,6 +264,7 @@ export function buildVersionPreviewSrcDoc(
       renderProfile: 'live',
       effectiveTheme: prelimTheme.effectivePolarity,
       resourceInlineMap: options?.resourceInlineMap,
+      resourceLock: options?.resourceLock,
     }
   );
   const initialStateIsNative = hasNativeVersionStateInMarkup(doc, initialViewState);

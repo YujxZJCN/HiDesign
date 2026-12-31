@@ -26,6 +26,7 @@ import {
   buildSnapshotResourceLock,
   detectOutdatedProjectResources,
   expandComponentResourceForCanvas,
+  upgradeExpandedComponentsInHtml,
   WORKSPACE_ROLE_RANK,
   buildReverseSyncToIdeaPrompt,
   buildReverseSyncToSketchPrompt,
@@ -1960,6 +1961,9 @@ export const OpenDesignApp: React.FC<{
             feeds?: WorkspaceResourceFeedRecord[];
             subscriptions?: WorkspaceResourceSubscriptionRecord[];
           };
+          if (reqId !== inflightResourcesSeqRef.current) {
+            return workspaceResourcesRef.current;
+          }
           if (Array.isArray(json.resources)) {
             workspaceResourcesRef.current = json.resources;
             setWorkspaceResources(json.resources);
@@ -9171,25 +9175,36 @@ export const OpenDesignApp: React.FC<{
       const nextFiles = { ...latest.files };
       for (const [fp, html] of Object.entries(latest.files)) {
         // Snapshot current screen with its historical `resourceLock` before syncing!
-        working = {
-          ...working,
-          versions: ensureSnapshotBeforeOverwrite(working, {
+        const prevVerLen = working.versions.length;
+        const nextVers = [
+          ...ensureSnapshotBeforeOverwrite(working, {
             kind: 'prototype_html',
             filePath: fp,
             label: '资源版本同步前快照',
           }),
-        };
-        let nextHtml = html;
-        for (const [compUri, compData] of updatedCompHtmlByUri.entries()) {
-          const escaped = compUri.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-          nextHtml = nextHtml.replace(
-            new RegExp(
-              `(data-hd-component\\s*=\\s*["']${escaped}["'][^>]*?data-hd-component-sha\\s*=\\s*["'])[a-f0-9]{16,64}(["'])`,
-              'gi'
-            ),
-            `$1${compData.sha256}$2`
-          );
+        ];
+        if (nextVers.length > prevVerLen) {
+          const snapIdx = nextVers.length - 1;
+          const snap = nextVers[snapIdx]!;
+          if (!snap.resourceLock) {
+            const snapLock = buildSnapshotResourceLock(
+              snap.content,
+              workspaceResourcesRef.current,
+              working.resourceLock
+            );
+            if (snapLock) {
+              nextVers[snapIdx] = { ...snap, resourceLock: snapLock };
+            }
+          }
         }
+        working = {
+          ...working,
+          versions: nextVers,
+        };
+        const nextHtml =
+          updatedCompHtmlByUri.size > 0
+            ? upgradeExpandedComponentsInHtml(html, updatedCompHtmlByUri)
+            : html;
         nextFiles[fp] = nextHtml;
       }
       const nextLock: Record<string, string> = {

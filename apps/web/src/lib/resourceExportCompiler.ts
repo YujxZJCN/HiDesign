@@ -154,6 +154,7 @@ export function buildInlineExportResourceBundle(
     resourceInlineMap[res.uri] = {
       uri: res.uri,
       mimeType: blob.mimeType,
+      sha256: sha,
       dataUrl: `data:${blob.mimeType};base64,${blob.buffer.toString('base64')}`,
       ...(isText ? { text: blob.buffer.toString('utf8') } : {}),
       ...(darkBlob

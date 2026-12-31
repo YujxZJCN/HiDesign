@@ -41,6 +41,7 @@ interface ProjectThumbnailCoverProps {
   brandFontCss?: string;
   brandAssets?: readonly WorkspaceBrandAssetRecord[];
   resourceInlineMap?: Readonly<Record<string, PreInlinedResourceEntry>>;
+  resourceLock?: Record<string, string>;
   tokensPending?: boolean;
   tweaks?: DesignTweaks;
   designSystemOverride?: boolean;
@@ -282,6 +283,7 @@ export const ProjectThumbnailCover: React.FC<ProjectThumbnailCoverProps> = React
   brandFontCss,
   brandAssets,
   resourceInlineMap,
+  resourceLock,
   tokensPending = false,
   tweaks,
   designSystemOverride = false,
@@ -445,6 +447,7 @@ export const ProjectThumbnailCover: React.FC<ProjectThumbnailCoverProps> = React
       designSystemOverride,
       renderProfile: 'thumbnail',
       resourceInlineMap,
+      resourceLock,
     });
     if (typeof window !== 'undefined' && built && !isParentFontCacheHydrating()) {
       mountedThumbDocRef.current = { sig, srcDoc: built };
@@ -465,6 +468,7 @@ export const ProjectThumbnailCover: React.FC<ProjectThumbnailCoverProps> = React
     allowExternalAssets,
     designSystemOverride,
     resourceInlineMap,
+    resourceLock,
   ]);
 
   // 1. Live Prototype HTML Preview (exact 100% width/height fill, warm-pooled with zero mid-scroll reload)

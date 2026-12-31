@@ -7677,7 +7677,13 @@ export async function streamCloudDesignAgent(
         if (rawHtml) {
           const audit = auditPrototypeHtml(
             rehydrateBrandAssetUrisInHtml(rawHtml, workspaceBrandAssets),
-            next.files
+            next.files,
+            {
+              allowExternalAssets: Boolean(
+                next.productGraph.prototypeConfig?.allowExternalAssets
+              ),
+              workspaceResources,
+            }
           );
           if (!audit.syntaxError) {
             const prevVerLen = next.versions.length;
@@ -7693,10 +7699,32 @@ export async function streamCloudDesignAgent(
               actor,
               runLocale
             );
+            if (next.versions.length > prevVerLen) {
+              const backupSnap = next.versions[next.versions.length - 1];
+              if (backupSnap && !backupSnap.resourceLock) {
+                const backupLock = buildSnapshotResourceLock(
+                  backupSnap.content,
+                  workspaceResources,
+                  next.resourceLock
+                );
+                if (backupLock) backupSnap.resourceLock = backupLock;
+              }
+            }
             if (!isBlankProject && !request.syncSource) {
               next.stageSync = prepareStageSyncBeforePrototypeMutation(next);
             }
             next.files[activeFilePath] = audit.sanitizedHtml;
+            const fallbackSnapshotLock = buildSnapshotResourceLock(
+              audit.sanitizedHtml,
+              workspaceResources,
+              next.resourceLock
+            );
+            if (fallbackSnapshotLock) {
+              next.resourceLock = {
+                ...(next.resourceLock || {}),
+                ...fallbackSnapshotLock,
+              };
+            }
             next.activeScreenFilePath = activeFilePath;
             writtenScreensThisRun.add(activeFilePath);
             registerOrUpdateScreen(next, activeFilePath, next.name);
@@ -7722,6 +7750,7 @@ export async function streamCloudDesignAgent(
                   ? `Update: ${request.prompt.slice(0, 24)}`
                   : `更新：${request.prompt.slice(0, 14)}`,
               content: audit.sanitizedHtml,
+              ...(fallbackSnapshotLock ? { resourceLock: fallbackSnapshotLock } : {}),
               createdAt: new Date().toISOString(),
               ...versionActorFields,
             });

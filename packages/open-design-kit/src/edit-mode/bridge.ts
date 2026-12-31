@@ -3730,20 +3730,42 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
       var parsedRes = null;
       try { parsedRes = JSON.parse(rawResPayload); } catch (e) {}
       if (!parsedRes || typeof parsedRes.uri !== 'string' || !parsedRes.uri.trim()) return;
+      var rawDropNode = ev.target && ev.target.nodeType === 1 ? ev.target : null;
       var hitEl = closestTarget(ev) || (selectedTargetId ? findById(selectedTargetId) : null) || document.body;
+      var candidateSvg =
+        (rawDropNode && rawDropNode.closest && rawDropNode.closest('svg')) ||
+        (hitEl && hitEl !== document.body && hitEl.closest && hitEl.closest('svg')) ||
+        null;
+      if (candidateSvg && !isHostNode(candidateSvg) && isSourceMappable(candidateSvg)) {
+        hitEl = candidateSvg;
+      }
       var hitId = hitEl === document.body ? '__body__' : stableId(hitEl);
       var hitTag = hitEl && hitEl.tagName ? hitEl.tagName.toLowerCase() : 'body';
-      var resCanInside = hitEl === document.body || (isLayoutContainer(hitEl) && hitTag !== 'button' && hitTag !== 'a' && hitTag !== 'img');
+      var resCanInside =
+        hitEl === document.body ||
+        (isLayoutContainer(hitEl) &&
+          hitTag !== 'button' &&
+          hitTag !== 'a' &&
+          hitTag !== 'img' &&
+          hitTag !== 'svg');
       var resPos = resCanInside ? 'inside' : 'after';
-      if (!resCanInside && hitEl && hitEl.getBoundingClientRect) {
+      var targetBox = undefined;
+      if (hitEl && hitEl !== document.body && hitEl.getBoundingClientRect) {
         var hdr = hitEl.getBoundingClientRect();
-        if (ev.clientY < hdr.top + hdr.height / 2) resPos = 'before';
+        if (!resCanInside && ev.clientY < hdr.top + hdr.height / 2) resPos = 'before';
+        targetBox = {
+          width: Math.round(hdr.width),
+          height: Math.round(hdr.height),
+          className: (hitEl.getAttribute && hitEl.getAttribute('class')) || '',
+          style: (hitEl.getAttribute && hitEl.getAttribute('style')) || ''
+        };
       }
       postToParent({
         type: 'od-edit-drop-resource',
         id: hitId,
         tagName: hitTag,
         position: resPos,
+        targetBox: targetBox,
         resource: parsedRes
       });
       return;
