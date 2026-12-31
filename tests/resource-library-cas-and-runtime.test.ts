@@ -7,6 +7,7 @@ import test from 'node:test';
 import postgres from 'postgres';
 import {
   buildFigmaPasteableSvgFromTarget,
+  buildHiDesignAssetsRuntimeJs,
   compilePrototypeResourceMarkup,
   injectHiDesignPreviewBridges,
   TRANSPARENT_1X1_GIF_DATA_URI,
@@ -33,14 +34,20 @@ import {
   getCasBlobBuffer,
   listWorkspaceBrandKits,
   listWorkspaceResources,
+  putCasBlob,
+  releaseCasBlobs,
   ResourceActionError,
+  retainCasBlob,
   saveProject,
   sweepZeroRefCasBlobs,
   updateWorkspaceResource,
   upsertWorkspaceBrandKit,
 } from '../packages/db/src/index';
 import { buildPublicShareResponseData } from '../apps/web/src/lib/publicShare';
-import { buildFigmaResourceVectorLookup } from '../apps/web/src/lib/parentResourceCache';
+import {
+  buildFigmaResourceVectorLookup,
+  buildSynchronousResourceInlineMap,
+} from '../apps/web/src/lib/parentResourceCache';
 import { GET as projectExportGet } from '../apps/web/app/api/projects/[id]/export/route';
 import { GET as resourcesGet, POST as resourcesPost } from '../apps/web/app/api/resources/route';
 import {
@@ -1138,6 +1145,206 @@ test('REST API routes (/api/resources, /api/resources/[id], /api/resources/blob/
         assert.equal(delRes.status, 200);
         assert.equal(await sweepZeroRefCasBlobs(60_000), 0);
         assert.equal(await sweepZeroRefCasBlobs(0, Date.now() + 5000), 1);
+
+        // 6. Concurrent CAS sweepZeroRefCasBlobs vs putCasBlob & retainCasBlob race safety
+        const raceBufA = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/></svg>');
+        const casA = await putCasBlob(raceBufA, 'image/svg+xml');
+        await releaseCasBlobs([casA.sha256]);
+        await Promise.all([
+          sweepZeroRefCasBlobs(0, Date.now() + 10_000),
+          putCasBlob(raceBufA, 'image/svg+xml'),
+        ]);
+        const afterPutRace = await getCasBlobBuffer(casA.sha256);
+        assert.ok(afterPutRace, 'Concurrent putCasBlob racing sweepZeroRefCasBlobs must never lose backing blob');
+        assert.equal(afterPutRace.buffer.toString('utf8'), raceBufA.toString('utf8'));
+
+        const raceBufB = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><rect width="20" height="20"/></svg>');
+        const casB = await putCasBlob(raceBufB, 'image/svg+xml');
+        await releaseCasBlobs([casB.sha256]);
+        const [retained] = await Promise.all([
+          retainCasBlob(casB.sha256),
+          sweepZeroRefCasBlobs(0, Date.now() + 10_000),
+        ]);
+        if (retained) {
+          const afterRetainRace = await getCasBlobBuffer(casB.sha256);
+          assert.ok(afterRetainRace, 'Retained CAS blob must retain physical file when racing sweepZeroRefCasBlobs');
+          await releaseCasBlobs([casB.sha256]);
+        }
+        await releaseCasBlobs([casA.sha256]);
+        await sweepZeroRefCasBlobs(0, Date.now() + 20_000);
+
+        // 7. Historical snapshot & pinned Public Share reference guard + <24KB inlinePreviewText resourceLock immutability
+        const pinnedLogo = await createWorkspaceResource({
+          workspaceId: 'ws-demo',
+          kind: 'vector',
+          name: 'Pinned V1 Logo',
+          slugHint: 'pinned-v1-logo',
+          textContent: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40"><rect width="40" height="40" fill="#111111"/></svg>',
+        });
+        const v1Sha = pinnedLogo.sha256;
+        const updatedLogo = await updateWorkspaceResource({
+          id: pinnedLogo.id,
+          workspaceId: 'ws-demo',
+          textContent: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40"><circle cx="20" cy="20" r="18" fill="#ff2200"/></svg>',
+        });
+        assert.notEqual(updatedLogo.sha256, v1Sha);
+
+        // Even though updatedLogo (<24KB) populates latest inlinePreviewText in buildSynchronousResourceInlineMap,
+        // compiling with resourceLock pinned to v1Sha MUST NOT silently inline v2's SVG dataUrl!
+        const latestResList = await listWorkspaceResources('ws-demo');
+        const syncInlineMap = buildSynchronousResourceInlineMap(latestResList);
+        assert.ok(syncInlineMap[pinnedLogo.uri]?.dataUrl);
+        const compiledLockedV1 = compilePrototypeResourceMarkup(
+          `<img src="${pinnedLogo.uri}" alt="Brand">`,
+          {
+            renderProfile: 'live',
+            resourceInlineMap: syncInlineMap,
+            resourceLock: { [pinnedLogo.uri]: v1Sha },
+          }
+        );
+        assert.ok(
+          compiledLockedV1.includes(TRANSPARENT_1X1_GIF_DATA_URI),
+          'Pinned historical resourceLock must prevent silent v2 inlinePreviewText substitution'
+        );
+        const compiledUnlockedV2 = compilePrototypeResourceMarkup(
+          `<img src="${pinnedLogo.uri}" alt="Brand">`,
+          {
+            renderProfile: 'live',
+            resourceInlineMap: syncInlineMap,
+            resourceLock: { [pinnedLogo.uri]: updatedLogo.sha256 },
+          }
+        );
+        assert.ok(
+          compiledUnlockedV2.includes(syncInlineMap[pinnedLogo.uri]!.dataUrl!),
+          'Matching latest resourceLock must synchronously inline 0ms vector dataUrl'
+        );
+
+        // Project removes pinnedLogo from active head files, while v1 snapshot & pinned public share still reference it
+        const histProj = await createNewProject('Historical Share Project', 'Pinned v1 share', {
+          workspaceId: 'ws-demo',
+        });
+        histProj.files = {
+          'index.html': '<!doctype html><html><body><h1>Draft v2 without old logo</h1></body></html>',
+        };
+        histProj.versions = [
+          {
+            id: 'ver-pinned-1',
+            projectId: histProj.id,
+            parentVersionId: null,
+            branchName: 'main',
+            stage: 'prototype',
+            kind: 'prototype_html',
+            filePath: 'index.html',
+            label: 'Release v1',
+            content: `<!doctype html><html><body><img src="${pinnedLogo.uri}" alt="V1"></body></html>`,
+            resourceLock: { [pinnedLogo.uri]: v1Sha },
+            createdAt: new Date().toISOString(),
+          },
+        ];
+        histProj.shareEnabled = true;
+        histProj.shareSlug = `pinned-v1-${Date.now().toString(36)}`;
+        histProj.shareConfig = { pinnedVersionId: 'ver-pinned-1' };
+        await saveProject(histProj);
+        await flushPendingProjectStoreWrites();
+
+        const countedList = await listWorkspaceResources({
+          workspaceId: 'ws-demo',
+          includeRefCounts: true,
+        });
+        const countedLogo = countedList.find((r) => r.id === pinnedLogo.id);
+        assert.equal(countedLogo?.projectRefCount, 1);
+        assert.equal(countedLogo?.publicShareRefCount, 1);
+        await assert.rejects(
+          () => deleteWorkspaceResource(pinnedLogo.id, 'ws-demo'),
+          (err: unknown) =>
+            err instanceof ResourceActionError &&
+            err.status === 409 &&
+            err.code === 'RESOURCE_IN_USE'
+        );
+
+        // 8. [data-hd-sprite] & [data-hd-motion] automatic DOM hydration in buildHiDesignAssetsRuntimeJs
+        const vmMod = await import('node:vm');
+        const runtimeJs = buildHiDesignAssetsRuntimeJs({
+          renderProfile: 'live',
+          resourceInlineMap: {
+            'res://motion/pulse': {
+              uri: 'res://motion/pulse',
+              mimeType: 'application/json',
+              sha256: 'a'.repeat(64),
+              text: JSON.stringify({ v: '5.7.0', fr: 30, ip: 0, op: 60, w: 120, h: 120, layers: [{ ty: 4 }] }),
+            },
+          },
+        });
+        const appendedMotionChildren: unknown[] = [];
+        const fakeMotionDiv: Record<string, unknown> = {
+          nodeType: 1,
+          tagName: 'DIV',
+          innerHTML: '',
+          getAttribute(name: string) {
+            return name === 'data-hd-motion' ? 'res://motion/pulse' : null;
+          },
+          hasAttribute(name: string) {
+            return name === 'data-hd-motion';
+          },
+          setAttribute() {},
+          removeAttribute() {},
+          appendChild(child: unknown) {
+            appendedMotionChildren.push(child);
+          },
+        };
+        const vmWin: Record<string, unknown> = {
+          TextEncoder,
+          TextDecoder,
+          Promise,
+          JSON,
+          Math,
+          Object,
+          Array,
+          String,
+          Number,
+          Boolean,
+          RegExp,
+          setTimeout,
+          clearTimeout,
+          requestAnimationFrame: () => 1,
+          cancelAnimationFrame: () => {},
+          getComputedStyle: () => ({ color: '#181715' }),
+          addEventListener: () => {},
+          document: {
+            readyState: 'complete',
+            documentElement: {
+              getAttribute: () => 'light',
+              classList: { contains: () => false },
+            },
+            querySelectorAll(sel: string) {
+              return sel.includes('data-hd-motion') ? [fakeMotionDiv] : [];
+            },
+            createElement(tag: string) {
+              return {
+                tagName: tag.toUpperCase(),
+                width: 0,
+                height: 0,
+                style: {},
+                getContext: () => ({
+                  clearRect() {},
+                  save() {},
+                  restore() {},
+                  beginPath() {},
+                  arc() {},
+                  stroke() {},
+                }),
+              };
+            },
+          },
+        };
+        vmWin.window = vmWin;
+        vmMod.runInNewContext(runtimeJs, vmWin);
+        await new Promise((r) => setTimeout(r, 25));
+        assert.equal(
+          appendedMotionChildren.length,
+          1,
+          '[data-hd-motion="res://motion/..."] must auto-hydrate and mount a <canvas> via HiDesignAssets'
+        );
       }
     );
   }

@@ -98,6 +98,9 @@ export function resolveActiveProjectResourceBundle(opts: {
     mountedBrandKit =
       availableBrandKits.find((k) => k.isDefault && k.officialLocked) ||
       availableBrandKits.find((k) => k.isDefault) ||
+      (!project.productGraph.designSystemLocked
+        ? availableBrandKits.find((k) => k.officialLocked)
+        : undefined) ||
       null;
     if (mountedBrandKit) {
       mountedBrandKitAutoDefault = true;

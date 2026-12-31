@@ -328,6 +328,22 @@ test('3-Tier Progressive AI Context, Cloud + Local CLI MCP Resource Tools, Stage
       assert.match(built.tier2Prompt, /component:1 \(cart-dock\)/, 'unmounted component must appear in compact Tier-2 catalog');
     }
 
+    // 1b. Official Locked Brand Kit (`officialLocked: true, isDefault: false`) is still preferred by default when project style is unspecified (`designSystemLocked: false`)
+    const unlockedStyleProj = makeSampleProject(wsId);
+    unlockedStyleProj.productGraph.designSystemLocked = false;
+    const nonDefaultOfficialKits = brandKits.map((k) => ({ ...k, isDefault: false }));
+    const autoOfficialBuilt = buildProgressiveResourceAgentPrompt({
+      project: unlockedStyleProj,
+      stage: 'idea',
+      resources,
+      brandKits: nonDefaultOfficialKits,
+    });
+    assert.match(
+      autoOfficialBuilt.tier1Prompt,
+      /春茶小程序官方套装/,
+      'AI must prefer workspace Official Locked Brand Kit when project style is unspecified even if isDefault=false'
+    );
+
     // 2. Stage tool gating: 1-arg getAllowedToolsForStage stays backward-compatible; includeResourceTools exposes all 3 tools across all 3 stages
     assert.equal(getAllowedToolsForStage('idea').includes('search_resources'), false);
     for (const st of ['idea', 'sketch', 'prototype'] as const) {

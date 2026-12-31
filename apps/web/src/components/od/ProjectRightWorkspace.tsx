@@ -6062,6 +6062,32 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     setShowPins(true);
   };
 
+  const sketchStencilSig = useMemo(
+    () =>
+      workspaceResources
+        .filter(
+          (r) =>
+            r.kind === 'stencil' &&
+            !r.deprecated &&
+            (!r.projectId || r.projectId === project.id)
+        )
+        .map((r) => `${r.id}:${r.sha256}`)
+        .join('|'),
+    [workspaceResources, project.id]
+  );
+  const sketchStencilResources = useMemo(
+    () =>
+      workspaceResources.filter(
+        (r) =>
+          r.kind === 'stencil' &&
+          !r.deprecated &&
+          (!r.projectId || r.projectId === project.id)
+      ),
+    // Keyed strictly on `sketchStencilSig` so `SketchCanvasHost` React.memo never churns during 120Hz strokes!
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [sketchStencilSig]
+  );
+
   const workspaceFontsForProject = useMemo(
     () =>
       workspaceResources.filter(
@@ -6221,12 +6247,58 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     [fetchResourceTextContent]
   );
 
+  const buildSvgInPlaceReplacementImg = useCallback(
+    (
+      uri: string,
+      altText: string,
+      box?: { width?: number; height?: number; className?: string; style?: string }
+    ): string => {
+      const safeAlt = String(altText || '').replace(/"/g, '&quot;');
+      const safeClass = box?.className
+        ? ` class="${box.className.replace(/"/g, '&quot;')}"`
+        : '';
+      const styleParts: string[] = [];
+      if (box?.style?.trim()) {
+        styleParts.push(box.style.trim().replace(/;+\s*$/, ''));
+      }
+      const w = Number(box?.width) || 0;
+      const h = Number(box?.height) || 0;
+      const rawStyleLower = (box?.style || '').toLowerCase();
+      if (w > 0 && !/\bwidth\s*:/.test(rawStyleLower)) {
+        styleParts.push(`width:${Math.round(w)}px`);
+      }
+      if (h > 0 && !/\bheight\s*:/.test(rawStyleLower)) {
+        styleParts.push(`height:${Math.round(h)}px`);
+      }
+      if (!/\bobject-fit\s*:/.test(rawStyleLower)) {
+        styleParts.push('object-fit:contain');
+      }
+      if (!/\bdisplay\s*:/.test(rawStyleLower)) {
+        styleParts.push('display:inline-block');
+      }
+      const styleAttr =
+        styleParts.length > 0
+          ? ` style="${styleParts.join(';').replace(/"/g, '&quot;')}"`
+          : '';
+      return `<img src="${uri.replace(/"/g, '&quot;')}" alt="${safeAlt}"${safeClass}${styleAttr} />`;
+    },
+    []
+  );
+
   const handleApplyResourceToPrototype = useCallback(
     (
       res: WorkspaceResourceRecord,
       opts?: { fontRole?: 'display' | 'body'; iconUri?: string }
     ) => {
       if (!canWriteProject) return;
+      if (agentBusy) {
+        onNotify?.(
+          isEn
+            ? 'Wait for AI streaming generation to finish before modifying canvas assets'
+            : '请等待当前 AI 生成完成后再替换或插入画布资源'
+        );
+        return;
+      }
       if (res.kind === 'font') {
         const fam = res.metaJson.kind === 'font' ? res.metaJson.fontFamily : res.name;
         const role = opts?.fontRole || 'body';
@@ -6245,9 +6317,10 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       }
 
       const targetUri = opts?.iconUri || res.uri;
+      const selTag = selectedEditTarget?.tagName.toLowerCase();
       if (
         selectedEditTarget &&
-        selectedEditTarget.tagName.toLowerCase() === 'img' &&
+        selTag === 'img' &&
         (res.kind === 'vector' || res.kind === 'image' || Boolean(opts?.iconUri))
       ) {
         applyEditPatchToSource(
@@ -6261,6 +6334,35 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
           isEn ? `Replace image with ${res.name}` : `替换为资源「${res.name}」`
         );
         onNotify?.(isEn ? `Replaced image with ${targetUri}` : `已替换图片为 ${targetUri}`);
+        return;
+      }
+      if (
+        selectedEditTarget &&
+        selTag === 'svg' &&
+        (res.kind === 'vector' || res.kind === 'image' || Boolean(opts?.iconUri))
+      ) {
+        const classM = /\bclass\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(
+          selectedEditTarget.outerHtml || ''
+        );
+        const styleM = /\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(
+          selectedEditTarget.outerHtml || ''
+        );
+        const replacementImg = buildSvgInPlaceReplacementImg(targetUri, res.name, {
+          width: selectedEditTarget.rect?.width,
+          height: selectedEditTarget.rect?.height,
+          className: classM?.[1] ?? classM?.[2] ?? '',
+          style: styleM?.[1] ?? styleM?.[2] ?? '',
+        });
+        applyEditPatchToSource(
+          {
+            id: selectedEditTarget.id,
+            kind: 'set-outer-html',
+            html: replacementImg,
+            meta: buildTargetPatchMeta(selectedEditTarget),
+          },
+          isEn ? `Replace SVG with ${res.name}` : `原地替换矢量为「${res.name}」`
+        );
+        onNotify?.(isEn ? `Replaced SVG with ${targetUri}` : `已原地替换矢量为 ${targetUri}`);
         return;
       }
 
@@ -6301,17 +6403,28 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     },
     [
       canWriteProject,
+      agentBusy,
       onUpdateTweaks,
       project.id,
       onNotify,
       isEn,
       selectedEditTarget,
       applyEditPatchToSource,
+      applyEditPatchesToSource,
+      buildSvgInPlaceReplacementImg,
       buildInsertedMarkupForResource,
     ]
   );
 
   handleDropResourceRef.current = (msg: ManualEditDropResourceMessage) => {
+    if (agentBusy) {
+      onNotify?.(
+        isEn
+          ? 'Wait for AI streaming generation to finish before dropping canvas assets'
+          : '请等待当前 AI 生成完成后再拖入画布资源'
+      );
+      return;
+    }
     const dropped = msg.resource;
     const matchedRes = workspaceResources.find((r) => r.id === dropped.id || r.uri === dropped.uri);
     if (dropped.kind === 'font') {
@@ -6351,6 +6464,29 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
         isEn ? `Drop replace image (${dropped.name})` : `拖入替换图片 (${dropped.name})`
       );
       onNotify?.(isEn ? `Replaced image with ${dropped.uri}` : `已原地替换为 ${dropped.uri}`);
+      return;
+    }
+
+    if (
+      msg.tagName === 'svg' &&
+      msg.id &&
+      msg.id !== '__body__' &&
+      (dropped.kind === 'vector' || dropped.kind === 'image' || dropped.kind === 'icon')
+    ) {
+      const replacementImg = buildSvgInPlaceReplacementImg(
+        dropped.uri,
+        dropped.name,
+        msg.targetBox
+      );
+      applyEditPatchToSource(
+        {
+          id: msg.id,
+          kind: 'set-outer-html',
+          html: replacementImg,
+        },
+        isEn ? `Drop replace SVG (${dropped.name})` : `拖入原地替换矢量 (${dropped.name})`
+      );
+      onNotify?.(isEn ? `Replaced SVG with ${dropped.uri}` : `已原地替换矢量为 ${dropped.uri}`);
       return;
     }
 
@@ -8439,6 +8575,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
               summaryElementCount={workflow.sketchElementCount}
               onSelectedElementIdsChange={onSelectedSketchElementsChange}
               onReadySelectionReader={onRegisterSketchSelectionReader}
+              stencilResources={sketchStencilResources}
               scene={sketchScene}
               sceneRevision={sketchRevision}
               onSceneChange={!isHydratingSummary && canWriteProject ? onSketchSceneChange : undefined}
@@ -9759,7 +9896,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
           )}
 
           {/* Non-intrusive Resource Library Version Update Prompt (never breaks layout silently) */}
-          {canWriteProject && outdatedProjectResources.length > 0 && onSyncProjectResources && (
+          {canWriteProject && !agentBusy && outdatedProjectResources.length > 0 && onSyncProjectResources && (
             <div
               data-hidesign-resource-update-banner="true"
               className="flex flex-wrap items-center justify-between gap-2 border-b border-black/[0.07] bg-[#faf9f6] px-3.5 py-1.5 text-[11.5px] text-[#3d3d3a]"

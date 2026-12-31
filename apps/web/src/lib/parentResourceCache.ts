@@ -193,6 +193,7 @@ export function buildSynchronousResourceInlineMap(
         map[res.uri] = {
           uri: res.uri,
           mimeType: res.mimeType,
+          sha256: res.sha256,
           dataUrl: `data:${res.mimeType};base64,${b64}`,
           text: res.inlinePreviewText,
           ...(darkB64
@@ -213,6 +214,7 @@ export function buildSynchronousResourceInlineMap(
       map[res.uri] = {
         uri: res.uri,
         mimeType: ramHit.mimeType,
+        sha256: res.sha256,
         dataUrl: `data:${ramHit.mimeType};base64,${b64}`,
         ...(darkRam
           ? {
@@ -227,6 +229,7 @@ export function buildSynchronousResourceInlineMap(
       map[res.uri] = {
         uri: res.uri,
         mimeType: res.mimeType,
+        sha256: res.sha256,
         ...(res.posterDataUrl ? { posterDataUrl: res.posterDataUrl } : {}),
         meta: res.metaJson as unknown as Record<string, unknown>,
       };
@@ -248,6 +251,16 @@ export function buildFigmaResourceVectorLookup(
   for (const res of resources) {
     if (res.inlinePreviewText && /<svg\b/i.test(res.inlinePreviewText)) {
       out[res.uri] = res.inlinePreviewText;
+    } else if (res.mimeType === 'image/svg+xml') {
+      const ram = ramBufferBySha.get(res.sha256);
+      if (ram) {
+        try {
+          const decoded = new TextDecoder().decode(ram.buffer);
+          if (/<svg\b/i.test(decoded)) out[res.uri] = decoded;
+        } catch {
+          // ignore decode error
+        }
+      }
     }
     if (res.kind === 'icon-pack' && res.metaJson.kind === 'icon-pack' && res.metaJson.icons) {
       for (const [iconName, svg] of Object.entries(res.metaJson.icons)) {

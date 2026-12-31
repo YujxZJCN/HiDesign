@@ -4638,6 +4638,7 @@ export function injectPreviewBridgesWithHooks(
       renderProfile,
       effectiveTheme,
       resourceInlineMap,
+      resourceLock,
     }
   );
   let html = alreadyStamped ? cleanedHtml : stampSourceIds(cleanedHtml);

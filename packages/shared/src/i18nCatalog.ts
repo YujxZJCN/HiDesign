@@ -3573,4 +3573,8 @@ export const ZH_TO_EN_EXACT: Readonly<Record<string, string>> = {
   '目标地址返回的不是有效的 HiDesign 品牌套装订阅源清单':
     'Target URL did not return a valid HiDesign Brand Kit feed manifest',
   '源订阅文件块不存在': 'Source feed CAS blob not found',
+  '仅空间所有者或管理员可移除跨空间品牌订阅源':
+    'Only workspace owners or admins can remove cross-workspace Brand Kit feeds',
+  '播放动效': 'Play motion',
+  '暂停动效': 'Pause motion',
 };

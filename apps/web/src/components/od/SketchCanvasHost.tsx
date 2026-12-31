@@ -2,7 +2,10 @@
 
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { LayoutTemplate, Smartphone, Square, Trash2 } from 'lucide-react';
-import { countSemanticSketchElementsFromArray } from '@hidesign/shared';
+import {
+  countSemanticSketchElementsFromArray,
+  type WorkspaceResourceRecord,
+} from '@hidesign/shared';
 import type { HiDesignSketchCanvasProps } from '@hidesign/open-design-kit/sketch-canvas';
 import {
   applySketchPreviewStyle,
@@ -64,6 +67,8 @@ export interface SketchCanvasHostProps
   onSelectedElementIdsChange?: (selectedIds: string[]) => void;
   /** Exposes synchronous live Excalidraw selectedElementIds reader for chat/tidy invocations */
   onReadySelectionReader?: (reader: (() => string[]) | null) => void;
+  /** Workspace & project Stage 2 `stencil` wireframe resources bridged into Excalidraw's native Library drawer */
+  stencilResources?: readonly WorkspaceResourceRecord[];
 }
 
 /**
@@ -332,9 +337,20 @@ interface ExcalidrawActionManagerLike {
   __hidesignThemeActionPatched?: boolean;
 }
 
+interface ExcalidrawLibraryAdapterLike {
+  updateLibrary?: (opts: {
+    libraryItems: Blob | unknown[];
+    merge?: boolean;
+    prompt?: boolean;
+    openLibraryMenu?: boolean;
+    defaultStatus?: 'published' | 'unpublished';
+  }) => Promise<unknown>;
+}
+
 interface ExcalidrawThemeableStateNode {
   state?: { theme?: string; selectedElementIds?: Record<string, boolean> };
   scene?: unknown;
+  library?: ExcalidrawLibraryAdapterLike;
   actionManager?: ExcalidrawActionManagerLike;
   setState?: (
     updater:
@@ -345,6 +361,107 @@ interface ExcalidrawThemeableStateNode {
   __hidesignPinnedTheme?: ResolvedStudioTheme;
   __hidesignThemeSetStatePatched?: boolean;
   __hidesignOnUserToggleTheme?: ((nextTheme: ResolvedStudioTheme) => void) | undefined;
+  __hidesignStencilLibrarySig?: string;
+}
+
+/**
+ * Bridges workspace & project `stencil` (`.excalidrawlib`) resources into a mounted Excalidraw
+ * instance's native Library drawer (`stateNode.library.updateLibrary`) via React Fiber without
+ * modifying `HiDesignSketchCanvas.tsx` or `excalidraw-perf-patches.cjs`.
+ */
+export async function syncLiveExcalidrawStencilLibrary(
+  root: HTMLElement | null,
+  stencils: readonly WorkspaceResourceRecord[] | undefined
+): Promise<boolean> {
+  if (!root || !stencils || stencils.length === 0) return false;
+  const container = (root.querySelector('.excalidraw-container') ??
+    root.querySelector('.excalidraw')) as (HTMLElement & Record<string, unknown>) | null;
+  if (!container) return false;
+  const fiberKey = Object.keys(container).find((k) => k.startsWith('__reactFiber$'));
+  if (!fiberKey) return false;
+
+  let fiber = container[fiberKey] as
+    | {
+        return?: unknown;
+        stateNode?: ExcalidrawThemeableStateNode | null;
+      }
+    | null
+    | undefined;
+
+  let targetNode: ExcalidrawThemeableStateNode | null = null;
+  for (let hop = 0; hop < 12 && fiber; hop += 1) {
+    const sn = fiber.stateNode;
+    if (sn && typeof sn === 'object' && typeof sn.library?.updateLibrary === 'function') {
+      targetNode = sn;
+      break;
+    }
+    fiber = fiber.return as typeof fiber;
+  }
+  if (!targetNode?.library?.updateLibrary) return false;
+
+  const sig = stencils.map((s) => `${s.id}:${s.sha256}`).join('|');
+  if (targetNode.__hidesignStencilLibrarySig === sig) return true;
+
+  const mergedItems: Array<Record<string, unknown>> = [];
+  for (const st of stencils) {
+    if (st.kind !== 'stencil' || st.deprecated) continue;
+    let rawJson = st.inlinePreviewText || '';
+    if (!rawJson && typeof fetch === 'function') {
+      try {
+        const res = await fetch(`/api/resources/${encodeURIComponent(st.id)}?content=1`);
+        if (res.ok) {
+          const body = (await res.json()) as { textContent?: string };
+          rawJson = typeof body.textContent === 'string' ? body.textContent : '';
+        }
+      } catch {
+        // skip unreachable stencil
+      }
+    }
+    if (!rawJson) continue;
+    try {
+      const parsed = JSON.parse(rawJson) as {
+        libraryItems?: Array<Record<string, unknown>>;
+        library?: unknown[];
+      };
+      const items = Array.isArray(parsed.libraryItems) ? parsed.libraryItems : [];
+      items.forEach((item, idx) => {
+        if (item && typeof item === 'object' && Array.isArray(item.elements)) {
+          mergedItems.push({
+            ...item,
+            id: `hd-stencil-${st.id}-${idx}`,
+            status: 'published',
+            name:
+              typeof item.name === 'string' && item.name.trim()
+                ? item.name.trim()
+                : `${st.name}${items.length > 1 ? ` #${idx + 1}` : ''}`,
+          });
+        }
+      });
+    } catch {
+      // skip malformed stencil JSON
+    }
+  }
+
+  if (mergedItems.length === 0) {
+    targetNode.__hidesignStencilLibrarySig = sig;
+    return false;
+  }
+
+  const libDoc = JSON.stringify({
+    type: 'excalidrawlib',
+    version: 2,
+    source: 'https://hidesign.local',
+    libraryItems: mergedItems,
+  });
+  const blob = new Blob([libDoc], { type: 'application/vnd.excalidrawlib+json' });
+  await targetNode.library.updateLibrary({
+    libraryItems: blob,
+    merge: true,
+    prompt: false,
+    defaultStatus: 'published',
+  });
+  targetNode.__hidesignStencilLibrarySig = sig;
+  return true;
 }
 
 /**
@@ -498,6 +615,7 @@ export const SketchCanvasHost: React.FC<SketchCanvasHostProps> = React.memo(({
   summaryElementCount,
   onSelectedElementIdsChange,
   onReadySelectionReader,
+  stencilResources,
   scene,
   sceneRevision = '',
   onSceneChange,
@@ -745,6 +863,24 @@ export const SketchCanvasHost: React.FC<SketchCanvasHostProps> = React.memo(({
     mo.observe(wrapper, { childList: true, subtree: true });
     return () => mo.disconnect();
   }, [CanvasComp, deferCanvasMount, resolvedTheme, handleExcalidrawUserToggleTheme, projectId]);
+
+  useEffect(() => {
+    const wrapper = liveCanvasWrapperRef.current;
+    if (!wrapper || !CanvasComp || deferCanvasMount || !stencilResources || stencilResources.length === 0) {
+      return undefined;
+    }
+    let cancelled = false;
+    const trySync = () => {
+      if (cancelled) return;
+      void syncLiveExcalidrawStencilLibrary(wrapper, stencilResources).catch(() => undefined);
+    };
+    trySync();
+    const timer = window.setTimeout(trySync, 240);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [CanvasComp, deferCanvasMount, stencilResources, projectId]);
 
   useEffect(() => {
     const wrapper = liveCanvasWrapperRef.current;

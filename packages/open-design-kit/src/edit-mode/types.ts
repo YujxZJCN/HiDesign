@@ -267,6 +267,12 @@ export interface ManualEditDropResourceMessage {
   id: string;
   tagName: string;
   position: 'before' | 'after' | 'inside';
+  targetBox?: {
+    width?: number;
+    height?: number;
+    className?: string;
+    style?: string;
+  };
   resource: {
     id: string;
     kind: string;

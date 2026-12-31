@@ -472,6 +472,7 @@ export function buildStandaloneInlinedHtml(
       renderProfile: 'live',
       effectiveTheme: themeAttrs.effectivePolarity,
       resourceInlineMap: options?.resourceInlineMap,
+      resourceLock: options?.resourceLock,
     }
   );
   const autoFontResolution = resolveAutoGoogleFontResolution(out, [explicitTweaks, tokensCss]);
