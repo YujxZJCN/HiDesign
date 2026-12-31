@@ -1,0 +1,955 @@
+import { getCasBlobBuffer } from '@hidesign/db';
+import {
+  buildIconPackSymbolUri,
+  expandComponentResourceForCanvas,
+  isWorkspaceResourceKind,
+  resolveWorkspaceResourceByUri,
+  suggestClosestResourceUris,
+  summarizeResourceTechSpecs,
+  WORKSPACE_RESOURCE_KINDS,
+  type ContextChipRef,
+  type DesignSystemCatalogItem,
+  type ProjectRecord,
+  type StageMode,
+  type UiLocale,
+  type WorkspaceBrandKitRecord,
+  type WorkspaceResourceKind,
+  type WorkspaceResourceRecord,
+} from '@hidesign/shared';
+
+export const CROSS_STAGE_RESOURCE_TOOLS = [
+  'search_resources',
+  'inspect_resource',
+  'bind_project_resources',
+] as const;
+
+export interface ResolvedProjectResourceBundle {
+  mountedBrandKit: WorkspaceBrandKitRecord | null;
+  mountedBrandKitAutoDefault: boolean;
+  tier1Resources: WorkspaceResourceRecord[];
+  tier1SourceById: Map<string, 'mention' | 'brand-kit' | 'design-system' | 'bound'>;
+  catalogResources: WorkspaceResourceRecord[];
+  availableBrandKits: WorkspaceBrandKitRecord[];
+}
+
+function parseCsvRowsPreview(rawCsv: string, maxRows = 20): Array<Record<string, string>> {
+  const lines = rawCsv
+    .replace(/^\uFEFF/, '')
+    .split(/\r?\n/)
+    .filter((l) => l.trim().length > 0);
+  if (lines.length < 2) return [];
+  const splitLine = (line: string): string[] => {
+    const cells: string[] = [];
+    let cur = '';
+    let inQuotes = false;
+    for (let i = 0; i < line.length; i += 1) {
+      const ch = line[i]!;
+      if (ch === '"') {
+        if (inQuotes && line[i + 1] === '"') {
+          cur += '"';
+          i += 1;
+        } else {
+          inQuotes = !inQuotes;
+        }
+      } else if (ch === ',' && !inQuotes) {
+        cells.push(cur.trim());
+        cur = '';
+      } else {
+        cur += ch;
+      }
+    }
+    cells.push(cur.trim());
+    return cells;
+  };
+  const headers = splitLine(lines[0]!);
+  const rows: Array<Record<string, string>> = [];
+  for (let r = 1; r < lines.length && rows.length < maxRows; r += 1) {
+    const vals = splitLine(lines[r]!);
+    const obj: Record<string, string> = {};
+    for (let c = 0; c < headers.length; c += 1) {
+      const key = headers[c] || `col_${c + 1}`;
+      obj[key] = vals[c] ?? '';
+    }
+    rows.push(obj);
+  }
+  return rows;
+}
+
+export function resolveActiveProjectResourceBundle(opts: {
+  project: ProjectRecord;
+  resources: readonly WorkspaceResourceRecord[];
+  brandKits: readonly WorkspaceBrandKitRecord[];
+  activeDesignSystem?: DesignSystemCatalogItem | null;
+  contextRefs?: readonly ContextChipRef[];
+}): ResolvedProjectResourceBundle {
+  const { project, resources, brandKits, activeDesignSystem, contextRefs } = opts;
+  const availableBrandKits = brandKits.filter((k) => !k.deprecated);
+  const catalogResources = resources.filter(
+    (r) => !r.deprecated && (!r.projectId || r.projectId === project.id)
+  );
+
+  let mountedBrandKit: WorkspaceBrandKitRecord | null = null;
+  let mountedBrandKitAutoDefault = false;
+  const explicitKitId = (project.productGraph.brandKitId || '').trim();
+  if (explicitKitId) {
+    mountedBrandKit =
+      brandKits.find((k) => k.id === explicitKitId || k.slug === explicitKitId) || null;
+  } else if (availableBrandKits.length > 0) {
+    mountedBrandKit =
+      availableBrandKits.find((k) => k.isDefault && k.officialLocked) ||
+      availableBrandKits.find((k) => k.isDefault) ||
+      null;
+    if (mountedBrandKit) {
+      mountedBrandKitAutoDefault = true;
+    }
+  }
+
+  const tier1Resources: WorkspaceResourceRecord[] = [];
+  const tier1SourceById = new Map<string, 'mention' | 'brand-kit' | 'design-system' | 'bound'>();
+
+  const addByUri = (
+    rawUri: string | undefined | null,
+    source: 'mention' | 'brand-kit' | 'design-system' | 'bound'
+  ) => {
+    const trimmed = (rawUri || '').trim();
+    if (!trimmed) return;
+    const hit = resolveWorkspaceResourceByUri(trimmed, resources);
+    if (!hit) return;
+    if (!tier1SourceById.has(hit.resource.id)) {
+      tier1SourceById.set(hit.resource.id, source);
+      tier1Resources.push(hit.resource);
+    }
+  };
+
+  const addKitResources = (
+    kit: WorkspaceBrandKitRecord,
+    source: 'mention' | 'brand-kit'
+  ) => {
+    for (const u of kit.resourceUris || []) addByUri(u, source);
+  };
+
+  // 1. Explicit @mentions take highest priority
+  for (const ref of contextRefs || []) {
+    if (ref.kind === 'brand-kit') {
+      const kit = brandKits.find(
+        (k) => k.id === ref.value || k.slug === ref.value || k.name === ref.value
+      );
+      if (kit) addKitResources(kit, 'mention');
+    } else if (ref.kind === 'resource') {
+      const byId = resources.find((r) => r.id === ref.value);
+      if (byId) {
+        if (!tier1SourceById.has(byId.id)) {
+          tier1SourceById.set(byId.id, 'mention');
+          tier1Resources.push(byId);
+        }
+      } else {
+        addByUri(ref.value, 'mention');
+      }
+    }
+  }
+
+  // 2. Mounted Brand Kit
+  if (mountedBrandKit) {
+    addKitResources(mountedBrandKit, 'brand-kit');
+  }
+
+  // 3. Active Design System linkedResources
+  const dsLinks = activeDesignSystem?.linkedResources;
+  if (dsLinks) {
+    addByUri(dsLinks.fontDisplayUri, 'design-system');
+    addByUri(dsLinks.fontBodyUri, 'design-system');
+    addByUri(dsLinks.fontMonoUri, 'design-system');
+    addByUri(dsLinks.logoUri, 'design-system');
+    for (const u of dsLinks.iconPackUris || []) addByUri(u, 'design-system');
+  }
+
+  // 4. Project boundResourceUris
+  for (const uri of project.productGraph.boundResourceUris || []) {
+    addByUri(uri, 'bound');
+  }
+
+  return {
+    mountedBrandKit,
+    mountedBrandKitAutoDefault,
+    tier1Resources,
+    tier1SourceById,
+    catalogResources,
+    availableBrandKits,
+  };
+}
+
+function formatSingleTier1ResourceContract(
+  res: WorkspaceResourceRecord,
+  stage: StageMode,
+  sourceTag: string
+): string {
+  const meta = res.metaJson;
+  const lockBadge = res.officialLocked ? ' [OFFICIAL]' : '';
+  const head = `- [${res.kind}] "${res.name}"${lockBadge} (${sourceTag}) -> \`${res.uri}\``;
+
+  switch (meta.kind) {
+    case 'font': {
+      const axes =
+        meta.axes && meta.axes.length > 0
+          ? ` | variableAxes: ${meta.axes
+              .map((a) => `${a.tag}(${a.min}..${a.max})`)
+              .join(', ')}`
+          : '';
+      const weightGuard = meta.preventSyntheticBold
+        ? ` | STRICT WEIGHT GUARD: single-weight font (${meta.fontWeight}) — set \`font-weight: ${meta.fontWeight}; font-synthesis: none;\` and NEVER apply synthetic bold above ${meta.fontWeight}`
+        : '';
+      const roleHint = meta.recommendedRole ? ` | role: ${meta.recommendedRole}` : '';
+      return `${head}\n  CSS font-family: \`"${meta.fontFamily}"\` | weight: ${meta.fontWeight}${axes} | CJK coverage: ${meta.cjkCharCount} chars${roleHint}${weightGuard}`;
+    }
+    case 'vector': {
+      const hasDark = Boolean(meta.hasDarkVariant || res.darkVariantSha256);
+      const polarity = hasDark
+        ? `dual-polarity (auto-switches light/dark variant in dark mode when referenced via <img src="${res.uri}">)`
+        : `single-polarity (${meta.polarityHint})`;
+      return `${head}\n  viewBox: ${meta.viewBox || 'auto'} | currentColor: ${Boolean(meta.usesCurrentColor)} | polarity: ${polarity}${
+        stage === 'prototype' ? ` | HTML: \`<img src="${res.uri}" alt="${res.name}">\`` : ''
+      }`;
+    }
+    case 'icon-pack': {
+      const sampleIcons = meta.iconNames
+        .slice(0, 20)
+        .map((n) => `\`${buildIconPackSymbolUri(res.slug, n)}\``)
+        .join(', ');
+      const moreHint =
+        meta.iconNames.length > 20
+          ? ` (+${meta.iconNames.length - 20} more — call \`inspect_resource\` with uriOrId="${res.uri}" for full list)`
+          : '';
+      return `${head}\n  ${meta.iconCount} monoline SVG icons: ${sampleIcons}${moreHint}`;
+    }
+    case 'image': {
+      return `${head}\n  dimensions: ${meta.width}x${meta.height} (aspect-ratio: ${meta.aspectRatio}) | alpha: ${meta.hasAlpha}${
+        meta.dominantColor ? ` | dominant: ${meta.dominantColor}` : ''
+      }`;
+    }
+    case 'spritesheet': {
+      const animEntries = Object.entries(meta.animations || {});
+      const anims =
+        animEntries.length > 0
+          ? ` | animations: ${animEntries
+              .map(([animName, a]) => `${animName}[frames ${a.from}..${a.to}${a.loop === false ? ', once' : ''}]`)
+              .join(', ')}`
+          : '';
+      return `${head}\n  sheet: ${meta.width}x${meta.height} | frame: ${meta.frameWidth}x${meta.frameHeight} (${meta.frameCount} frames @ ${meta.fps}fps)${anims}`;
+    }
+    case 'component': {
+      const slots = meta.slots.length > 0 ? meta.slots.join(', ') : 'none';
+      const tokens = meta.consumedTokens.slice(0, 8).join(', ') || 'CSS tokens';
+      return `${head}\n  slots: [${slots}] | tokens: [${tokens}] | script: ${meta.hasScript} — call \`inspect_resource\` with uriOrId="${res.uri}" to get exact expandable HTML stamped with \`data-hd-component="${res.uri}"\``;
+    }
+    case 'motion': {
+      return `${head}\n  motionFormat: ${meta.motionFormat} | ${meta.width}x${meta.height} | ${meta.durationSec}s @ ${meta.fps}fps | loop: ${meta.seamlessLoop}`;
+    }
+    case 'audio': {
+      const triggers = meta.triggerTags.length > 0 ? meta.triggerTags.join(', ') : 'ui';
+      return `${head}\n  duration: ${meta.durationSec}s | loopable: ${meta.seamlessLoop} | triggers: [${triggers}]${
+        stage === 'prototype'
+          ? ` | JS playback: \`window.HiDesignAssets?.playAudio("${res.uri}")\``
+          : ''
+      }`;
+    }
+    case 'video-loop': {
+      return `${head}\n  ${meta.width}x${meta.height} | duration: ${meta.durationSec}s | muted loop: \`<video src="${res.uri}" autoplay loop muted playsinline></video>\``;
+    }
+    case 'dataset': {
+      const cols = meta.columns
+        .slice(0, 14)
+        .map(
+          (c) =>
+            `${c.name}:${c.type}${
+              c.enumValues && c.enumValues.length > 0
+                ? `[${c.enumValues.slice(0, 4).join('|')}]`
+                : ''
+            }`
+        )
+        .join(', ');
+      const samples = meta.sampleRows
+        .slice(0, 2)
+        .map((row) => JSON.stringify(row).slice(0, 260))
+        .join(' ; ');
+      const stageRule =
+        stage === 'idea'
+          ? 'Align Step 01/03 business entities & field names with these real columns.'
+          : stage === 'sketch'
+            ? 'Populate wireframe table headers, filter bars, and card labels with these exact column names instead of "Title / Item 1".'
+            : `Load live data in prototype JS via \`await (await fetch("${res.uri}")).json()\` (or render real records matching sampleRows; never invent plastic Lorem/Item-1 data).`;
+      return `${head}\n  format: ${meta.sourceFormat} (${meta.rowCount} rows) | columns: ${cols}\n  sampleRows: ${samples}\n  rule: ${stageRule}`;
+    }
+    case 'glossary': {
+      const pref = meta.preferredTerms
+        .slice(0, 12)
+        .map((t) =>
+          t.definition ? `"${t.term}" (${t.definition})` : `"${t.term}"`
+        )
+        .join(', ');
+      const forbidden = meta.forbiddenTerms
+        .slice(0, 15)
+        .map((f) =>
+          f.replacement ? `"${f.forbidden}" (use "${f.replacement}")` : `"${f.forbidden}"`
+        )
+        .join(', ');
+      return `${head}\n  preferredTerms: ${pref || '(none)'}${
+        forbidden ? `\n  FORBIDDEN TERMS (NEVER output in brief, wireframe, or HTML): ${forbidden}` : ''
+      }`;
+    }
+    case 'stencil': {
+      const items = meta.itemNames.slice(0, 12).join(', ');
+      return `${head}\n  Stage 2 wireframe stencil (${meta.itemCount} modules, target: ${meta.deviceTarget}): modules=[${items}] — call \`inspect_resource\` with uriOrId="${res.uri}" in Stage 2 to mirror exact wireframe module geometry`;
+    }
+    case 'template': {
+      return `${head}\n  targetStage: ${meta.stage} | device: ${meta.deviceTarget} | screens: ${meta.screenCount} (${meta.screens.map((s) => s.title || s.filePath).join(' -> ')})`;
+    }
+    case 'skill': {
+      const applies =
+        meta.effectiveStages.includes(stage) || meta.effectiveStages.includes('critique');
+      const preview = applies && res.inlinePreviewText
+        ? `\n  craft rules:\n    ${res.inlinePreviewText
+            .trim()
+            .slice(0, 700)
+            .replace(/\r?\n/g, '\n    ')}`
+        : meta.summaryRules.length > 0
+          ? `\n  summary: ${meta.summaryRules.join(' ; ')}`
+          : ` (call \`inspect_resource\` with uriOrId="${res.uri}" for full rules)`;
+      return `${head}\n  stages: [${meta.effectiveStages.join(', ')}] | enforcement: ${meta.enforcement}${preview}`;
+    }
+    case 'checklist': {
+      const items = meta.checkItems
+        .slice(0, 10)
+        .map((it) => `[${it.severity}] ${it.title}`)
+        .join(' ; ');
+      return `${head}\n  Design Review Checklist (${meta.checkItems.length} items): ${items}`;
+    }
+  }
+}
+
+export function buildProgressiveResourceAgentPrompt(opts: {
+  project: ProjectRecord;
+  stage: StageMode;
+  resources: readonly WorkspaceResourceRecord[];
+  brandKits: readonly WorkspaceBrandKitRecord[];
+  activeDesignSystem?: DesignSystemCatalogItem | null;
+  contextRefs?: readonly ContextChipRef[];
+}): {
+  tier1Prompt: string;
+  tier2Prompt: string;
+  combinedPrompt: string;
+  reviewChecklistPrompt: string;
+} {
+  const bundle = resolveActiveProjectResourceBundle(opts);
+  const {
+    mountedBrandKit,
+    mountedBrandKitAutoDefault,
+    tier1Resources,
+    tier1SourceById,
+    catalogResources,
+    availableBrandKits,
+  } = bundle;
+
+  // Build Tier 1 (mounted Brand Kit + bound + @mentioned exact contracts)
+  const tier1Lines: string[] = [];
+  if (mountedBrandKit) {
+    tier1Lines.push(
+      `Mounted Brand Kit: "${mountedBrandKit.name}" (id="${mountedBrandKit.id}"${
+        mountedBrandKit.officialLocked ? ', OFFICIAL LOCKED' : ''
+      }${mountedBrandKitAutoDefault ? ', workspace default' : ''})${
+        mountedBrandKit.designSystemSlug
+          ? ` — Design System: \`${mountedBrandKit.designSystemSlug}\``
+          : ''
+      }${mountedBrandKit.description ? ` — ${mountedBrandKit.description}` : ''}`
+    );
+  }
+  if (tier1Resources.length > 0) {
+    const cappedTier1 = tier1Resources.slice(0, 18);
+    for (const res of cappedTier1) {
+      const src = tier1SourceById.get(res.id) || 'bound';
+      tier1Lines.push(formatSingleTier1ResourceContract(res, opts.stage, src));
+    }
+    if (tier1Resources.length > cappedTier1.length) {
+      tier1Lines.push(
+        `  (+${tier1Resources.length - cappedTier1.length} additional bound resources — call \`search_resources\` / \`inspect_resource\` to inspect)`
+      );
+    }
+  }
+
+  const tier1StageFooter =
+    tier1Lines.length > 0
+      ? opts.stage === 'prototype'
+        ? `STAGE 3 RESOURCE RUNTIME CONTRACT:\n- Reference all workspace/project assets via clean \`res://...\` URIs directly in HTML/CSS/JS (NEVER inline Base64 blobs, NEVER load blocked external CDNs). The sandbox runtime resolves \`res://font/*\`, \`res://vector/*\` (with automatic dark-mode logo variant switching), \`res://icon/<pack>/<name>\`, \`res://image/*\`, \`res://spritesheet/*\`, \`res://audio/*\`, \`res://video-loop/*\`, and \`fetch("res://dataset/*")\` offline at 0ms.\n- When inserting a workspace \`component\`, call \`inspect_resource\` first and embed its expanded HTML keeping \`data-hd-component="res://component/<slug>" data-hd-component-sha="<sha256>"\` intact so Direct Edit remains editable.`
+        : opts.stage === 'sketch'
+          ? `STAGE 2 RESOURCE CONTRACT:\n- Use mounted \`dataset\` real column names and \`glossary\` preferred terms in wireframe headers/tables/cards (never "Title / Item 1"), and call \`inspect_resource\` on mounted \`stencil\` resources to mirror standard wireframe module proportions.`
+          : `STAGE 1 RESOURCE CONTRACT:\n- Align Step 01 brief & Step 03 feature modules with mounted \`glossary\` terminology and \`dataset\` business fields. When creating or updating a custom Design System (\`create_design_system\` / \`update_design_system\`), bind matching workspace \`res://font/*\` and \`res://vector/*\` via \`linkedResources\`.`
+      : '';
+
+  const tier1Prompt =
+    tier1Lines.length > 0
+      ? [
+          `ACTIVE PROJECT DESIGN RESOURCES (TIER 1 — EXACT CONTRACTS):`,
+          ...tier1Lines,
+          tier1StageFooter,
+        ]
+          .filter(Boolean)
+          .join('\n')
+      : '';
+
+  // Build Review Checklist & Glossary Audit block (active whenever checklists or glossaries exist in Tier 1)
+  const checklistBlocks: string[] = [];
+  for (const res of tier1Resources) {
+    if (res.metaJson.kind === 'checklist') {
+      const itemsText = res.metaJson.checkItems
+        .map(
+          (it, idx) =>
+            `  ${idx + 1}. [${it.severity}] ${it.title}${it.category ? ` (${it.category})` : ''}`
+        )
+        .join('\n');
+      checklistBlocks.push(`Checklist "${res.name}" (${res.uri}):\n${itemsText}`);
+    } else if (res.metaJson.kind === 'glossary' && res.metaJson.forbiddenTerms.length > 0) {
+      checklistBlocks.push(
+        `Glossary Forbidden Terms "${res.name}" (${res.uri}): Flag any occurrence of ${res.metaJson.forbiddenTerms
+          .map((f) => `"${f.forbidden}"${f.reason ? ` (${f.reason})` : ''}`)
+          .join(', ')}`
+      );
+    }
+  }
+  const reviewChecklistPrompt =
+    checklistBlocks.length > 0
+      ? `TEAM DESIGN REVIEW CHECKLIST & GLOSSARY GATES (MUST evaluate when \`run_design_review\` is called):\n${checklistBlocks.join('\n')}`
+      : '';
+
+  // Build Tier 2 (~150-token workspace catalog summary for unmounted resources & Brand Kits)
+  const unmountedResources = catalogResources.filter((r) => !tier1SourceById.has(r.id));
+  const otherKits = availableBrandKits.filter((k) => k.id !== mountedBrandKit?.id);
+  const countByKind = new Map<WorkspaceResourceKind, WorkspaceResourceRecord[]>();
+  for (const r of unmountedResources) {
+    const arr = countByKind.get(r.kind) || [];
+    arr.push(r);
+    countByKind.set(r.kind, arr);
+  }
+
+  const tier2Parts: string[] = [];
+  if (otherKits.length > 0) {
+    tier2Parts.push(
+      `Brand Kits (${otherKits.length}): ${otherKits
+        .slice(0, 6)
+        .map((k) => `${k.name}${k.officialLocked ? '[OFFICIAL]' : ''} (id=${k.id})`)
+        .join(', ')}`
+    );
+  }
+  if (countByKind.size > 0) {
+    const kindSummaries: string[] = [];
+    for (const kind of WORKSPACE_RESOURCE_KINDS) {
+      const list = countByKind.get(kind);
+      if (!list || list.length === 0) continue;
+      const examples = list
+        .slice(0, 2)
+        .map((r) => r.slug)
+        .join(', ');
+      kindSummaries.push(`${kind}:${list.length} (${examples})`);
+    }
+    if (kindSummaries.length > 0) {
+      tier2Parts.push(`Unmounted Resources: ${kindSummaries.join(' | ')}`);
+    }
+  }
+
+  const tier2Prompt =
+    tier2Parts.length > 0
+      ? `WORKSPACE DESIGN RESOURCE LIBRARY OVERVIEW (TIER 2 — ON-DEMAND TOOLS AVAILABLE):\n- ${tier2Parts.join(
+          '\n- '
+        )}\n- Tools available in ALL stages: \`search_resources\` (filter by keyword/kind/officialLocked), \`inspect_resource\` (expand icon-pack symbols, component HTML, dataset rows, stencil geometry, or skill/checklist Markdown), and \`bind_project_resources\` (mount a Brand Kit or \`res://\` resources onto this project).`
+      : '';
+
+  const combinedPrompt = [tier1Prompt, reviewChecklistPrompt, tier2Prompt]
+    .filter(Boolean)
+    .join('\n\n');
+
+  return {
+    tier1Prompt,
+    tier2Prompt,
+    combinedPrompt,
+    reviewChecklistPrompt,
+  };
+}
+
+export function formatMentionedResourceContextNote(
+  ref: ContextChipRef,
+  resources: readonly WorkspaceResourceRecord[],
+  brandKits: readonly WorkspaceBrandKitRecord[],
+  stage: StageMode
+): string {
+  if (ref.kind === 'brand-kit') {
+    const kit = brandKits.find(
+      (k) => k.id === ref.value || k.slug === ref.value || k.name === ref.value
+    );
+    if (!kit) return `- [brand-kit] ${ref.label}: ${ref.value}`;
+    return `- Referenced Brand Kit "${kit.name}" (id=${kit.id}, designSystem=${kit.designSystemSlug || 'none'}, resources=[${(kit.resourceUris || []).join(', ')}])`;
+  }
+  if (ref.kind === 'resource') {
+    const byId = resources.find((r) => r.id === ref.value);
+    const hit = byId ? { resource: byId } : resolveWorkspaceResourceByUri(ref.value, resources);
+    if (!hit) return `- [resource] ${ref.label}: ${ref.value}`;
+    return formatSingleTier1ResourceContract(hit.resource, stage, '@mention');
+  }
+  return `- [${ref.kind}] ${ref.label}: ${ref.value}`;
+}
+
+export interface SearchResourcesToolArgs {
+  query?: string;
+  kind?: string;
+  officialLocked?: boolean;
+  polarity?: 'light' | 'dark' | 'dual';
+  limit?: number;
+}
+
+export function executeSearchResourcesTool(opts: {
+  args: SearchResourcesToolArgs;
+  project: ProjectRecord;
+  resources: readonly WorkspaceResourceRecord[];
+  brandKits: readonly WorkspaceBrandKitRecord[];
+  locale?: UiLocale;
+}) {
+  const { args, project, resources, brandKits, locale = 'zh' } = opts;
+  const q = (args.query || '').trim().toLowerCase();
+  const kindFilter =
+    args.kind && isWorkspaceResourceKind(args.kind.trim()) ? args.kind.trim() : undefined;
+  const limit = Math.min(40, Math.max(1, Number(args.limit) || 20));
+
+  const visibleKits = brandKits.filter((kit) => {
+    if (kit.deprecated) return false;
+    if (
+      typeof args.officialLocked === 'boolean' &&
+      Boolean(kit.officialLocked) !== args.officialLocked
+    ) {
+      return false;
+    }
+    if (kindFilter) return false;
+    if (!q) return true;
+    return `${kit.name} ${kit.slug} ${kit.description || ''} ${kit.designSystemSlug || ''}`
+      .toLowerCase()
+      .includes(q);
+  });
+
+  const matchedResources = resources
+    .filter((res) => {
+      if (res.deprecated) return false;
+      if (res.projectId && res.projectId !== project.id) return false;
+      if (kindFilter && res.kind !== kindFilter) return false;
+      if (
+        typeof args.officialLocked === 'boolean' &&
+        Boolean(res.officialLocked) !== args.officialLocked
+      ) {
+        return false;
+      }
+      if (args.polarity === 'dual') {
+        const isDual =
+          res.metaJson.kind === 'vector' &&
+          Boolean(res.metaJson.hasDarkVariant || res.darkVariantSha256);
+        if (!isDual) return false;
+      }
+      if (!q) return true;
+      const specSummary = summarizeResourceTechSpecs(res, locale);
+      const extraMeta = JSON.stringify(res.metaJson);
+      return `${res.name} ${res.slug} ${res.uri} ${res.kind} ${specSummary} ${extraMeta}`
+        .toLowerCase()
+        .includes(q);
+    })
+    .slice(0, limit)
+    .map((res) => ({
+      id: res.id,
+      kind: res.kind,
+      name: res.name,
+      uri: res.uri,
+      scope: res.projectId ? 'project-temp' : 'workspace',
+      officialLocked: Boolean(res.officialLocked),
+      licenseType: res.licenseType,
+      specs: summarizeResourceTechSpecs(res, locale),
+      ...(res.metaJson.kind === 'font'
+        ? {
+            fontFamily: res.metaJson.fontFamily,
+            fontWeight: res.metaJson.fontWeight,
+            preventSyntheticBold: Boolean(res.metaJson.preventSyntheticBold),
+          }
+        : {}),
+      ...(res.metaJson.kind === 'icon-pack'
+        ? {
+            iconCount: res.metaJson.iconCount,
+            sampleIcons: res.metaJson.iconNames
+              .slice(0, 8)
+              .map((n) => buildIconPackSymbolUri(res.slug, n)),
+          }
+        : {}),
+    }));
+
+  return {
+    ok: true,
+    brandKits: visibleKits.slice(0, 10).map((k) => ({
+      id: k.id,
+      slug: k.slug,
+      name: k.name,
+      designSystemSlug: k.designSystemSlug,
+      officialLocked: Boolean(k.officialLocked),
+      isDefault: Boolean(k.isDefault),
+      resourceUris: k.resourceUris,
+    })),
+    resources: matchedResources,
+    totalMatched: matchedResources.length,
+  };
+}
+
+export async function executeInspectResourceTool(opts: {
+  uriOrId: string;
+  iconFilter?: string;
+  maxRows?: number;
+  project: ProjectRecord;
+  resources: readonly WorkspaceResourceRecord[];
+  brandKits: readonly WorkspaceBrandKitRecord[];
+}) {
+  const target = (opts.uriOrId || '').trim();
+  if (!target) {
+    return { ok: false, error: 'uriOrId is required (e.g. "res://icon-pack/shop" or Brand Kit id).' };
+  }
+
+  // Check Brand Kit match first
+  const matchedKit = opts.brandKits.find(
+    (k) => k.id === target || k.slug === target || `kit://${k.slug}` === target
+  );
+  if (matchedKit) {
+    return {
+      ok: true,
+      type: 'brand-kit' as const,
+      brandKit: matchedKit,
+      resolvedResources: (matchedKit.resourceUris || [])
+        .map((u) => resolveWorkspaceResourceByUri(u, opts.resources)?.resource)
+        .filter((r): r is WorkspaceResourceRecord => Boolean(r))
+        .map((r) => ({
+          id: r.id,
+          kind: r.kind,
+          name: r.name,
+          uri: r.uri,
+          metaJson: r.metaJson,
+        })),
+    };
+  }
+
+  const accessible = opts.resources.filter(
+    (r) => !r.projectId || r.projectId === opts.project.id
+  );
+  const directById = accessible.find((r) => r.id === target || r.slug === target);
+  const resolved = directById
+    ? { resource: directById }
+    : resolveWorkspaceResourceByUri(target, accessible);
+
+  if (!resolved) {
+    const suggestions = suggestClosestResourceUris(
+      target.startsWith('res://') ? target : `res://vector/${target}`,
+      accessible.filter((r) => !r.deprecated)
+    );
+    return {
+      ok: false,
+      error: `Resource "${target}" not found in workspace or project library.`,
+      ...(suggestions.length > 0 ? { suggestions } : {}),
+    };
+  }
+
+  const res = resolved.resource;
+  const meta = res.metaJson;
+  const rowCap = Math.min(30, Math.max(1, Number(opts.maxRows) || 20));
+
+  if (meta.kind === 'icon-pack') {
+    const filterQ = (opts.iconFilter || resolved.iconName || '').trim().toLowerCase();
+    const filteredNames = filterQ
+      ? meta.iconNames.filter((n) => n.toLowerCase().includes(filterQ))
+      : meta.iconNames;
+    const iconUris = filteredNames.map((n) => buildIconPackSymbolUri(res.slug, n));
+    const svgs: Record<string, string> = {};
+    const iconsMap = meta.icons || {};
+    for (const name of filteredNames.slice(0, 24)) {
+      if (iconsMap[name]) {
+        svgs[buildIconPackSymbolUri(res.slug, name)] = iconsMap[name]!;
+      }
+    }
+    return {
+      ok: true,
+      type: 'resource' as const,
+      id: res.id,
+      kind: res.kind,
+      name: res.name,
+      uri: res.uri,
+      iconCount: meta.iconCount,
+      iconUris,
+      svgs,
+    };
+  }
+
+  const casEntry = await getCasBlobBuffer(res.sha256).catch(() => null);
+  const utf8Text =
+    casEntry && casEntry.buffer.byteLength <= 512 * 1024
+      ? casEntry.buffer.toString('utf8')
+      : res.inlinePreviewText || '';
+
+  if (meta.kind === 'component') {
+    const expandedHtml = expandComponentResourceForCanvas(res, utf8Text);
+    return {
+      ok: true,
+      type: 'resource' as const,
+      id: res.id,
+      kind: res.kind,
+      name: res.name,
+      uri: res.uri,
+      sha256: res.sha256,
+      slots: meta.slots,
+      consumedTokens: meta.consumedTokens,
+      hasScript: meta.hasScript,
+      expandedHtml,
+    };
+  }
+
+  if (meta.kind === 'dataset') {
+    let rows: Array<Record<string, unknown>> = meta.sampleRows;
+    if (utf8Text.trim()) {
+      if (meta.sourceFormat === 'json') {
+        try {
+          const parsed = JSON.parse(utf8Text) as unknown;
+          const arr = Array.isArray(parsed)
+            ? parsed
+            : parsed && typeof parsed === 'object' && Array.isArray((parsed as { data?: unknown[] }).data)
+              ? (parsed as { data: unknown[] }).data
+              : parsed && typeof parsed === 'object' && Array.isArray((parsed as { items?: unknown[] }).items)
+                ? (parsed as { items: unknown[] }).items
+                : [];
+          if (arr.length > 0) {
+            rows = arr
+              .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object'))
+              .slice(0, rowCap);
+          }
+        } catch {
+          // fallback to sampleRows
+        }
+      } else {
+        const csvRows = parseCsvRowsPreview(utf8Text, rowCap);
+        if (csvRows.length > 0) rows = csvRows;
+      }
+    }
+    return {
+      ok: true,
+      type: 'resource' as const,
+      id: res.id,
+      kind: res.kind,
+      name: res.name,
+      uri: res.uri,
+      format: meta.sourceFormat,
+      rowCount: meta.rowCount,
+      columns: meta.columns,
+      referencedResourceUris: meta.referencedResourceUris,
+      rows,
+    };
+  }
+
+  if (meta.kind === 'glossary' || meta.kind === 'skill' || meta.kind === 'checklist') {
+    return {
+      ok: true,
+      type: 'resource' as const,
+      id: res.id,
+      kind: res.kind,
+      name: res.name,
+      uri: res.uri,
+      metaJson: meta,
+      markdown: utf8Text.slice(0, 16_000),
+    };
+  }
+
+  if (meta.kind === 'stencil') {
+    let stencilModules: Array<{
+      name: string;
+      elementCount: number;
+      approxWidth: number;
+      approxHeight: number;
+      labels: string[];
+    }> = [];
+    if (utf8Text.trim()) {
+      try {
+        const parsed = JSON.parse(utf8Text) as {
+          libraryItems?: Array<{
+            name?: string;
+            elements?: Array<{
+              x?: number;
+              y?: number;
+              width?: number;
+              height?: number;
+              text?: string;
+            }>;
+          }>;
+        };
+        const libItems = Array.isArray(parsed.libraryItems) ? parsed.libraryItems : [];
+        stencilModules = libItems.slice(0, 16).map((item, idx) => {
+          const els = Array.isArray(item.elements) ? item.elements : [];
+          let minX = Infinity;
+          let minY = Infinity;
+          let maxX = -Infinity;
+          let maxY = -Infinity;
+          const labels: string[] = [];
+          for (const el of els) {
+            const x = Number(el.x) || 0;
+            const y = Number(el.y) || 0;
+            const w = Math.max(0, Number(el.width) || 0);
+            const h = Math.max(0, Number(el.height) || 0);
+            if (x < minX) minX = x;
+            if (y < minY) minY = y;
+            if (x + w > maxX) maxX = x + w;
+            if (y + h > maxY) maxY = y + h;
+            if (typeof el.text === 'string' && el.text.trim()) {
+              labels.push(el.text.trim().slice(0, 40));
+            }
+          }
+          return {
+            name: item.name || meta.itemNames[idx] || `Module ${idx + 1}`,
+            elementCount: els.length,
+            approxWidth: Number.isFinite(maxX - minX) ? Math.round(maxX - minX) : 320,
+            approxHeight: Number.isFinite(maxY - minY) ? Math.round(maxY - minY) : 180,
+            labels: labels.slice(0, 10),
+          };
+        });
+      } catch {
+        // ignore malformed stencil preview
+      }
+    }
+    return {
+      ok: true,
+      type: 'resource' as const,
+      id: res.id,
+      kind: res.kind,
+      name: res.name,
+      uri: res.uri,
+      metaJson: meta,
+      stencilModules,
+    };
+  }
+
+  return {
+    ok: true,
+    type: 'resource' as const,
+    id: res.id,
+    kind: res.kind,
+    name: res.name,
+    uri: res.uri,
+    sha256: res.sha256,
+    mimeType: res.mimeType,
+    byteSize: res.byteSize,
+    licenseType: res.licenseType,
+    metaJson: meta,
+    ...(meta.kind === 'vector' || meta.kind === 'template' || meta.kind === 'motion'
+      ? { contentPreview: utf8Text.slice(0, 12_000) }
+      : {}),
+  };
+}
+
+export interface BindProjectResourcesToolArgs {
+  brandKitId?: string | null;
+  addResourceUris?: string[];
+  removeResourceUris?: string[];
+  replaceResourceUris?: string[];
+  applyBrandKitDesignSystem?: boolean;
+}
+
+export type BindProjectResourcesResult =
+  | {
+      ok: true;
+      brandKitId: string | null;
+      brandKitName?: string;
+      designSystemSlug?: string;
+      boundResourceUris: string[];
+      warnings?: string[];
+    }
+  | {
+      ok: false;
+      error: string;
+    };
+
+export function executeBindProjectResourcesTool(opts: {
+  args: BindProjectResourcesToolArgs;
+  project: ProjectRecord;
+  resources: readonly WorkspaceResourceRecord[];
+  brandKits: readonly WorkspaceBrandKitRecord[];
+  onSwitchDesignSystemSlug?: (nextDsSlug: string) => void;
+}): BindProjectResourcesResult {
+  const { args, project, resources, brandKits, onSwitchDesignSystemSlug } = opts;
+  const accessible = resources.filter((r) => !r.projectId || r.projectId === project.id);
+  const warnings: string[] = [];
+  let appliedKit: WorkspaceBrandKitRecord | null = null;
+
+  if (args.brandKitId !== undefined) {
+    if (args.brandKitId === null || args.brandKitId.trim() === '') {
+      project.productGraph.brandKitId = undefined;
+    } else {
+      const kitQ = args.brandKitId.trim();
+      const foundKit = brandKits.find(
+        (k) =>
+          k.id === kitQ ||
+          k.slug === kitQ ||
+          k.name.toLowerCase() === kitQ.toLowerCase()
+      );
+      if (!foundKit) {
+        return {
+          ok: false,
+          error: `Brand Kit "${kitQ}" not found. Available Brand Kits: ${
+            brandKits.map((k) => `${k.name} (id=${k.id})`).join(', ') || 'none'
+          }`,
+        };
+      }
+      project.productGraph.brandKitId = foundKit.id;
+      appliedKit = foundKit;
+      if (args.applyBrandKitDesignSystem !== false && foundKit.designSystemSlug) {
+        onSwitchDesignSystemSlug?.(foundKit.designSystemSlug);
+      }
+    }
+  }
+
+  const currentSet = new Set<string>(
+    Array.isArray(args.replaceResourceUris)
+      ? []
+      : project.productGraph.boundResourceUris || []
+  );
+
+  const incomingToAdd = [
+    ...(Array.isArray(args.replaceResourceUris) ? args.replaceResourceUris : []),
+    ...(Array.isArray(args.addResourceUris) ? args.addResourceUris : []),
+  ];
+
+  for (const rawUri of incomingToAdd) {
+    const trimmed = (rawUri || '').trim();
+    if (!trimmed) continue;
+    const hit = resolveWorkspaceResourceByUri(trimmed, accessible);
+    if (!hit) {
+      const suggestions = suggestClosestResourceUris(trimmed, accessible);
+      warnings.push(
+        `Resource URI "${trimmed}" not found.${
+          suggestions.length > 0 ? ` Did you mean: ${suggestions.join(', ')}?` : ''
+        }`
+      );
+      continue;
+    }
+    currentSet.add(hit.resource.uri);
+  }
+
+  for (const rawRemove of args.removeResourceUris || []) {
+    const trimmed = (rawRemove || '').trim();
+    if (!trimmed) continue;
+    currentSet.delete(trimmed);
+    const hit = resolveWorkspaceResourceByUri(trimmed, accessible);
+    if (hit) currentSet.delete(hit.resource.uri);
+  }
+
+  project.productGraph.boundResourceUris = Array.from(currentSet);
+
+  return {
+    ok: true,
+    brandKitId: project.productGraph.brandKitId || null,
+    ...(appliedKit
+      ? { brandKitName: appliedKit.name, designSystemSlug: project.productGraph.designSystemSlug }
+      : {}),
+    boundResourceUris: project.productGraph.boundResourceUris,
+    ...(warnings.length > 0 ? { warnings } : {}),
+  };
+}

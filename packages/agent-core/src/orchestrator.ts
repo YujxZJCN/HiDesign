@@ -74,15 +74,33 @@ import {
   type SketchTextAlign,
   type SketchVerticalAlign,
   type StageActionProposal,
+  buildSnapshotResourceLock,
   dehydrateBrandAssetDataUrlsForPrompt,
   formatBrandAssetsForAgentPrompt,
   rehydrateBrandAssetUrisInHtml,
+  validateResourceUrisInPrototypeHtml,
+  WORKSPACE_RESOURCE_KINDS,
+  type DesignSystemLinkedResources,
   type StageMode,
   type TensionCard,
   type VersionActorInfo,
   type WorkspaceBrandAssetRecord,
+  type WorkspaceBrandKitRecord,
+  type WorkspaceResourceRecord,
 } from '@hidesign/shared';
-import { listWorkspaceBrandAssets } from '@hidesign/db';
+import {
+  listWorkspaceBrandAssets,
+  listWorkspaceBrandKits,
+  listWorkspaceResources,
+} from '@hidesign/db';
+import {
+  buildProgressiveResourceAgentPrompt,
+  CROSS_STAGE_RESOURCE_TOOLS,
+  executeBindProjectResourcesTool,
+  executeInspectResourceTool,
+  executeSearchResourcesTool,
+  formatMentionedResourceContextNote,
+} from './resourceAgentContext';
 export { countSketchScreenFrames, sanitizeSketchLabel };
 import {
   buildDesignSystemPromptContext,
@@ -1166,7 +1184,11 @@ export function resolveIdeaDesignSystemAnchorPolicy(opts: {
   return { deferAnchor: false };
 }
 
-export function getAllowedToolsForStage(stage: StageMode): string[] {
+export function getAllowedToolsForStage(
+  stage: StageMode,
+  opts?: { includeResourceTools?: boolean }
+): string[] {
+  const extra = opts?.includeResourceTools ? [...CROSS_STAGE_RESOURCE_TOOLS] : [];
   if (stage === 'idea') {
     return [
       'update_product_graph',
@@ -1176,6 +1198,7 @@ export function getAllowedToolsForStage(stage: StageMode): string[] {
       'resolve_critiques',
       'emit_genui_decision',
       'propose_stage_action',
+      ...extra,
     ];
   }
   if (stage === 'sketch') {
@@ -1186,6 +1209,7 @@ export function getAllowedToolsForStage(stage: StageMode): string[] {
       'resolve_critiques',
       'emit_genui_decision',
       'propose_stage_action',
+      ...extra,
     ];
   }
   return [
@@ -1201,6 +1225,7 @@ export function getAllowedToolsForStage(stage: StageMode): string[] {
     'resolve_comments',
     'emit_genui_decision',
     'propose_stage_action',
+    ...extra,
   ];
 }
 
@@ -2550,7 +2575,10 @@ function collectSandboxBlockedAssetWarnings(
 export function auditPrototypeHtml(
   rawInputHtml: string,
   existingFiles: Record<string, string> | string[] = {},
-  options?: { allowExternalAssets?: boolean }
+  options?: {
+    allowExternalAssets?: boolean;
+    workspaceResources?: readonly WorkspaceResourceRecord[];
+  }
 ): PrototypeHtmlAuditResult {
   const html = normalizeAuditStyleImportsInHtml(rawInputHtml);
   const warnings: string[] = [];
@@ -2744,10 +2772,19 @@ export function auditPrototypeHtml(
     );
   }
 
-  // 3b. Check strict sandbox CSP external asset compatibility & unresolved brand-asset:// URIs
+  // 3b. Check strict sandbox CSP external asset compatibility & unresolved brand-asset:// / res:// URIs
   warnings.push(
     ...collectSandboxBlockedAssetWarnings(sanitizedHtml, Boolean(options?.allowExternalAssets))
   );
+  if (options?.workspaceResources) {
+    const resIssues = validateResourceUrisInPrototypeHtml(
+      sanitizedHtml,
+      options.workspaceResources
+    );
+    for (const issue of resIssues) {
+      warnings.push(issue.message);
+    }
+  }
 
   // 4. Deterministic Anti-AI-Slop & visual craft check
   const antiSlopFindings = lintPrototypeAntiSlop(sanitizedHtml);
@@ -4025,6 +4062,7 @@ export interface AgentCreateDesignSystemInput {
   fontDisplay?: string | null;
   fontBody?: string | null;
   designMd?: string | null;
+  linkedResources?: DesignSystemLinkedResources | null;
   applyToProject?: boolean | null;
 }
 
@@ -4045,6 +4083,7 @@ export interface AgentUpdateDesignSystemInput {
   fontDisplay?: string | null;
   fontBody?: string | null;
   designMd?: string | null;
+  linkedResources?: DesignSystemLinkedResources | null;
   applyToProject?: boolean | null;
 }
 
@@ -4099,6 +4138,7 @@ export async function executeCreateDesignSystemTool(
         fontDisplay: input.fontDisplay ?? undefined,
         fontBody: input.fontBody ?? undefined,
         designMd: input.designMd ?? undefined,
+        ...(input.linkedResources ? { linkedResources: input.linkedResources } : {}),
         skipLlmEnrichment: true,
       },
       project.workspaceId
@@ -4227,6 +4267,7 @@ export async function executeUpdateDesignSystemTool(
         fontDisplay: input.fontDisplay ?? undefined,
         fontBody: input.fontBody ?? undefined,
         designMd: input.designMd ?? undefined,
+        ...(input.linkedResources !== undefined ? { linkedResources: input.linkedResources || undefined } : {}),
       },
       project.workspaceId
     );
@@ -4475,6 +4516,12 @@ export function getStreamingToolStartLabel(
       return isEn ? 'Resolving design review items...' : '正在同步审查意见状态...';
     case 'resolve_comments':
       return isEn ? 'Resolving canvas comments...' : '正在同步画布批注状态...';
+    case 'search_resources':
+      return isEn ? 'Searching workspace design resources...' : '正在检索设计资源库...';
+    case 'inspect_resource':
+      return isEn ? 'Inspecting design resource details...' : '正在读取设计资源详情...';
+    case 'bind_project_resources':
+      return isEn ? 'Binding project Brand Kit & resources...' : '正在挂载项目品牌套装与资源...';
     default:
       return isEn ? 'Running design tool...' : '正在执行设计工具...';
   }
@@ -4705,7 +4752,16 @@ export async function streamCloudDesignAgent(
   const initialDsLabel = isCustomInitialSlug
     ? '自定义规范'
     : (next.productGraph.designSystemSlug || '').trim() || '默认规范';
-  const [dsBundle, stageSkills, craftGuide, templateGuide, assetCatalog, workspaceBrandAssets] =
+  const [
+    dsBundle,
+    stageSkills,
+    craftGuide,
+    templateGuide,
+    assetCatalog,
+    workspaceBrandAssets,
+    workspaceResources,
+    workspaceBrandKits,
+  ] =
     await runToolStep(
       'load_context',
       stage === 'idea'
@@ -4732,14 +4788,19 @@ export async function streamCloudDesignAgent(
                   ? resolvedSketchStyleSlug
                   : next.productGraph.prototypeTemplateSlug
               ),
-          stage === 'idea'
-            ? loadAssetCatalog(next.workspaceId).catch(() => null)
-            : Promise.resolve(null),
+          loadAssetCatalog(next.workspaceId).catch(() => null),
           stage === 'prototype'
             ? listWorkspaceBrandAssets(next.workspaceId || 'ws-demo').catch(
                 () => [] as WorkspaceBrandAssetRecord[]
               )
             : Promise.resolve([] as WorkspaceBrandAssetRecord[]),
+          listWorkspaceResources({
+            workspaceId: next.workspaceId || 'ws-demo',
+            projectId: next.id,
+          }).catch(() => [] as WorkspaceResourceRecord[]),
+          listWorkspaceBrandKits(next.workspaceId || 'ws-demo').catch(
+            () => [] as WorkspaceBrandKitRecord[]
+          ),
         ]),
       isCustomInitialSlug || !next.productGraph.designSystemSlug
         ? 'DESIGN.md'
@@ -4790,6 +4851,14 @@ export async function streamCloudDesignAgent(
             }
             if (c.kind === 'sketch' && sketchSummary) {
               return `- Referenced Sketch Canvas (${c.label}):\n${sketchSummary}`;
+            }
+            if (c.kind === 'brand-kit' || c.kind === 'resource') {
+              return formatMentionedResourceContextNote(
+                c,
+                workspaceResources,
+                workspaceBrandKits,
+                stage
+              );
             }
             return `- [${c.kind}] ${c.label}: ${c.value}`;
           })
@@ -5128,6 +5197,19 @@ export async function streamCloudDesignAgent(
       stage === 'prototype' && workspaceBrandAssets.length > 0
         ? formatBrandAssetsForAgentPrompt(workspaceBrandAssets)
         : '',
+      (() => {
+        const activeDsCatalogItem =
+          assetCatalog?.designSystems.find((d) => d.slug === next.productGraph.designSystemSlug) ||
+          null;
+        return buildProgressiveResourceAgentPrompt({
+          project: next,
+          stage,
+          resources: workspaceResources,
+          brandKits: workspaceBrandKits,
+          activeDesignSystem: activeDsCatalogItem,
+          contextRefs: request.contextRefs,
+        }).combinedPrompt;
+      })(),
       stageSpecificRules,
     ]
       .filter(Boolean)
@@ -5483,6 +5565,17 @@ export async function streamCloudDesignAgent(
                 .string()
                 .nullish()
                 .describe('Optional CSS font-family stack for body copy'),
+              linkedResources: z
+                .object({
+                  fontDisplayUri: z.string().optional().describe('Optional workspace custom heading font URI e.g. res://font/brand-display'),
+                  fontBodyUri: z.string().optional().describe('Optional workspace custom body font URI e.g. res://font/brand-sans'),
+                  fontMonoUri: z.string().optional().describe('Optional workspace custom monospace font URI'),
+                  logoUri: z.string().optional().describe('Optional workspace official logo URI e.g. res://vector/brand-logo'),
+                  iconPackUris: z.array(z.string()).optional().describe('Optional workspace icon-pack URIs e.g. ["res://icon-pack/shop"]'),
+                  brandKitId: z.string().optional(),
+                })
+                .nullish()
+                .describe('Optional bindings linking existing workspace fonts, dual-polarity logos, and icon packs directly into this design system'),
               designMd: z
                 .string()
                 .nullish()
@@ -5572,6 +5665,17 @@ export async function streamCloudDesignAgent(
               ),
               fontDisplay: z.string().nullish(),
               fontBody: z.string().nullish(),
+              linkedResources: z
+                .object({
+                  fontDisplayUri: z.string().optional(),
+                  fontBodyUri: z.string().optional(),
+                  fontMonoUri: z.string().optional(),
+                  logoUri: z.string().optional(),
+                  iconPackUris: z.array(z.string()).optional(),
+                  brandKitId: z.string().optional(),
+                })
+                .nullish()
+                .describe('Optional updated workspace font / logo / icon-pack resource bindings'),
               designMd: z
                 .string()
                 .nullish()
@@ -5969,6 +6073,7 @@ export async function streamCloudDesignAgent(
                       allowExternalAssets: Boolean(
                         next.productGraph.prototypeConfig?.allowExternalAssets
                       ),
+                      workspaceResources,
                     }
                   );
                   if (audit.syntaxError) {
@@ -5991,10 +6096,32 @@ export async function streamCloudDesignAgent(
                     actor,
                     runLocale
                   );
+                  if (next.versions.length > prevVerLen) {
+                    const backupSnap = next.versions[next.versions.length - 1];
+                    if (backupSnap && !backupSnap.resourceLock) {
+                      const backupLock = buildSnapshotResourceLock(
+                        backupSnap.content,
+                        workspaceResources,
+                        next.resourceLock
+                      );
+                      if (backupLock) backupSnap.resourceLock = backupLock;
+                    }
+                  }
                   if (!isBlankProject && !request.syncSource && !syncedWithUpstream) {
                     next.stageSync = prepareStageSyncBeforePrototypeMutation(next);
                   }
                   next.files[filePath] = finalHtml;
+                  const writeSnapshotLock = buildSnapshotResourceLock(
+                    finalHtml,
+                    workspaceResources,
+                    next.resourceLock
+                  );
+                  if (writeSnapshotLock) {
+                    next.resourceLock = {
+                      ...(next.resourceLock || {}),
+                      ...writeSnapshotLock,
+                    };
+                  }
                   next.activeScreenFilePath = filePath;
                   writtenScreensThisRun.add(filePath);
                   registerOrUpdateScreen(next, filePath, title, purpose);
@@ -6028,6 +6155,7 @@ export async function streamCloudDesignAgent(
                     label: primaryWriteLabel,
                     ...(writeSelfFixNote ? { note: writeSelfFixNote } : {}),
                     content: finalHtml,
+                    ...(writeSnapshotLock ? { resourceLock: writeSnapshotLock } : {}),
                     createdAt: new Date().toISOString(),
                     ...versionActorFields,
                   });
@@ -6198,6 +6326,7 @@ export async function streamCloudDesignAgent(
                       allowExternalAssets: Boolean(
                         next.productGraph.prototypeConfig?.allowExternalAssets
                       ),
+                      workspaceResources,
                     }
                   );
                   if (audit.syntaxError) {
@@ -6219,10 +6348,32 @@ export async function streamCloudDesignAgent(
                     actor,
                     runLocale
                   );
+                  if (next.versions.length > prevVerLen) {
+                    const backupSnap = next.versions[next.versions.length - 1];
+                    if (backupSnap && !backupSnap.resourceLock) {
+                      const backupLock = buildSnapshotResourceLock(
+                        backupSnap.content,
+                        workspaceResources,
+                        next.resourceLock
+                      );
+                      if (backupLock) backupSnap.resourceLock = backupLock;
+                    }
+                  }
                   if (!isBlankProject && !request.syncSource && !syncedWithUpstream) {
                     next.stageSync = prepareStageSyncBeforePrototypeMutation(next);
                   }
                   next.files[filePath] = audit.sanitizedHtml;
+                  const patchSnapshotLock = buildSnapshotResourceLock(
+                    audit.sanitizedHtml,
+                    workspaceResources,
+                    next.resourceLock
+                  );
+                  if (patchSnapshotLock) {
+                    next.resourceLock = {
+                      ...(next.resourceLock || {}),
+                      ...patchSnapshotLock,
+                    };
+                  }
                   writtenScreensThisRun.add(filePath);
                   if (isBlankProject || Boolean(request.syncSource) || Boolean(syncedWithUpstream)) {
                     next.stageSync = markPrototypeSynced(next, undefined, {
@@ -6254,6 +6405,7 @@ export async function streamCloudDesignAgent(
                     label: primaryPatchLabel,
                     ...(patchSelfFixNote ? { note: patchSelfFixNote } : {}),
                     content: audit.sanitizedHtml,
+                    ...(patchSnapshotLock ? { resourceLock: patchSnapshotLock } : {}),
                     createdAt: new Date().toISOString(),
                     ...versionActorFields,
                   });
@@ -6866,10 +7018,154 @@ export async function streamCloudDesignAgent(
               );
             },
           }),
+          search_resources: tool({
+            description:
+              'Search the Workspace Design Resource Library and Brand Kits across all 9 categories (font, vector, icon-pack, image, spritesheet, component, motion, audio, video-loop, dataset, glossary, stencil, template, skill, checklist) by keyword, category, dual-polarity logo support, or officialLocked flag.',
+            parameters: z.object({
+              query: z
+                .string()
+                .optional()
+                .describe('Optional search keyword matching resource name, res:// URI, font family, dataset columns, or glossary terms'),
+              kind: z
+                .enum(WORKSPACE_RESOURCE_KINDS as unknown as [string, ...string[]])
+                .optional()
+                .describe('Optional resource category filter'),
+              officialLocked: z
+                .boolean()
+                .optional()
+                .describe('Optional filter for official locked brand assets'),
+              polarity: z
+                .enum(['light', 'dark', 'dual'])
+                .optional()
+                .describe('Pass "dual" to filter vector logos with paired light/dark variants'),
+              limit: z.number().int().min(1).max(40).optional(),
+            }),
+            execute: async (args) =>
+              runToolStep(
+                'search_resources',
+                args.query
+                  ? `检索设计资源「${args.query}」`
+                  : args.kind
+                    ? `检索「${args.kind}」类别设计资源`
+                    : '检索空间设计资源目录',
+                async () =>
+                  executeSearchResourcesTool({
+                    args,
+                    project: next,
+                    resources: workspaceResources,
+                    brandKits: workspaceBrandKits,
+                    locale: runLocale,
+                  }),
+                args.query || args.kind
+              ),
+          }),
+          inspect_resource: tool({
+            description:
+              'Inspect full details of a Workspace Resource or Brand Kit on demand: list all icon URIs/SVGs inside an icon-pack, fetch exact expandable HTML/CSS/JS of a component, read first 20 rows & schema of a dataset, inspect Stage 2 stencil wireframe geometry, or read full skill/checklist/glossary Markdown.',
+            parameters: z.object({
+              uriOrId: z
+                .string()
+                .describe('Target resource URI (e.g. "res://icon-pack/shop", "res://component/top-nav", "res://dataset/products") or Brand Kit id/slug'),
+              iconFilter: z
+                .string()
+                .optional()
+                .describe('Optional icon name substring filter when inspecting an icon-pack'),
+              maxRows: z
+                .number()
+                .int()
+                .min(1)
+                .max(30)
+                .optional()
+                .describe('Max dataset rows to return (default 20)'),
+            }),
+            execute: async ({ uriOrId, iconFilter, maxRows }) =>
+              runToolStep(
+                'inspect_resource',
+                `查看设计资源详情（${uriOrId}）`,
+                () =>
+                  executeInspectResourceTool({
+                    uriOrId,
+                    iconFilter,
+                    maxRows,
+                    project: next,
+                    resources: workspaceResources,
+                    brandKits: workspaceBrandKits,
+                  }),
+                uriOrId
+              ),
+          }),
+          bind_project_resources: tool({
+            description:
+              'Mount or switch a Brand Kit (`brandKitId`) and/or bind/unbind specific `res://...` design resources (`addResourceUris`, `removeResourceUris`, `replaceResourceUris`) onto the active project across all stages.',
+            parameters: z.object({
+              brandKitId: z
+                .string()
+                .nullable()
+                .optional()
+                .describe('Brand Kit id, slug, or display name to mount onto this project (pass null to unmount)'),
+              addResourceUris: z
+                .array(z.string())
+                .optional()
+                .describe('List of res://... URIs to bind to this project'),
+              removeResourceUris: z
+                .array(z.string())
+                .optional()
+                .describe('List of res://... URIs to unbind from this project'),
+              replaceResourceUris: z
+                .array(z.string())
+                .optional()
+                .describe('Optional full replacement list of res://... URIs bound to this project'),
+              applyBrandKitDesignSystem: z
+                .boolean()
+                .optional()
+                .describe('When true (default), mounting a Brand Kit also switches the project designSystemSlug to the kit design system'),
+            }),
+            execute: async (args) =>
+              runToolStep(
+                'bind_project_resources',
+                args.brandKitId
+                  ? `挂载品牌套装（${args.brandKitId}）`
+                  : '更新项目挂载资源',
+                async () => {
+                  const res = executeBindProjectResourcesTool({
+                    args,
+                    project: next,
+                    resources: workspaceResources,
+                    brandKits: workspaceBrandKits,
+                    onSwitchDesignSystemSlug: (nextDsSlug) => {
+                      if (next.productGraph.designSystemSlug !== nextDsSlug) {
+                        next.stageSync = prepareStageSyncBeforeDesignSystemMutation(
+                          next,
+                          nextDsSlug
+                        );
+                        next.productGraph.designSystemSlug = nextDsSlug;
+                        next.productGraph.designSystemLocked = true;
+                        next.productGraph.tweaks = {
+                          densityScale: next.productGraph.tweaks.densityScale,
+                          fontMood: 'design-system',
+                          darkMode: false,
+                          themePolarity: 'auto',
+                        };
+                      }
+                    },
+                  });
+                  if (res.ok) {
+                    actionsTaken.push(
+                      res.brandKitName
+                        ? `挂载品牌套装「${res.brandKitName}」`
+                        : `更新项目挂载资源（${res.boundResourceUris.length} 项）`
+                    );
+                    emit({ type: 'project_update', project: next });
+                  }
+                  return res;
+                },
+                args.brandKitId || undefined
+              ),
+          }),
       };
 
       // Strictly scope available tools to the user's current stage so the Agent NEVER jumps ahead uninvited
-      const allowed = new Set(getAllowedToolsForStage(stage));
+      const allowed = new Set(getAllowedToolsForStage(stage, { includeResourceTools: true }));
       const scoped: Record<string, (typeof allTools)[keyof typeof allTools]> = {};
       for (const [k, v] of Object.entries(allTools)) {
         if (allowed.has(k)) {
@@ -6941,7 +7237,10 @@ export async function streamCloudDesignAgent(
         name,
         description: t.description || name,
         parameters: t.parameters as z.ZodTypeAny,
-        readOnly: name === 'read_html',
+        readOnly:
+          name === 'read_html' ||
+          name === 'search_resources' ||
+          name === 'inspect_resource',
         destructive: name === 'delete_html',
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         execute: (args: any) => (t.execute as (a: any, ctx?: any) => Promise<unknown>)(args, {}),

@@ -98,6 +98,17 @@ export interface RenderedWebsiteCapture {
   stylesheetsCount: number;
   cssVarsCount: number;
   resolvedCssVars: Record<string, string>;
+  domSvgs?: Array<{
+    svg: string;
+    inHeader: boolean;
+    hint: string;
+    width: number;
+    height: number;
+  }>;
+  fontFaceDecls?: Array<{
+    family: string;
+    url: string;
+  }>;
   visibleTextLength: number;
   visibleElementCount: number;
   screenshotPng?: Buffer;
@@ -1465,6 +1476,70 @@ const IN_PAGE_VISUAL_INSPECTOR_EXPR = `(() => {
 
   const bodyTextColorParsed = parseColor(bodyStyle.color);
 
+  const domSvgs = [];
+  try {
+    const svgNodes = document.querySelectorAll('svg');
+    for (let si = 0; si < Math.min(svgNodes.length, 45); si += 1) {
+      const svgEl = svgNodes[si];
+      if (!svgEl) continue;
+      const outer = svgEl.outerHTML || '';
+      if (!outer || outer.length > 48000 || outer.length < 32) continue;
+      const rect = svgEl.getBoundingClientRect();
+      const inHeader = Boolean(svgEl.closest && svgEl.closest('header, nav, [role="banner"], [class*="logo" i], [id*="logo" i]'));
+      const parentA = svgEl.closest ? svgEl.closest('a, button') : null;
+      const hint = [
+        svgEl.getAttribute('aria-label') || '',
+        svgEl.getAttribute('data-icon') || '',
+        svgEl.getAttribute('id') || '',
+        typeof svgEl.className === 'object' ? (svgEl.className.baseVal || '') : (svgEl.getAttribute('class') || ''),
+        parentA ? (parentA.getAttribute('aria-label') || parentA.getAttribute('class') || '') : '',
+      ].filter(Boolean).join(' ').slice(0, 120);
+      domSvgs.push({
+        svg: outer,
+        inHeader,
+        hint,
+        width: Math.round(rect.width || 0),
+        height: Math.round(rect.height || 0),
+      });
+    }
+  } catch {}
+
+  const fontFaceDecls = [];
+  try {
+    const seenFf = new Set();
+    const scanFfRules = (rules, depth) => {
+      if (!rules || depth > 4 || fontFaceDecls.length >= 8) return;
+      for (let i = 0; i < Math.min(rules.length, 2000); i += 1) {
+        const r = rules[i];
+        if (!r) continue;
+        if (r.styleSheet) {
+          try { scanFfRules(r.styleSheet.cssRules, depth + 1); } catch {}
+          continue;
+        }
+        if (r.cssRules) {
+          try { scanFfRules(r.cssRules, depth + 1); } catch {}
+          continue;
+        }
+        if (r.type === 5 && r.style) {
+          const fam = (r.style.getPropertyValue('font-family') || '').replace(/["']/g, '').trim();
+          const src = r.style.getPropertyValue('src') || r.cssText || '';
+          const um = src.match(/url\\(\\s*["']?([^"')]+?\\.(?:woff2|woff|ttf|otf)(?:\\?[^"')]*)?)["']?\\s*\\)/i);
+          if (fam && um && um[1]) {
+            const abs = new URL(um[1], location.href).href;
+            const key = fam.toLowerCase() + '::' + abs;
+            if (!seenFf.has(key)) {
+              seenFf.add(key);
+              fontFaceDecls.push({ family: fam.slice(0, 64), url: abs });
+            }
+          }
+        }
+      }
+    };
+    for (let s = 0; s < Math.min(document.styleSheets ? document.styleSheets.length : 0, 25); s += 1) {
+      try { scanFfRules(document.styleSheets[s].cssRules, 0); } catch {}
+    }
+  } catch {}
+
   return {
     finalUrl: location.href,
     pageTitle: (document.title || '').trim().slice(0, 140) || undefined,
@@ -1493,6 +1568,8 @@ const IN_PAGE_VISUAL_INSPECTOR_EXPR = `(() => {
     stylesheetsCount,
     cssVarsCount,
     resolvedCssVars,
+    domSvgs,
+    fontFaceDecls,
     visibleTextLength,
     visibleElementCount,
   };

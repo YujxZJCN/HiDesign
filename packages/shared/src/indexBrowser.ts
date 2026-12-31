@@ -6,6 +6,8 @@ import type { UiLocale } from './i18nRuntime';
 import type {
   DesignSystemLinkedResources,
   ResourceLicenseType,
+  WorkspaceBrandKitRecord,
+  WorkspaceResourceRecord,
 } from './resourceLibrary';
 import type {
   SketchArrowhead,
@@ -1029,12 +1031,50 @@ export interface UpdateCustomDesignSystemRequest {
   tokensCss?: string;
 }
 
+export interface WebsiteDetectedSvgAsset {
+  name: string;
+  svg: string;
+  viewBox?: string;
+}
+
+export interface WebsiteDetectedWebFontAsset {
+  family: string;
+  url?: string;
+  format?: string;
+}
+
+export interface WebsiteDetectedBrandAssets {
+  logoSvg?: WebsiteDetectedSvgAsset;
+  icons: WebsiteDetectedSvgAsset[];
+  webFonts: WebsiteDetectedWebFontAsset[];
+}
+
 export interface ExtractWebsiteDesignSystemRequest {
   url: string;
   name?: string;
   category?: string;
   /** When true, returns extracted draft + evidence without persisting */
   previewOnly?: boolean;
+  /** When true (and previewOnly is false), also persists detected SVG Logo, SVG icon-pack, WebFont, and a draft Brand Kit tagged internal-demo */
+  saveAsBrandKit?: boolean;
+  /** Optional user token edits applied from the preview modal before saving */
+  draftOverrides?: Partial<
+    Pick<
+      WebsiteDesignExtractionDraft,
+      | 'name'
+      | 'category'
+      | 'description'
+      | 'accentColor'
+      | 'bgColor'
+      | 'surfaceColor'
+      | 'inkColor'
+      | 'mutedColor'
+      | 'borderColor'
+      | 'radiusPx'
+      | 'tokensCss'
+      | 'designMd'
+    >
+  >;
   /** When true (default), enriches DESIGN.md & naming with configured workspace model if available */
   useAiEnhancement?: boolean;
   byok?: ByokProviderConfig;
@@ -1054,6 +1094,8 @@ export interface WebsiteDesignExtractionEvidence {
   detectedFonts: string[];
   detectedColors: string[];
   detectedRadiiPx: number[];
+  /** Candidate brand SVG logo, recurring SVG icons, and @font-face WebFont URLs discovered on the page */
+  detectedAssets?: WebsiteDetectedBrandAssets;
   llmEnhanced: boolean;
   /** How the page was analyzed: real headless browser rendering vs static HTML/CSS fetch */
   captureMode?: 'browser' | 'static';
@@ -1093,6 +1135,8 @@ export interface ExtractWebsiteDesignSystemResponse {
   previewSpecimenHtml?: string;
   designSystem?: DesignSystemCatalogItem;
   catalog?: AssetCatalog;
+  createdBrandKit?: WorkspaceBrandKitRecord;
+  createdResources?: WorkspaceResourceRecord[];
 }
 
 export type ImportDesignSystemFormat =

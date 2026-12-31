@@ -1,5 +1,10 @@
 import { generateText } from 'ai';
 import {
+  createWorkspaceResource,
+  sanitizeBrandSvgMarkup,
+  upsertWorkspaceBrandKit,
+} from '@hidesign/db';
+import {
   buildCustomDesignTokensCss,
   buildCustomSpecimenHtml,
   computeContrastOnColor,
@@ -18,11 +23,17 @@ import {
   sanitizeCssFontStack,
   translateUiText,
   type DesignSystemCatalogItem,
+  type DesignSystemLinkedResources,
   type DesignSystemStyleMood,
   type ExtractWebsiteDesignSystemRequest,
   type UiLocale,
   type WebsiteDesignExtractionDraft,
   type WebsiteDesignExtractionEvidence,
+  type WebsiteDetectedBrandAssets,
+  type WebsiteDetectedSvgAsset,
+  type WebsiteDetectedWebFontAsset,
+  type WorkspaceBrandKitRecord,
+  type WorkspaceResourceRecord,
 } from '@hidesign/shared';
 import { createCustomDesignSystem, loadAssetCatalog } from './assetsLoader';
 import { generateLocalCliText } from './localCliRunner';
@@ -44,6 +55,234 @@ const MAX_HTML_BYTES = 1_500_000;
 const MAX_STYLESHEET_BYTES = 768_000;
 const MAX_STYLESHEETS = 10;
 const MAX_TOTAL_CSS_BYTES = 2_600_000;
+const MAX_EXTRACTED_WEBFONT_BYTES = 8 * 1024 * 1024;
+
+function slugifyExtractedAssetLabel(raw: string, fallback: string): string {
+  const clean = String(raw || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 32);
+  return clean || fallback;
+}
+
+function classifyAndSanitizeDetectedSvgs(
+  candidates: Array<{
+    svg: string;
+    inHeader: boolean;
+    hint: string;
+    width?: number;
+    height?: number;
+  }>,
+  hostname: string
+): { logoSvg?: WebsiteDetectedSvgAsset; icons: WebsiteDetectedSvgAsset[] } {
+  let logoSvg: WebsiteDetectedSvgAsset | undefined;
+  const icons: WebsiteDetectedSvgAsset[] = [];
+  const seenNormalizedBody = new Set<string>();
+  const usedIconNames = new Set<string>();
+
+  for (const cand of candidates) {
+    if (!cand.svg || cand.svg.length > 48_000 || cand.svg.length < 32) continue;
+    let sanitized = '';
+    try {
+      sanitized = sanitizeBrandSvgMarkup(cand.svg);
+    } catch {
+      continue;
+    }
+    if (!sanitized || !/<(?:path|rect|circle|polygon|polyline|line|ellipse|g)\b/i.test(sanitized)) {
+      continue;
+    }
+    const vbMatch = sanitized.match(/\bviewBox\s*=\s*["']([^"']+)["']/i);
+    const viewBox = vbMatch?.[1]?.trim();
+    let vbW = cand.width || 0;
+    let vbH = cand.height || 0;
+    if (viewBox) {
+      const nums = viewBox
+        .split(/[\s,]+/)
+        .map((n) => Number(n))
+        .filter((n) => Number.isFinite(n));
+      if (nums.length === 4 && nums[2]! > 0 && nums[3]! > 0) {
+        if (!vbW) vbW = nums[2]!;
+        if (!vbH) vbH = nums[3]!;
+      }
+    }
+    const normFingerprint = sanitized
+      .replace(/\s+/g, ' ')
+      .replace(/^<svg\b[^>]*>/i, '')
+      .replace(/<\/svg>$/i, '')
+      .trim();
+    if (!normFingerprint || seenNormalizedBody.has(normFingerprint)) continue;
+
+    const hintLow = (cand.hint || '').toLowerCase();
+    const looksLikeLogo =
+      !logoSvg &&
+      (/logo|brand|wordmark|logotype|site-mark/.test(hintLow) ||
+        (cand.inHeader && ((vbW > 0 && vbH > 0 && vbW / vbH >= 1.35) || vbW >= 72)));
+
+    if (looksLikeLogo) {
+      seenNormalizedBody.add(normFingerprint);
+      const brandLabel = hostname.replace(/^www\./i, '').split('.')[0] || 'Brand';
+      logoSvg = {
+        name: `${brandLabel.charAt(0).toUpperCase()}${brandLabel.slice(1)} Logo`,
+        svg: sanitized,
+        ...(viewBox ? { viewBox } : {}),
+      };
+      continue;
+    }
+
+    const isCompactIcon =
+      sanitized.length <= 10_000 &&
+      (vbW === 0 || (vbW <= 80 && vbH <= 80 && Math.abs(vbW - vbH) <= 24));
+    if (isCompactIcon && icons.length < 24) {
+      seenNormalizedBody.add(normFingerprint);
+      const hintToken =
+        hintLow.match(/(?:icon|lucide|heroicon|tabler|bi)[-_]([a-z0-9-]{2,24})/)?.[1] ||
+        hintLow
+          .split(/\s+/)
+          .map((t) => slugifyExtractedAssetLabel(t, ''))
+          .find((t) => t.length >= 2 && t.length <= 20 && !/^(svg|w|h|shrink|text|fill|stroke)/.test(t)) ||
+        `icon-${icons.length + 1}`;
+      let iconName = slugifyExtractedAssetLabel(hintToken, `icon-${icons.length + 1}`);
+      if (usedIconNames.has(iconName)) {
+        iconName = `${iconName}-${icons.length + 1}`;
+      }
+      usedIconNames.add(iconName);
+      icons.push({
+        name: iconName,
+        svg: sanitized,
+        ...(viewBox ? { viewBox } : {}),
+      });
+    }
+  }
+
+  return { ...(logoSvg ? { logoSvg } : {}), icons };
+}
+
+function extractFontFaceWebFontsFromCss(
+  cssList: readonly string[],
+  baseUrl: string
+): WebsiteDetectedWebFontAsset[] {
+  const out: WebsiteDetectedWebFontAsset[] = [];
+  const seen = new Set<string>();
+  const ffBlockRe = /@font-face\s*\{([^}]{10,2400})\}/gi;
+  for (const css of cssList) {
+    if (!css || !css.includes('@font-face')) continue;
+    ffBlockRe.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = ffBlockRe.exec(css)) !== null && out.length < 6) {
+      const body = m[1] || '';
+      const famM = body.match(/font-family\s*:\s*["']?([^;"'}\r\n]+)["']?/i);
+      const family = (famM?.[1] || '').replace(/["']/g, '').trim();
+      if (!family) continue;
+      const urlM = body.match(
+        /url\(\s*["']?([^"')]+?\.(woff2|woff|ttf|otf)(?:\?[^"')]*)?)["']?\s*\)/i
+      );
+      if (!urlM?.[1]) continue;
+      let resolvedUrl = '';
+      try {
+        const u = new URL(urlM[1].trim(), baseUrl);
+        if (u.protocol === 'http:' || u.protocol === 'https:') {
+          resolvedUrl = u.toString();
+        }
+      } catch {
+        continue;
+      }
+      if (!resolvedUrl) continue;
+      const key = `${family.toLowerCase()}::${resolvedUrl}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        family: family.slice(0, 64),
+        url: resolvedUrl,
+        format: (urlM[2] || 'woff2').toLowerCase(),
+      });
+    }
+  }
+  return out;
+}
+
+export function extractWebsiteBrandAssetsFromHtmlAndCss(opts: {
+  html: string;
+  stylesheets: readonly string[];
+  baseUrl: string;
+  hostname: string;
+}): WebsiteDetectedBrandAssets {
+  const { html, stylesheets, baseUrl, hostname } = opts;
+  const headerRanges: Array<[number, number]> = [];
+  const headerRe = /<(header|nav)\b[\s\S]*?<\/\1>/gi;
+  let hm: RegExpExecArray | null;
+  while ((hm = headerRe.exec(html)) !== null && headerRanges.length < 12) {
+    headerRanges.push([hm.index, hm.index + hm[0].length]);
+  }
+
+  const rawSvgs: Array<{ svg: string; inHeader: boolean; hint: string }> = [];
+  const svgRe = /<svg\b([^>]*)>[\s\S]*?<\/svg>/gi;
+  let sm: RegExpExecArray | null;
+  while ((sm = svgRe.exec(html)) !== null && rawSvgs.length < 50) {
+    const fullSvg = sm[0];
+    if (fullSvg.length > 48_000) continue;
+    const idx = sm.index;
+    const inHeader =
+      idx < 4500 || headerRanges.some(([start, end]) => idx >= start && idx <= end);
+    const contextBefore = html.slice(Math.max(0, idx - 180), idx);
+    const titleInner = fullSvg.match(/<title\b[^>]*>([^<]{1,48})<\/title>/i)?.[1] || '';
+    const hint = `${sm[1] || ''} ${titleInner} ${contextBefore.replace(/<[^>]+$/g, '')}`;
+    rawSvgs.push({ svg: fullSvg, inHeader, hint });
+  }
+
+  const inlineStyles: string[] = [];
+  const styleRe = /<style\b[^>]*>([\s\S]*?)<\/style>/gi;
+  let stm: RegExpExecArray | null;
+  while ((stm = styleRe.exec(html)) !== null && inlineStyles.length < 12) {
+    if (stm[1]?.includes('@font-face')) inlineStyles.push(stm[1]);
+  }
+
+  const { logoSvg, icons } = classifyAndSanitizeDetectedSvgs(rawSvgs, hostname);
+  const webFonts = extractFontFaceWebFontsFromCss([...inlineStyles, ...stylesheets], baseUrl);
+  return {
+    ...(logoSvg ? { logoSvg } : {}),
+    icons,
+    webFonts,
+  };
+}
+
+function buildSvgSpriteFromDetectedIcons(icons: readonly WebsiteDetectedSvgAsset[]): string {
+  const symbols = icons.map((ic) => {
+    const vb =
+      ic.viewBox ||
+      ic.svg.match(/\bviewBox\s*=\s*["']([^"']+)["']/i)?.[1] ||
+      '0 0 24 24';
+    const inner = ic.svg
+      .replace(/^<svg\b[^>]*>/i, '')
+      .replace(/<\/svg>\s*$/i, '')
+      .trim();
+    return `  <symbol id="${ic.name}" viewBox="${vb}">${inner}</symbol>`;
+  });
+  return `<svg xmlns="http://www.w3.org/2000/svg" style="display:none">\n${symbols.join('\n')}\n</svg>`;
+}
+
+async function readResponseBufferWithLimit(
+  res: Response,
+  maxBytes: number
+): Promise<Buffer | null> {
+  const reader = res.body?.getReader();
+  if (!reader) return null;
+  const chunks: Buffer[] = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) {
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return null;
+      }
+      chunks.push(Buffer.from(value));
+    }
+  }
+  return total > 0 ? Buffer.concat(chunks) : null;
+}
 
 const CSS_NAMED_COLORS: Record<string, string> = {
   white: '#ffffff',
@@ -1719,6 +1958,12 @@ export function analyzeWebsiteDesignSignals(opts: {
       detectedFonts,
       detectedColors,
       detectedRadiiPx,
+      detectedAssets: extractWebsiteBrandAssetsFromHtmlAndCss({
+        html: opts.html,
+        stylesheets: opts.stylesheets,
+        baseUrl: finalUrl,
+        hostname,
+      }),
       llmEnhanced: false,
       captureMode: 'static',
       screenshotAnalyzed: false,
@@ -2407,6 +2652,24 @@ export function analyzeRenderedWebsiteCapture(opts: {
       detectedFonts,
       detectedColors,
       detectedRadiiPx,
+      detectedAssets: (() => {
+        const { logoSvg, icons } = classifyAndSanitizeDetectedSvgs(
+          capture.domSvgs || [],
+          hostname
+        );
+        const webFonts: WebsiteDetectedWebFontAsset[] = (capture.fontFaceDecls || [])
+          .slice(0, 6)
+          .map((f) => ({
+            family: f.family,
+            url: f.url,
+            format: f.url.match(/\.(woff2|woff|ttf|otf)(?:$|\?)/i)?.[1]?.toLowerCase() || 'woff2',
+          }));
+        return {
+          ...(logoSvg ? { logoSvg } : {}),
+          icons,
+          webFonts,
+        };
+      })(),
       llmEnhanced: false,
       captureMode: 'browser',
       screenshotAnalyzed: Boolean(shotStats),
@@ -3029,6 +3292,25 @@ export async function extractDesignSystemFromWebsite(
     }
   }
 
+  if (input.draftOverrides) {
+    const ov = input.draftOverrides;
+    draft = {
+      ...draft,
+      ...(ov.name?.trim() ? { name: ov.name.trim() } : {}),
+      ...(ov.category?.trim() ? { category: ov.category.trim() } : {}),
+      ...(ov.description?.trim() ? { description: ov.description.trim() } : {}),
+      ...(ov.accentColor?.trim() ? { accentColor: ov.accentColor.trim() } : {}),
+      ...(ov.bgColor?.trim() ? { bgColor: ov.bgColor.trim() } : {}),
+      ...(ov.surfaceColor?.trim() ? { surfaceColor: ov.surfaceColor.trim() } : {}),
+      ...(ov.inkColor?.trim() ? { inkColor: ov.inkColor.trim() } : {}),
+      ...(ov.mutedColor?.trim() ? { mutedColor: ov.mutedColor.trim() } : {}),
+      ...(ov.borderColor?.trim() ? { borderColor: ov.borderColor.trim() } : {}),
+      ...(typeof ov.radiusPx === 'number' ? { radiusPx: ov.radiusPx } : {}),
+      ...(ov.tokensCss?.trim() ? { tokensCss: ov.tokensCss } : {}),
+      ...(ov.designMd?.trim() ? { designMd: ov.designMd } : {}),
+    };
+  }
+
   const previewSpecimenHtml = buildCustomSpecimenHtml({
     name: draft.name,
     category: draft.category,
@@ -3039,6 +3321,110 @@ export async function extractDesignSystemFromWebsite(
 
   if (input.previewOnly) {
     return { draft, evidence, previewSpecimenHtml };
+  }
+
+  const createdResources: WorkspaceResourceRecord[] = [];
+  let linkedResources: DesignSystemLinkedResources | undefined;
+
+  if (input.saveAsBrandKit) {
+    const detected = evidence.detectedAssets;
+    const licenseNote = `Extracted from ${evidence.finalUrl}`;
+    let logoUri: string | undefined;
+    const iconPackUris: string[] = [];
+    let fontDisplayUri: string | undefined;
+
+    if (detected?.logoSvg?.svg) {
+      try {
+        const logoRes = await createWorkspaceResource({
+          workspaceId,
+          kind: 'vector',
+          name: `${draft.name} Logo`,
+          slugHint: `${draft.slugHint || 'web'}-logo`,
+          mimeTypeHint: 'image/svg+xml',
+          textContent: detected.logoSvg.svg,
+          licenseType: 'internal-demo',
+          licenseNote,
+        });
+        createdResources.push(logoRes);
+        logoUri = logoRes.uri;
+      } catch {
+        // non-fatal if logo fails validation
+      }
+    }
+
+    if (detected?.icons && detected.icons.length > 0) {
+      try {
+        const spriteSvg = buildSvgSpriteFromDetectedIcons(detected.icons);
+        const packRes = await createWorkspaceResource({
+          workspaceId,
+          kind: 'icon-pack',
+          name: `${draft.name} Icons`,
+          slugHint: `${draft.slugHint || 'web'}-icons`,
+          mimeTypeHint: 'image/svg+xml',
+          textContent: spriteSvg,
+          licenseType: 'internal-demo',
+          licenseNote,
+        });
+        createdResources.push(packRes);
+        iconPackUris.push(packRes.uri);
+      } catch {
+        // non-fatal
+      }
+    }
+
+    if (detected?.webFonts && detected.webFonts.length > 0) {
+      const candidateFont = detected.webFonts[0]!;
+      if (candidateFont.url) {
+        try {
+          const { response: fontRes } = await safeFetchExternalUrl(candidateFont.url, {
+            label: '网页字体文件',
+            timeoutMs: 8_000,
+            ...opts?.guard,
+          });
+          if (fontRes.ok) {
+            const fontBuf = await readResponseBufferWithLimit(
+              fontRes,
+              MAX_EXTRACTED_WEBFONT_BYTES
+            );
+            if (fontBuf && fontBuf.byteLength >= 64) {
+              const fmt = candidateFont.format || 'woff2';
+              const mime =
+                fmt === 'woff'
+                  ? 'font/woff'
+                  : fmt === 'ttf'
+                    ? 'font/ttf'
+                    : fmt === 'otf'
+                      ? 'font/otf'
+                      : 'font/woff2';
+              const savedFont = await createWorkspaceResource({
+                workspaceId,
+                kind: 'font',
+                name: candidateFont.family || `${draft.name} Font`,
+                slugHint: `${draft.slugHint || 'web'}-font`,
+                mimeTypeHint: mime,
+                buffer: fontBuf,
+                licenseType: 'internal-demo',
+                licenseNote,
+              });
+              createdResources.push(savedFont);
+              fontDisplayUri = savedFont.uri;
+            }
+          } else {
+            await fontRes.body?.cancel().catch(() => undefined);
+          }
+        } catch {
+          // non-fatal: keep CSS font stack fallback if remote font blocks download
+        }
+      }
+    }
+
+    if (logoUri || iconPackUris.length > 0 || fontDisplayUri) {
+      linkedResources = {
+        ...(fontDisplayUri ? { fontDisplayUri } : {}),
+        ...(logoUri ? { logoUri } : {}),
+        ...(iconPackUris.length > 0 ? { iconPackUris } : {}),
+      };
+    }
   }
 
   const created = await createCustomDesignSystem(
@@ -3064,6 +3450,8 @@ export async function extractDesignSystemFromWebsite(
       radiusPx: draft.radiusPx,
       fontDisplay: draft.fontDisplay,
       fontBody: draft.fontBody,
+      ...(linkedResources ? { linkedResources } : {}),
+      ...(input.saveAsBrandKit ? { licenseType: 'internal-demo' } : {}),
       tokensCss: draft.tokensCss,
       designMd: draft.designMd,
       skipLlmEnrichment: true,
@@ -3072,6 +3460,27 @@ export async function extractDesignSystemFromWebsite(
     workspaceId
   );
 
+  let createdBrandKit: WorkspaceBrandKitRecord | undefined;
+  if (input.saveAsBrandKit) {
+    const kitResourceUris = [
+      linkedResources?.fontDisplayUri,
+      linkedResources?.logoUri,
+      ...(linkedResources?.iconPackUris || []),
+    ].filter((u): u is string => Boolean(u));
+    createdBrandKit = await upsertWorkspaceBrandKit({
+      workspaceId,
+      name: input.locale === 'en' ? `${created.name} Kit` : `${created.name} 品牌套装`,
+      slugHint: `${created.slug}-kit`,
+      description:
+        input.locale === 'en'
+          ? `Reference Brand Kit extracted from ${evidence.hostname} (internal demo)`
+          : `从 ${evidence.hostname} 提炼的参考品牌套装草稿（仅限内部演示）`,
+      designSystemSlug: created.slug,
+      resourceUris: kitResourceUris,
+      tags: ['internal-demo', 'url-extract'],
+    });
+  }
+
   const catalog = await loadAssetCatalog(workspaceId);
   return {
     draft,
@@ -3079,5 +3488,7 @@ export async function extractDesignSystemFromWebsite(
     previewSpecimenHtml,
     designSystem: created,
     catalog,
+    ...(createdBrandKit ? { createdBrandKit } : {}),
+    ...(createdResources.length > 0 ? { createdResources } : {}),
   };
 }
