@@ -1221,3 +1221,135 @@ export function buildResourcesFontFaceCss(
   }
   return blocks.join('\n');
 }
+
+export function summarizeResourceTechSpecs(
+  res: WorkspaceResourceRecord,
+  locale: 'zh' | 'en' = 'zh'
+): string {
+  const en = locale === 'en';
+  const m = res.metaJson;
+  switch (m.kind) {
+    case 'font':
+      return `${m.fontFamily} · ${m.fontWeight}${m.cjkCharCount > 0 ? (en ? ` · ${m.cjkCharCount} CJK` : ` · 覆盖 ${m.cjkCharCount} 汉字`) : ''}`;
+    case 'vector':
+      return `viewBox ${m.viewBox}${res.darkVariantSha256 ? (en ? ' · Light/Dark Paired' : ' · 亮/暗双版配对') : ''}`;
+    case 'icon-pack':
+      return en ? `${m.iconCount} SVG icons` : `${m.iconCount} 枚 SVG 图标`;
+    case 'image':
+      return `${m.width}×${m.height} (${m.aspectRatio})`;
+    case 'spritesheet':
+      return `${m.frameWidth}×${m.frameHeight} · ${m.frameCount}f @ ${m.fps}fps`;
+    case 'audio':
+      return `${m.durationSec}s · ${m.triggerTags.join('/')}`;
+    case 'video-loop':
+      return `${m.width}×${m.height} · ${m.durationSec}s`;
+    case 'dataset':
+      return en
+        ? `${m.rowCount} rows · ${m.columns.length} fields`
+        : `${m.rowCount} 条记录 · ${m.columns.length} 字段`;
+    case 'component':
+      return en
+        ? `${m.consumedTokens.length} tokens${m.hasScript ? ' · Interactive JS' : ''}`
+        : `${m.consumedTokens.length} 个规范变量${m.hasScript ? ' · 含交互脚本' : ''}`;
+    case 'motion':
+      return `${m.motionFormat.toUpperCase()} · ${m.width}×${m.height} · ${m.durationSec}s`;
+    default:
+      return `${Math.max(1, Math.round(res.byteSize / 1024))} KB`;
+  }
+}
+
+export function buildAssetBomMarkdownSection(
+  closureResources: readonly WorkspaceResourceRecord[],
+  effectiveLock: Record<string, string>,
+  locale: 'zh' | 'en' = 'zh'
+): string {
+  if (closureResources.length === 0) return '';
+  const en = locale === 'en';
+  const lines: string[] = [
+    '',
+    en
+      ? '## Project Design Assets & License BOM'
+      : '## 项目设计资源与授权清单（Asset BOM）',
+    '',
+    en
+      ? '| Asset Name | Category | Canonical URI | Technical Specs | Version SHA | Commercial License |'
+      : '| 资源名称 | 资源类别 | 引用路径 (URI) | 技术规格 | 版本指纹 | 商用授权状态 |',
+    '| :--- | :--- | :--- | :--- | :--- | :--- |',
+  ];
+
+  for (const res of closureResources) {
+    const sha = (effectiveLock[res.uri] || res.sha256).slice(0, 10);
+    const licLabel = getResourceLicenseLabel(res.licenseType, locale);
+    const licCell = res.licenseType === 'internal-demo' ? `⚠ ${licLabel}` : licLabel;
+    lines.push(
+      `| ${res.name.replace(/\|/g, '\\|')} | ${getResourceKindLabel(res.kind, locale)} | \`${res.uri}\` | ${summarizeResourceTechSpecs(res, locale).replace(/\|/g, '\\|')} | \`${sha}\` | ${licCell} |`
+    );
+  }
+  return lines.join('\n');
+}
+
+export function buildAssetBomHtmlSection(
+  closureResources: readonly WorkspaceResourceRecord[],
+  effectiveLock: Record<string, string>,
+  locale: 'zh' | 'en' = 'zh'
+): { html: string; fallbackLines: string[]; title: string } {
+  const en = locale === 'en';
+  const title = en
+    ? 'Project Design Assets & License BOM'
+    : '项目设计资源与授权清单（Asset BOM）';
+  if (closureResources.length === 0) {
+    return { html: '', fallbackLines: [], title };
+  }
+
+  const esc = (s: string) =>
+    String(s || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+
+  const rowsHtml: string[] = [];
+  const fallbackLines: string[] = [];
+
+  for (const res of closureResources) {
+    const sha = (effectiveLock[res.uri] || res.sha256).slice(0, 10);
+    const kindLabel = getResourceKindLabel(res.kind, locale);
+    const specs = summarizeResourceTechSpecs(res, locale);
+    const licLabel = getResourceLicenseLabel(res.licenseType, locale);
+    const isDemoOnly = res.licenseType === 'internal-demo';
+    fallbackLines.push(
+      `${res.name} [${kindLabel}] ${res.uri} (${specs}) sha:${sha} - ${licLabel}`
+    );
+    rowsHtml.push(`
+      <tr>
+        <td style="padding:8px 10px;border-bottom:1px solid #e6e4de;font-weight:500;">${esc(res.name)}</td>
+        <td style="padding:8px 10px;border-bottom:1px solid #e6e4de;">${esc(kindLabel)}</td>
+        <td style="padding:8px 10px;border-bottom:1px solid #e6e4de;font-family:monospace;font-size:11.5px;">${esc(res.uri)}</td>
+        <td style="padding:8px 10px;border-bottom:1px solid #e6e4de;">${esc(specs)}</td>
+        <td style="padding:8px 10px;border-bottom:1px solid #e6e4de;font-family:monospace;font-size:11.5px;">${esc(sha)}</td>
+        <td style="padding:8px 10px;border-bottom:1px solid #e6e4de;${isDemoOnly ? 'color:#b45309;font-weight:600;' : ''}">${isDemoOnly ? '⚠ ' : ''}${esc(licLabel)}</td>
+      </tr>`);
+  }
+
+  const html = `
+    <section id="spec-asset-bom" style="margin-top:32px;page-break-inside:avoid;">
+      <h2 style="font-size:18px;font-weight:600;margin:0 0 12px 0;color:#181715;">${esc(title)}</h2>
+      <table style="width:100%;border-collapse:collapse;font-size:12.5px;background:#ffffff;border:1px solid #e6e4de;border-radius:8px;overflow:hidden;">
+        <thead>
+          <tr style="background:#f4f3ef;text-align:left;color:#575652;">
+            <th style="padding:8px 10px;border-bottom:1px solid #e6e4de;">${en ? 'Asset' : '资源名称'}</th>
+            <th style="padding:8px 10px;border-bottom:1px solid #e6e4de;">${en ? 'Category' : '类别'}</th>
+            <th style="padding:8px 10px;border-bottom:1px solid #e6e4de;">URI</th>
+            <th style="padding:8px 10px;border-bottom:1px solid #e6e4de;">${en ? 'Specs' : '技术规格'}</th>
+            <th style="padding:8px 10px;border-bottom:1px solid #e6e4de;">SHA-256</th>
+            <th style="padding:8px 10px;border-bottom:1px solid #e6e4de;">${en ? 'License' : '商用授权'}</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${rowsHtml.join('')}
+        </tbody>
+      </table>
+    </section>`;
+
+  return { html, fallbackLines, title };
+}

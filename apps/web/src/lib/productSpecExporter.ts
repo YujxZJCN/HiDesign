@@ -1,4 +1,6 @@
 import {
+  buildAssetBomHtmlSection,
+  buildAssetBomMarkdownSection,
   detectPrototypeNaturalViewport,
   extractHtmlTitle,
   formatCollaboratorDisplayName,
@@ -28,10 +30,6 @@ import {
 } from '@hidesign/shared';
 import type { FallbackPdfSection } from '@hidesign/agent-core';
 import type { PreInlinedResourceEntry } from '@hidesign/open-design-kit/preview-runtime';
-import {
-  buildAssetBomHtmlSection,
-  buildAssetBomMarkdownSection,
-} from './resourceExportCompiler';
 import { buildPrototypeThumbnailSrcDoc } from './thumbnailScale';
 import { buildStandaloneSketchSvgMarkup } from './sketchRasterizer';
 
