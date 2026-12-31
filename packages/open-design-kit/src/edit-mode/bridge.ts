@@ -3708,7 +3708,9 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
   document.addEventListener('dragover', function(ev){
     if (!enabled || inspectOnly || !ev.dataTransfer) return;
     var types = ev.dataTransfer.types ? Array.prototype.slice.call(ev.dataTransfer.types) : [];
-    if (types.indexOf('application/x-hidesign-component') === -1) return;
+    var hasComp = types.indexOf('application/x-hidesign-component') !== -1;
+    var hasRes = types.indexOf('application/x-hidesign-resource') !== -1;
+    if (!hasComp && !hasRes) return;
     ev.preventDefault();
     ev.dataTransfer.dropEffect = 'copy';
     var el = closestTarget(ev);
@@ -3716,6 +3718,36 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
   }, true);
   document.addEventListener('drop', function(ev){
     if (!enabled || inspectOnly || !ev.dataTransfer) return;
+    var rawResPayload = '';
+    try {
+      rawResPayload = ev.dataTransfer.getData('application/x-hidesign-resource');
+    } catch (e) {}
+    if (rawResPayload) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      clearHoverTracking();
+      clearGuidesLayer();
+      var parsedRes = null;
+      try { parsedRes = JSON.parse(rawResPayload); } catch (e) {}
+      if (!parsedRes || typeof parsedRes.uri !== 'string' || !parsedRes.uri.trim()) return;
+      var hitEl = closestTarget(ev) || (selectedTargetId ? findById(selectedTargetId) : null) || document.body;
+      var hitId = hitEl === document.body ? '__body__' : stableId(hitEl);
+      var hitTag = hitEl && hitEl.tagName ? hitEl.tagName.toLowerCase() : 'body';
+      var resCanInside = hitEl === document.body || (isLayoutContainer(hitEl) && hitTag !== 'button' && hitTag !== 'a' && hitTag !== 'img');
+      var resPos = resCanInside ? 'inside' : 'after';
+      if (!resCanInside && hitEl && hitEl.getBoundingClientRect) {
+        var hdr = hitEl.getBoundingClientRect();
+        if (ev.clientY < hdr.top + hdr.height / 2) resPos = 'before';
+      }
+      postToParent({
+        type: 'od-edit-drop-resource',
+        id: hitId,
+        tagName: hitTag,
+        position: resPos,
+        resource: parsedRes
+      });
+      return;
+    }
     var rawPayload = '';
     try {
       rawPayload = ev.dataTransfer.getData('application/x-hidesign-component');

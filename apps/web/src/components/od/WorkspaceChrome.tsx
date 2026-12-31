@@ -4,6 +4,7 @@ import React, { useEffect, useRef } from 'react';
 import {
   Home,
   Lock,
+  Package,
   PanelLeft,
   Plus,
   Search,
@@ -99,6 +100,7 @@ export const WorkspaceChrome: React.FC<WorkspaceChromeProps> = React.memo(({
   const showProtectedControl = Boolean(authRequired && authMode !== 'none' && onOpenAuth);
   const isHomeRootActive = activeView === 'home' && homeSection === 'home';
   const isDesignSystemsActive = activeView === 'home' && homeSection === 'design-systems';
+  const isResourcesActive = activeView === 'home' && homeSection === 'resources';
 
   useEffect(() => {
     if (activeView === 'project' && activeTabRef.current) {
@@ -218,6 +220,20 @@ export const WorkspaceChrome: React.FC<WorkspaceChromeProps> = React.memo(({
         >
           <SwatchBook className="h-3.5 w-3.5 shrink-0" />
           <span>设计规范</span>
+        </button>
+
+        <button
+          onClick={() => onGoHome('resources')}
+          aria-current={isResourcesActive ? 'page' : undefined}
+          data-hidesign-chrome-resources="true"
+          className={`hidden h-7 shrink-0 items-center gap-1.5 rounded-[6px] border px-2.5 text-[12px] whitespace-nowrap transition sm:inline-flex ${
+            isResourcesActive
+              ? 'border-black/[0.08] bg-white font-medium text-[#181715] shadow-[0_1px_2px_rgba(24,23,21,0.06)]'
+              : 'border-transparent text-[#68665f] hover:bg-black/[0.04] hover:text-[#181715]'
+          }`}
+        >
+          <Package className="h-3.5 w-3.5 shrink-0" />
+          <span>资源库</span>
         </button>
 
         <button

@@ -5362,15 +5362,18 @@ export interface VersionVisualStageProps {
   beforeMeta?: string;
   beforeContent: string;
   beforeFilePath?: string;
+  beforeResourceLock?: Record<string, string>;
   beforeMissingNotice?: string;
   afterLabel: string;
   afterMeta?: string;
   afterContent: string;
   afterFilePath?: string;
+  afterResourceLock?: Record<string, string>;
   afterMissingNotice?: string;
   inspectedContent: string;
   inspectedLabel: string;
   inspectedFilePath?: string;
+  inspectedResourceLock?: Record<string, string>;
   inspectedQuery?: string;
   inspectedHash?: string;
   tokensCss: string;
@@ -5409,15 +5412,18 @@ export const VersionVisualStage: React.FC<VersionVisualStageProps> = React.memo(
   beforeMeta,
   beforeContent,
   beforeFilePath,
+  beforeResourceLock,
   beforeMissingNotice,
   afterLabel,
   afterMeta,
   afterContent,
   afterFilePath,
+  afterResourceLock,
   afterMissingNotice,
   inspectedContent,
   inspectedLabel,
   inspectedFilePath,
+  inspectedResourceLock,
   inspectedQuery,
   inspectedHash,
   tokensCss,
@@ -5695,9 +5701,10 @@ export const VersionVisualStage: React.FC<VersionVisualStageProps> = React.memo(
             locale: latestPreviewEnvRef.current.locale,
             allowExternalAssets,
             parentOrigin: resolveStageParentOrigin(),
+            resourceLock: beforeResourceLock,
           })
         : '',
-    [isProtoCompareMode, tokensPending, beforeContent, safeTokensCss, safeTweaks, beforeFilePath, allowExternalAssets]
+    [isProtoCompareMode, tokensPending, beforeContent, safeTokensCss, safeTweaks, beforeFilePath, allowExternalAssets, beforeResourceLock]
   );
 
   const afterSrcDoc = useMemo(
@@ -5710,9 +5717,10 @@ export const VersionVisualStage: React.FC<VersionVisualStageProps> = React.memo(
             locale: latestPreviewEnvRef.current.locale,
             allowExternalAssets,
             parentOrigin: resolveStageParentOrigin(),
+            resourceLock: afterResourceLock,
           })
         : '',
-    [isProtoCompareMode, tokensPending, afterContent, safeTokensCss, safeTweaks, afterFilePath, allowExternalAssets]
+    [isProtoCompareMode, tokensPending, afterContent, safeTokensCss, safeTweaks, afterFilePath, allowExternalAssets, afterResourceLock]
   );
 
   const previewSrcDoc = useMemo(() => {
@@ -5727,6 +5735,7 @@ export const VersionVisualStage: React.FC<VersionVisualStageProps> = React.memo(
       locale: latestPreviewEnvRef.current.locale,
       allowExternalAssets,
       parentOrigin: resolveStageParentOrigin(),
+      resourceLock: inspectedResourceLock,
     });
     return base && previewReloadRev > 0 ? `${base}\n<!-- vdiff-reload:${previewReloadRev} -->` : base;
   }, [

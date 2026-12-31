@@ -13,6 +13,7 @@ import {
   Globe,
   Home,
   ImagePlus,
+  Package,
   Pencil,
   Plus,
   RefreshCw,
@@ -49,7 +50,15 @@ import {
   type ReferenceImageAttachment,
   type StageMode,
   type WorkspaceBrandAssetRecord,
+  type WorkspaceBrandKitRecord,
+  type WorkspaceResourceRecord,
 } from '@hidesign/shared';
+import type { PreInlinedResourceEntry } from '@hidesign/open-design-kit/preview-runtime';
+import {
+  ResourceLibraryView,
+  type CreateOrUpdateResourcePayload,
+  type UpsertBrandKitPayload,
+} from './ResourceLibraryView';
 import {
   ProjectThumbnailCover,
   resetBrowserThumbnailScrollState,
@@ -152,6 +161,25 @@ interface EntryHomeViewProps {
   brandAssetCount?: number;
   brandAssets?: readonly WorkspaceBrandAssetRecord[];
   brandFontCss?: string;
+  resourceInlineMap?: Readonly<Record<string, PreInlinedResourceEntry>>;
+  workspaceResources?: WorkspaceResourceRecord[];
+  brandKits?: WorkspaceBrandKitRecord[];
+  canManageOfficialLock?: boolean;
+  onCreateResource?: (payload: CreateOrUpdateResourcePayload) => Promise<WorkspaceResourceRecord>;
+  onUpdateResource?: (
+    resourceId: string,
+    patch: Partial<CreateOrUpdateResourcePayload> & {
+      deprecated?: boolean;
+      promoteToWorkspace?: boolean;
+      clearDarkVariant?: boolean;
+    }
+  ) => Promise<WorkspaceResourceRecord>;
+  onDeleteResource?: (resourceId: string) => Promise<void>;
+  onUpsertBrandKit?: (payload: UpsertBrandKitPayload) => Promise<WorkspaceBrandKitRecord>;
+  onDeleteBrandKit?: (kitId: string) => Promise<void>;
+  onUseBrandKit?: (kit: WorkspaceBrandKitRecord) => void;
+  onEnsureDesignSystemTokens?: (slug: string) => void;
+  onNotify?: (msg: string) => void;
   onSyncAllSubscriptions?: () => Promise<void> | void;
   subscriptions?: DesignSystemSubscriptionRecord[];
   subscriptionsHydrated?: boolean;
@@ -273,6 +301,7 @@ interface ProjectGridCardProps {
   tokensCss?: string;
   brandFontCss?: string;
   brandAssets?: readonly WorkspaceBrandAssetRecord[];
+  resourceInlineMap?: Readonly<Record<string, PreInlinedResourceEntry>>;
   tokensPending: boolean;
   isRenaming: boolean;
   isDeleting: boolean;
@@ -300,6 +329,7 @@ const ProjectGridCard: React.FC<ProjectGridCardProps> = React.memo(({
   tokensCss,
   brandFontCss,
   brandAssets,
+  resourceInlineMap,
   tokensPending,
   isRenaming,
   isDeleting,
@@ -384,6 +414,7 @@ const ProjectGridCard: React.FC<ProjectGridCardProps> = React.memo(({
         tokensCss={tokensCss}
         brandFontCss={brandFontCss}
         brandAssets={brandAssets}
+        resourceInlineMap={resourceInlineMap}
         tokensPending={tokensPending}
         tweaks={proj.productGraph.tweaks}
         designSystemOverride={isPrototypeDesignSystemOverridden(proj)}
@@ -932,6 +963,18 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
   brandAssetCount = 0,
   brandAssets,
   brandFontCss,
+  resourceInlineMap,
+  workspaceResources = [],
+  brandKits = [],
+  canManageOfficialLock = false,
+  onCreateResource,
+  onUpdateResource,
+  onDeleteResource,
+  onUpsertBrandKit,
+  onDeleteBrandKit,
+  onUseBrandKit,
+  onEnsureDesignSystemTokens,
+  onNotify,
   onSyncAllSubscriptions,
   subscriptions,
   subscriptionsHydrated,
@@ -1472,6 +1515,7 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
         tokensCss={dsSlug ? tokensBySlug[dsSlug] : undefined}
         brandFontCss={brandFontCss}
         brandAssets={brandAssets}
+        resourceInlineMap={resourceInlineMap}
         tokensPending={tokensPending}
         isRenaming={canWriteProject && renamingId === proj.id}
         isDeleting={canDeleteProject && confirmDeleteId === proj.id}
@@ -1530,6 +1574,17 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
                   label: '设计规范',
                   count: designSystems.length || 35,
                   icon: <SwatchBook className="h-3.5 w-3.5 shrink-0" />,
+                },
+                {
+                  id: 'resources',
+                  label: '资源库',
+                  ...(workspaceResources.filter((r) => !r.projectId && !r.deprecated).length > 0
+                    ? {
+                        count: workspaceResources.filter((r) => !r.projectId && !r.deprecated)
+                          .length,
+                      }
+                    : {}),
+                  icon: <Package className="h-3.5 w-3.5 shrink-0" />,
                 },
                 {
                   id: 'trash',
@@ -1638,6 +1693,13 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
               { id: 'home', label: '开始' },
               { id: 'projects', label: `项目 (${projects.length})` },
               { id: 'design-systems', label: `设计规范 (${designSystems.length || 35})` },
+              {
+                id: 'resources',
+                label:
+                  workspaceResources.filter((r) => !r.projectId && !r.deprecated).length > 0
+                    ? `资源库 (${workspaceResources.filter((r) => !r.projectId && !r.deprecated).length})`
+                    : '资源库',
+              },
               {
                 id: 'trash',
                 label: effectiveTrashedCount > 0 ? `回收站 (${effectiveTrashedCount})` : '回收站',
@@ -2308,6 +2370,15 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
                 />
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  data-hidesign-jump-resources="true"
+                  onClick={() => onChangeSection('resources')}
+                  className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[7px] border border-black/[0.12] bg-white px-3 text-[12px] font-medium text-[#181715] transition hover:border-black/[0.28] hover:bg-[#faf9f6]"
+                >
+                  <Package className="h-3.5 w-3.5 shrink-0 text-[#57554e]" />
+                  <span>统一资源库</span>
+                </button>
                 {onOpenBrandAssetsModal && (
                   <button
                     type="button"
@@ -2759,6 +2830,54 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
               </div>
             )}
           </div>
+        )}
+
+        {section === 'resources' && (
+          <ResourceLibraryView
+            resources={workspaceResources}
+            brandKits={brandKits}
+            designSystems={designSystems}
+            tokensBySlug={tokensBySlug}
+            canWriteResources={canWriteDesignSystem}
+            canManageOfficialLock={canManageOfficialLock}
+            canWriteProject={canWriteProject}
+            initialSearch={initialHomeQuery?.q || ''}
+            initialCategory={initialHomeQuery?.category || 'all'}
+            onFiltersChange={(rf) =>
+              onHomeFiltersChange?.({
+                statusFilter,
+                folderFilter,
+                tagFilter,
+                dsSearch,
+                dsCategory,
+                dsPolarityFilter,
+                dsSourceFilter,
+                resSearch: rf.resSearch,
+                resCategory: rf.resCategory,
+              })
+            }
+            onCreateResource={async (payload) => {
+              if (!onCreateResource) throw new Error('当前工作区只读');
+              return onCreateResource(payload);
+            }}
+            onUpdateResource={async (id, patch) => {
+              if (!onUpdateResource) throw new Error('当前工作区只读');
+              return onUpdateResource(id, patch);
+            }}
+            onDeleteResource={async (id) => {
+              if (onDeleteResource) await onDeleteResource(id);
+            }}
+            onUpsertBrandKit={async (payload) => {
+              if (!onUpsertBrandKit) throw new Error('当前工作区只读');
+              return onUpsertBrandKit(payload);
+            }}
+            onDeleteBrandKit={async (id) => {
+              if (onDeleteBrandKit) await onDeleteBrandKit(id);
+            }}
+            onUseBrandKit={onUseBrandKit}
+            onEnsureDesignSystemTokens={onEnsureDesignSystemTokens}
+            onNotify={onNotify}
+          />
         )}
       </main>
     </div>

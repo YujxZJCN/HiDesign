@@ -14,6 +14,8 @@ import {
   listProjectsForCards,
   listProjectSummariesPage,
   listUserWorkspaces,
+  listWorkspaceBrandKits,
+  listWorkspaceResources,
   resolveUserFromHeadersAndToken,
   SESSION_COOKIE_NAME,
   switchUserWorkspace,
@@ -175,25 +177,38 @@ export async function loadHomePageBootstrap(opts?: {
   }
 
   const includeTrashed = Boolean(opts?.includeTrashedProjects);
-  const [initialProjects, rawVault, usage, catalog, initialSubscriptions, workspaces, trashSnapshot] =
-    await Promise.all([
-      listProjectsForCards(user.workspaceId).catch(() => []),
-      getWorkspaceByokStatus(user.workspaceId),
-      getPersistentWorkspaceUsage(user.workspaceId),
-      loadAssetCatalog(user.workspaceId).catch(() => null),
-      listWorkspaceSubscriptions(user.workspaceId).catch(() => null),
-      listUserWorkspaces(user).catch(() => []),
-      includeTrashed
-        ? listProjectSummariesPage(user.workspaceId, { trashedOnly: true })
-            .then((page) => ({
-              projects: page.items.map(stripProjectForListSummary),
-              count: page.items.length,
-            }))
-            .catch(() => ({ projects: [] as ProjectRecord[], count: 0 }))
-        : countTrashedProjects(user.workspaceId)
-            .then((count) => ({ projects: undefined, count }))
-            .catch(() => ({ projects: undefined, count: 0 })),
-    ]);
+  const [
+    initialProjects,
+    rawVault,
+    usage,
+    catalog,
+    initialSubscriptions,
+    workspaces,
+    initialResources,
+    initialBrandKits,
+    trashSnapshot,
+  ] = await Promise.all([
+    listProjectsForCards(user.workspaceId).catch(() => []),
+    getWorkspaceByokStatus(user.workspaceId),
+    getPersistentWorkspaceUsage(user.workspaceId),
+    loadAssetCatalog(user.workspaceId).catch(() => null),
+    listWorkspaceSubscriptions(user.workspaceId).catch(() => null),
+    listUserWorkspaces(user).catch(() => []),
+    listWorkspaceResources({ workspaceId: user.workspaceId, includeRefCounts: true }).catch(
+      () => []
+    ),
+    listWorkspaceBrandKits(user.workspaceId).catch(() => []),
+    includeTrashed
+      ? listProjectSummariesPage(user.workspaceId, { trashedOnly: true })
+          .then((page) => ({
+            projects: page.items.map(stripProjectForListSummary),
+            count: page.items.length,
+          }))
+          .catch(() => ({ projects: [] as ProjectRecord[], count: 0 }))
+      : countTrashedProjects(user.workspaceId)
+          .then((count) => ({ projects: undefined, count }))
+          .catch(() => ({ projects: undefined, count: 0 })),
+  ]);
 
   return {
     hydrated: true,
@@ -206,6 +221,8 @@ export async function loadHomePageBootstrap(opts?: {
     usage,
     catalog,
     initialSubscriptions,
+    initialResources,
+    initialBrandKits,
     activeProject: null,
     initialProjects,
     ...(trashSnapshot.projects ? { initialTrashedProjects: trashSnapshot.projects } : {}),
@@ -315,6 +332,14 @@ export async function loadProjectPageBootstrap(
     ? { designMd: rawDesignBundle.designMd, tokensCss: rawDesignBundle.tokensCss }
     : null;
 
+  const [initialResources, initialBrandKits] = await Promise.all([
+    listWorkspaceResources({
+      workspaceId: effectiveUser.workspaceId,
+      projectId: activeProject?.id,
+    }).catch(() => []),
+    listWorkspaceBrandKits(effectiveUser.workspaceId).catch(() => []),
+  ]);
+
   return {
     hydrated: true,
     user: effectiveUser,
@@ -326,6 +351,8 @@ export async function loadProjectPageBootstrap(
     usage,
     catalog,
     initialSubscriptions,
+    initialResources,
+    initialBrandKits,
     activeProject,
     designBundle,
     projectNotFound: !activeProject,

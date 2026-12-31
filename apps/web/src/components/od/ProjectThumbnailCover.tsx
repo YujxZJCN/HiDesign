@@ -14,6 +14,7 @@ import {
   isParentFontCacheHydrating,
   subscribeParentFontCacheHydration,
 } from '../../lib/parentFontCache';
+import type { PreInlinedResourceEntry } from '@hidesign/open-design-kit/preview-runtime';
 import {
   buildPrototypeThumbnailSrcDoc,
   buildSketchThumbnailPreview,
@@ -39,6 +40,7 @@ interface ProjectThumbnailCoverProps {
   tokensCss?: string;
   brandFontCss?: string;
   brandAssets?: readonly WorkspaceBrandAssetRecord[];
+  resourceInlineMap?: Readonly<Record<string, PreInlinedResourceEntry>>;
   tokensPending?: boolean;
   tweaks?: DesignTweaks;
   designSystemOverride?: boolean;
@@ -279,6 +281,7 @@ export const ProjectThumbnailCover: React.FC<ProjectThumbnailCoverProps> = React
   tokensCss,
   brandFontCss,
   brandAssets,
+  resourceInlineMap,
   tokensPending = false,
   tweaks,
   designSystemOverride = false,
@@ -440,6 +443,8 @@ export const ProjectThumbnailCover: React.FC<ProjectThumbnailCoverProps> = React
       locale: isEn ? 'en' : 'zh',
       allowExternalAssets,
       designSystemOverride,
+      renderProfile: 'thumbnail',
+      resourceInlineMap,
     });
     if (typeof window !== 'undefined' && built && !isParentFontCacheHydrating()) {
       mountedThumbDocRef.current = { sig, srcDoc: built };
@@ -459,6 +464,7 @@ export const ProjectThumbnailCover: React.FC<ProjectThumbnailCoverProps> = React
     isEn,
     allowExternalAssets,
     designSystemOverride,
+    resourceInlineMap,
   ]);
 
   // 1. Live Prototype HTML Preview (exact 100% width/height fill, warm-pooled with zero mid-scroll reload)

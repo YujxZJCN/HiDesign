@@ -1144,6 +1144,8 @@ export interface ParsedImportDesignSystemDraft {
   detectedFormat: Exclude<ImportDesignSystemFormat, 'auto'>;
   sourceUrl?: string;
   upstreamSlug?: string;
+  linkedResources?: DesignSystemLinkedResources;
+  embeddedResources?: import('./resourceLibrary').EmbeddedDesignSystemResourceBundle[];
 }
 
 export interface ImportDesignSystemResponse {
