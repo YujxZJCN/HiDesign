@@ -48,6 +48,8 @@ import {
   type ParsedImportDesignSystemDraft,
   type WebsiteDesignExtractionDraft,
   type WebsiteDesignExtractionEvidence,
+  type WorkspaceBrandKitRecord,
+  type WorkspaceResourceRecord,
   type UiLocale,
 } from '@hidesign/shared';
 import { DesignSystemCategoryField } from './DesignSystemModals';
@@ -413,7 +415,14 @@ export const ExtractUrlDesignSystemModal: React.FC<{
   byok?: ByokProviderConfig;
   isLiveModel?: boolean;
   applyActionLabel?: string;
-  onCreated: (item: DesignSystemCatalogItem, catalog?: AssetCatalog) => void;
+  onCreated: (
+    item: DesignSystemCatalogItem,
+    catalog?: AssetCatalog,
+    extra?: {
+      createdBrandKit?: WorkspaceBrandKitRecord;
+      createdResources?: WorkspaceResourceRecord[];
+    }
+  ) => void;
   onRequireAuth?: () => void;
   onClose: () => void;
 }> = ({
@@ -428,6 +437,7 @@ export const ExtractUrlDesignSystemModal: React.FC<{
   const { locale, isEn, t, localizeNode } = useI18n();
   const [urlInput, setUrlInput] = useState('');
   const [useAi, setUseAi] = useState(isLiveModel);
+  const [saveAsBrandKitDraft, setSaveAsBrandKitDraft] = useState(false);
   const [extracting, setExtracting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -610,6 +620,10 @@ export const ExtractUrlDesignSystemModal: React.FC<{
       setInitialDraft(extractedDraft);
       setDraft(extractedDraft);
       setEvidence(json.evidence);
+      const det = json.evidence.detectedAssets;
+      setSaveAsBrandKitDraft(
+        Boolean(det?.logoSvg || (det?.icons && det.icons.length > 0) || (det?.webFonts && det.webFonts.length > 0))
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : '网络异常，网址解析失败');
     } finally {
@@ -749,38 +763,67 @@ export const ExtractUrlDesignSystemModal: React.FC<{
       resolvedDesc
     );
     try {
-      const res = await fetch('/api/assets', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: draft.name.trim(),
-          slugHint: draft.slugHint,
-          category: resolvedCategory,
-          description: resolvedDesc,
-          tags: draft.tags,
-          source: {
-            type: 'url-extract',
-            url: evidence.finalUrl,
-            syncedAt: new Date().toISOString(),
-          },
-          styleMood: isDarkHexColor(draft.bgColor) ? 'dark' : draft.styleMood,
-          accentColor: draft.accentColor,
-          bgColor: draft.bgColor,
-          surfaceColor: draft.surfaceColor,
-          inkColor: draft.inkColor,
-          mutedColor: draft.mutedColor,
-          borderColor: draft.borderColor,
-          radiusPx: draft.radiusPx,
-          fontDisplay: draft.fontDisplay,
-          fontBody: draft.fontBody,
-          tokensCss: liveTokensCss || draft.tokensCss,
-          designMd: syncedDesignMd,
-          skipLlmEnrichment: true,
-        }),
-      });
+      const res = saveAsBrandKitDraft
+        ? await fetch('/api/assets/extract-url', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              url: evidence.finalUrl,
+              name: draft.name.trim(),
+              category: resolvedCategory,
+              previewOnly: false,
+              saveAsBrandKit: true,
+              useAiEnhancement: false,
+              draftOverrides: {
+                name: draft.name.trim(),
+                category: resolvedCategory,
+                description: resolvedDesc,
+                accentColor: draft.accentColor,
+                bgColor: draft.bgColor,
+                surfaceColor: draft.surfaceColor,
+                inkColor: draft.inkColor,
+                mutedColor: draft.mutedColor,
+                borderColor: draft.borderColor,
+                radiusPx: draft.radiusPx,
+                tokensCss: liveTokensCss || draft.tokensCss,
+                designMd: syncedDesignMd,
+              },
+            }),
+          })
+        : await fetch('/api/assets', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              name: draft.name.trim(),
+              slugHint: draft.slugHint,
+              category: resolvedCategory,
+              description: resolvedDesc,
+              tags: draft.tags,
+              source: {
+                type: 'url-extract',
+                url: evidence.finalUrl,
+                syncedAt: new Date().toISOString(),
+              },
+              styleMood: isDarkHexColor(draft.bgColor) ? 'dark' : draft.styleMood,
+              accentColor: draft.accentColor,
+              bgColor: draft.bgColor,
+              surfaceColor: draft.surfaceColor,
+              inkColor: draft.inkColor,
+              mutedColor: draft.mutedColor,
+              borderColor: draft.borderColor,
+              radiusPx: draft.radiusPx,
+              fontDisplay: draft.fontDisplay,
+              fontBody: draft.fontBody,
+              tokensCss: liveTokensCss || draft.tokensCss,
+              designMd: syncedDesignMd,
+              skipLlmEnrichment: true,
+            }),
+          });
       const json = (await res.json().catch(() => null)) as {
         designSystem?: DesignSystemCatalogItem;
         catalog?: AssetCatalog;
+        createdBrandKit?: WorkspaceBrandKitRecord;
+        createdResources?: WorkspaceResourceRecord[];
         error?: string;
       } | null;
       if (res.status === 401) {
@@ -792,11 +835,15 @@ export const ExtractUrlDesignSystemModal: React.FC<{
         setError(json?.error || `保存失败 (HTTP ${res.status})`);
         return;
       }
-      onCreated(json.designSystem, json.catalog);
+      onCreated(json.designSystem, json.catalog, {
+        createdBrandKit: json.createdBrandKit,
+        createdResources: json.createdResources,
+      });
       setUrlInput('');
       setInitialDraft(null);
       setDraft(null);
       setEvidence(null);
+      setSaveAsBrandKitDraft(false);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : '网络异常，保存失败');
@@ -1102,6 +1149,40 @@ export const ExtractUrlDesignSystemModal: React.FC<{
                     检测字体：{evidence.detectedFonts.slice(0, 4).join(' · ')}
                   </div>
                 )}
+              </div>
+
+              {/* 1-Click Draft Brand Kit Bundle Option */}
+              <div className="space-y-1.5 border-t border-black/[0.06] pt-3">
+                <label className="flex cursor-pointer items-start gap-2 rounded-[7px] border border-black/[0.08] bg-[#faf9f6] px-2.5 py-2">
+                  <input
+                    type="checkbox"
+                    data-save-extracted-brand-kit="true"
+                    checked={saveAsBrandKitDraft}
+                    onChange={(e) => setSaveAsBrandKitDraft(e.target.checked)}
+                    className="mt-0.5 rounded border-black/20 accent-[#181715]"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[11.5px] font-medium text-[#181715]">
+                      同时整理为参考品牌套装草稿
+                    </div>
+                    <div className="mt-0.5 text-[10.5px] leading-snug text-[#68665f]">
+                      {(() => {
+                        const det = evidence.detectedAssets;
+                        const hasLogo = Boolean(det?.logoSvg);
+                        const iconCount = det?.icons?.length || 0;
+                        const fontCount = det?.webFonts?.length || 0;
+                        if (!hasLogo && iconCount === 0 && fontCount === 0) {
+                          return isEn
+                            ? 'Bundles this extracted visual spec into a Workspace Brand Kit tagged "Internal Demo Only".'
+                            : '将该提炼规范打包为空间品牌套装草稿（默认标记「仅限内部演示」）。';
+                        }
+                        return isEn
+                          ? `Detected ${hasLogo ? 'SVG Logo' : ''}${hasLogo && iconCount > 0 ? ' · ' : ''}${iconCount > 0 ? `${iconCount} SVG icons` : ''}${(hasLogo || iconCount > 0) && fontCount > 0 ? ' · ' : ''}${fontCount > 0 ? `${fontCount} WebFont(s)` : ''} — auto-saved to Resource Library as "Internal Demo Only".`
+                          : `已识别${hasLogo ? ' SVG 标识' : ''}${hasLogo && iconCount > 0 ? ' ·' : ''}${iconCount > 0 ? ` ${iconCount} 枚 SVG 图标` : ''}${(hasLogo || iconCount > 0) && fontCount > 0 ? ' ·' : ''}${fontCount > 0 ? ` ${fontCount} 款 WebFont` : ''}，一并存入资源库并标记「仅限内部演示」。`;
+                      })()}
+                    </div>
+                  </div>
+                </label>
               </div>
             </div>
 

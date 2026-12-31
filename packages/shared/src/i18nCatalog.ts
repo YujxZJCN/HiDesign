@@ -3505,4 +3505,13 @@ export const ZH_TO_EN_EXACT: Readonly<Record<string, string>> = {
   '已将选中线框元素存入空间模具库': 'Saved selected wireframe elements to Workspace Stencils',
   '已将选中线框元素存入项目临时模具': 'Saved selected wireframe elements to Project Temporary Stencils',
   '资源版本同步前快照': 'Auto-backup before resource version sync',
+  '引用上下文与设计资源': 'Reference Context & Resources',
+  '搜索页面、套装、字体、图标、数据集、技能...':
+    'Search screens, Brand Kits, fonts, icons, datasets, skills...',
+  '清空引用搜索': 'Clear context search',
+  '未找到匹配的页面或设计资源': 'No matching screens or design resources found',
+  '引用页面、套装或设计资源 (@)': 'Reference screen, Brand Kit, or resource (@)',
+  '同时整理为参考品牌套装草稿': 'Also save as Draft Brand Kit',
+  '检索空间设计资源目录': 'Searched Workspace Resource Library',
+  '更新项目挂载资源': 'Updated bound project resources',
 };

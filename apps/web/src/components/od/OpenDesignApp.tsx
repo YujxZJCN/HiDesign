@@ -10655,6 +10655,8 @@ export const OpenDesignApp: React.FC<{
                   workflow={activeWorkflow!}
                   activeFilePath={activeProject.activeScreenFilePath || 'index.html'}
                   catalog={catalog}
+                  workspaceResources={workspaceResources}
+                  brandKits={brandKits}
                   byok={effectiveChatByok}
                   vaultProvider={vaultStatus.configured ? vaultStatus.provider : undefined}
                   savedModels={vaultStatus.savedModels}
@@ -11287,11 +11289,14 @@ export const OpenDesignApp: React.FC<{
                   ? tx('保存并应用到当前项目', 'Save & Apply to Project')
                   : tx('保存到规范库', 'Save to Library')
               }
-              onCreated={(item, nextCatalog) => {
+              onCreated={(item, nextCatalog, extra) => {
                 if (nextCatalog) {
                   setCatalog(nextCatalog);
                 } else {
                   void refreshCatalog();
+                }
+                if (extra?.createdBrandKit || (extra?.createdResources && extra.createdResources.length > 0)) {
+                  void refreshWorkspaceResources(activeProjectId);
                 }
                 if (visibleActiveProject) {
                   applyDesignSystemToActive(item.slug, item.name);
@@ -11299,7 +11304,11 @@ export const OpenDesignApp: React.FC<{
                   handleSelectHeroDs(item.slug);
                 }
                 openDesignSystemModal(item, 'specimen');
-                notify(`已从网址提炼设计规范「${item.name}」`);
+                notify(
+                  extra?.createdBrandKit
+                    ? `已提炼设计规范与品牌套装草稿「${extra.createdBrandKit.name}」`
+                    : `已从网址提炼设计规范「${item.name}」`
+                );
               }}
               onRequireAuth={handleOpenAuth}
               onClose={() => setExtractUrlDsOpen(false)}

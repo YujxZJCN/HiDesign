@@ -23,6 +23,8 @@ import {
   ImagePlus,
   Layers,
   Loader2,
+  Lock,
+  Package,
   PanelLeftClose,
   Pencil,
   Quote,
@@ -56,12 +58,14 @@ import {
   formatSavedModelOptionLabel,
   getAiProviderShortTag,
   getDesignSystemSourceShortBadge,
+  getResourceKindLabel,
   isLocalCliProvider,
   LOCAL_CLI_DEFAULT_MODEL,
   normalizeLegacyIdeaTraceLabel,
   sanitizeAssistantReply,
   STAGE_META,
   stripLeakedStagePrefix,
+  summarizeResourceTechSpecs,
   type ActiveAgentPendingUser,
   type AgentToolStepRecord,
   type AiProviderId,
@@ -76,6 +80,8 @@ import {
   type StageSyncSource,
   type StageWorkflowSummary,
   type UiLocale,
+  type WorkspaceBrandKitRecord,
+  type WorkspaceResourceRecord,
 } from '@hidesign/shared';
 
 export interface ErrorTurnPartialProgress {
@@ -364,6 +370,8 @@ interface ProjectChatPaneProps {
   workflow: StageWorkflowSummary;
   activeFilePath: string;
   catalog: AssetCatalog | null;
+  workspaceResources?: WorkspaceResourceRecord[];
+  brandKits?: WorkspaceBrandKitRecord[];
   byok: ByokProviderConfig;
   vaultProvider?: AiProviderId;
   savedModels?: SavedModelProfile[];
@@ -1108,6 +1116,8 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
   workflow,
   activeFilePath,
   catalog,
+  workspaceResources = [],
+  brandKits = [],
   byok,
   vaultProvider,
   savedModels,
@@ -1149,6 +1159,8 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
   const [dsOpen, setDsOpen] = useState(false);
   const [dsSearch, setDsSearch] = useState('');
   const [atOpen, setAtOpen] = useState(false);
+  const [atSearch, setAtSearch] = useState('');
+  const inlineAtTriggeredRef = useRef(false);
   const [modelOpen, setModelOpen] = useState(false);
   const [stageFilter, setStageFilter] = useState<'all' | 'current'>('all');
   const [attachments, setAttachments] = useState<ReferenceImageAttachment[]>([]);
@@ -1794,6 +1806,11 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
       if (prev.some((c) => c.kind === ref.kind && c.value === ref.value)) return prev;
       return [...prev, { ...ref, id: `ctx-${Date.now()}-${Math.random().toString(36).slice(2, 5)}` }];
     });
+    if (inlineAtTriggeredRef.current) {
+      setInput((prev) => prev.replace(/@([^\s@]{0,36})$/, '').replace(/\s+$/, (m) => (m.length > 0 ? ' ' : '')));
+    }
+    inlineAtTriggeredRef.current = false;
+    setAtSearch('');
     setAtOpen(false);
   };
 
@@ -2506,27 +2523,119 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
 
         {/* @Context Picker Popover (anchored directly above composer container) */}
         {canWriteProject && atOpen && (
-          <div className="thin-scroll absolute bottom-full left-3 mb-2 z-40 max-h-[min(260px,calc(100dvh-205px-var(--od-safe-top,0px)-var(--od-safe-bottom,0px)))] w-80 max-w-[calc(100%-24px)] overflow-y-auto rounded-[11px] border border-black/[0.1] bg-white p-1.5 text-[12px] shadow-[0_12px_32px_rgba(20,20,19,0.12)]">
+          <div
+            data-chat-at-popover="true"
+            className="thin-scroll absolute bottom-full left-3 mb-2 z-40 max-h-[min(320px,calc(100dvh-205px-var(--od-safe-top,0px)-var(--od-safe-bottom,0px)))] w-84 max-w-[calc(100%-24px)] overflow-y-auto rounded-[11px] border border-black/[0.1] bg-white p-1.5 text-[12px] shadow-[0_12px_32px_rgba(20,20,19,0.12)]"
+          >
             <div className="flex items-center justify-between px-2 py-1 text-[10.5px] font-medium text-[#8e8d87]">
-              <span>引用上下文</span>
+              <span>引用上下文与设计资源</span>
               <span className="font-normal">
                 {isEn ? `Scope: ${t(stageMeta.shortTitle)}` : `作用于 ${stageMeta.shortTitle}`}
               </span>
             </div>
+            <div className="px-1.5 pb-1.5">
+              <div className="relative">
+                <Search className="pointer-events-none absolute top-1/2 left-2 h-3 w-3 -translate-y-1/2 text-[#9b9991]" />
+                <input
+                  type="text"
+                  data-chat-at-search="true"
+                  value={atSearch}
+                  onChange={(e) => setAtSearch(e.target.value)}
+                  placeholder="搜索页面、套装、字体、图标、数据集、技能..."
+                  className="h-7 w-full rounded-[5px] border border-black/[0.1] bg-[#fafaf9] pr-6 pl-6.5 text-[11.5px] text-[#141413] outline-none placeholder:text-[#9b9991] focus:border-[#141413] focus:bg-white"
+                />
+                {atSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setAtSearch('')}
+                    aria-label="清空引用搜索"
+                    className="absolute top-1/2 right-1.5 grid h-4 w-4 -translate-y-1/2 place-items-center rounded text-[#8e8d87] hover:text-[#141413]"
+                  >
+                    <X className="h-2.5 w-2.5" />
+                  </button>
+                )}
+              </div>
+            </div>
             {(() => {
-              const liveScreens = isHydratingSummary
-                ? hasPrototypeFiles
-                  ? project.productGraph.screens.filter((scr) => Boolean(scr.filePath))
-                  : []
-                : project.productGraph.screens.filter(
-                    (scr) => scr.filePath in (project.files || {})
-                  );
+              const q = atSearch.trim().toLowerCase();
+              const matchesQ = (haystack: string) => !q || haystack.toLowerCase().includes(q);
+              const liveScreens = (
+                isHydratingSummary
+                  ? hasPrototypeFiles
+                    ? project.productGraph.screens.filter((scr) => Boolean(scr.filePath))
+                    : []
+                  : project.productGraph.screens.filter(
+                      (scr) => scr.filePath in (project.files || {})
+                    )
+              ).filter((scr) => matchesQ(`${scr.title || ''} ${scr.filePath} screen 页面`));
               const allScreensLabel = isEn
-                ? `All Screens (${liveScreens.length})`
-                : `全部页面（${liveScreens.length} 页）`;
+                ? `All Screens (${project.productGraph.screens.length})`
+                : `全部页面（${project.productGraph.screens.length} 页）`;
+              const showAllScreens =
+                project.productGraph.screens.length >= 2 &&
+                matchesQ(`${allScreensLabel} all screens 全部页面`);
+              const currentDsDocLabel = formatDesignSystemDocLabel(
+                project.productGraph.designSystemSlug,
+                designSystems,
+                'DESIGN.md',
+                '/',
+                locale
+              );
+              const showCurrentDs = matchesQ(
+                `${currentDsDocLabel} ${project.productGraph.designSystemSlug} design.md 当前设计规范`
+              );
+              const extraMatchedDs = q
+                ? designSystems
+                    .filter(
+                      (ds) =>
+                        ds.slug !== project.productGraph.designSystemSlug &&
+                        !ds.deprecated &&
+                        matchesDesignSystemCatalogSearch(ds, q)
+                    )
+                    .slice(0, 4)
+                : [];
+              const showSketch =
+                (sketchElementCount > 0 || Boolean(isHydratingSummary && project.hasSketchSummary)) &&
+                matchesQ('sketch wireframe 草图画布 线框');
+              const matchedKits = brandKits
+                .filter(
+                  (kit) =>
+                    !kit.deprecated &&
+                    matchesQ(
+                      `${kit.name} ${kit.slug} ${kit.description || ''} ${kit.designSystemSlug} brand kit 品牌套装`
+                    )
+                )
+                .slice(0, 6);
+              const matchedResources = workspaceResources
+                .filter(
+                  (res) =>
+                    !res.deprecated &&
+                    (!res.projectId || res.projectId === project.id) &&
+                    matchesQ(
+                      `${res.name} ${res.slug} ${res.uri} ${res.kind} ${getResourceKindLabel(res.kind, locale)} ${summarizeResourceTechSpecs(res, locale)}`
+                    )
+                )
+                .slice(0, q ? 18 : 10);
+              const totalCount =
+                (showAllScreens ? 1 : 0) +
+                liveScreens.length +
+                (showCurrentDs ? 1 : 0) +
+                extraMatchedDs.length +
+                (showSketch ? 1 : 0) +
+                matchedKits.length +
+                matchedResources.length;
+
+              if (totalCount === 0) {
+                return (
+                  <div className="px-2 py-4 text-center text-[11.5px] text-[#8e8d87]">
+                    未找到匹配的页面或设计资源
+                  </div>
+                );
+              }
+
               return (
                 <>
-                  {liveScreens.length >= 2 && (
+                  {showAllScreens && (
                     <button
                       type="button"
                       onClick={() =>
@@ -2584,72 +2693,166 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
                       </button>
                     );
                   })}
+                  {showCurrentDs && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        addContextRef({
+                          kind: 'design-system',
+                          label: currentDsDocLabel,
+                          value: project.productGraph.designSystemSlug,
+                        });
+                      }}
+                      className="flex w-full items-center gap-2 rounded-[5px] px-2 py-1.5 text-left text-[#141413] hover:bg-[#f4f4f2]"
+                    >
+                      <SwatchBook className="h-3.5 w-3.5 shrink-0 text-[#666560]" />
+                      <span className="truncate">当前设计规范 (DESIGN.md)</span>
+                      <span className="ml-auto shrink-0 whitespace-nowrap rounded bg-black/[0.04] px-1 py-0.5 text-[9.5px] text-[#8e8d87]">
+                        规范参考
+                      </span>
+                    </button>
+                  )}
+                  {extraMatchedDs.map((ds) => (
+                    <button
+                      key={`ds-${ds.slug}`}
+                      type="button"
+                      onClick={() =>
+                        addContextRef({
+                          kind: 'design-system',
+                          label: formatDesignSystemDocLabel(ds.slug, [ds], 'DESIGN.md', '/', locale),
+                          value: ds.slug,
+                        })
+                      }
+                      className="flex w-full items-center gap-2 rounded-[5px] px-2 py-1.5 text-left text-[#141413] hover:bg-[#f4f4f2]"
+                    >
+                      <SwatchBook className="h-3.5 w-3.5 shrink-0 text-[#666560]" />
+                      <span className="truncate font-medium text-[11.5px]">
+                        <RawText>{formatDesignSystemFullName(ds.slug, [ds], locale)}</RawText>
+                      </span>
+                      <span className="ml-auto shrink-0 whitespace-nowrap rounded bg-black/[0.04] px-1 py-0.5 text-[9.5px] text-[#8e8d87]">
+                        设计规范
+                      </span>
+                    </button>
+                  ))}
+                  {showSketch && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        addContextRef({
+                          kind: 'sketch',
+                          label:
+                            sketchElementCount > 0
+                              ? isEn
+                                ? `Sketch Canvas (${sketchElementCount} ${sketchElementCount === 1 ? 'element' : 'elements'})`
+                                : `草图画布 (${sketchElementCount} 元素)`
+                              : isEn
+                                ? 'Sketch Canvas'
+                                : '草图画布',
+                          value: 'sketch.excalidraw.json',
+                        })
+                      }
+                      className="flex w-full items-center gap-2 rounded-[5px] px-2 py-1.5 text-left text-[#141413] hover:bg-[#f4f4f2]"
+                    >
+                      <FileCode2 className="h-3.5 w-3.5 shrink-0 text-[#666560]" />
+                      <span className="truncate">
+                        {sketchElementCount > 0
+                          ? isEn
+                            ? `Sketch Canvas (${sketchElementCount} ${sketchElementCount === 1 ? 'element' : 'elements'})`
+                            : `草图画布 (${sketchElementCount} 元素)`
+                          : isEn
+                            ? 'Sketch Canvas'
+                            : '草图画布'}
+                      </span>
+                      <span
+                        className={`ml-auto shrink-0 whitespace-nowrap rounded px-1 py-0.5 text-[9.5px] ${
+                          stage === 'sketch'
+                            ? 'bg-[#141413]/[0.07] font-medium text-[#3d3d3a]'
+                            : 'bg-black/[0.04] text-[#8e8d87]'
+                        }`}
+                      >
+                        {stage === 'sketch' ? '当前可编辑' : '只读参考'}
+                      </span>
+                    </button>
+                  )}
+
+                  {matchedKits.length > 0 && (
+                    <div className="mt-1 border-t border-black/[0.06] pt-1">
+                      <div className="px-2 py-0.5 text-[10px] font-medium text-[#8e8d87]">
+                        品牌套装
+                      </div>
+                      {matchedKits.map((kit) => (
+                        <button
+                          key={kit.id}
+                          type="button"
+                          data-at-brand-kit={kit.id}
+                          onClick={() =>
+                            addContextRef({
+                              kind: 'brand-kit',
+                              label: kit.name,
+                              value: kit.id,
+                            })
+                          }
+                          className="flex w-full items-center gap-2 rounded-[5px] px-2 py-1.5 text-left text-[#141413] hover:bg-[#f4f4f2]"
+                        >
+                          <Layers className="h-3.5 w-3.5 shrink-0 text-[#666560]" />
+                          <span className="truncate font-medium text-[11.5px]">
+                            <RawText>{kit.name}</RawText>
+                          </span>
+                          {kit.officialLocked && (
+                            <Lock className="h-2.5 w-2.5 shrink-0 text-[#68665f]" />
+                          )}
+                          <span className="ml-auto shrink-0 whitespace-nowrap rounded bg-[#141413]/[0.07] px-1 py-0.5 text-[9.5px] font-medium text-[#3d3d3a]">
+                            品牌套装
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {matchedResources.length > 0 && (
+                    <div className="mt-1 border-t border-black/[0.06] pt-1">
+                      <div className="px-2 py-0.5 text-[10px] font-medium text-[#8e8d87]">
+                        设计资源
+                      </div>
+                      {matchedResources.map((res) => (
+                        <button
+                          key={res.id}
+                          type="button"
+                          data-at-resource={res.uri}
+                          onClick={() =>
+                            addContextRef({
+                              kind: 'resource',
+                              label: res.name,
+                              value: res.uri,
+                              resourceKind: res.kind,
+                            })
+                          }
+                          className="flex w-full items-center gap-2 rounded-[5px] px-2 py-1.5 text-left text-[#141413] hover:bg-[#f4f4f2]"
+                        >
+                          <Package className="h-3.5 w-3.5 shrink-0 text-[#666560]" />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1">
+                              <span className="truncate font-medium text-[11.5px]">
+                                <RawText>{res.name}</RawText>
+                              </span>
+                              {res.officialLocked && (
+                                <Lock className="h-2.5 w-2.5 shrink-0 text-[#68665f]" />
+                              )}
+                            </div>
+                            <div className="truncate font-mono text-[10px] text-[#8e8d87]">
+                              <RawText>{res.uri}</RawText>
+                            </div>
+                          </div>
+                          <span className="ml-auto shrink-0 whitespace-nowrap rounded bg-black/[0.05] px-1 py-0.5 text-[9.5px] text-[#575652]">
+                            {getResourceKindLabel(res.kind, locale)}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </>
               );
             })()}
-            <button
-              type="button"
-              onClick={() => {
-                addContextRef({
-                  kind: 'design-system',
-                  label: formatDesignSystemDocLabel(
-                    project.productGraph.designSystemSlug,
-                    designSystems,
-                    'DESIGN.md',
-                    '/',
-                    locale
-                  ),
-                  value: project.productGraph.designSystemSlug,
-                });
-              }}
-              className="flex w-full items-center gap-2 rounded-[5px] px-2 py-1.5 text-left text-[#141413] hover:bg-[#f4f4f2]"
-            >
-              <SwatchBook className="h-3.5 w-3.5 shrink-0 text-[#666560]" />
-              <span className="truncate">当前设计规范 (DESIGN.md)</span>
-              <span className="ml-auto shrink-0 whitespace-nowrap rounded bg-black/[0.04] px-1 py-0.5 text-[9.5px] text-[#8e8d87]">
-                规范参考
-              </span>
-            </button>
-            {(sketchElementCount > 0 || Boolean(isHydratingSummary && project.hasSketchSummary)) && (
-              <button
-                type="button"
-                onClick={() =>
-                  addContextRef({
-                    kind: 'sketch',
-                    label:
-                      sketchElementCount > 0
-                        ? isEn
-                          ? `Sketch Canvas (${sketchElementCount} ${sketchElementCount === 1 ? 'element' : 'elements'})`
-                          : `草图画布 (${sketchElementCount} 元素)`
-                        : isEn
-                          ? 'Sketch Canvas'
-                          : '草图画布',
-                    value: 'sketch.excalidraw.json',
-                  })
-                }
-                className="flex w-full items-center gap-2 rounded-[5px] px-2 py-1.5 text-left text-[#141413] hover:bg-[#f4f4f2]"
-              >
-                <FileCode2 className="h-3.5 w-3.5 shrink-0 text-[#666560]" />
-                <span className="truncate">
-                  {sketchElementCount > 0
-                    ? isEn
-                      ? `Sketch Canvas (${sketchElementCount} ${sketchElementCount === 1 ? 'element' : 'elements'})`
-                      : `草图画布 (${sketchElementCount} 元素)`
-                    : isEn
-                      ? 'Sketch Canvas'
-                      : '草图画布'}
-                </span>
-                <span
-                  className={`ml-auto shrink-0 whitespace-nowrap rounded px-1 py-0.5 text-[9.5px] ${
-                    stage === 'sketch'
-                      ? 'bg-[#141413]/[0.07] font-medium text-[#3d3d3a]'
-                      : 'bg-black/[0.04] text-[#8e8d87]'
-                  }`}
-                >
-                  {stage === 'sketch' ? '当前可编辑' : '只读参考'}
-                </span>
-              </button>
-            )}
           </div>
         )}
 
@@ -2915,9 +3118,30 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
             rows={2}
             disabled={!canWriteProject}
             value={input}
-            onChange={(e) => setInput(e.target.value)}
+            onChange={(e) => {
+              const val = e.target.value;
+              setInput(val);
+              const atMatch = val.match(/(?:^|[\s，。！？、；：（(])@([^\s@]{0,36})$/);
+              if (atMatch) {
+                inlineAtTriggeredRef.current = true;
+                setModelOpen(false);
+                setAtSearch(atMatch[1] || '');
+                setAtOpen(true);
+              } else if (inlineAtTriggeredRef.current) {
+                inlineAtTriggeredRef.current = false;
+                setAtSearch('');
+                setAtOpen(false);
+              }
+            }}
             onPaste={handlePaste}
             onKeyDown={(e) => {
+              if (e.key === 'Escape' && atOpen) {
+                e.preventDefault();
+                inlineAtTriggeredRef.current = false;
+                setAtSearch('');
+                setAtOpen(false);
+                return;
+              }
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
                 void handleSubmit();
@@ -2978,14 +3202,18 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
                 disabled={!canWriteProject}
                 onClick={() => {
                   setModelOpen(false);
-                  setAtOpen((v) => !v);
+                  inlineAtTriggeredRef.current = false;
+                  setAtOpen((v) => {
+                    if (v) setAtSearch('');
+                    return !v;
+                  });
                 }}
                 className={`grid h-6 w-6 place-items-center rounded-[5px] transition disabled:cursor-not-allowed disabled:opacity-40 ${
                   atOpen
                     ? 'bg-[#141413] text-white'
                     : 'text-[#666560] hover:bg-black/[0.05] hover:text-[#141413]'
                 }`}
-                title={canWriteProject ? '引用页面或规范 (@)' : '只读角色不可引用修改'}
+                title={canWriteProject ? '引用页面、套装或设计资源 (@)' : '只读角色不可引用修改'}
               >
                 <AtSign className="h-3.5 w-3.5" />
               </button>
