@@ -20,6 +20,8 @@ import {
   Pencil,
   Play,
   Plus,
+  RefreshCw,
+  Rss,
   Search,
   Shapes,
   ShieldAlert,
@@ -41,8 +43,10 @@ import {
   type ResourceLibraryCategoryTab,
   type ResourceLicenseType,
   type WorkspaceBrandKitRecord,
+  type WorkspaceResourceFeedRecord,
   type WorkspaceResourceKind,
   type WorkspaceResourceRecord,
+  type WorkspaceResourceSubscriptionRecord,
 } from '@hidesign/shared';
 import { copyTextToClipboard } from '../../lib/clipboard';
 import { formatDesignSystemCompactLabel } from '../../lib/designSystemDisplay';
@@ -89,6 +93,8 @@ export interface UpsertBrandKitPayload {
 export interface ResourceLibraryViewProps {
   resources: WorkspaceResourceRecord[];
   brandKits: WorkspaceBrandKitRecord[];
+  feeds?: WorkspaceResourceFeedRecord[];
+  subscriptions?: WorkspaceResourceSubscriptionRecord[];
   designSystems: DesignSystemCatalogItem[];
   tokensBySlug: Record<string, string>;
   canWriteResources?: boolean;
@@ -109,6 +115,7 @@ export interface ResourceLibraryViewProps {
   onDeleteResource: (resourceId: string) => Promise<void>;
   onUpsertBrandKit: (input: UpsertBrandKitPayload) => Promise<WorkspaceBrandKitRecord>;
   onDeleteBrandKit: (kitId: string) => Promise<void>;
+  onFeedsOrSubscriptionsChanged?: () => Promise<void> | void;
   onUseBrandKit?: (kit: WorkspaceBrandKitRecord) => void;
   onEnsureDesignSystemTokens?: (slug: string) => void;
   onNotify?: (msg: string) => void;
@@ -883,7 +890,7 @@ const BrandKitUpsertModal: React.FC<{
    ---------------------------------------------------------------------------- */
 
 const FontSpecimenBody: React.FC<{ res: WorkspaceResourceRecord }> = ({ res }) => {
-  const { isEn, localizeNode } = useI18n();
+  const { isEn, localizeNode, t } = useI18n();
   const meta = res.metaJson.kind === 'font' ? res.metaJson : null;
   const [sampleText, setSampleText] = useState(
     isEn
@@ -899,7 +906,7 @@ const FontSpecimenBody: React.FC<{ res: WorkspaceResourceRecord }> = ({ res }) =
       <input
         value={sampleText}
         onChange={(e) => setSampleText(e.target.value)}
-        aria-label="字体试排样张文字"
+        aria-label={t('字体试排样张文字')}
         data-i18n-raw="true"
         style={{
           fontFamily: `"${family}", sans-serif`,
@@ -1411,6 +1418,8 @@ const StructuredMetaSpecimenBody: React.FC<{ res: WorkspaceResourceRecord }> = (
 export const ResourceLibraryView: React.FC<ResourceLibraryViewProps> = ({
   resources,
   brandKits,
+  feeds = [],
+  subscriptions = [],
   designSystems,
   tokensBySlug,
   canWriteResources = true,
@@ -1424,6 +1433,7 @@ export const ResourceLibraryView: React.FC<ResourceLibraryViewProps> = ({
   onDeleteResource,
   onUpsertBrandKit,
   onDeleteBrandKit,
+  onFeedsOrSubscriptionsChanged,
   onUseBrandKit,
   onEnsureDesignSystemTokens,
   onNotify,
@@ -1440,6 +1450,7 @@ export const ResourceLibraryView: React.FC<ResourceLibraryViewProps> = ({
   const [editingResource, setEditingResource] = useState<WorkspaceResourceRecord | null>(null);
   const [kitModalOpen, setKitModalOpen] = useState(false);
   const [editingKit, setEditingKit] = useState<WorkspaceBrandKitRecord | null>(null);
+  const [feedsModalOpen, setFeedsModalOpen] = useState(false);
   const [copiedUri, setCopiedUri] = useState<string | null>(null);
 
   useEffect(() => {
@@ -1513,6 +1524,21 @@ export const ResourceLibraryView: React.FC<ResourceLibraryViewProps> = ({
 
         {canWriteResources && (
           <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              data-hidesign-open-brand-kit-feeds="true"
+              onClick={() => setFeedsModalOpen(true)}
+              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[7px] border border-black/[0.12] bg-white px-3 text-[12px] font-medium text-[#181715] transition hover:border-black/[0.28] hover:bg-[#faf9f6]"
+            >
+              <Rss className="h-3.5 w-3.5 text-[#575652]" />
+              <span>分发与订阅</span>
+              {feeds.length + subscriptions.length > 0 && (
+                <span className="rounded bg-[#f4f3ef] px-1.5 py-0.5 font-mono text-[10.5px] text-[#575652]">
+                  {feeds.length + subscriptions.length}
+                </span>
+              )}
+            </button>
+
             <button
               type="button"
               data-hidesign-create-brand-kit="true"
@@ -1909,6 +1935,483 @@ export const ResourceLibraryView: React.FC<ResourceLibraryViewProps> = ({
           await onUpsertBrandKit(payload);
         }}
       />
+
+      <BrandKitFeedsAndSubscriptionsModal
+        open={feedsModalOpen}
+        brandKits={brandKits}
+        feeds={feeds}
+        subscriptions={subscriptions}
+        canManageOfficialLock={canManageOfficialLock}
+        onChanged={async () => {
+          await onFeedsOrSubscriptionsChanged?.();
+        }}
+        onNotify={onNotify}
+        onClose={() => setFeedsModalOpen(false)}
+      />
+    </div>
+  );
+};
+
+const BrandKitFeedsAndSubscriptionsModal: React.FC<{
+  open: boolean;
+  brandKits: WorkspaceBrandKitRecord[];
+  feeds: WorkspaceResourceFeedRecord[];
+  subscriptions: WorkspaceResourceSubscriptionRecord[];
+  canManageOfficialLock: boolean;
+  onChanged: () => Promise<void>;
+  onNotify?: (msg: string) => void;
+  onClose: () => void;
+}> = ({
+  open,
+  brandKits,
+  feeds,
+  subscriptions,
+  canManageOfficialLock,
+  onChanged,
+  onNotify,
+  onClose,
+}) => {
+  const { isEn, t, localizeNode } = useI18n();
+  const [tab, setTab] = useState<'subscribe' | 'publish'>('subscribe');
+  const [subUrl, setSubUrl] = useState('');
+  const [subName, setSubName] = useState('');
+  const [feedKitId, setFeedKitId] = useState(brandKits[0]?.id || '');
+  const [feedSlug, setFeedSlug] = useState('');
+  const [feedVisibility, setFeedVisibility] = useState<'authenticated' | 'public'>('authenticated');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!feedKitId && brandKits[0]?.id) {
+      setFeedKitId(brandKits[0].id);
+      setFeedSlug(brandKits[0].slug);
+    }
+  }, [brandKits, feedKitId]);
+
+  if (!open) return null;
+
+  const copyVal = (k: string, v: string) => {
+    void copyTextToClipboard(v);
+    setCopiedKey(k);
+    window.setTimeout(() => setCopiedKey((prev) => (prev === k ? null : prev)), 1500);
+  };
+
+  const handleSubscribe = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!subUrl.trim() || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch('/api/resources/subscriptions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          url: subUrl.trim(),
+          name: subName.trim() || undefined,
+        }),
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        brandKit?: WorkspaceBrandKitRecord;
+        channel?: string;
+        error?: string;
+      };
+      if (!res.ok) {
+        setError(json.error || '订阅品牌套装失败');
+        return;
+      }
+      setSubUrl('');
+      setSubName('');
+      await onChanged();
+      onNotify?.(
+        isEn
+          ? `Subscribed Brand Kit "${json.brandKit?.name || 'Brand Kit'}"`
+          : `已订阅品牌套装「${json.brandKit?.name || '品牌套装'}」`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '订阅品牌套装失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResync = async (subscriptionId?: string) => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch('/api/resources/subscriptions', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ subscriptionId }),
+      });
+      const json = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        setError(json.error || '同步品牌套装失败');
+        return;
+      }
+      await onChanged();
+      onNotify?.('已完成品牌套装增量同步');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '同步品牌套装失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleUnsubscribe = async (id: string) => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/resources/subscriptions?id=${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) {
+        const json = (await res.json().catch(() => ({}))) as { error?: string };
+        setError(json.error || '取消订阅失败');
+        return;
+      }
+      await onChanged();
+      onNotify?.('已取消品牌套装订阅');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePublishFeed = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!feedKitId || !feedSlug.trim() || busy) return;
+    setBusy(true);
+    setError(null);
+    const selectedKit = brandKits.find((k) => k.id === feedKitId);
+    try {
+      const res = await fetch('/api/resources/feeds', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          brandKitId: feedKitId,
+          slug: feedSlug.trim(),
+          name: selectedKit?.name || feedSlug.trim(),
+          description: selectedKit?.description || '',
+          visibility: feedVisibility,
+        }),
+      });
+      const json = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        setError(json.error || '发布品牌套装订阅源失败');
+        return;
+      }
+      await onChanged();
+      onNotify?.('已发布跨空间品牌套装订阅源');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '发布品牌套装订阅源失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteFeed = async (id: string) => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/resources/feeds?id=${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+      if (res.ok) {
+        await onChanged();
+        onNotify?.('已停用并移除品牌套装发布源');
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const originPrefix =
+    typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
+
+  return localizeNode(
+    <div
+      className="od-safe-modal-overlay fixed inset-0 z-50 grid place-items-center bg-black/35 p-4"
+      onClick={() => {
+        if (!busy) onClose();
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="跨空间品牌套装分发与订阅"
+        data-brand-kit-feeds-modal="true"
+        onClick={(e) => e.stopPropagation()}
+        className="od-modal-max-h flex max-h-[86vh] w-full max-w-2xl flex-col overflow-hidden rounded-[10px] border border-black/[0.12] bg-white shadow-[0_18px_48px_rgba(24,23,21,0.16)]"
+      >
+        <div className="flex items-center justify-between border-b border-black/[0.06] px-5 py-3.5">
+          <div className="flex items-center gap-2 text-[14px] font-medium text-[#181715]">
+            <Rss className="h-4 w-4 text-[#575652]" />
+            <span>跨空间品牌套装分发与订阅</span>
+          </div>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onClose}
+            aria-label="关闭弹窗"
+            className="rounded p-1 text-[#8a8880] hover:bg-black/[0.04] hover:text-[#181715]"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1 border-b border-black/[0.06] bg-[#faf9f6] px-5 py-2 text-[12px]">
+          <button
+            type="button"
+            onClick={() => setTab('subscribe')}
+            className={`h-7 rounded-[6px] border px-3 text-[11.5px] transition ${
+              tab === 'subscribe'
+                ? 'border-transparent bg-[#181715] font-medium text-white'
+                : 'border-transparent text-[#68665f] hover:bg-black/[0.04] hover:text-[#181715]'
+            }`}
+          >
+            订阅总部或外部套装 ({subscriptions.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('publish')}
+            className={`h-7 rounded-[6px] border px-3 text-[11.5px] transition ${
+              tab === 'publish'
+                ? 'border-transparent bg-[#181715] font-medium text-white'
+                : 'border-transparent text-[#68665f] hover:bg-black/[0.04] hover:text-[#181715]'
+            }`}
+          >
+            发布本空间套装源 ({feeds.length})
+          </button>
+        </div>
+
+        {error && (
+          <div className="border-b border-red-200 bg-red-50 px-5 py-2 text-[12px] text-red-700">
+            {t(error)}
+          </div>
+        )}
+
+        <div className="thin-scroll flex-1 space-y-4 overflow-y-auto p-5 text-[12px]">
+          {tab === 'subscribe' ? (
+            <>
+              <form onSubmit={handleSubscribe} className="space-y-2.5 rounded-[8px] border border-black/[0.08] bg-[#faf9f6] p-3.5">
+                <div className="text-[11.5px] font-medium text-[#181715]">
+                  新增品牌套装订阅（支持同实例零拷贝 hidesign://feed/ 与跨实例 https://）
+                </div>
+                <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_160px_auto]">
+                  <input
+                    type="text"
+                    value={subUrl}
+                    onChange={(e) => setSubUrl(e.target.value)}
+                    placeholder="hidesign://feed/hq-brand 或 https://.../api/resources/feeds/hq"
+                    className="h-8 rounded-[6px] border border-black/[0.12] bg-white px-2.5 font-mono text-[11.5px] text-[#181715] outline-none focus:border-[#181715]"
+                  />
+                  <input
+                    type="text"
+                    value={subName}
+                    onChange={(e) => setSubName(e.target.value)}
+                    placeholder="可选显示别名"
+                    className="h-8 rounded-[6px] border border-black/[0.12] bg-white px-2.5 text-[11.5px] text-[#181715] outline-none focus:border-[#181715]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={busy || !subUrl.trim()}
+                    className="inline-flex h-8 shrink-0 items-center justify-center rounded-[6px] border border-transparent bg-[#181715] px-3.5 text-[11.5px] font-medium text-white hover:bg-[#2e2c29] disabled:opacity-45"
+                  >
+                    订阅并同步
+                  </button>
+                </div>
+              </form>
+
+              {subscriptions.length === 0 ? (
+                <div className="rounded-[8px] border border-dashed border-black/[0.1] bg-[#faf9f6] p-5 text-center text-[11.5px] text-[#8a8880]">
+                  当前空间暂未订阅任何跨空间品牌套装
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {subscriptions.map((sub) => {
+                    const isInternal = /^hidesign:\/\/feeds?\//i.test(sub.url);
+                    return (
+                      <div
+                        key={sub.id}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-black/[0.08] bg-white p-3"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate font-medium text-[#181715]">
+                              <RawText>{sub.name}</RawText>
+                            </span>
+                            <span className="rounded bg-[#f4f3ef] px-1.5 py-0.5 text-[10px] text-[#575652]">
+                              {isInternal ? '内部零拷贝' : '远程增量同步'}
+                            </span>
+                            <span className="font-mono text-[10.5px] text-[#8a8880]">
+                              {sub.itemCount} 项资产
+                            </span>
+                          </div>
+                          <div className="mt-0.5 truncate font-mono text-[10.5px] text-[#8a8880]">
+                            <RawText>{sub.url}</RawText>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleResync(sub.id)}
+                            className="inline-flex h-7 items-center gap-1 rounded-[5px] border border-black/[0.12] bg-white px-2.5 text-[11px] text-[#181715] hover:bg-[#f4f3ef]"
+                          >
+                            <RefreshCw className="h-3 w-3" />
+                            <span>同步</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleUnsubscribe(sub.id)}
+                            className="inline-flex h-7 w-7 items-center justify-center rounded-[5px] border border-black/[0.1] bg-white text-[#8a8880] hover:border-red-200 hover:bg-red-50 hover:text-red-600"
+                            title="取消订阅"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </>
+          ) : (
+            <>
+              {!canManageOfficialLock ? (
+                <div className="rounded-[8px] border border-black/[0.08] bg-[#faf9f6] p-4 text-[11.5px] text-[#68665f]">
+                  仅空间所有者或管理员可将本空间品牌套装发布为跨空间订阅源。
+                </div>
+              ) : brandKits.length === 0 ? (
+                <div className="rounded-[8px] border border-dashed border-black/[0.1] bg-[#faf9f6] p-4 text-center text-[11.5px] text-[#8a8880]">
+                  请先在当前空间创建至少 1 套品牌套装后再发布订阅源
+                </div>
+              ) : (
+                <form onSubmit={handlePublishFeed} className="space-y-2.5 rounded-[8px] border border-black/[0.08] bg-[#faf9f6] p-3.5">
+                  <div className="text-[11.5px] font-medium text-[#181715]">
+                    将本空间品牌套装发布为订阅源
+                  </div>
+                  <div className="grid gap-2 sm:grid-cols-3">
+                    <StudioSelect
+                      aria-label="选择要发布的品牌套装"
+                      value={feedKitId}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setFeedKitId(val);
+                        const hit = brandKits.find((k) => k.id === val);
+                        if (hit) setFeedSlug(hit.slug);
+                      }}
+                      className="h-8 rounded-[6px] border border-black/[0.12] bg-white px-2.5 text-[11.5px] text-[#181715]"
+                    >
+                      {brandKits.map((k) => (
+                        <option key={k.id} value={k.id} data-i18n-raw="true">
+                          {k.name}
+                        </option>
+                      ))}
+                    </StudioSelect>
+                    <input
+                      type="text"
+                      value={feedSlug}
+                      onChange={(e) => setFeedSlug(e.target.value)}
+                      placeholder="订阅标识 slug (如 hq-brand)"
+                      className="h-8 rounded-[6px] border border-black/[0.12] bg-white px-2.5 font-mono text-[11.5px] text-[#181715] outline-none focus:border-[#181715]"
+                    />
+                    <StudioSelect
+                      aria-label="订阅源可见权限"
+                      value={feedVisibility}
+                      onChange={(e) =>
+                        setFeedVisibility(
+                          e.target.value === 'public' ? 'public' : 'authenticated'
+                        )
+                      }
+                      className="h-8 rounded-[6px] border border-black/[0.12] bg-white px-2.5 text-[11.5px] text-[#181715]"
+                    >
+                      <option value="authenticated">本平台登录成员可订阅</option>
+                      <option value="public">公开只读订阅源</option>
+                    </StudioSelect>
+                  </div>
+                  <div className="flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={busy || !feedKitId || !feedSlug.trim()}
+                      className="inline-flex h-8 items-center justify-center rounded-[6px] border border-transparent bg-[#181715] px-3.5 text-[11.5px] font-medium text-white hover:bg-[#2e2c29] disabled:opacity-45"
+                    >
+                      发布套装源
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {feeds.length > 0 && (
+                <div className="space-y-2">
+                  {feeds.map((f) => {
+                    const internalUri = `hidesign://feed/${f.slug}`;
+                    const httpsUri = `${originPrefix}/api/resources/feeds/${f.slug}`;
+                    return (
+                      <div
+                        key={f.id}
+                        className="space-y-2 rounded-[8px] border border-black/[0.08] bg-white p-3"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-medium text-[#181715]">
+                              <RawText>{f.name}</RawText>
+                            </span>
+                            <span className="rounded bg-[#f4f3ef] px-1.5 py-0.5 text-[10px] text-[#575652]">
+                              {f.visibility === 'public' ? '公开只读' : '登录成员'}
+                            </span>
+                          </div>
+                          {canManageOfficialLock && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleDeleteFeed(f.id)}
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-[5px] border border-black/[0.1] bg-white text-[#8a8880] hover:border-red-200 hover:bg-red-50 hover:text-red-600"
+                              title="停用并移除发布源"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => copyVal(`int-${f.id}`, internalUri)}
+                            className="inline-flex h-7 items-center gap-1 rounded-[5px] border border-black/[0.1] bg-[#faf9f6] px-2 font-mono text-[10.5px] text-[#181715] hover:border-black/[0.26]"
+                          >
+                            {copiedKey === `int-${f.id}` ? (
+                              <Check className="h-3 w-3 text-emerald-700" />
+                            ) : (
+                              <Copy className="h-3 w-3 text-[#68665f]" />
+                            )}
+                            <RawText>{internalUri}</RawText>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => copyVal(`ext-${f.id}`, httpsUri)}
+                            className="inline-flex h-7 items-center gap-1 rounded-[5px] border border-black/[0.1] bg-[#faf9f6] px-2 font-mono text-[10.5px] text-[#181715] hover:border-black/[0.26]"
+                          >
+                            {copiedKey === `ext-${f.id}` ? (
+                              <Check className="h-3 w-3 text-emerald-700" />
+                            ) : (
+                              <Copy className="h-3 w-3 text-[#68665f]" />
+                            )}
+                            <span>复制 HTTPS 地址</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </div>
     </div>
   );
 };

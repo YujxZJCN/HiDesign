@@ -2,37 +2,54 @@ import { NextResponse } from 'next/server';
 import { checkRateLimit, loadDesignSystemBundle } from '@hidesign/agent-core';
 import {
   authenticatePersonalAccessToken,
+  createWorkspaceResource,
   extractPatFromRequestHeaders,
+  getCasBlobBuffer,
   getProjectById,
   isProjectTrashed,
   listProjects,
   listWorkspaceBrandAssets,
+  listWorkspaceResources,
+  ResourceActionError,
   updateProjectAtomic,
+  updateWorkspaceResource,
   type AuthenticatedPatResult,
 } from '@hidesign/db';
 import { stampSourceIds } from '@hidesign/open-design-kit/edit-mode';
 import {
   analyzePrototypeFlowGraph,
   buildW3cDtcgTokensDocument,
+  detectLicenseGuardWarnings,
   ensureSnapshotBeforeOverwrite,
   getArtifactVersionKey,
   hasWorkspacePermission,
+  inferResourceFileExtension,
   normalizeProjectScreens,
+  normalizeResourceLicenseType,
   normalizeScreenFilePath,
   rehydrateBrandAssetUrisInHtml,
   resolveActiveBranchName,
   resolveEntryScreenFilePath,
   resolveParentVersionId,
   resolveRequestUiLocale,
+  resolveWorkspaceResourceByUri,
+  summarizeResourceTechSpecs,
+  tokenizeHtmlColorsAgainstTokensCss,
   type ArtifactVersionRecord,
   type ProjectRecord,
+  type ResourceLicenseType,
   type UiLocale,
 } from '@hidesign/shared';
 import { localizeRequestError } from '../../../src/lib/authz';
 import {
   publishCollabCommentUpdate,
   publishCollabProjectUpdate,
+  publishWorkspaceResourcesUpdated,
 } from '../../../src/lib/collabHub';
+import {
+  buildEngineeringAssetExportPlan,
+  loadResolvedProjectResourceClosure,
+} from '../../../src/lib/resourceExportCompiler';
 import {
   API_BODY_LIMIT_IMPORT_BYTES,
   readJsonBodyWithLimit,
@@ -686,6 +703,83 @@ const MCP_TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: 'list_project_resources',
+    description:
+      'Read the Minimal Reference Closure Asset BOM for a project: exact fonts (.woff2/.woff/.ttf), dual-polarity SVG logos, SVG icon packs, images/spritesheets, datasets, components, recommended engineering file paths (public/assets/*, src/data/*), and commercial license warnings.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string', description: 'HiDesign project ID' },
+      },
+      required: ['projectId'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'pull_resource_asset',
+    description:
+      'Pull a workspace or project design resource directly into your engineering IDE workspace: returns sanitized <svg> markup for vectors/icons, UTF-8 JSON/HTML/Markdown for datasets/components/skills, or Base64 bytes + recommended public/assets/* path for .woff2 fonts, images, and audio.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        uri: {
+          type: 'string',
+          description: 'Resource URI (e.g. "res://font/brand-sans", "res://vector/brand-logo", "res://icon/shop/cart", "res://dataset/products") or resource ID',
+        },
+        projectId: {
+          type: 'string',
+          description: 'Optional project ID to include project-scoped temporary L1 assets and honor active resourceLock',
+        },
+        variant: {
+          type: 'string',
+          enum: ['light', 'dark'],
+          description: 'Optional variant ("dark" pulls the paired dark-background SVG logo variant if available)',
+        },
+      },
+      required: ['uri'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'push_workspace_component',
+    description:
+      'Push a production HTML/CSS/JS UI component (auto-tokenized to CSS variables), sanitized SVG logo, or SVG icon-pack sprite from your codebase back into the HiDesign Workspace Resource Library (requires PAT "write" scope).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Human-readable component or asset name' },
+        slugHint: { type: 'string', description: 'Optional canonical kebab-case slug (updates existing workspace resource of same kind+slug if present)' },
+        kind: {
+          type: 'string',
+          enum: ['component', 'vector', 'icon-pack'],
+          description: 'Resource kind to publish (defaults to "component")',
+        },
+        content: {
+          type: 'string',
+          description: 'Component HTML/CSS/JS snippet or SVG markup',
+        },
+        darkVariantSvg: {
+          type: 'string',
+          description: 'Optional paired dark-background SVG markup when kind is "vector"',
+        },
+        designSystemSlug: {
+          type: 'string',
+          description: 'Optional design system slug to tokenize hardcoded hex colors against when kind is "component"',
+        },
+        autoTokenizeColors: {
+          type: 'boolean',
+          description: 'Automatically map matching hex colors to var(--bg/--surface/--fg/--accent) tokens (default true)',
+        },
+        licenseType: {
+          type: 'string',
+          enum: ['open-commercial', 'enterprise-licensed', 'internal-demo'],
+        },
+      },
+      required: ['name', 'content'],
+      additionalProperties: false,
+    },
+  },
 ];
 
 function assertWriteAuthorized(
@@ -901,6 +995,12 @@ async function handleMcpRpcRequest(
           mimeType: 'application/design-tokens+json',
           description: `W3C DTCG 2025.10 tokens for ${p.name}`,
         },
+        {
+          uri: `hidesign://project/${p.id}/resources`,
+          name: `${p.name} — Design Resource Closure (Asset BOM)`,
+          mimeType: 'application/json',
+          description: `Minimal-closure fonts, dual-polarity vectors, icons, datasets, and license metadata for ${p.name}`,
+        },
       ]),
     ];
     return rpcOk(id, { resources });
@@ -930,7 +1030,7 @@ async function handleMcpRpcRequest(
       });
     }
 
-    const projMatch = /^hidesign:\/\/project\/([^/]+)\/(handoff|tokens|screen\/(.+))$/.exec(uri);
+    const projMatch = /^hidesign:\/\/project\/([^/]+)\/(handoff|tokens|resources|screen\/(.+))$/.exec(uri);
     if (!projMatch) {
       return rpcError(id, -32602, `Unknown resource URI: ${uri}`);
     }
@@ -954,6 +1054,43 @@ async function handleMcpRpcRequest(
             uri,
             mimeType: 'application/design-tokens+json',
             text: JSON.stringify(dtcg, null, 2),
+          },
+        ],
+      });
+    }
+
+    if (subKind === 'resources') {
+      const ds = await loadDesignSystemBundle(proj.productGraph.designSystemSlug, proj.workspaceId);
+      const closure = await loadResolvedProjectResourceClosure(proj, {
+        tokensCss: ds.tokensCss,
+      });
+      const plan = buildEngineeringAssetExportPlan(proj.files, closure);
+      return rpcOk(id, {
+        contents: [
+          {
+            uri,
+            mimeType: 'application/json',
+            text: JSON.stringify(
+              {
+                projectId: proj.id,
+                referencedUris: closure.referencedUris,
+                engineeringFontFaceCss: plan.engineeringFontFaceCss,
+                licenseWarnings: detectLicenseGuardWarnings(closure.closureResources),
+                resources: closure.closureResources.map((r) => ({
+                  id: r.id,
+                  kind: r.kind,
+                  name: r.name,
+                  uri: r.uri,
+                  sha256: closure.effectiveLock[r.uri] || r.sha256,
+                  mimeType: r.mimeType,
+                  byteSize: r.byteSize,
+                  licenseType: r.licenseType,
+                  specs: summarizeResourceTechSpecs(r, locale),
+                })),
+              },
+              null,
+              2
+            ),
           },
         ],
       });
@@ -1438,6 +1575,280 @@ async function handleMcpRpcRequest(
         resolvedComments,
         resolvedCritiques,
       });
+    }
+
+    if (toolName === 'list_project_resources') {
+      const projectId = typeof args.projectId === 'string' ? args.projectId.trim() : '';
+      if (!projectId) return rpcError(id, -32602, 'Missing required argument: projectId');
+      const rawProj = await getProjectById(projectId, auth.user.workspaceId);
+      if (!rawProj) return toolReply(`Project not found: ${projectId}`, true);
+      const proj = normalizeProjectScreens(rawProj);
+      const ds = await loadDesignSystemBundle(proj.productGraph.designSystemSlug, proj.workspaceId);
+      const closure = await loadResolvedProjectResourceClosure(proj, {
+        tokensCss: ds.tokensCss,
+      });
+      const plan = buildEngineeringAssetExportPlan(proj.files, closure);
+      const warnings = detectLicenseGuardWarnings(closure.closureResources);
+
+      return toolReply({
+        projectId: proj.id,
+        projectName: proj.name,
+        referencedUris: closure.referencedUris,
+        engineeringFontFaceCss: plan.engineeringFontFaceCss,
+        assetFiles: plan.assetZipEntries.map((e) => e.name),
+        licenseWarnings: warnings.map((w) => ({
+          id: w.id,
+          name: w.name,
+          uri: w.uri,
+          kind: w.kind,
+          licenseType: w.licenseType,
+          licenseNote: w.licenseNote || null,
+        })),
+        resources: closure.closureResources.map((r) => {
+          const lockedSha = closure.effectiveLock[r.uri] || r.sha256;
+          const ext = inferResourceFileExtension(r.mimeType, r.kind);
+          const recommendedRepoPath =
+            r.kind === 'font'
+              ? `public/assets/fonts/${r.slug}${ext}`
+              : r.kind === 'dataset'
+                ? `src/data/${r.slug}.json`
+                : r.kind === 'icon-pack'
+                  ? `public/assets/icons/${r.slug}/`
+                  : `public/assets/media/${r.slug}${ext}`;
+          return {
+            id: r.id,
+            kind: r.kind,
+            name: r.name,
+            slug: r.slug,
+            uri: r.uri,
+            sha256: lockedSha,
+            hasDarkVariant: Boolean(r.darkVariantSha256),
+            mimeType: r.mimeType,
+            byteSize: r.byteSize,
+            licenseType: r.licenseType,
+            officialLocked: r.officialLocked,
+            specs: summarizeResourceTechSpecs(r, locale),
+            recommendedRepoPath,
+          };
+        }),
+      });
+    }
+
+    if (toolName === 'pull_resource_asset') {
+      const rawUri = typeof args.uri === 'string' ? args.uri.trim() : '';
+      if (!rawUri) return rpcError(id, -32602, 'Missing required argument: uri');
+      const projectId = typeof args.projectId === 'string' ? args.projectId.trim() : undefined;
+      const wantDark = args.variant === 'dark';
+
+      let projectLock: Record<string, string> | undefined;
+      if (projectId) {
+        const proj = await getProjectById(projectId, auth.user.workspaceId);
+        if (proj?.resourceLock) projectLock = proj.resourceLock;
+      }
+
+      const allResources = await listWorkspaceResources({
+        workspaceId: auth.user.workspaceId,
+        projectId,
+      });
+      const byId = allResources.find((r) => r.id === rawUri || r.slug === rawUri);
+      const hit = byId
+        ? { resource: byId }
+        : resolveWorkspaceResourceByUri(rawUri, allResources);
+      if (!hit) {
+        return toolReply(`Resource not found: ${rawUri}`, true);
+      }
+
+      const res = hit.resource;
+      if (hit.iconName && hit.iconSvg) {
+        return toolReply({
+          ok: true,
+          uri: rawUri,
+          kind: 'icon',
+          packUri: res.uri,
+          iconName: hit.iconName,
+          mimeType: 'image/svg+xml',
+          encoding: 'utf8',
+          recommendedRepoPath: `public/assets/icons/${res.slug}/${hit.iconName}.svg`,
+          textContent: hit.iconSvg,
+        });
+      }
+
+      const targetSha =
+        wantDark && res.darkVariantSha256
+          ? res.darkVariantSha256
+          : projectLock?.[res.uri] || res.sha256;
+      const blob = await getCasBlobBuffer(targetSha);
+      if (!blob) {
+        return toolReply(`CAS binary blob missing for ${res.uri} (${targetSha})`, true);
+      }
+
+      const mime =
+        wantDark && res.darkVariantMimeType ? res.darkVariantMimeType : blob.mimeType || res.mimeType;
+      const ext = inferResourceFileExtension(mime, res.kind);
+      const suffix = wantDark && res.darkVariantSha256 ? '-dark' : '';
+      const recommendedRepoPath =
+        res.kind === 'font'
+          ? `public/assets/fonts/${res.slug}${ext}`
+          : res.kind === 'dataset'
+            ? `src/data/${res.slug}${ext || '.json'}`
+            : `public/assets/media/${res.slug}${suffix}${ext}`;
+
+      const isText = /^(?:image\/svg\+xml|application\/json|text\/)/i.test(mime);
+      return toolReply({
+        ok: true,
+        id: res.id,
+        uri: res.uri,
+        kind: res.kind,
+        name: res.name,
+        variant: wantDark && res.darkVariantSha256 ? 'dark' : 'light',
+        sha256: targetSha,
+        mimeType: mime,
+        byteSize: blob.buffer.byteLength,
+        licenseType: res.licenseType,
+        recommendedRepoPath,
+        encoding: isText ? 'utf8' : 'base64',
+        ...(isText
+          ? { textContent: blob.buffer.toString('utf8') }
+          : { base64: blob.buffer.toString('base64') }),
+      });
+    }
+
+    if (toolName === 'push_workspace_component') {
+      if (!auth.scopes.includes('write')) {
+        return rpcError(
+          id,
+          -32003,
+          locale === 'en'
+            ? 'PAT requires "write" scope to push workspace components.'
+            : '当前个人访问令牌需要具备写入（write）权限方可回推生产组件。'
+        );
+      }
+      if (
+        !hasWorkspacePermission(auth.user.role, 'design_system:write', {
+          isWorkspaceOwner: auth.user.isWorkspaceOwner,
+        })
+      ) {
+        return rpcError(
+          id,
+          -32003,
+          locale === 'en'
+            ? 'Your workspace role does not have permission to write workspace resources.'
+            : '您的空间角色无权写入空间资源库。'
+        );
+      }
+
+      const name = typeof args.name === 'string' ? args.name.trim() : '';
+      const rawContent = typeof args.content === 'string' ? args.content : '';
+      if (!name || !rawContent.trim()) {
+        return rpcError(id, -32602, 'name and non-empty content are required');
+      }
+
+      const kind: 'component' | 'vector' | 'icon-pack' =
+        args.kind === 'vector' || args.kind === 'icon-pack' ? args.kind : 'component';
+      const slugHint =
+        typeof args.slugHint === 'string' && args.slugHint.trim()
+          ? args.slugHint.trim()
+          : undefined;
+      const darkVariantSvg =
+        kind === 'vector' && typeof args.darkVariantSvg === 'string' && args.darkVariantSvg.trim()
+          ? args.darkVariantSvg.trim()
+          : undefined;
+      const licenseType: ResourceLicenseType = normalizeResourceLicenseType(
+        args.licenseType || 'enterprise-licensed'
+      );
+
+      let finalContent = rawContent;
+      let tokenizedTokens: string[] = [];
+      if (kind === 'component' && args.autoTokenizeColors !== false) {
+        const dsSlug =
+          typeof args.designSystemSlug === 'string' && args.designSystemSlug.trim()
+            ? args.designSystemSlug.trim()
+            : 'minimal';
+        const dsBundle = await loadDesignSystemBundle(dsSlug, auth.user.workspaceId).catch(
+          () => null
+        );
+        if (dsBundle?.tokensCss) {
+          const tok = tokenizeHtmlColorsAgainstTokensCss(rawContent, dsBundle.tokensCss);
+          finalContent = tok.tokenizedHtml;
+          tokenizedTokens = tok.consumedTokens;
+        }
+      }
+
+      try {
+        const existingResources = await listWorkspaceResources({
+          workspaceId: auth.user.workspaceId,
+          kind,
+        });
+        const cleanSlugLookup = slugHint
+          ? slugHint.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '')
+          : '';
+        const existingMatch = cleanSlugLookup
+          ? existingResources.find((r) => !r.projectId && r.slug === cleanSlugLookup)
+          : undefined;
+
+        const actor = {
+          userId: auth.user.id,
+          userName: auth.user.name,
+          role: auth.user.role,
+          isWorkspaceOwner: auth.user.isWorkspaceOwner,
+        };
+
+        const mimeTypeHint = kind === 'component' ? 'text/html' : 'image/svg+xml';
+        const savedRes = existingMatch
+          ? await updateWorkspaceResource({
+              id: existingMatch.id,
+              workspaceId: auth.user.workspaceId,
+              name,
+              textContent: finalContent,
+              mimeTypeHint,
+              ...(darkVariantSvg
+                ? { darkVariantBuffer: Buffer.from(darkVariantSvg, 'utf8') }
+                : {}),
+              licenseType,
+              actor,
+            })
+          : await createWorkspaceResource({
+              workspaceId: auth.user.workspaceId,
+              kind,
+              name,
+              slugHint,
+              textContent: finalContent,
+              mimeTypeHint,
+              ...(darkVariantSvg
+                ? { darkVariantBuffer: Buffer.from(darkVariantSvg, 'utf8') }
+                : {}),
+              licenseType,
+              actor,
+            });
+
+        publishWorkspaceResourcesUpdated(auth.user.workspaceId, {
+          action: existingMatch ? 'mcp_resource_updated' : 'mcp_resource_created',
+          resourceId: savedRes.id,
+          senderUserId: auth.user.id,
+        });
+
+        return toolReply({
+          ok: true,
+          action: existingMatch ? 'updated' : 'created',
+          resource: {
+            id: savedRes.id,
+            kind: savedRes.kind,
+            name: savedRes.name,
+            slug: savedRes.slug,
+            uri: savedRes.uri,
+            version: savedRes.version,
+            sha256: savedRes.sha256,
+            licenseType: savedRes.licenseType,
+            metaJson: savedRes.metaJson,
+          },
+          ...(tokenizedTokens.length > 0 ? { autoTokenizedCssVars: tokenizedTokens } : {}),
+        });
+      } catch (err) {
+        if (err instanceof ResourceActionError) {
+          return toolReply(err.message, true);
+        }
+        return toolReply(err instanceof Error ? err.message : String(err), true);
+      }
     }
 
     return rpcError(id, -32601, `Unknown MCP tool: ${toolName}`);

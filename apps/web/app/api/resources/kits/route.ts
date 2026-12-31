@@ -6,6 +6,7 @@ import {
   upsertWorkspaceBrandKit,
 } from '@hidesign/db';
 import { checkWorkspacePermission, localizeRequestError } from '../../../../src/lib/authz';
+import { publishWorkspaceResourcesUpdated } from '../../../../src/lib/collabHub';
 import {
   API_BODY_LIMIT_DEFAULT_BYTES,
   readJsonBodyWithLimit,
@@ -68,6 +69,12 @@ export async function POST(request: Request) {
         role: user.role,
         isWorkspaceOwner: user.isWorkspaceOwner,
       },
+    });
+
+    publishWorkspaceResourcesUpdated(user.workspaceId, {
+      action: 'brand_kit_upserted',
+      brandKitId: saved.id,
+      senderUserId: user.id,
     });
 
     return NextResponse.json({ brandKit: saved }, { status: body.id ? 200 : 201 });

@@ -147,7 +147,9 @@ import {
   type WorkspaceBrandAssetRecord,
   type WorkspaceBrandKitRecord,
   type WorkspaceMemberInfo,
+  type WorkspaceResourceFeedRecord,
   type WorkspaceResourceRecord,
+  type WorkspaceResourceSubscriptionRecord,
   type WorkspaceRole,
   type WorkspaceSummary,
 } from '@hidesign/shared';
@@ -155,6 +157,7 @@ import {
   attachParentResourceFetchResponder,
   buildStudioFontResourcesCss,
   buildSynchronousResourceInlineMap,
+  notifyMountedSandboxFramesResourceHostReady,
   prewarmWorkspaceFontBinaries,
 } from '../../lib/parentResourceCache';
 import type {
@@ -1214,6 +1217,10 @@ export const OpenDesignApp: React.FC<{
       ? initialBootstrap.initialBrandKits
       : []
   );
+  const [resourceFeeds, setResourceFeeds] = useState<WorkspaceResourceFeedRecord[]>([]);
+  const [resourceSubscriptions, setResourceSubscriptions] = useState<
+    WorkspaceResourceSubscriptionRecord[]
+  >([]);
   const [heroSelectedBrandKitId, setHeroSelectedBrandKitId] = useState<string | null>(null);
   const [resourceDrawerOpen, setResourceDrawerOpen] = useState(false);
   const [fontBlobHydrationRev, setFontBlobHydrationRev] = useState(0);
@@ -1926,31 +1933,62 @@ export const OpenDesignApp: React.FC<{
     }
   }, []);
 
+  const inflightResourcesSeqRef = useRef(0);
+  const inflightResourcesFetchRef = useRef<{
+    id: number;
+    key: string;
+    promise: Promise<WorkspaceResourceRecord[]>;
+  } | null>(null);
+
   const refreshWorkspaceResources = useCallback(
-    async (projectIdHint?: string | null) => {
-      try {
-        const qs = projectIdHint
-          ? `?projectId=${encodeURIComponent(projectIdHint)}&includeRefCounts=1`
-          : '?includeRefCounts=1';
-        const res = await fetch(`/api/resources${qs}`, { cache: 'no-store' });
-        if (!res.ok) return;
-        const json = (await res.json()) as {
-          resources?: WorkspaceResourceRecord[];
-          brandKits?: WorkspaceBrandKitRecord[];
-        };
-        if (Array.isArray(json.resources)) setWorkspaceResources(json.resources);
-        if (Array.isArray(json.brandKits)) setBrandKits(json.brandKits);
-      } catch {
-        // non-fatal
+    async (projectIdHint?: string | null): Promise<WorkspaceResourceRecord[]> => {
+      const cacheKey = projectIdHint ? `p:${projectIdHint}` : '__ws__';
+      if (inflightResourcesFetchRef.current?.key === cacheKey) {
+        return inflightResourcesFetchRef.current.promise;
       }
+      const reqId = (inflightResourcesSeqRef.current += 1);
+      const task = (async (): Promise<WorkspaceResourceRecord[]> => {
+        try {
+          const qs = projectIdHint
+            ? `?projectId=${encodeURIComponent(projectIdHint)}&includeRefCounts=1`
+            : '?includeRefCounts=1';
+          const res = await fetch(`/api/resources${qs}`, { cache: 'no-store' });
+          if (!res.ok) return workspaceResourcesRef.current;
+          const json = (await res.json()) as {
+            resources?: WorkspaceResourceRecord[];
+            brandKits?: WorkspaceBrandKitRecord[];
+            feeds?: WorkspaceResourceFeedRecord[];
+            subscriptions?: WorkspaceResourceSubscriptionRecord[];
+          };
+          if (Array.isArray(json.resources)) {
+            workspaceResourcesRef.current = json.resources;
+            setWorkspaceResources(json.resources);
+            notifyMountedSandboxFramesResourceHostReady();
+          }
+          if (Array.isArray(json.brandKits)) setBrandKits(json.brandKits);
+          if (Array.isArray(json.feeds)) setResourceFeeds(json.feeds);
+          if (Array.isArray(json.subscriptions)) setResourceSubscriptions(json.subscriptions);
+          return workspaceResourcesRef.current;
+        } catch {
+          return workspaceResourcesRef.current;
+        } finally {
+          if (inflightResourcesFetchRef.current?.id === reqId) {
+            inflightResourcesFetchRef.current = null;
+          }
+        }
+      })();
+      inflightResourcesFetchRef.current = { id: reqId, key: cacheKey, promise: task };
+      return task;
     },
     []
   );
 
   useEffect(() => {
-    const detach = attachParentResourceFetchResponder(() => workspaceResourcesRef.current);
+    const detach = attachParentResourceFetchResponder(() => workspaceResourcesRef.current, {
+      reloadResourcesOnMiss: () => refreshWorkspaceResources(activeProjectIdRef.current),
+    });
     return detach;
-  }, []);
+  }, [refreshWorkspaceResources]);
 
   useEffect(() => {
     if (workspaceResources.length === 0) return;
@@ -2017,30 +2055,7 @@ export const OpenDesignApp: React.FC<{
           })
           .catch(() => undefined);
 
-        void fetch(
-          `/api/resources${
-            activeProjectIdRef.current
-              ? `?projectId=${encodeURIComponent(activeProjectIdRef.current)}&includeRefCounts=1`
-              : '?includeRefCounts=1'
-          }`,
-          { cache: 'no-store' }
-        )
-          .then((r) => (r.ok ? r.json() : null))
-          .then(
-            (resJson: {
-              resources?: WorkspaceResourceRecord[];
-              brandKits?: WorkspaceBrandKitRecord[];
-            } | null) => {
-              if (loadEpoch !== workspaceLoadEpochRef.current) return;
-              if (Array.isArray(resJson?.resources)) {
-                setWorkspaceResources(resJson.resources);
-              }
-              if (Array.isArray(resJson?.brandKits)) {
-                setBrandKits(resJson.brandKits);
-              }
-            }
-          )
-          .catch(() => undefined);
+        void refreshWorkspaceResources(activeProjectIdRef.current);
 
         const applyFetchedSubscriptions = (
           subJson: { subscriptions?: DesignSystemSubscriptionRecord[] } | null,
@@ -8431,6 +8446,11 @@ export const OpenDesignApp: React.FC<{
       notify(message || '你的空间权限已变更，正在同步最新状态');
       void loadWorkspaceData();
     },
+    onWorkspaceResourcesUpdated: (payload) => {
+      if (user?.workspaceId && payload.workspaceId !== user.workspaceId) return;
+      void refreshWorkspaceResources(activeProjectIdRef.current);
+      void refreshCatalog();
+    },
     onReconnected: (projectId) => {
       void refreshActiveProject(projectId, { lite: !versionsOpenRef.current });
     },
@@ -8503,8 +8523,22 @@ export const OpenDesignApp: React.FC<{
           prev.map((w) => (w.id === evt.renamedWorkspaceId ? { ...w, name: nextName } : w))
         );
       }
+      if (
+        evt.resourcesUpdatedWorkspaceId &&
+        (!user?.workspaceId || evt.resourcesUpdatedWorkspaceId === user.workspaceId)
+      ) {
+        void refreshWorkspaceResources(activeProjectIdRef.current);
+        void refreshCatalog();
+      }
     },
-    [loadWorkspaceData, notify, scheduleSilentAuthRefresh, user?.workspaceId]
+    [
+      loadWorkspaceData,
+      notify,
+      refreshCatalog,
+      refreshWorkspaceResources,
+      scheduleSilentAuthRefresh,
+      user?.workspaceId,
+    ]
   );
 
   const handleNavigateNotification = useCallback(
@@ -10569,12 +10603,20 @@ export const OpenDesignApp: React.FC<{
               resourceInlineMap={resourceInlineMap}
               workspaceResources={workspaceResources}
               brandKits={brandKits}
+              resourceFeeds={resourceFeeds}
+              resourceSubscriptions={resourceSubscriptions}
               canManageOfficialLock={canManageOfficialLock}
               onCreateResource={handleCreateWorkspaceResource}
               onUpdateResource={handleUpdateWorkspaceResource}
               onDeleteResource={handleDeleteWorkspaceResource}
               onUpsertBrandKit={handleUpsertBrandKit}
               onDeleteBrandKit={handleDeleteBrandKit}
+              onFeedsOrSubscriptionsChanged={async () => {
+                await Promise.all([
+                  refreshWorkspaceResources(activeProjectId),
+                  refreshCatalog(),
+                ]);
+              }}
               onUseBrandKit={handleUseBrandKitFromHome}
               onEnsureDesignSystemTokens={handleEnsureDesignSystemTokens}
               onNotify={notify}
@@ -11400,6 +11442,11 @@ export const OpenDesignApp: React.FC<{
                   designMd={activeProjectDesignMd}
                   tokensCss={activeProjectTokensCss}
                   brandFontCss={brandFontCss}
+                  workspaceResources={workspaceResources}
+                  brandKits={brandKits}
+                  onOpenResourceLibrary={() => {
+                    goHomeView('resources');
+                  }}
                   agentBusy={streaming.active}
                   canShareProject={canShareProject}
                   canManageComments={canManageComments}

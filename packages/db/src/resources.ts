@@ -1112,6 +1112,18 @@ export interface UpdateWorkspaceResourceInput {
     triggerTags?: AudioTriggerTag[];
     seamlessLoop?: boolean;
   };
+  /** Zero-copy CAS version update path for internal `hidesign://feed/` subscriptions */
+  existingCasPayload?: {
+    sha256: string;
+    mimeType: string;
+    byteSize: number;
+    metaJson: WorkspaceResourceMeta;
+    inlinePreviewText?: string;
+    darkVariantSha256?: string;
+    darkVariantMimeType?: string;
+    darkVariantByteSize?: number;
+    darkInlinePreviewText?: string;
+  };
   actor?: ResourceActorContext;
 }
 
@@ -1183,10 +1195,60 @@ export async function updateWorkspaceResource(
   }
 
   // Upload a new file version (preserving historical SHA-256 in CAS for `resourceLock` snapshots!)
+  if (input.existingCasPayload) {
+    const p = input.existingCasPayload;
+    const shaChanged = p.sha256 !== next.sha256;
+    const darkChanged = (p.darkVariantSha256 || '') !== (next.darkVariantSha256 || '');
+    if (shaChanged || darkChanged) {
+      if (shaChanged) {
+        const ok = await retainCasBlob(p.sha256);
+        if (!ok) {
+          throw new ResourceActionError('源订阅文件块不存在', 404, 'CAS_NOT_FOUND');
+        }
+      }
+      if (darkChanged && p.darkVariantSha256) {
+        await retainCasBlob(p.darkVariantSha256);
+      }
+      next.history = [
+        ...(next.history || []),
+        {
+          version: next.version,
+          sha256: next.sha256,
+          mimeType: next.mimeType,
+          byteSize: next.byteSize,
+          ...(next.darkVariantSha256 ? { darkVariantSha256: next.darkVariantSha256 } : {}),
+          ...(next.darkVariantMimeType ? { darkVariantMimeType: next.darkVariantMimeType } : {}),
+          ...(next.darkVariantByteSize !== undefined
+            ? { darkVariantByteSize: next.darkVariantByteSize }
+            : {}),
+          updatedAt: next.updatedAt,
+        },
+      ];
+      next.version += 1;
+      next.sha256 = p.sha256;
+      next.mimeType = p.mimeType;
+      next.byteSize = p.byteSize;
+      next.metaJson = p.metaJson;
+      if (p.inlinePreviewText) next.inlinePreviewText = p.inlinePreviewText;
+      else delete next.inlinePreviewText;
+      if (p.darkVariantSha256) {
+        next.darkVariantSha256 = p.darkVariantSha256;
+        next.darkVariantMimeType = p.darkVariantMimeType || 'image/svg+xml';
+        next.darkVariantByteSize = p.darkVariantByteSize || 0;
+        if (p.darkInlinePreviewText) next.darkInlinePreviewText = p.darkInlinePreviewText;
+      } else {
+        delete next.darkVariantSha256;
+        delete next.darkVariantMimeType;
+        delete next.darkVariantByteSize;
+        delete next.darkInlinePreviewText;
+      }
+    }
+  }
   const hasNewPayload = Boolean(
-    input.buffer ||
-      (typeof input.dataUrl === 'string' && input.dataUrl.trim()) ||
-      typeof input.textContent === 'string'
+    !input.existingCasPayload &&
+      (input.buffer ||
+        (typeof input.dataUrl === 'string' && input.dataUrl.trim()) ||
+        typeof input.textContent === 'string')
   );
   if (hasNewPayload) {
     const decoded = decodeResourceInputToBuffer(input);

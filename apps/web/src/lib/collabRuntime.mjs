@@ -46,6 +46,9 @@ function createRuntime() {
   const userPeers = new Map();
   /** @type {Map<string, Set<any>>} */
   const userStreams = new Map();
+  /** Secondary index: workspaceId -> Set<any> for O(1) workspace-wide resource/kit broadcasts */
+  /** @type {Map<string, Set<any>>} */
+  const workspaceStreams = new Map();
   /** Bounded roomKey -> latest committed project updatedAt ISO timestamp (closes reload vs keepalive PUT window) */
   /** @type {Map<string, string>} */
   const latestProjectUpdatedAtByRoom = new Map();
@@ -94,6 +97,7 @@ function createRuntime() {
     wsServerEnabled: false,
     rooms,
     userStreams,
+    workspaceStreams,
 
     makeRoomKey(workspaceId, projectId) {
       return `${String(workspaceId || 'ws-demo')}::${String(projectId || '')}`;
@@ -583,22 +587,80 @@ function createRuntime() {
       return delivered;
     },
 
-    subscribeUserStream(userId, sendFn, closeFn) {
+    subscribeUserStream(userId, sendFn, closeFn, workspaceId) {
       const uid = String(userId || '').trim();
       if (!uid) return () => {};
+      const wsId = String(workspaceId || '').trim();
       let set = userStreams.get(uid);
       if (!set) {
         set = new Set();
         userStreams.set(uid, set);
       }
-      const listener = { send: sendFn, close: closeFn };
+      const listener = { send: sendFn, close: closeFn, userId: uid, workspaceId: wsId };
       set.add(listener);
+      if (wsId) {
+        let wsSet = workspaceStreams.get(wsId);
+        if (!wsSet) {
+          wsSet = new Set();
+          workspaceStreams.set(wsId, wsSet);
+        }
+        wsSet.add(listener);
+      }
       return () => {
         const s = userStreams.get(uid);
-        if (!s) return;
-        s.delete(listener);
-        if (s.size === 0) userStreams.delete(uid);
+        if (s) {
+          s.delete(listener);
+          if (s.size === 0) userStreams.delete(uid);
+        }
+        if (wsId) {
+          const wsSet = workspaceStreams.get(wsId);
+          if (wsSet) {
+            wsSet.delete(listener);
+            if (wsSet.size === 0) workspaceStreams.delete(wsId);
+          }
+        }
       };
+    },
+
+    publishWorkspaceResourcesUpdated(workspaceId, opts = {}) {
+      const wsId = String(workspaceId || '').trim() || 'ws-demo';
+      const msg = {
+        type: 'workspace_resources_updated',
+        workspaceId: wsId,
+        ...(opts.action ? { action: String(opts.action) } : {}),
+        ...(opts.resourceId ? { resourceId: String(opts.resourceId) } : {}),
+        ...(opts.brandKitId ? { brandKitId: String(opts.brandKitId) } : {}),
+        ...(opts.senderUserId ? { senderUserId: String(opts.senderUserId) } : {}),
+        ts: Date.now(),
+      };
+      let delivered = 0;
+
+      // 1. Push to workspace-indexed notification SSE streams (e.g. teammates on /resources or /projects)
+      const wsSet = workspaceStreams.get(wsId);
+      if (wsSet) {
+        for (const listener of Array.from(wsSet)) {
+          try {
+            const ok = listener.send(msg);
+            if (ok === false) {
+              wsSet.delete(listener);
+            } else {
+              delivered += 1;
+            }
+          } catch {
+            wsSet.delete(listener);
+          }
+        }
+        if (wsSet.size === 0) workspaceStreams.delete(wsId);
+      }
+
+      // 2. Push to all live project rooms in this workspace (WS & SSE) so active canvas drawers & @ menus refresh immediately
+      const wsPrefix = `${wsId}::`;
+      for (const roomKey of Array.from(rooms.keys())) {
+        if (!roomKey.startsWith(wsPrefix)) continue;
+        delivered += runtime.broadcastToRoom(roomKey, msg);
+      }
+
+      return delivered;
     },
 
     publishUserNotification(userId, notification, unreadCount) {
@@ -865,6 +927,13 @@ function createRuntime() {
         if (streams) {
           userStreams.delete(uid);
           for (const listener of Array.from(streams)) {
+            if (listener.workspaceId) {
+              const wsSet = workspaceStreams.get(listener.workspaceId);
+              if (wsSet) {
+                wsSet.delete(listener);
+                if (wsSet.size === 0) workspaceStreams.delete(listener.workspaceId);
+              }
+            }
             try {
               listener.close?.();
             } catch {
@@ -882,6 +951,7 @@ function createRuntime() {
       const wsId = String(workspaceId || '').trim();
       if (!wsId) return;
       workspaceRevokedSeq.set(wsId, { seq: ++seqClock, at: Date.now() });
+      workspaceStreams.delete(wsId);
       const wsPrefix = `${wsId}::`;
       for (const [roomKey, room] of Array.from(rooms.entries())) {
         if (!roomKey.startsWith(wsPrefix)) continue;
@@ -958,6 +1028,7 @@ function createRuntime() {
         }
       }
       userStreams.clear();
+      workspaceStreams.clear();
     },
   };
 

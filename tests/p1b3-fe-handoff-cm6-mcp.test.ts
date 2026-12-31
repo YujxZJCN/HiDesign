@@ -739,7 +739,21 @@ test('Personal Access Tokens (hd_pat_*) & Online /api/mcp JSON-RPC 2.0 Server en
         id: 2,
         method: 'tools/list',
       });
-      assert.equal(toolsRes.json.result.tools.length, 7);
+      assert.deepEqual(
+        toolsRes.json.result.tools.map((tool: { name: string }) => tool.name),
+        [
+          'list_projects',
+          'get_project_handoff',
+          'get_design_tokens',
+          'get_screen_dom',
+          'update_screen_html',
+          'patch_screen_element',
+          'resolve_review_feedback',
+          'list_project_resources',
+          'pull_resource_asset',
+          'push_workspace_component',
+        ]
+      );
 
       // Read handoff, tokens & stamped DOM with read-only PAT
       const handoffRes = await callMcp(viewerPat.token, {

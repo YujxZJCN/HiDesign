@@ -184,6 +184,15 @@ export type CollabServerMessage =
       ts: number;
     }
   | {
+      type: 'workspace_resources_updated';
+      workspaceId: string;
+      action?: string;
+      resourceId?: string;
+      brandKitId?: string;
+      senderUserId?: string;
+      ts: number;
+    }
+  | {
       type: 'pong';
       ts: number;
     }
