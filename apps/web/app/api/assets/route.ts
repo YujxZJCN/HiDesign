@@ -11,8 +11,10 @@ import {
   updateCustomDesignSystem,
 } from '@hidesign/agent-core';
 import {
+  getCasBlobBuffer,
   getPersistentWorkspaceUsage,
   getWorkspaceByokConfig,
+  listWorkspaceResources,
   recordPersistentWorkspaceUsage,
   resolveRequestUser,
 } from '@hidesign/db';
@@ -21,7 +23,9 @@ import {
   isDailyRunQuotaExceeded,
   isLocalCliProvider,
   resolveRequestUiLocale,
+  resolveWorkspaceResourceByUri,
   type CreateCustomDesignSystemRequest,
+  type EmbeddedDesignSystemResourceBundle,
   type UpdateCustomDesignSystemRequest,
 } from '@hidesign/shared';
 import {
@@ -72,6 +76,57 @@ export async function GET(request: Request) {
       if (!item && !bundle.tokensCss && !bundle.designMd) {
         return NextResponse.json({ error: 'Design system not found' }, { status: 404 });
       }
+      let embeddedResources: EmbeddedDesignSystemResourceBundle[] | undefined;
+      if (item?.linkedResources && effectiveWorkspaceId !== '__public__') {
+        const wsResources = await listWorkspaceResources(effectiveWorkspaceId).catch(() => []);
+        const candidateUris = Array.from(
+          new Set(
+            [
+              item.linkedResources.fontDisplayUri,
+              item.linkedResources.fontBodyUri,
+              item.linkedResources.fontMonoUri,
+              item.linkedResources.logoUri,
+              ...(item.linkedResources.iconPackUris || []),
+            ].filter((u): u is string => Boolean(u && u.trim()))
+          )
+        );
+        const embedded: EmbeddedDesignSystemResourceBundle[] = [];
+        for (const u of candidateUris) {
+          const hit = resolveWorkspaceResourceByUri(u, wsResources);
+          if (!hit) continue;
+          const blob = await getCasBlobBuffer(hit.resource.sha256);
+          if (!blob) continue;
+          const darkBlob = hit.resource.darkVariantSha256
+            ? await getCasBlobBuffer(hit.resource.darkVariantSha256)
+            : null;
+          embedded.push({
+            kind: hit.resource.kind,
+            name: hit.resource.name,
+            slug: hit.resource.slug,
+            uri: hit.resource.uri,
+            mimeType: blob.mimeType,
+            base64: blob.buffer.toString('base64'),
+            ...(darkBlob
+              ? {
+                  darkVariantBase64: darkBlob.buffer.toString('base64'),
+                  darkVariantMimeType: darkBlob.mimeType,
+                }
+              : {}),
+            ...(hit.resource.metaJson.kind === 'font'
+              ? {
+                  fontFamily: hit.resource.metaJson.fontFamily,
+                  fontWeight: hit.resource.metaJson.fontWeight,
+                  fontStyle: hit.resource.metaJson.fontStyle,
+                }
+              : {}),
+            licenseType: hit.resource.licenseType,
+          });
+        }
+        if (embedded.length > 0) {
+          embeddedResources = embedded;
+        }
+      }
+
       const pkg = buildDesignSystemExportPackage({
         item: item || {
           slug: bundle.slug,
@@ -82,6 +137,7 @@ export async function GET(request: Request) {
         },
         tokensCss: bundle.tokensCss,
         designMd: bundle.designMd,
+        embeddedResources,
       });
       const safeFile =
         (item?.slug || bundle.slug).replace(/[^a-zA-Z0-9._-]/g, '_') || 'design-system';

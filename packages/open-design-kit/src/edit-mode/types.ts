@@ -262,6 +262,22 @@ export interface ManualEditDropInsertMessage {
   label?: string;
 }
 
+export interface ManualEditDropResourceMessage {
+  type: 'od-edit-drop-resource';
+  id: string;
+  tagName: string;
+  position: 'before' | 'after' | 'inside';
+  resource: {
+    id: string;
+    kind: string;
+    uri: string;
+    name: string;
+    sha256?: string;
+    fontFamily?: string;
+    html?: string;
+  };
+}
+
 export interface ManualEditFigmaSvgResultMessage {
   type: 'od-edit-figma-svg-result';
   requestId: string;
@@ -285,6 +301,7 @@ export type ManualEditBridgeMessage =
   | ManualEditDuplicateHotkeyMessage
   | ManualEditReorderCommitMessage
   | ManualEditDropInsertMessage
+  | ManualEditDropResourceMessage
   | ManualEditFigmaSvgResultMessage;
 
 export const MANUAL_EDIT_STYLE_PROPS: readonly (keyof ManualEditStyles)[] = [

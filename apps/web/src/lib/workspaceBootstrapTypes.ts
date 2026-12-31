@@ -7,6 +7,8 @@ import type {
   DesignSystemSubscriptionRecord,
   ProjectRecord,
   UsageSummaryRecord,
+  WorkspaceBrandKitRecord,
+  WorkspaceResourceRecord,
   WorkspaceSummary,
 } from '@hidesign/shared';
 
@@ -21,6 +23,8 @@ export interface ProjectWorkspaceBootstrap {
   usage: UsageSummaryRecord | null;
   catalog: AssetCatalog | null;
   initialSubscriptions?: DesignSystemSubscriptionRecord[] | null;
+  initialResources?: WorkspaceResourceRecord[];
+  initialBrandKits?: WorkspaceBrandKitRecord[];
   activeProject: ProjectRecord | null;
   initialProjects?: ProjectRecord[];
   initialTrashedProjects?: ProjectRecord[];

@@ -1625,6 +1625,7 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
           meta: formatCompactBytes(liveHtml.length),
           content: liveHtml,
           filePath: refVer.filePath,
+          resourceLock: undefined,
           missingNotice: undefined,
         };
       }
@@ -1639,6 +1640,7 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
         meta: `${graph.hasCustomBranches || isCustomVersionBranch(found.branchName) ? `${getBranchDisplayLabel(found.branchName, locale)} · ` : ''}${authorDisplay ? `${authorDisplay} · ` : ''}${ts.relative}`,
         content: omitted ? '' : found.content || '',
         filePath: found.filePath,
+        resourceLock: found.resourceLock,
         missingNotice: omitted
           ? tx(
               '正在从服务端载入该历史快照的完整内容，请稍候...',
@@ -4444,15 +4446,18 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
                       beforeMeta={leftSide.meta}
                       beforeContent={leftSide.content}
                       beforeFilePath={leftSide.filePath}
+                      beforeResourceLock={leftSide.resourceLock}
                       beforeMissingNotice={leftSide.missingNotice}
                       afterLabel={rightSide.label}
                       afterMeta={rightSide.meta}
                       afterContent={rightSide.content}
                       afterFilePath={rightSide.filePath}
+                      afterResourceLock={rightSide.resourceLock}
                       afterMissingNotice={rightSide.missingNotice}
                       inspectedContent={selectedVer.content}
                       inspectedLabel={localizeSystemVersionLabel(selectedVer.label, locale)}
                       inspectedFilePath={selectedVer.filePath}
+                      inspectedResourceLock={selectedVer.resourceLock}
                       inspectedQuery={
                         previewNavParams?.filePath === selectedVer.filePath
                           ? previewNavParams.query

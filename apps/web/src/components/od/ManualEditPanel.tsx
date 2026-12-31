@@ -17,6 +17,7 @@ import {
   Link2,
   MessageSquareQuote,
   MoveVertical,
+  Package,
   Palette,
   Plus,
   Redo2,
@@ -29,8 +30,11 @@ import {
 import {
   extractInsertableDsComponents,
   extractSemanticCssTokens,
+  tokenizeHtmlColorsAgainstTokensCss,
   type WorkspaceBrandAssetRecord,
+  type WorkspaceResourceRecord,
 } from '@hidesign/shared';
+import { buildFigmaResourceVectorLookup } from '../../lib/parentResourceCache';
 import {
   buildFigmaPasteableSvgFromTarget,
   type ManualEditHierarchyItem,
@@ -51,9 +55,16 @@ interface ManualEditPanelProps {
   tokensCss?: string;
   componentsHtml?: string;
   brandAssets?: WorkspaceBrandAssetRecord[];
+  workspaceResources?: readonly WorkspaceResourceRecord[];
   flowReorderMode?: boolean;
   onToggleFlowReorderMode?: (enabled: boolean) => void;
   onOpenBrandAssetsModal?: () => void;
+  onOpenResourceDrawer?: () => void;
+  onSaveElementToResourceLibrary?: (input: {
+    kind: 'vector' | 'component';
+    name: string;
+    textContent: string;
+  }) => Promise<void>;
   onNotify?: (msg: string) => void;
   contextKey?: string;
   historyRev?: number;
@@ -504,9 +515,12 @@ export const ManualEditPanel: React.FC<ManualEditPanelProps> = React.memo(({
   tokensCss = '',
   componentsHtml = '',
   brandAssets = [],
+  workspaceResources = [],
   flowReorderMode = false,
   onToggleFlowReorderMode,
   onOpenBrandAssetsModal,
+  onOpenResourceDrawer,
+  onSaveElementToResourceLibrary,
   onNotify,
   contextKey,
   historyRev = 0,
@@ -532,7 +546,12 @@ export const ManualEditPanel: React.FC<ManualEditPanelProps> = React.memo(({
   const isEnRef = useRef(isEn);
   isEnRef.current = isEn;
   const [copiedFigmaSvg, setCopiedFigmaSvg] = useState(false);
+  const [savingToLibrary, setSavingToLibrary] = useState(false);
   const [insertPos, setInsertPos] = useState<'after' | 'inside' | 'before'>('after');
+  const figmaVectorLookup = useMemo(
+    () => buildFigmaResourceVectorLookup(workspaceResources),
+    [workspaceResources]
+  );
   const semanticTokens = useMemo(() => extractSemanticCssTokens(tokensCss), [tokensCss]);
   const figmaTokenValues = useMemo(() => {
     const map: Record<string, string> = {};
@@ -981,15 +1000,26 @@ export const ManualEditPanel: React.FC<ManualEditPanelProps> = React.memo(({
           >
             <div className="flex items-center justify-between gap-1">
               <span className="text-[11px] font-medium text-[#68665f]">标准组件与品牌资产</span>
-              {onOpenBrandAssetsModal && (
+              {onOpenResourceDrawer ? (
                 <button
                   type="button"
-                  onClick={onOpenBrandAssetsModal}
+                  onClick={onOpenResourceDrawer}
                   className="inline-flex items-center gap-1 rounded-[5px] border border-black/[0.1] bg-[#faf9f6] px-1.5 py-0.5 text-[10px] font-medium text-[#181715] hover:border-black/[0.25]"
                 >
-                  <Palette className="h-2.5 w-2.5" />
-                  <span>资产库 ({brandAssets.length})</span>
+                  <Package className="h-2.5 w-2.5" />
+                  <span>资源抽屉 (⌘⇧L)</span>
                 </button>
+              ) : (
+                onOpenBrandAssetsModal && (
+                  <button
+                    type="button"
+                    onClick={onOpenBrandAssetsModal}
+                    className="inline-flex items-center gap-1 rounded-[5px] border border-black/[0.1] bg-[#faf9f6] px-1.5 py-0.5 text-[10px] font-medium text-[#181715] hover:border-black/[0.25]"
+                  >
+                    <Palette className="h-2.5 w-2.5" />
+                    <span>资产库 ({brandAssets.length})</span>
+                  </button>
+                )
               )}
             </div>
             {insertableComponents.length > 0 && (
@@ -1470,7 +1500,8 @@ export const ManualEditPanel: React.FC<ManualEditPanelProps> = React.memo(({
               const svgMarkup = buildFigmaPasteableSvgFromTarget(
                 target,
                 styles,
-                figmaTokenValues
+                figmaTokenValues,
+                figmaVectorLookup
               );
               void copyTextToClipboard(svgMarkup);
               setCopiedFigmaSvg(true);
@@ -1487,6 +1518,55 @@ export const ManualEditPanel: React.FC<ManualEditPanelProps> = React.memo(({
             )}
             <span>{copiedFigmaSvg ? '已复制' : 'SVG'}</span>
           </button>
+          {onSaveElementToResourceLibrary && (
+            <button
+              type="button"
+              data-manual-edit-save-to-resources="true"
+              disabled={savingToLibrary || !target.outerHtml}
+              onClick={() => {
+                flushPendingDraft();
+                const isSvgNode = target.tagName.toLowerCase() === 'svg';
+                const kind: 'vector' | 'component' = isSvgNode ? 'vector' : 'component';
+                const tokenized = tokenizeHtmlColorsAgainstTokensCss(
+                  target.outerHtml,
+                  tokensCss || ''
+                );
+                const inferredName =
+                  (target.text || target.fields?.alt || target.label || target.tagName)
+                    .replace(/\s+/g, ' ')
+                    .trim()
+                    .slice(0, 36) || (isSvgNode ? '沉淀矢量图标' : '沉淀交互组件');
+                setSavingToLibrary(true);
+                void onSaveElementToResourceLibrary({
+                  kind,
+                  name: inferredName,
+                  textContent: tokenized.tokenizedHtml || target.outerHtml,
+                })
+                  .then(() => {
+                    onNotify?.(
+                      tokenized.replacedCount > 0
+                        ? isEn
+                          ? `Saved to Resource Library (${tokenized.replacedCount} colors tokenized)`
+                          : `已存入空间资源库（自动变量化 ${tokenized.replacedCount} 处色值）`
+                        : isEn
+                          ? 'Saved to Workspace Resource Library'
+                          : '已存入空间资源库'
+                    );
+                  })
+                  .catch((err) => {
+                    onNotify?.(err instanceof Error ? err.message : '存入空间资源库失败');
+                  })
+                  .finally(() => {
+                    setSavingToLibrary(false);
+                  });
+              }}
+              className="inline-flex h-7 shrink-0 items-center gap-1 rounded-[6px] border border-black/[0.1] bg-white px-2 text-[11px] text-[#3d3c37] transition hover:border-black/[0.25] hover:text-[#181715] disabled:opacity-40"
+              title="将当前节点自动抽离色值变量并存入空间设计资源库"
+            >
+              <Package className="h-3 w-3" />
+              <span>{savingToLibrary ? '入库中' : '入库'}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => {
@@ -2320,15 +2400,26 @@ export const ManualEditPanel: React.FC<ManualEditPanelProps> = React.memo(({
           >
             <div className="flex items-center justify-between gap-1">
               <span className="text-[11px] font-medium text-[#68665f]">标准组件与品牌资产</span>
-              {onOpenBrandAssetsModal && (
+              {onOpenResourceDrawer ? (
                 <button
                   type="button"
-                  onClick={onOpenBrandAssetsModal}
+                  onClick={onOpenResourceDrawer}
                   className="inline-flex items-center gap-1 rounded-[5px] border border-black/[0.1] bg-[#faf9f6] px-1.5 py-0.5 text-[10px] font-medium text-[#181715] hover:border-black/[0.25]"
                 >
-                  <Palette className="h-2.5 w-2.5" />
-                  <span>资产库 ({brandAssets.length})</span>
+                  <Package className="h-2.5 w-2.5" />
+                  <span>资源抽屉 (⌘⇧L)</span>
                 </button>
+              ) : (
+                onOpenBrandAssetsModal && (
+                  <button
+                    type="button"
+                    onClick={onOpenBrandAssetsModal}
+                    className="inline-flex items-center gap-1 rounded-[5px] border border-black/[0.1] bg-[#faf9f6] px-1.5 py-0.5 text-[10px] font-medium text-[#181715] hover:border-black/[0.25]"
+                  >
+                    <Palette className="h-2.5 w-2.5" />
+                    <span>资产库 ({brandAssets.length})</span>
+                  </button>
+                )
               )}
             </div>
 

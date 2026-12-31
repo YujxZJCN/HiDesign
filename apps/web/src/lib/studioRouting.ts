@@ -13,7 +13,7 @@ import type {
   DesignSystemSourceFilter,
 } from './designSystemDisplay';
 
-export type HomeSection = 'home' | 'projects' | 'design-systems' | 'trash';
+export type HomeSection = 'home' | 'projects' | 'design-systems' | 'resources' | 'trash';
 
 export type HomeLibraryModalId =
   | 'create-ds'
@@ -71,6 +71,8 @@ export interface EntryHomeUrlFilterSnapshot {
   dsCategory: string;
   dsPolarityFilter: DesignSystemPolarityFilter;
   dsSourceFilter: DesignSystemSourceFilter;
+  resSearch?: string;
+  resCategory?: string;
 }
 
 export interface HomeUrlSyncState {
@@ -148,6 +150,7 @@ export const HOME_SECTION_PATHS: Record<HomeSection, string> = {
   home: '/',
   projects: '/projects',
   'design-systems': '/design-systems',
+  resources: '/resources',
   trash: '/trash',
 };
 
@@ -155,6 +158,7 @@ const VALID_HOME_SECTIONS = new Set<HomeSection>([
   'home',
   'projects',
   'design-systems',
+  'resources',
   'trash',
 ]);
 
@@ -496,6 +500,14 @@ export function parseStudioLocation(pathname: string, search = ''): ParsedStudio
       isLegacyQuerySection: false,
     };
   }
+  if (cleanPath === '/resources') {
+    return {
+      view: 'home',
+      homeSection: 'resources',
+      homeQuery,
+      isLegacyQuerySection: false,
+    };
+  }
   if (cleanPath === '/projects') {
     return {
       view: 'home',
@@ -555,6 +567,11 @@ export function buildHomeSectionUrl(
     if (pol && pol !== 'all') sp.set('polarity', pol);
     const src = state.filters?.dsSourceFilter;
     if (src && src !== 'all') sp.set('source', src);
+  } else if (section === 'resources') {
+    const q = (state.filters?.resSearch || '').trim();
+    if (q) sp.set('q', q);
+    const cat = state.filters?.resCategory;
+    if (cat && cat !== 'all') sp.set('category', cat);
   }
 
   if (state.ds) {
@@ -587,6 +604,9 @@ export function buildHomeQueryFromSyncState(
     if (q) out.q = q;
   } else if (section === 'design-systems') {
     const q = (state.filters?.dsSearch || '').trim();
+    if (q) out.q = q;
+  } else if (section === 'resources') {
+    const q = (state.filters?.resSearch || '').trim();
     if (q) out.q = q;
   }
   const st = state.filters?.statusFilter;

@@ -519,6 +519,11 @@ export function classifyDesignSystemPolarity(
   return 'light';
 }
 
+import type {
+  DesignSystemLinkedResources,
+  EmbeddedDesignSystemResourceBundle,
+} from './resourceLibrary';
+
 export interface DesignSystemExportPackageV1 {
   format: 'hidesign-design-system/v1';
   exportedAt: string;
@@ -536,16 +541,19 @@ export interface DesignSystemExportPackageV1 {
     tokensCss: string;
     designMd: string;
     sourceUrl?: string;
+    linkedResources?: DesignSystemLinkedResources;
   };
+  embeddedResources?: EmbeddedDesignSystemResourceBundle[];
 }
 
 export function buildDesignSystemExportPackage(opts: {
   item: Pick<
     DesignSystemCatalogItem,
-    'slug' | 'name' | 'category' | 'description' | 'swatch' | 'tags' | 'source'
+    'slug' | 'name' | 'category' | 'description' | 'swatch' | 'tags' | 'source' | 'linkedResources'
   >;
   tokensCss: string;
   designMd: string;
+  embeddedResources?: EmbeddedDesignSystemResourceBundle[];
 }): DesignSystemExportPackageV1 {
   return {
     format: 'hidesign-design-system/v1',
@@ -564,6 +572,10 @@ export function buildDesignSystemExportPackage(opts: {
       tokensCss: opts.tokensCss,
       designMd: opts.designMd,
       ...(opts.item.source?.url ? { sourceUrl: opts.item.source.url } : {}),
+      ...(opts.item.linkedResources ? { linkedResources: opts.item.linkedResources } : {}),
     },
+    ...(opts.embeddedResources && opts.embeddedResources.length > 0
+      ? { embeddedResources: opts.embeddedResources }
+      : {}),
   };
 }

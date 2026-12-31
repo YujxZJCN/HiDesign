@@ -46,6 +46,7 @@ import {
   applyStructuredTokensToDrafts,
   buildCustomSpecimenHtml,
   buildDesignSystemExportPackage,
+  buildResourcesFontFaceCss,
   buildW3cDtcgTokensJson,
   computeContrastOnColor,
   computeContrastRatio,
@@ -63,9 +64,11 @@ import {
   type AssetCatalog,
   type ByokProviderConfig,
   type DesignSystemCatalogItem,
+  type DesignSystemLinkedResources,
   type DesignSystemStyleMood,
   type FontStackPreset,
   type StructuredDesignSystemTokens,
+  type WorkspaceResourceRecord,
 } from '@hidesign/shared';
 import { extractSourceDisplayHost } from '../../lib/designSystemDisplay';
 
@@ -224,6 +227,7 @@ export const DesignSystemPreviewModal: React.FC<{
   actionLabel?: string;
   canWriteDesignSystem?: boolean;
   canApply?: boolean;
+  workspaceResources?: readonly WorkspaceResourceRecord[];
   onApply: (item: DesignSystemCatalogItem) => void;
   onUpdated?: (
     item: DesignSystemCatalogItem,
@@ -245,6 +249,7 @@ export const DesignSystemPreviewModal: React.FC<{
   actionLabel = '应用此设计规范',
   canWriteDesignSystem = true,
   canApply = true,
+  workspaceResources = [],
   onApply,
   onUpdated,
   onDuplicated,
@@ -293,6 +298,25 @@ export const DesignSystemPreviewModal: React.FC<{
 
   const isCustom = Boolean(item?.isCustom || bundle?.isCustom);
   const canEditCustom = isCustom && canWriteDesignSystem;
+  const [draftLinkedResources, setDraftLinkedResources] = useState<DesignSystemLinkedResources>(
+    () => item?.linkedResources || {}
+  );
+  const workspaceFonts = useMemo(
+    () => workspaceResources.filter((r) => r.kind === 'font' && !r.deprecated && !r.projectId),
+    [workspaceResources]
+  );
+  const workspaceLogos = useMemo(
+    () => workspaceResources.filter((r) => r.kind === 'vector' && !r.deprecated && !r.projectId),
+    [workspaceResources]
+  );
+  const workspaceFontFaceCss = useMemo(
+    () =>
+      buildResourcesFontFaceCss(
+        workspaceFonts,
+        (f) => `/api/resources/blob/${f.sha256}`
+      ),
+    [workspaceFonts]
+  );
 
   useEffect(() => {
     if (!canEditCustom) {
@@ -319,12 +343,17 @@ export const DesignSystemPreviewModal: React.FC<{
     onTabChange?.(tab);
   }, [open, item, tab, onTabChange]);
 
+  const linkedChanged =
+    JSON.stringify(draftLinkedResources || {}) !==
+    JSON.stringify(item?.linkedResources || {});
+
   const isDirty = Boolean(
     canEditCustom &&
       bundle !== null &&
       (!areStructuredFormsEqual(draftForm, savedForm) ||
         draftDesignMd !== bundle.designMd ||
-        draftTokensCss !== bundle.tokensCss)
+        draftTokensCss !== bundle.tokensCss ||
+        linkedChanged)
   );
   isDirtyRef.current = isDirty;
 
@@ -378,6 +407,7 @@ export const DesignSystemPreviewModal: React.FC<{
       setDraftForm(extracted);
       setDraftDesignMd(loaded.designMd);
       setDraftTokensCss(loaded.tokensCss);
+      setDraftLinkedResources(targetItem.linkedResources || {});
       setDesignMdTouched(false);
       setTokensCssTouched(false);
       setCustomDisplayFontOpen(
@@ -394,7 +424,7 @@ export const DesignSystemPreviewModal: React.FC<{
               name: extracted.name || targetItem.name,
               category: extracted.category || targetItem.category,
               description: extracted.description,
-              tokensCss: loaded.tokensCss,
+              tokensCss: [loaded.tokensCss, workspaceFontFaceCss].filter(Boolean).join('\n'),
               locale,
             })
           )
@@ -402,7 +432,7 @@ export const DesignSystemPreviewModal: React.FC<{
       }
       setConfirmClose(false);
     },
-    [locale]
+    [locale, workspaceFontFaceCss]
   );
 
   useEffect(() => {
@@ -532,7 +562,7 @@ export const DesignSystemPreviewModal: React.FC<{
         name: draftForm.name.trim() || item?.name || (locale === 'en' ? 'Custom System' : '自定义规范'),
         category: locale === 'en' ? t(rawCat) : rawCat,
         description: draftForm.description.trim(),
-        tokensCss: draftTokensCss,
+        tokensCss: [draftTokensCss, workspaceFontFaceCss].filter(Boolean).join('\n'),
         labels: {
           bg: vars['--bg'] || draftForm.bgColor,
           surface: vars['--surface'] || draftForm.surfaceColor,
@@ -543,7 +573,7 @@ export const DesignSystemPreviewModal: React.FC<{
       },
       '*'
     );
-  }, [isCustom, draftForm, draftTokensCss, item?.name, item?.category, locale, t]);
+  }, [isCustom, draftForm, draftTokensCss, workspaceFontFaceCss, item?.name, item?.category, locale, t]);
 
   useEffect(() => {
     if (!open || !isCustom) return;
@@ -575,6 +605,7 @@ export const DesignSystemPreviewModal: React.FC<{
         name: draftForm.name.trim(),
         category: draftForm.category.trim() || '自定义品牌',
         description: draftForm.description.trim(),
+        linkedResources: draftLinkedResources,
       };
 
       if (tokensCssTouched) {
@@ -659,6 +690,7 @@ export const DesignSystemPreviewModal: React.FC<{
     designMdTouched,
     bundle,
     draftDesignMd,
+    draftLinkedResources,
     hydrateFromLoaded,
     onUpdated,
     onRequireAuth,
@@ -711,7 +743,9 @@ export const DesignSystemPreviewModal: React.FC<{
           name: draftForm?.name.trim() || item.name,
           category: draftForm?.category.trim() || item.category,
           description: draftForm?.description ?? item.description,
-          tokensCss: draftTokensCss || bundle.tokensCss,
+          tokensCss: [draftTokensCss || bundle.tokensCss, workspaceFontFaceCss]
+            .filter(Boolean)
+            .join('\n'),
           locale,
         })
       );
@@ -726,6 +760,7 @@ export const DesignSystemPreviewModal: React.FC<{
     draftForm?.category,
     draftForm?.description,
     draftTokensCss,
+    workspaceFontFaceCss,
     locale,
     t,
   ]);
@@ -980,6 +1015,17 @@ export const DesignSystemPreviewModal: React.FC<{
 
   const handleExportPackage = () => {
     if (!item || !bundle) return;
+    const hasLinkedAssets = Boolean(
+      item.linkedResources && Object.values(item.linkedResources).some(Boolean)
+    );
+    if (hasLinkedAssets && !isDirty && typeof window !== 'undefined') {
+      const a = document.createElement('a');
+      a.href = `/api/assets?export=${encodeURIComponent(item.slug)}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      return;
+    }
     const pkg = buildDesignSystemExportPackage({
       item: {
         ...item,
@@ -987,6 +1033,7 @@ export const DesignSystemPreviewModal: React.FC<{
         category: isCustom && draftForm ? draftForm.category.trim() || item.category : item.category,
         description: isCustom && draftForm ? draftForm.description : item.description,
         swatch: headerSwatch,
+        linkedResources: isCustom ? draftLinkedResources : item.linkedResources,
       },
       tokensCss: isCustom ? draftTokensCss || bundle.tokensCss : bundle.tokensCss,
       designMd: isCustom ? draftDesignMd || bundle.designMd : bundle.designMd,
@@ -1624,14 +1671,40 @@ export const DesignSystemPreviewModal: React.FC<{
                       <span className="text-[11px] font-medium text-[#57554e]">标题字体 (--font-display)</span>
                       <StudioSelect
                         size="md"
-                        value={displayPresetId}
+                        value={
+                          draftLinkedResources.fontDisplayUri &&
+                          workspaceFonts.some((f) => f.uri === draftLinkedResources.fontDisplayUri)
+                            ? `res:${draftLinkedResources.fontDisplayUri}`
+                            : displayPresetId
+                        }
                         onChange={(e) => {
-                          if (e.target.value === '__custom__') {
+                          const val = e.target.value;
+                          if (val.startsWith('res:')) {
+                            const uri = val.slice(4);
+                            const hit = workspaceFonts.find((f) => f.uri === uri);
+                            const fam =
+                              hit?.metaJson.kind === 'font' ? hit.metaJson.fontFamily : hit?.name;
+                            if (fam) {
+                              setCustomDisplayFontOpen(false);
+                              setDraftLinkedResources((prev) => ({ ...prev, fontDisplayUri: uri }));
+                              updateVisualForm((prev) => ({
+                                ...prev,
+                                fontDisplay: `"${fam}", "PingFang SC", sans-serif`,
+                              }));
+                            }
+                            return;
+                          }
+                          setDraftLinkedResources((prev) => {
+                            const next = { ...prev };
+                            delete next.fontDisplayUri;
+                            return next;
+                          });
+                          if (val === '__custom__') {
                             setCustomDisplayFontOpen(true);
                             return;
                           }
                           const found = DESIGN_SYSTEM_DISPLAY_FONT_PRESETS.find(
-                            (p) => p.id === e.target.value
+                            (p) => p.id === val
                           );
                           if (found) {
                             setCustomDisplayFontOpen(false);
@@ -1640,6 +1713,19 @@ export const DesignSystemPreviewModal: React.FC<{
                         }}
                         className="rounded-[7px] border border-black/[0.1] bg-[#faf9f6] px-2.5 py-1.5 text-[12px] transition focus-within:border-black/[0.3] focus-within:bg-white"
                       >
+                        {workspaceFonts.length > 0 && (
+                          <optgroup label="空间资源库字体">
+                            {workspaceFonts.map((f) => {
+                              const fam =
+                                f.metaJson.kind === 'font' ? f.metaJson.fontFamily : f.name;
+                              return (
+                                <option key={f.id} value={`res:${f.uri}`}>
+                                  {f.name} ({fam})
+                                </option>
+                              );
+                            })}
+                          </optgroup>
+                        )}
                         {DESIGN_SYSTEM_DISPLAY_FONT_PRESETS.map((p) => (
                           <option key={p.id} value={p.id}>
                             {p.label}
@@ -1664,14 +1750,40 @@ export const DesignSystemPreviewModal: React.FC<{
                       <span className="text-[11px] font-medium text-[#57554e]">正文字体 (--font-body)</span>
                       <StudioSelect
                         size="md"
-                        value={bodyPresetId}
+                        value={
+                          draftLinkedResources.fontBodyUri &&
+                          workspaceFonts.some((f) => f.uri === draftLinkedResources.fontBodyUri)
+                            ? `res:${draftLinkedResources.fontBodyUri}`
+                            : bodyPresetId
+                        }
                         onChange={(e) => {
-                          if (e.target.value === '__custom__') {
+                          const val = e.target.value;
+                          if (val.startsWith('res:')) {
+                            const uri = val.slice(4);
+                            const hit = workspaceFonts.find((f) => f.uri === uri);
+                            const fam =
+                              hit?.metaJson.kind === 'font' ? hit.metaJson.fontFamily : hit?.name;
+                            if (fam) {
+                              setCustomBodyFontOpen(false);
+                              setDraftLinkedResources((prev) => ({ ...prev, fontBodyUri: uri }));
+                              updateVisualForm((prev) => ({
+                                ...prev,
+                                fontBody: `"${fam}", "PingFang SC", -apple-system, sans-serif`,
+                              }));
+                            }
+                            return;
+                          }
+                          setDraftLinkedResources((prev) => {
+                            const next = { ...prev };
+                            delete next.fontBodyUri;
+                            return next;
+                          });
+                          if (val === '__custom__') {
                             setCustomBodyFontOpen(true);
                             return;
                           }
                           const found = DESIGN_SYSTEM_BODY_FONT_PRESETS.find(
-                            (p) => p.id === e.target.value
+                            (p) => p.id === val
                           );
                           if (found) {
                             setCustomBodyFontOpen(false);
@@ -1680,6 +1792,19 @@ export const DesignSystemPreviewModal: React.FC<{
                         }}
                         className="rounded-[7px] border border-black/[0.1] bg-[#faf9f6] px-2.5 py-1.5 text-[12px] transition focus-within:border-black/[0.3] focus-within:bg-white"
                       >
+                        {workspaceFonts.length > 0 && (
+                          <optgroup label="空间资源库字体">
+                            {workspaceFonts.map((f) => {
+                              const fam =
+                                f.metaJson.kind === 'font' ? f.metaJson.fontFamily : f.name;
+                              return (
+                                <option key={f.id} value={`res:${f.uri}`}>
+                                  {f.name} ({fam})
+                                </option>
+                              );
+                            })}
+                          </optgroup>
+                        )}
                         {DESIGN_SYSTEM_BODY_FONT_PRESETS.map((p) => (
                           <option key={p.id} value={p.id}>
                             {p.label}
@@ -1699,6 +1824,29 @@ export const DesignSystemPreviewModal: React.FC<{
                         />
                       )}
                     </div>
+                    {workspaceLogos.length > 0 && (
+                      <div className="space-y-1">
+                        <span className="text-[11px] font-medium text-[#57554e]">关联品牌 Logo</span>
+                        <StudioSelect
+                          size="md"
+                          value={draftLinkedResources.logoUri || ''}
+                          onChange={(e) =>
+                            setDraftLinkedResources((prev) => ({
+                              ...prev,
+                              logoUri: e.target.value || undefined,
+                            }))
+                          }
+                          className="rounded-[7px] border border-black/[0.1] bg-[#faf9f6] px-2.5 py-1.5 text-[12px]"
+                        >
+                          <option value="">不绑定专属 Logo</option>
+                          {workspaceLogos.map((lg) => (
+                            <option key={lg.id} value={lg.uri}>
+                              {lg.name} ({lg.uri})
+                            </option>
+                          ))}
+                        </StudioSelect>
+                      </div>
+                    )}
                   </div>
                 </section>
               </div>
@@ -1826,15 +1974,30 @@ function createInitialFormState(): StructuredDesignSystemTokens {
 export const CreateDesignSystemModal: React.FC<{
   open: boolean;
   byok?: ByokProviderConfig;
+  workspaceResources?: readonly WorkspaceResourceRecord[];
   onCreated: (item: DesignSystemCatalogItem, catalog?: AssetCatalog) => void;
   onRequireAuth?: () => void;
   onClose: () => void;
-}> = ({ open, byok, onCreated, onRequireAuth, onClose }) => {
+}> = ({ open, byok, workspaceResources = [], onCreated, onRequireAuth, onClose }) => {
   const { isEn, t, localizeNode } = useI18n();
   const [form, setForm] = useState<StructuredDesignSystemTokens>(createInitialFormState);
+  const [linkedResources, setLinkedResources] = useState<DesignSystemLinkedResources>({});
   const [refImage, setRefImage] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+
+  const createModalFonts = useMemo(
+    () => workspaceResources.filter((r) => r.kind === 'font' && !r.deprecated && !r.projectId),
+    [workspaceResources]
+  );
+  const createModalLogos = useMemo(
+    () => workspaceResources.filter((r) => r.kind === 'vector' && !r.deprecated && !r.projectId),
+    [workspaceResources]
+  );
+  const createModalFontFaceCss = useMemo(
+    () => buildResourcesFontFaceCss(createModalFonts, (f) => `/api/resources/blob/${f.sha256}`),
+    [createModalFonts]
+  );
 
   useEffect(() => {
     if (!open) {
@@ -1934,6 +2097,7 @@ export const CreateDesignSystemModal: React.FC<{
           styleMood: form.styleMood,
           fontDisplay: form.fontDisplay,
           fontBody: form.fontBody,
+          ...(Object.values(linkedResources).some(Boolean) ? { linkedResources } : {}),
           referenceImageBase64: refImage || undefined,
           byok:
             byok && (byok.apiKey.trim() || isLocalCliProvider(byok.provider))
@@ -1957,6 +2121,7 @@ export const CreateDesignSystemModal: React.FC<{
       }
       onCreated(json.designSystem, json.catalog);
       setForm(createInitialFormState());
+      setLinkedResources({});
       setRefImage(null);
       onClose();
     } catch (e2) {
@@ -2179,6 +2344,103 @@ export const CreateDesignSystemModal: React.FC<{
               </span>
             )}
           </div>
+
+          {(createModalFonts.length > 0 || createModalLogos.length > 0) && (
+            <div className="grid grid-cols-1 gap-2.5 rounded-[8px] border border-black/[0.08] bg-[#faf9f6] p-3 sm:grid-cols-3">
+              {createModalFontFaceCss && (
+                <style dangerouslySetInnerHTML={{ __html: createModalFontFaceCss }} />
+              )}
+              {createModalFonts.length > 0 && (
+                <>
+                  <label className="space-y-1">
+                    <span className="text-[11px] font-medium text-[#57554e]">标题自定义字体</span>
+                    <StudioSelect
+                      size="sm"
+                      value={linkedResources.fontDisplayUri || ''}
+                      onChange={(e) => {
+                        const uri = e.target.value;
+                        const hit = createModalFonts.find((f) => f.uri === uri);
+                        const fam =
+                          hit?.metaJson.kind === 'font' ? hit.metaJson.fontFamily : hit?.name;
+                        setLinkedResources((prev) => ({
+                          ...prev,
+                          fontDisplayUri: uri || undefined,
+                        }));
+                        if (fam) {
+                          setForm((prev) => ({
+                            ...prev,
+                            fontDisplay: `"${fam}", "PingFang SC", sans-serif`,
+                          }));
+                        }
+                      }}
+                      className="h-7 rounded-[6px] border border-black/[0.1] bg-white px-2 text-[11px]"
+                    >
+                      <option value="">跟随气质预设</option>
+                      {createModalFonts.map((f) => (
+                        <option key={f.id} value={f.uri}>
+                          {f.name}
+                        </option>
+                      ))}
+                    </StudioSelect>
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[11px] font-medium text-[#57554e]">正文自定义字体</span>
+                    <StudioSelect
+                      size="sm"
+                      value={linkedResources.fontBodyUri || ''}
+                      onChange={(e) => {
+                        const uri = e.target.value;
+                        const hit = createModalFonts.find((f) => f.uri === uri);
+                        const fam =
+                          hit?.metaJson.kind === 'font' ? hit.metaJson.fontFamily : hit?.name;
+                        setLinkedResources((prev) => ({
+                          ...prev,
+                          fontBodyUri: uri || undefined,
+                        }));
+                        if (fam) {
+                          setForm((prev) => ({
+                            ...prev,
+                            fontBody: `"${fam}", "PingFang SC", -apple-system, sans-serif`,
+                          }));
+                        }
+                      }}
+                      className="h-7 rounded-[6px] border border-black/[0.1] bg-white px-2 text-[11px]"
+                    >
+                      <option value="">跟随气质预设</option>
+                      {createModalFonts.map((f) => (
+                        <option key={f.id} value={f.uri}>
+                          {f.name}
+                        </option>
+                      ))}
+                    </StudioSelect>
+                  </label>
+                </>
+              )}
+              {createModalLogos.length > 0 && (
+                <label className="space-y-1">
+                  <span className="text-[11px] font-medium text-[#57554e]">品牌 Logo</span>
+                  <StudioSelect
+                    size="sm"
+                    value={linkedResources.logoUri || ''}
+                    onChange={(e) =>
+                      setLinkedResources((prev) => ({
+                        ...prev,
+                        logoUri: e.target.value || undefined,
+                      }))
+                    }
+                    className="h-7 rounded-[6px] border border-black/[0.1] bg-white px-2 text-[11px]"
+                  >
+                    <option value="">暂不绑定</option>
+                    {createModalLogos.map((lg) => (
+                      <option key={lg.id} value={lg.uri}>
+                        {lg.name}
+                      </option>
+                    ))}
+                  </StudioSelect>
+                </label>
+              )}
+            </div>
+          )}
 
           {/* Live Compact Preview Strip */}
           <div

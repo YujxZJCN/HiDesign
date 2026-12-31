@@ -1,4 +1,8 @@
 import {
+  createWorkspaceResource,
+  listWorkspaceResources,
+} from '@hidesign/db';
+import {
   buildCustomDesignTokensCss,
   buildFallbackDesignMd,
   computeContrastOnColor,
@@ -9,14 +13,18 @@ import {
   inferDesignSystemCategoryFromText,
   isDarkHexColor,
   isValidCssColorInput,
+  isWorkspaceResourceKind,
   normalizeRadiusPx,
   normalizeToHex6,
   parseTokensCssVars,
+  resolveWorkspaceResourceByUri,
   sanitizeCssColor,
   sanitizeCssFontStack,
   type AssetCatalog,
   type DesignSystemCatalogItem,
+  type DesignSystemLinkedResources,
   type DesignSystemStyleMood,
+  type EmbeddedDesignSystemResourceBundle,
   type ImportDesignSystemFileInput,
   type ImportDesignSystemFormat,
   type ImportDesignSystemRequest,
@@ -2835,13 +2843,29 @@ function parseSinglePayloadText(
           typeof obj.designSystem === 'object' &&
           !Array.isArray(obj.designSystem)
         ) {
-          const d = parseSingleHiDesignJsonItem(obj.designSystem as Record<string, unknown>, {
+          const dsObj = obj.designSystem as Record<string, unknown>;
+          const d = parseSingleHiDesignJsonItem(dsObj, {
             nameHint,
             categoryOverride: opts.categoryOverride,
             sourceUrl: opts.sourceUrl,
           });
           if (!d) throw new Error('规范包中的 designSystem 字段缺少有效内容');
           if (opts.nameOverride?.trim()) d.name = opts.nameOverride.trim().slice(0, 48);
+          if (dsObj.linkedResources && typeof dsObj.linkedResources === 'object') {
+            d.linkedResources = dsObj.linkedResources as DesignSystemLinkedResources;
+          }
+          if (Array.isArray(obj.embeddedResources)) {
+            d.embeddedResources = obj.embeddedResources.filter(
+              (er): er is EmbeddedDesignSystemResourceBundle =>
+                Boolean(
+                  er &&
+                    typeof er === 'object' &&
+                    isWorkspaceResourceKind((er as Record<string, unknown>).kind) &&
+                    typeof (er as Record<string, unknown>).base64 === 'string' &&
+                    typeof (er as Record<string, unknown>).uri === 'string'
+                )
+            );
+          }
           return { drafts: [d], detectedFormat: 'hidesign-json', warnings };
         }
 
@@ -3366,6 +3390,55 @@ export async function importDesignSystems(
   const imported: DesignSystemCatalogItem[] = [];
   const nowIso = new Date().toISOString();
   for (const draft of targetDrafts) {
+    let resolvedLinked = draft.linkedResources ? { ...draft.linkedResources } : undefined;
+    if (Array.isArray(draft.embeddedResources) && draft.embeddedResources.length > 0) {
+      const existingWsRes = await listWorkspaceResources(workspaceId).catch(() => []);
+      const uriRemap = new Map<string, string>();
+      for (const emb of draft.embeddedResources) {
+        try {
+          const existingHit = resolveWorkspaceResourceByUri(emb.uri, existingWsRes);
+          if (existingHit) {
+            uriRemap.set(emb.uri, existingHit.resource.uri);
+            continue;
+          }
+          const createdRes = await createWorkspaceResource({
+            workspaceId,
+            kind: emb.kind,
+            name: emb.name || emb.slug || 'Imported Asset',
+            slugHint: emb.slug,
+            base64: emb.base64,
+            mimeTypeHint: emb.mimeType,
+            ...(emb.darkVariantBase64
+              ? {
+                  darkVariantBuffer: Buffer.from(emb.darkVariantBase64, 'base64'),
+                }
+              : {}),
+            fontFamily: emb.fontFamily,
+            fontWeight: emb.fontWeight,
+            fontStyle: emb.fontStyle,
+            licenseType: emb.licenseType || 'enterprise-licensed',
+            autoCompressFontToWoff: false,
+          });
+          uriRemap.set(emb.uri, createdRes.uri);
+        } catch {
+          // Ignore malformed embedded resource entry without failing DS import
+        }
+      }
+      if (resolvedLinked && uriRemap.size > 0) {
+        for (const k of ['fontDisplayUri', 'fontBodyUri', 'fontMonoUri', 'logoUri'] as const) {
+          const cur = resolvedLinked[k];
+          if (cur && uriRemap.has(cur)) {
+            resolvedLinked[k] = uriRemap.get(cur);
+          }
+        }
+        if (Array.isArray(resolvedLinked.iconPackUris)) {
+          resolvedLinked.iconPackUris = resolvedLinked.iconPackUris.map(
+            (u) => uriRemap.get(u) || u
+          );
+        }
+      }
+    }
+
     const created = await createCustomDesignSystem(
       {
         name: draft.name,
@@ -3373,6 +3446,7 @@ export async function importDesignSystems(
         category: draft.category,
         description: draft.description,
         tags: draft.tags,
+        ...(resolvedLinked ? { linkedResources: resolvedLinked } : {}),
         source: {
           type: 'import',
           format: draft.detectedFormat,

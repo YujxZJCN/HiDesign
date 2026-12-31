@@ -16,6 +16,7 @@ import {
   Lock,
   MessageSquareWarning,
   Moon,
+  Package,
   Pencil,
   Plus,
   Rss,
@@ -72,6 +73,9 @@ interface CommandPaletteModalProps {
   onChangeStage: (stage: StageMode) => void;
   onSelectDesignSystem: (slug: string) => void;
   onOpenDesignSystems?: () => void;
+  onOpenResourceLibrary?: () => void;
+  onToggleResourceDrawer?: () => void;
+  resourceCount?: number;
   onEditDesignSystem?: (item: DesignSystemCatalogItem) => void;
   onOpenExtractUrlDesignSystem?: () => void;
   onOpenImportDesignSystem?: () => void;
@@ -105,6 +109,9 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   onChangeStage,
   onSelectDesignSystem,
   onOpenDesignSystems,
+  onOpenResourceLibrary,
+  onToggleResourceDrawer,
+  resourceCount = 0,
   onEditDesignSystem,
   onOpenExtractUrlDesignSystem,
   onOpenImportDesignSystem,
@@ -241,6 +248,32 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
               hint: `${designSystems.length} 套规范`,
               icon: <SwatchBook className="h-3.5 w-3.5" />,
               run: onOpenDesignSystems,
+            },
+          ]
+        : []),
+      ...(onOpenResourceLibrary
+        ? [
+            {
+              id: 'act-resource-library',
+              group: '常用操作',
+              label: '打开设计资源库',
+              hint: `${resourceCount} 项资源`,
+              searchText: 'resources assets fonts logos icons datasets components stencils skills 设计资源库 字体 图标 组件 数据集 模具',
+              icon: <Package className="h-3.5 w-3.5" />,
+              run: onOpenResourceLibrary,
+            },
+          ]
+        : []),
+      ...(activeProject && onToggleResourceDrawer
+        ? [
+            {
+              id: 'act-project-resource-drawer',
+              group: '常用操作',
+              label: '切换画布资源抽屉',
+              hint: '⌘⇧L',
+              searchText: 'drawer resources canvas ⌘⇧L 资源抽屉 素材 字体 组件',
+              icon: <Package className="h-3.5 w-3.5" />,
+              run: onToggleResourceDrawer,
             },
           ]
         : []),

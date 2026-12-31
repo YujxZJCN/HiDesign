@@ -23,6 +23,10 @@ import {
   areSketchScenesEquivalent,
   buildBrandAssetsFontFaceCss,
   buildCompactSketchKeepaliveDelta,
+  buildSnapshotResourceLock,
+  detectOutdatedProjectResources,
+  expandComponentResourceForCanvas,
+  WORKSPACE_ROLE_RANK,
   buildReverseSyncToIdeaPrompt,
   buildReverseSyncToSketchPrompt,
   coalesceProjectPatchPayloads,
@@ -141,10 +145,22 @@ import {
   type WireframeLayoutConfig,
   type WorkspaceBrandAssetKind,
   type WorkspaceBrandAssetRecord,
+  type WorkspaceBrandKitRecord,
   type WorkspaceMemberInfo,
+  type WorkspaceResourceRecord,
   type WorkspaceRole,
   type WorkspaceSummary,
 } from '@hidesign/shared';
+import {
+  attachParentResourceFetchResponder,
+  buildStudioFontResourcesCss,
+  buildSynchronousResourceInlineMap,
+  prewarmWorkspaceFontBinaries,
+} from '../../lib/parentResourceCache';
+import type {
+  CreateOrUpdateResourcePayload,
+  UpsertBrandKitPayload,
+} from './ResourceLibraryView';
 import { useProjectCollaboration } from '../../lib/useProjectCollaboration';
 import type { WorkspaceStateSyncPayload } from './AccountWorkspacePanel';
 import { WorkspaceChrome } from './WorkspaceChrome';
@@ -1186,7 +1202,39 @@ export const OpenDesignApp: React.FC<{
   const subscriptionsFetchSeqRef = useRef(0);
   const [syncingSubscriptions, setSyncingSubscriptions] = useState(false);
   const [brandAssets, setBrandAssets] = useState<WorkspaceBrandAssetRecord[]>([]);
-  const brandFontCss = useMemo(() => buildBrandAssetsFontFaceCss(brandAssets), [brandAssets]);
+  const [workspaceResources, setWorkspaceResources] = useState<WorkspaceResourceRecord[]>(() =>
+    !bootstrappedNeedsAuth && Array.isArray(initialBootstrap?.initialResources)
+      ? initialBootstrap.initialResources
+      : []
+  );
+  const workspaceResourcesRef = useRef<WorkspaceResourceRecord[]>(workspaceResources);
+  workspaceResourcesRef.current = workspaceResources;
+  const [brandKits, setBrandKits] = useState<WorkspaceBrandKitRecord[]>(() =>
+    !bootstrappedNeedsAuth && Array.isArray(initialBootstrap?.initialBrandKits)
+      ? initialBootstrap.initialBrandKits
+      : []
+  );
+  const [heroSelectedBrandKitId, setHeroSelectedBrandKitId] = useState<string | null>(null);
+  const [resourceDrawerOpen, setResourceDrawerOpen] = useState(false);
+  const [fontBlobHydrationRev, setFontBlobHydrationRev] = useState(0);
+  const resourceFontCss = useMemo(
+    () => {
+      void fontBlobHydrationRev;
+      return buildStudioFontResourcesCss(workspaceResources);
+    },
+    [workspaceResources, fontBlobHydrationRev]
+  );
+  const resourceInlineMap = useMemo(
+    () => {
+      void fontBlobHydrationRev;
+      return buildSynchronousResourceInlineMap(workspaceResources);
+    },
+    [workspaceResources, fontBlobHydrationRev]
+  );
+  const brandFontCss = useMemo(
+    () => [buildBrandAssetsFontFaceCss(brandAssets), resourceFontCss].filter(Boolean).join('\n'),
+    [brandAssets, resourceFontCss]
+  );
   const [brandAssetsModalState, setBrandAssetsModalState] = useState<{
     open: boolean;
     activeTargetTag?: string;
@@ -1878,6 +1926,51 @@ export const OpenDesignApp: React.FC<{
     }
   }, []);
 
+  const refreshWorkspaceResources = useCallback(
+    async (projectIdHint?: string | null) => {
+      try {
+        const qs = projectIdHint
+          ? `?projectId=${encodeURIComponent(projectIdHint)}&includeRefCounts=1`
+          : '?includeRefCounts=1';
+        const res = await fetch(`/api/resources${qs}`, { cache: 'no-store' });
+        if (!res.ok) return;
+        const json = (await res.json()) as {
+          resources?: WorkspaceResourceRecord[];
+          brandKits?: WorkspaceBrandKitRecord[];
+        };
+        if (Array.isArray(json.resources)) setWorkspaceResources(json.resources);
+        if (Array.isArray(json.brandKits)) setBrandKits(json.brandKits);
+      } catch {
+        // non-fatal
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    const detach = attachParentResourceFetchResponder(() => workspaceResourcesRef.current);
+    return detach;
+  }, []);
+
+  useEffect(() => {
+    if (workspaceResources.length === 0) return;
+    let cancelled = false;
+    void prewarmWorkspaceFontBinaries(workspaceResources).then((hydrated) => {
+      if (!cancelled && hydrated) {
+        setFontBlobHydrationRev((v) => v + 1);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [workspaceResources]);
+
+  useEffect(() => {
+    if (activeProjectId) {
+      void refreshWorkspaceResources(activeProjectId);
+    }
+  }, [activeProjectId, refreshWorkspaceResources]);
+
   const refreshBrandAssets = useCallback(async () => {
     try {
       const res = await fetch('/api/workspace/brand-assets', { cache: 'no-store' });
@@ -1922,6 +2015,31 @@ export const OpenDesignApp: React.FC<{
               setBrandAssets(baJson.assets);
             }
           })
+          .catch(() => undefined);
+
+        void fetch(
+          `/api/resources${
+            activeProjectIdRef.current
+              ? `?projectId=${encodeURIComponent(activeProjectIdRef.current)}&includeRefCounts=1`
+              : '?includeRefCounts=1'
+          }`,
+          { cache: 'no-store' }
+        )
+          .then((r) => (r.ok ? r.json() : null))
+          .then(
+            (resJson: {
+              resources?: WorkspaceResourceRecord[];
+              brandKits?: WorkspaceBrandKitRecord[];
+            } | null) => {
+              if (loadEpoch !== workspaceLoadEpochRef.current) return;
+              if (Array.isArray(resJson?.resources)) {
+                setWorkspaceResources(resJson.resources);
+              }
+              if (Array.isArray(resJson?.brandKits)) {
+                setBrandKits(resJson.brandKits);
+              }
+            }
+          )
           .catch(() => undefined);
 
         const applyFetchedSubscriptions = (
@@ -5986,17 +6104,35 @@ export const OpenDesignApp: React.FC<{
           error?: string;
         };
         if (res.ok && json.project) {
+          let createdProj = json.project;
+          const defaultKit = brandKits.find((k) => k.isDefault && !k.deprecated);
+          const kitToBind = heroSelectedBrandKitId || defaultKit?.id;
+          if (kitToBind) {
+            createdProj = {
+              ...createdProj,
+              productGraph: {
+                ...createdProj.productGraph,
+                brandKitId: kitToBind,
+              },
+            };
+            void fetch(`/api/projects/${encodeURIComponent(createdProj.id)}?compact=1`, {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ productGraph: createdProj.productGraph }),
+            }).catch(() => undefined);
+            setHeroSelectedBrandKitId(null);
+          }
           const structSeq = ++projectListStructureSeqRef.current;
-          locallyAddedAtSeqByProjectRef.current.set(json.project.id, structSeq);
-          locallyDeletedAtSeqByProjectRef.current.delete(json.project.id);
+          locallyAddedAtSeqByProjectRef.current.set(createdProj.id, structSeq);
+          locallyDeletedAtSeqByProjectRef.current.delete(createdProj.id);
           lastPersistedSketchByProjectRef.current.set(
-            json.project.id,
-            json.project.sketchSceneJson || ''
+            createdProj.id,
+            createdProj.sketchSceneJson || ''
           );
-          updateProjectsState((prev) => [json.project!, ...prev]);
-          openProjectTab(json.project.id);
-          notify(`已创建项目「${json.project.name}」`);
-          void runAgentStream(json.project, {
+          updateProjectsState((prev) => [createdProj, ...prev]);
+          openProjectTab(createdProj.id);
+          notify(`已创建项目「${createdProj.name}」`);
+          void runAgentStream(createdProj, {
             prompt: input.prompt,
             referenceImages: input.referenceImages,
           });
@@ -8747,6 +8883,299 @@ export const OpenDesignApp: React.FC<{
     },
     [canWriteDesignSystem, handleUnauthorized, notify]
   );
+
+  const canManageOfficialLock = useMemo(() => {
+    if (authMode !== 'accounts' || !user) return true;
+    if (isEffectiveWorkspaceOwner(user.role, { isWorkspaceOwner: user.isWorkspaceOwner })) {
+      return true;
+    }
+    return (WORKSPACE_ROLE_RANK[user.role || 'viewer'] || 0) >= WORKSPACE_ROLE_RANK.admin;
+  }, [authMode, user]);
+
+  const handleEnsureDesignSystemTokens = useCallback(
+    (slug: string) => {
+      const clean = (slug || '').trim();
+      if (!clean || Object.prototype.hasOwnProperty.call(tokensBySlug, clean)) return;
+      void fetch(`/api/assets?tokens=${encodeURIComponent(clean)}`, { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((json: { tokens?: Record<string, string> } | null) => {
+          if (json?.tokens) {
+            setTokensBySlug((prev) => mergeSettledDesignTokens(prev, [clean], json.tokens));
+          }
+        })
+        .catch(() => undefined);
+    },
+    [tokensBySlug]
+  );
+
+  const handleCreateWorkspaceResource = useCallback(
+    async (payload: CreateOrUpdateResourcePayload): Promise<WorkspaceResourceRecord> => {
+      const res = await fetch('/api/resources', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (res.status === 401) {
+        handleUnauthorized();
+        throw new Error('会话已失效或尚未解锁，请重新认证');
+      }
+      const json = (await res.json().catch(() => ({}))) as {
+        resource?: WorkspaceResourceRecord;
+        error?: string;
+      };
+      if (!res.ok || !json.resource) {
+        throw new Error(json.error || '添加设计资源失败');
+      }
+      setWorkspaceResources((prev) => [
+        json.resource!,
+        ...prev.filter((r) => r.id !== json.resource!.id),
+      ]);
+      notify(`已入库设计资源「${json.resource.name}」`);
+      return json.resource;
+    },
+    [handleUnauthorized, notify]
+  );
+
+  const handleUpdateWorkspaceResource = useCallback(
+    async (
+      resourceId: string,
+      patch: Partial<CreateOrUpdateResourcePayload> & {
+        deprecated?: boolean;
+        promoteToWorkspace?: boolean;
+        clearDarkVariant?: boolean;
+      }
+    ): Promise<WorkspaceResourceRecord> => {
+      const res = await fetch(`/api/resources/${encodeURIComponent(resourceId)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+      if (res.status === 401) {
+        handleUnauthorized();
+        throw new Error('会话已失效或尚未解锁，请重新认证');
+      }
+      const json = (await res.json().catch(() => ({}))) as {
+        resource?: WorkspaceResourceRecord;
+        error?: string;
+      };
+      if (!res.ok || !json.resource) {
+        throw new Error(json.error || '更新设计资源失败');
+      }
+      setWorkspaceResources((prev) =>
+        prev.map((r) => (r.id === json.resource!.id ? json.resource! : r))
+      );
+      if (patch.promoteToWorkspace) {
+        notify(`已将「${json.resource.name}」晋升收入空间共享库`);
+      } else {
+        notify(`已更新设计资源「${json.resource.name}」`);
+      }
+      return json.resource;
+    },
+    [handleUnauthorized, notify]
+  );
+
+  const handleDeleteWorkspaceResource = useCallback(
+    async (resourceId: string) => {
+      const res = await fetch(`/api/resources/${encodeURIComponent(resourceId)}`, {
+        method: 'DELETE',
+      });
+      if (res.status === 401) {
+        handleUnauthorized();
+        throw new Error('会话已失效或尚未解锁，请重新认证');
+      }
+      const json = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
+      if (!res.ok) {
+        notify(json.error || '删除设计资源失败');
+        throw new Error(json.error || '删除设计资源失败');
+      }
+      setWorkspaceResources((prev) => prev.filter((r) => r.id !== resourceId));
+      notify('已删除设计资源');
+    },
+    [handleUnauthorized, notify]
+  );
+
+  const handleUpsertBrandKit = useCallback(
+    async (payload: UpsertBrandKitPayload): Promise<WorkspaceBrandKitRecord> => {
+      const res = await fetch('/api/resources/kits', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (res.status === 401) {
+        handleUnauthorized();
+        throw new Error('会话已失效或尚未解锁，请重新认证');
+      }
+      const json = (await res.json().catch(() => ({}))) as {
+        brandKit?: WorkspaceBrandKitRecord;
+        error?: string;
+      };
+      if (!res.ok || !json.brandKit) {
+        throw new Error(json.error || '保存品牌套装失败');
+      }
+      const savedKit = json.brandKit;
+      setBrandKits((prev) => {
+        const filtered = prev
+          .filter((k) => k.id !== savedKit.id)
+          .map((k) => (savedKit.isDefault ? { ...k, isDefault: false } : k));
+        return [savedKit, ...filtered];
+      });
+      notify(`已保存品牌套装「${savedKit.name}」`);
+      return savedKit;
+    },
+    [handleUnauthorized, notify]
+  );
+
+  const handleDeleteBrandKit = useCallback(
+    async (kitId: string) => {
+      const res = await fetch(`/api/resources/kits/${encodeURIComponent(kitId)}`, {
+        method: 'DELETE',
+      });
+      if (res.status === 401) {
+        handleUnauthorized();
+        throw new Error('会话已失效或尚未解锁，请重新认证');
+      }
+      if (!res.ok) {
+        const json = (await res.json().catch(() => ({}))) as { error?: string };
+        notify(json.error || '删除品牌套装失败');
+        throw new Error(json.error || '删除品牌套装失败');
+      }
+      setBrandKits((prev) => prev.filter((k) => k.id !== kitId));
+      notify('已删除品牌套装');
+    },
+    [handleUnauthorized, notify]
+  );
+
+  const handleUseBrandKitFromHome = useCallback(
+    (kit: WorkspaceBrandKitRecord) => {
+      setHeroSelectedBrandKitId(kit.id);
+      if (kit.designSystemSlug) {
+        handleSelectHeroDs(kit.designSystemSlug);
+      }
+      goHomeView('home');
+      notify(`已选用品牌套装「${kit.name}」`);
+    },
+    [goHomeView, handleSelectHeroDs, notify]
+  );
+
+  const handleChangeProjectBrandKit = useCallback(
+    (brandKitId: string | undefined) => {
+      const proj = activeProjectRef.current;
+      if (!proj || !canWriteProject) return;
+      const pickedKit = brandKitId ? brandKits.find((k) => k.id === brandKitId) : undefined;
+      void mutateAndPersistProject(proj.id, (latest) => ({
+        ...latest,
+        productGraph: {
+          ...latest.productGraph,
+          brandKitId,
+          ...(pickedKit?.designSystemSlug
+            ? { designSystemSlug: pickedKit.designSystemSlug, designSystemLocked: true }
+            : {}),
+        },
+      }));
+      notify(
+        pickedKit
+          ? `已为项目挂载品牌套装「${pickedKit.name}」`
+          : '已解除项目品牌套装绑定'
+      );
+    },
+    [brandKits, canWriteProject, mutateAndPersistProject, notify]
+  );
+
+  const handleToggleProjectBoundResource = useCallback(
+    (uri: string) => {
+      const proj = activeProjectRef.current;
+      if (!proj || !canWriteProject) return;
+      const cur = proj.productGraph.boundResourceUris || [];
+      const exists = cur.includes(uri);
+      const nextUris = exists ? cur.filter((u) => u !== uri) : [...cur, uri];
+      void mutateAndPersistProject(proj.id, (latest) => ({
+        ...latest,
+        productGraph: {
+          ...latest.productGraph,
+          boundResourceUris: nextUris,
+        },
+      }));
+      notify(exists ? `已从项目卸载 ${uri}` : `已挂载资源 ${uri}`);
+    },
+    [canWriteProject, mutateAndPersistProject, notify]
+  );
+
+  const handleSyncActiveProjectResources = useCallback(async () => {
+    const proj = activeProjectRef.current;
+    if (!proj || !canWriteProject) return;
+    const notices = detectOutdatedProjectResources(proj, workspaceResourcesRef.current);
+    if (notices.length === 0) return;
+
+    // Fetch updated HTML for any expanded `data-hd-component` instances first
+    const updatedCompHtmlByUri = new Map<string, { sha256: string; html: string }>();
+    for (const n of notices) {
+      if (!n.isExpandedComponent) continue;
+      const hit = workspaceResourcesRef.current.find((r) => r.id === n.resourceId);
+      if (!hit) continue;
+      try {
+        let text = hit.inlinePreviewText || '';
+        if (!text) {
+          const resp = await fetch(`/api/resources/${encodeURIComponent(hit.id)}?content=1`);
+          if (resp.ok) {
+            const json = (await resp.json()) as { textContent?: string };
+            text = json.textContent || '';
+          }
+        }
+        if (text) {
+          updatedCompHtmlByUri.set(hit.uri, {
+            sha256: hit.sha256,
+            html: expandComponentResourceForCanvas(hit, text),
+          });
+        }
+      } catch {
+        // keep existing component DOM if fetch fails
+      }
+    }
+
+    await mutateAndPersistProject(proj.id, (latest) => {
+      let working = latest;
+      const nextFiles = { ...latest.files };
+      for (const [fp, html] of Object.entries(latest.files)) {
+        // Snapshot current screen with its historical `resourceLock` before syncing!
+        working = {
+          ...working,
+          versions: ensureSnapshotBeforeOverwrite(working, {
+            kind: 'prototype_html',
+            filePath: fp,
+            label: '资源版本同步前快照',
+          }),
+        };
+        let nextHtml = html;
+        for (const [compUri, compData] of updatedCompHtmlByUri.entries()) {
+          const escaped = compUri.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          nextHtml = nextHtml.replace(
+            new RegExp(
+              `(data-hd-component\\s*=\\s*["']${escaped}["'][^>]*?data-hd-component-sha\\s*=\\s*["'])[a-f0-9]{16,64}(["'])`,
+              'gi'
+            ),
+            `$1${compData.sha256}$2`
+          );
+        }
+        nextFiles[fp] = nextHtml;
+      }
+      const nextLock: Record<string, string> = {
+        ...(latest.resourceLock || {}),
+        ...(buildSnapshotResourceLock(
+          Object.values(nextFiles).join('\n'),
+          workspaceResourcesRef.current
+        ) || {}),
+      };
+      for (const n of notices) {
+        nextLock[n.uri] = n.latestSha256;
+      }
+      return {
+        ...working,
+        files: nextFiles,
+        resourceLock: nextLock,
+      };
+    });
+    notify(`已同步 ${notices.length} 项新版设计资源（历史快照已锁定归档）`);
+  }, [canWriteProject, mutateAndPersistProject, notify]);
   const handleSubscriptionsChanged = useCallback(
     (nextSubs: DesignSystemSubscriptionRecord[], nextCatalog?: AssetCatalog) => {
       subscriptionsFetchSeqRef.current += 1;
@@ -10137,6 +10566,18 @@ export const OpenDesignApp: React.FC<{
               brandAssetCount={brandAssets.length}
               brandAssets={brandAssets}
               brandFontCss={brandFontCss}
+              resourceInlineMap={resourceInlineMap}
+              workspaceResources={workspaceResources}
+              brandKits={brandKits}
+              canManageOfficialLock={canManageOfficialLock}
+              onCreateResource={handleCreateWorkspaceResource}
+              onUpdateResource={handleUpdateWorkspaceResource}
+              onDeleteResource={handleDeleteWorkspaceResource}
+              onUpsertBrandKit={handleUpsertBrandKit}
+              onDeleteBrandKit={handleDeleteBrandKit}
+              onUseBrandKit={handleUseBrandKitFromHome}
+              onEnsureDesignSystemTokens={handleEnsureDesignSystemTokens}
+              onNotify={notify}
               onSyncAllSubscriptions={handleSyncAllSubscriptions}
               subscriptions={dsSubscriptions}
               subscriptionsHydrated={dsSubscriptionsHydrated}
@@ -10291,6 +10732,22 @@ export const OpenDesignApp: React.FC<{
                   tokensCss={activeProjectTokensCss}
                   tokensPending={activeTokensPending}
                   brandAssets={brandAssets}
+                  workspaceResources={workspaceResources}
+                  brandKits={brandKits}
+                  resourceFontCss={resourceFontCss}
+                  resourceInlineMap={resourceInlineMap}
+                  canManageOfficialLock={canManageOfficialLock}
+                  resourceDrawerOpen={resourceDrawerOpen}
+                  onToggleResourceDrawer={() => setResourceDrawerOpen((v) => !v)}
+                  onChangeMountedBrandKit={handleChangeProjectBrandKit}
+                  onToggleBindResource={handleToggleProjectBoundResource}
+                  onCreateResource={handleCreateWorkspaceResource}
+                  onPromoteResource={async (id) => {
+                    await handleUpdateWorkspaceResource(id, { promoteToWorkspace: true });
+                  }}
+                  onDeleteResource={handleDeleteWorkspaceResource}
+                  onOpenFullResourceLibrary={() => goHomeView('resources')}
+                  onSyncProjectResources={handleSyncActiveProjectResources}
                   onOpenBrandAssetsModal={handleOpenBrandAssetsModal}
                   onNotify={notify}
                   saving={saving}
@@ -10440,6 +10897,11 @@ export const OpenDesignApp: React.FC<{
               applyDesignSystemToActive(slug, found?.name);
             }}
             onOpenDesignSystems={() => goHomeView('design-systems')}
+            onOpenResourceLibrary={() => goHomeView('resources')}
+            onToggleResourceDrawer={
+              visibleActiveProject ? () => setResourceDrawerOpen((v) => !v) : undefined
+            }
+            resourceCount={workspaceResources.filter((r) => !r.projectId && !r.deprecated).length}
             onEditDesignSystem={(item) => openDesignSystemModal(item, 'edit')}
             onOpenExtractUrlDesignSystem={handleOpenExtractUrlDesignSystem}
             onOpenImportDesignSystem={handleOpenImportDesignSystem}
@@ -10640,6 +11102,7 @@ export const OpenDesignApp: React.FC<{
               }
               canWriteDesignSystem={canWriteDesignSystem}
               canApply={canWriteProject}
+              workspaceResources={workspaceResources}
               onApply={(item) => {
                 if (visibleActiveProject) {
                   applyDesignSystemToActive(item.slug, item.name);
@@ -10794,6 +11257,7 @@ export const OpenDesignApp: React.FC<{
             <CreateDesignSystemModal
               open={createDsOpen}
               byok={canManageVault ? byok : undefined}
+              workspaceResources={workspaceResources}
               onCreated={(item, nextCatalog) => {
                 if (nextCatalog) {
                   setCatalog(nextCatalog);

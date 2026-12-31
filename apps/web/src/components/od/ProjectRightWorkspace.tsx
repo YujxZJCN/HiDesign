@@ -33,6 +33,7 @@ import {
   Monitor,
   Moon,
   MousePointerClick,
+  Package,
   PanelLeftOpen,
   Pencil,
   PenTool,
@@ -62,12 +63,14 @@ import {
   prepareStreamingPreviewHtml,
   stampSourceIds,
   type ManualEditBridgeMessage,
+  type ManualEditDropResourceMessage,
   type ManualEditPatch,
   type ManualEditPatchTargetMeta,
   type ManualEditStyles,
   type ManualEditTarget,
   type PrototypeFirstFrameTelemetry,
 } from '@hidesign/open-design-kit/edit-mode';
+import type { PreInlinedResourceEntry } from '@hidesign/open-design-kit/preview-runtime';
 import {
   computeFramedStageHorizontalClearance,
   computePendingPinAnchor,
@@ -97,17 +100,21 @@ import { GenUISurfaceCard } from '@hidesign/open-design-kit/genui';
 import { KitLocaleProvider } from '@hidesign/open-design-kit/i18n';
 import {
   applyDesignTweaksPatch,
+  buildExcalidrawLibFromSelectedElements,
   buildExplicitTweaksCss,
   buildExplicitTweaksVars,
   buildPrototypeDesignSystemCompatCss,
+  cloneAndPlaceStencilElements,
   computeSketchContentRev,
   countLiveFreedrawElements,
   countSketchScreenFrames,
   DEFAULT_DESIGN_TWEAKS,
   detectHtmlDeclarativeViewStates,
+  detectOutdatedProjectResources,
   detectPrototypeNaturalViewport,
   detectSketchConfigMismatch,
   evaluateStageWorkflow,
+  expandComponentResourceForCanvas,
   formatCollaboratorDisplayName,
   generateSafeScreenFilePath,
   getActiveCustomBranchName,
@@ -157,7 +164,9 @@ import {
   type ThemePolarity,
   type WireframeLayoutConfig,
   type WorkspaceBrandAssetRecord,
+  type WorkspaceBrandKitRecord,
   type WorkspaceMemberInfo,
+  type WorkspaceResourceRecord,
 } from '@hidesign/shared';
 import { CommentBodyWithMentions, MentionTextarea } from './MentionTextarea';
 import { InfoTip } from './InfoTip';
@@ -191,6 +200,8 @@ import {
   PrototypeFlowCanvas,
   schedulePrototypeFlowCanvasPrewarm,
 } from './PrototypeFlowCanvas';
+import { ProjectResourceDrawer } from './ProjectResourceDrawer';
+import type { CreateOrUpdateResourcePayload } from './ResourceLibraryView';
 
 const useIsomorphicWorkspaceLayoutEffect =
   typeof window !== 'undefined' ? useLayoutEffect : useEffect;
@@ -222,6 +233,20 @@ export interface ProjectRightWorkspaceProps {
   tokensPending?: boolean;
   componentsHtml?: string;
   brandAssets?: WorkspaceBrandAssetRecord[];
+  workspaceResources?: WorkspaceResourceRecord[];
+  brandKits?: WorkspaceBrandKitRecord[];
+  resourceFontCss?: string;
+  resourceInlineMap?: Readonly<Record<string, PreInlinedResourceEntry>>;
+  canManageOfficialLock?: boolean;
+  resourceDrawerOpen?: boolean;
+  onToggleResourceDrawer?: () => void;
+  onChangeMountedBrandKit?: (brandKitId: string | undefined) => void;
+  onToggleBindResource?: (uri: string) => void;
+  onCreateResource?: (payload: CreateOrUpdateResourcePayload) => Promise<WorkspaceResourceRecord>;
+  onPromoteResource?: (resourceId: string) => Promise<void>;
+  onDeleteResource?: (resourceId: string) => Promise<void>;
+  onOpenFullResourceLibrary?: () => void;
+  onSyncProjectResources?: () => Promise<void> | void;
   onOpenBrandAssetsModal?: (opts?: {
     activeTargetTag?: string;
     onApplyAsset?: (asset: WorkspaceBrandAssetRecord) => void;
@@ -454,6 +479,7 @@ interface TweaksInspectorDrawerProps {
   themePolarity: ThemePolarity;
   dsIsNativeDark: boolean;
   designSystems?: readonly DesignSystemCatalogItem[];
+  workspaceFonts?: readonly WorkspaceResourceRecord[];
   activeDesignSystemSlug?: string;
   onSelectDesignSystem?: (slug: string, accent: string) => void;
   prototypeDesignSystemChanged?: boolean;
@@ -498,6 +524,7 @@ const TweaksInspectorDrawer: React.FC<TweaksInspectorDrawerProps> = React.memo(
     themePolarity,
     dsIsNativeDark,
     designSystems = [],
+    workspaceFonts = [],
     activeDesignSystemSlug = '',
     onSelectDesignSystem,
     prototypeDesignSystemChanged = false,
@@ -782,6 +809,64 @@ const TweaksInspectorDrawer: React.FC<TweaksInspectorDrawerProps> = React.memo(
               ))}
             </div>
           </div>
+
+          {workspaceFonts.length > 0 && (
+            <div className="space-y-2 rounded-[6px] border border-black/[0.08] bg-[#faf9f6] p-2.5">
+              <div className="text-[11px] font-medium text-[#141413]">空间资源库自定义字体</div>
+              <div className="grid grid-cols-1 gap-2">
+                <label className="block space-y-1">
+                  <span className="text-[10.5px] text-[#666560]">标题字体</span>
+                  <StudioSelect
+                    size="sm"
+                    value={effectiveTweaks.customFontDisplayUri || ''}
+                    onChange={(e) => {
+                      const uri = e.target.value;
+                      const hit = workspaceFonts.find((f) => f.uri === uri);
+                      const fam =
+                        hit?.metaJson.kind === 'font' ? hit.metaJson.fontFamily : hit?.name;
+                      commitWithPendingDraft({
+                        customFontDisplayUri: uri || undefined,
+                        customFontDisplay: fam || undefined,
+                      });
+                    }}
+                    className="h-7 rounded-[5px] border border-black/[0.1] bg-white px-2 text-[11px]"
+                  >
+                    <option value="">跟随规范 / 气质</option>
+                    {workspaceFonts.map((f) => (
+                      <option key={f.id} value={f.uri}>
+                        {f.name}
+                      </option>
+                    ))}
+                  </StudioSelect>
+                </label>
+                <label className="block space-y-1">
+                  <span className="text-[10.5px] text-[#666560]">正文字体</span>
+                  <StudioSelect
+                    size="sm"
+                    value={effectiveTweaks.customFontBodyUri || ''}
+                    onChange={(e) => {
+                      const uri = e.target.value;
+                      const hit = workspaceFonts.find((f) => f.uri === uri);
+                      const fam =
+                        hit?.metaJson.kind === 'font' ? hit.metaJson.fontFamily : hit?.name;
+                      commitWithPendingDraft({
+                        customFontBodyUri: uri || undefined,
+                        customFontBody: fam || undefined,
+                      });
+                    }}
+                    className="h-7 rounded-[5px] border border-black/[0.1] bg-white px-2 text-[11px]"
+                  >
+                    <option value="">跟随规范 / 气质</option>
+                    {workspaceFonts.map((f) => (
+                      <option key={f.id} value={f.uri}>
+                        {f.name}
+                      </option>
+                    ))}
+                  </StudioSelect>
+                </label>
+              </div>
+            </div>
+          )}
 
           <div>
             <div className="mb-1.5 flex items-center justify-between text-[11px] text-[#666560]">
@@ -1501,6 +1586,20 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
   tokensPending = false,
   componentsHtml = '',
   brandAssets = [],
+  workspaceResources = [],
+  brandKits = [],
+  resourceFontCss = '',
+  resourceInlineMap,
+  canManageOfficialLock = false,
+  resourceDrawerOpen: controlledDrawerOpen,
+  onToggleResourceDrawer,
+  onChangeMountedBrandKit,
+  onToggleBindResource,
+  onCreateResource,
+  onPromoteResource,
+  onDeleteResource,
+  onOpenFullResourceLibrary,
+  onSyncProjectResources,
   onOpenBrandAssetsModal,
   onNotify,
   saving,
@@ -1610,11 +1709,30 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
   const { locale, isEn, t, tx, localizeNode } = useI18n();
   const localeRef = useRef(locale);
   localeRef.current = locale;
-  const brandFontCss = useMemo(() => buildBrandAssetsFontFaceCss(brandAssets), [brandAssets]);
+  const brandFontCss = useMemo(() => {
+    const legacy = buildBrandAssetsFontFaceCss(brandAssets);
+    return [legacy, resourceFontCss].filter(Boolean).join('\n');
+  }, [brandAssets, resourceFontCss]);
   const tokensCss = useMemo(
     () => (brandFontCss ? `${rawTokensCssProp}\n${brandFontCss}` : rawTokensCssProp),
     [rawTokensCssProp, brandFontCss]
   );
+  const [localResourceDrawerOpen, setLocalResourceDrawerOpen] = useState(false);
+  const resourceDrawerOpen =
+    controlledDrawerOpen !== undefined ? controlledDrawerOpen : localResourceDrawerOpen;
+  const toggleResourceDrawer = useCallback(() => {
+    if (onToggleResourceDrawer) onToggleResourceDrawer();
+    else setLocalResourceDrawerOpen((prev) => !prev);
+  }, [onToggleResourceDrawer]);
+  const [pendingDroppedFont, setPendingDroppedFont] = useState<{
+    targetId: string;
+    uri: string;
+    fontFamily: string;
+    name: string;
+  } | null>(null);
+  const [savingStencil, setSavingStencil] = useState(false);
+  const [syncingProjectResources, setSyncingProjectResources] = useState(false);
+  const handleDropResourceRef = useRef<((msg: ManualEditDropResourceMessage) => void) | null>(null);
   const effectiveCanWriteDs = canWriteDesignSystem ?? canWriteProject;
   const project = useMemo(() => normalizeProjectScreens(rawProjectProp), [rawProjectProp]);
   const screens = project.productGraph.screens;
@@ -2739,8 +2857,10 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       locale: s.locale,
       allowExternalAssets: allowExternalPrototypeAssets,
       designSystemOverride: s.designSystemOverride,
+      resourceInlineMap,
+      resourceLock: project.resourceLock,
     });
-  }, [deckMode, tokensPending, stampedHtml, activeFilePath, navEnvRev, allowExternalPrototypeAssets]);
+  }, [deckMode, tokensPending, stampedHtml, activeFilePath, navEnvRev, allowExternalPrototypeAssets, resourceInlineMap, project.resourceLock]);
 
   const broadcastToPreviewFrames = useCallback((payload: unknown) => {
     iframeMapRef.current.forEach((el) => {
@@ -3340,6 +3460,8 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
         locale: s.locale,
         allowExternalAssets: allowExternalPrototypeAssets,
         designSystemOverride: s.designSystemOverride,
+        resourceInlineMap,
+        resourceLock: project.resourceLock,
       });
       const doc = reloadRev > 0 ? `${baseDoc}\n<!-- od-sync-rev:${reloadRev} -->` : baseDoc;
       const entry = { srcDoc: doc, hash: quickContentHash(doc), reloadRev };
@@ -5591,6 +5713,11 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
         }
         return;
       }
+      if (msg.type === 'od-edit-drop-resource') {
+        if (!state.canWriteProject || !state.editMode) return;
+        handleDropResourceRef.current?.(msg);
+        return;
+      }
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
@@ -5750,6 +5877,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       tokensCss: rawTokensCssProp,
       brandFontCss,
       brandAssets,
+      resourceInlineMap,
       tweaks,
       themePolarity,
       viewState,
@@ -5768,6 +5896,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     rawTokensCssProp,
     brandFontCss,
     brandAssets,
+    resourceInlineMap,
     tweaks,
     themePolarity,
     viewState,
@@ -5931,6 +6060,327 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     setPinDraftBody('');
     setPinMentionedUserIds([]);
     setShowPins(true);
+  };
+
+  const workspaceFontsForProject = useMemo(
+    () =>
+      workspaceResources.filter(
+        (r) =>
+          r.kind === 'font' &&
+          !r.deprecated &&
+          (!r.projectId || r.projectId === project.id)
+      ),
+    [workspaceResources, project.id]
+  );
+
+  const outdatedProjectResources = useMemo(
+    () =>
+      stage === 'prototype' && hasPrototypeFiles
+        ? detectOutdatedProjectResources(project, workspaceResources)
+        : [],
+    [stage, hasPrototypeFiles, project, workspaceResources]
+  );
+
+  useEffect(() => {
+    const onGlobalShortcut = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'l') {
+        if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+        e.preventDefault();
+        toggleResourceDrawer();
+      }
+    };
+    window.addEventListener('keydown', onGlobalShortcut);
+    return () => window.removeEventListener('keydown', onGlobalShortcut);
+  }, [toggleResourceDrawer]);
+
+  const fetchResourceTextContent = useCallback(
+    async (res: WorkspaceResourceRecord): Promise<string> => {
+      if (res.inlinePreviewText) return res.inlinePreviewText;
+      const resp = await fetch(`/api/resources/${encodeURIComponent(res.id)}?content=1`);
+      if (!resp.ok) throw new Error('读取资源内容失败');
+      const json = (await resp.json()) as { textContent?: string };
+      return typeof json.textContent === 'string' ? json.textContent : '';
+    },
+    []
+  );
+
+  const handleInsertStencilResource = useCallback(
+    async (res: WorkspaceResourceRecord) => {
+      if (!canWriteProject || res.kind !== 'stencil') return;
+      try {
+        const libJson = await fetchResourceTextContent(res);
+        const curScene = sketchExporterRef.current?.getLatestScene() || sketchScene;
+        const cloned = cloneAndPlaceStencilElements(
+          libJson,
+          (curScene.elements || []) as Array<Record<string, unknown>>
+        );
+        if (cloned.length === 0) {
+          onNotify?.('该模具内未发现可插入的图形元素');
+          return;
+        }
+        const applied = sketchExporterRef.current?.applyRemoteSketchOps({
+          elements: cloned,
+        });
+        const nextScene: ExcalidrawSketchScene = applied || {
+          ...curScene,
+          elements: [...(curScene.elements || []), ...cloned] as ExcalidrawSketchScene['elements'],
+        };
+        onSketchSceneChange(nextScene);
+        await onSaveSketch(nextScene, { auto: true });
+        onNotify?.(isEn ? `Inserted stencil "${res.name}"` : `已插入线框模具「${res.name}」`);
+      } catch (err) {
+        onNotify?.(err instanceof Error ? err.message : '插入线框模具失败');
+      }
+    },
+    [canWriteProject, fetchResourceTextContent, sketchScene, onSketchSceneChange, onSaveSketch, onNotify, isEn]
+  );
+
+  const handleSaveSelectedSketchAsStencil = useCallback(async () => {
+    if (!canWriteProject || !onCreateResource || selectedSketchElementIds.length === 0 || savingStencil) {
+      return;
+    }
+    setSavingStencil(true);
+    try {
+      const curScene = sketchExporterRef.current?.getLatestScene() || sketchScene;
+      const stencilName = isEn
+        ? `${project.name} Stencil (${selectedSketchElementIds.length})`
+        : `${project.name} 线框模具 (${selectedSketchElementIds.length})`;
+      const libJson = buildExcalidrawLibFromSelectedElements(
+        (curScene.elements || []) as Array<Record<string, unknown>>,
+        selectedSketchElementIds,
+        stencilName
+      );
+      if (!libJson) {
+        onNotify?.('未读取到选中的草图元素');
+        return;
+      }
+      await onCreateResource({
+        projectId: effectiveCanWriteDs ? null : project.id,
+        kind: 'stencil',
+        name: stencilName,
+        textContent: libJson,
+      });
+      onNotify?.(
+        effectiveCanWriteDs
+          ? isEn
+            ? 'Saved selected wireframe elements to Workspace Stencils'
+            : '已将选中线框元素存入空间模具库'
+          : isEn
+            ? 'Saved selected wireframe elements to Project Temporary Stencils'
+            : '已将选中线框元素存入项目临时模具'
+      );
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : '保存草图模具失败');
+    } finally {
+      setSavingStencil(false);
+    }
+  }, [
+    canWriteProject,
+    onCreateResource,
+    selectedSketchElementIds,
+    savingStencil,
+    sketchScene,
+    isEn,
+    project.name,
+    project.id,
+    effectiveCanWriteDs,
+    onNotify,
+  ]);
+
+  const buildInsertedMarkupForResource = useCallback(
+    async (
+      res: WorkspaceResourceRecord,
+      overrideUri?: string
+    ): Promise<string> => {
+      const uri = overrideUri || res.uri;
+      const safeName = res.name.replace(/"/g, '&quot;');
+      if (res.kind === 'component' || res.kind === 'template') {
+        const html = await fetchResourceTextContent(res);
+        return res.kind === 'component'
+          ? expandComponentResourceForCanvas(res, html)
+          : html;
+      }
+      if (res.kind === 'vector' || res.kind === 'image' || res.kind === 'icon-pack') {
+        return `<img src="${uri}" alt="${safeName}" style="max-width:160px;height:auto;display:inline-block" />`;
+      }
+      if (res.kind === 'spritesheet') {
+        const sm = res.metaJson.kind === 'spritesheet' ? res.metaJson : null;
+        return `<div data-hd-sprite="${uri}" style="width:${sm?.frameWidth || 48}px;height:${sm?.frameHeight || 48}px;display:inline-block"></div>`;
+      }
+      if (res.kind === 'motion') {
+        return `<div data-hd-motion="${uri}" style="width:160px;height:160px;display:inline-block"></div>`;
+      }
+      if (res.kind === 'audio') {
+        return `<audio controls src="${uri}"></audio>`;
+      }
+      if (res.kind === 'video-loop') {
+        return `<video src="${uri}" autoplay loop muted playsinline style="max-width:100%;border-radius:var(--radius-md,8px)"></video>`;
+      }
+      return '';
+    },
+    [fetchResourceTextContent]
+  );
+
+  const handleApplyResourceToPrototype = useCallback(
+    (
+      res: WorkspaceResourceRecord,
+      opts?: { fontRole?: 'display' | 'body'; iconUri?: string }
+    ) => {
+      if (!canWriteProject) return;
+      if (res.kind === 'font') {
+        const fam = res.metaJson.kind === 'font' ? res.metaJson.fontFamily : res.name;
+        const role = opts?.fontRole || 'body';
+        onUpdateTweaks(
+          role === 'display'
+            ? { customFontDisplayUri: res.uri, customFontDisplay: fam }
+            : { customFontBodyUri: res.uri, customFontBody: fam },
+          project.id
+        );
+        onNotify?.(
+          isEn
+            ? `Applied "${fam}" as ${role === 'display' ? 'Display' : 'Body'} font`
+            : `已将「${fam}」设为项目${role === 'display' ? '标题' : '正文'}字体`
+        );
+        return;
+      }
+
+      const targetUri = opts?.iconUri || res.uri;
+      if (
+        selectedEditTarget &&
+        selectedEditTarget.tagName.toLowerCase() === 'img' &&
+        (res.kind === 'vector' || res.kind === 'image' || Boolean(opts?.iconUri))
+      ) {
+        applyEditPatchToSource(
+          {
+            id: selectedEditTarget.id,
+            kind: 'set-image',
+            src: targetUri,
+            alt: selectedEditTarget.fields?.alt || res.name,
+            meta: buildTargetPatchMeta(selectedEditTarget),
+          },
+          isEn ? `Replace image with ${res.name}` : `替换为资源「${res.name}」`
+        );
+        onNotify?.(isEn ? `Replaced image with ${targetUri}` : `已替换图片为 ${targetUri}`);
+        return;
+      }
+
+      void buildInsertedMarkupForResource(res, targetUri)
+        .then((markup) => {
+          if (!markup) return;
+          const destId = selectedEditTarget ? selectedEditTarget.id : '__body__';
+          const destPos =
+            !selectedEditTarget || selectedEditTarget.isLayoutContainer ? 'inside' : 'after';
+          applyEditPatchToSource(
+            {
+              id: destId,
+              kind: 'insert-html',
+              position: destPos,
+              html: markup,
+            },
+            res.kind === 'component'
+              ? isEn
+                ? `Expand component (${res.name})`
+                : `展开插入组件 (${res.name})`
+              : isEn
+                ? `Insert resource (${res.name})`
+                : `插入设计资源 (${res.name})`
+          );
+          onNotify?.(
+            res.kind === 'component'
+              ? isEn
+                ? `Expanded component "${res.name}" onto canvas`
+                : `已将组件「${res.name}」展开插入画布，可直接选中编辑内部文案与样式`
+              : isEn
+                ? `Inserted "${res.name}"`
+                : `已插入「${res.name}」`
+          );
+        })
+        .catch((err) => {
+          onNotify?.(err instanceof Error ? err.message : '插入设计资源失败');
+        });
+    },
+    [
+      canWriteProject,
+      onUpdateTweaks,
+      project.id,
+      onNotify,
+      isEn,
+      selectedEditTarget,
+      applyEditPatchToSource,
+      buildInsertedMarkupForResource,
+    ]
+  );
+
+  handleDropResourceRef.current = (msg: ManualEditDropResourceMessage) => {
+    const dropped = msg.resource;
+    const matchedRes = workspaceResources.find((r) => r.id === dropped.id || r.uri === dropped.uri);
+    if (dropped.kind === 'font') {
+      const fam =
+        dropped.fontFamily ||
+        (matchedRes?.metaJson.kind === 'font' ? matchedRes.metaJson.fontFamily : dropped.name);
+      if (msg.id && msg.id !== '__body__') {
+        setPendingDroppedFont({
+          targetId: msg.id,
+          uri: dropped.uri,
+          fontFamily: fam,
+          name: dropped.name,
+        });
+      } else {
+        onUpdateTweaks(
+          { customFontBodyUri: dropped.uri, customFontBody: fam },
+          project.id
+        );
+        onNotify?.(isEn ? `Set Body font to "${fam}"` : `已将项目正文字体设为「${fam}」`);
+      }
+      return;
+    }
+
+    if (
+      msg.tagName === 'img' &&
+      msg.id &&
+      msg.id !== '__body__' &&
+      (dropped.kind === 'vector' || dropped.kind === 'image' || dropped.kind === 'icon')
+    ) {
+      applyEditPatchToSource(
+        {
+          id: msg.id,
+          kind: 'set-image',
+          src: dropped.uri,
+          alt: dropped.name,
+        },
+        isEn ? `Drop replace image (${dropped.name})` : `拖入替换图片 (${dropped.name})`
+      );
+      onNotify?.(isEn ? `Replaced image with ${dropped.uri}` : `已原地替换为 ${dropped.uri}`);
+      return;
+    }
+
+    if (matchedRes) {
+      void buildInsertedMarkupForResource(
+        matchedRes,
+        dropped.kind === 'icon' ? dropped.uri : undefined
+      ).then((markup) => {
+        if (!markup) return;
+        applyEditPatchToSource(
+          {
+            id: msg.id || '__body__',
+            kind: 'insert-html',
+            position: msg.position || 'inside',
+            html: markup,
+          },
+          isEn ? `Drop resource (${dropped.name})` : `拖入设计资源 (${dropped.name})`
+        );
+      });
+    } else if (dropped.kind === 'icon' || dropped.kind === 'vector' || dropped.kind === 'image') {
+      applyEditPatchToSource(
+        {
+          id: msg.id || '__body__',
+          kind: 'insert-html',
+          position: msg.position || 'inside',
+          html: `<img src="${dropped.uri}" alt="${dropped.name.replace(/"/g, '&quot;')}" style="max-width:160px;height:auto;display:inline-block" />`,
+        },
+        isEn ? `Drop resource (${dropped.name})` : `拖入设计资源 (${dropped.name})`
+      );
+    }
   };
 
   return (
@@ -6245,6 +6695,28 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                 )}
               </div>
             )}
+
+          <button
+            type="button"
+            data-hidesign-resource-drawer-trigger="true"
+            aria-pressed={resourceDrawerOpen}
+            onClick={toggleResourceDrawer}
+            className={`inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-[6px] px-1.5 text-[12px] transition sm:px-2 ${
+              resourceDrawerOpen
+                ? 'bg-black/[0.07] font-medium text-[#141413]'
+                : 'text-[#666560] hover:bg-black/[0.04] hover:text-[#141413]'
+            }`}
+            title="切换画布设计资源抽屉 (⌘⇧L)"
+          >
+            <Package className="h-3.5 w-3.5" />
+            <span className={chatCollapsed ? 'hidden md:inline' : 'hidden xl:inline'}>
+              资源
+            </span>
+            {Boolean(
+              project.productGraph.brandKitId ||
+                (project.productGraph.boundResourceUris?.length ?? 0) > 0
+            ) && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#15803d]" />}
+          </button>
 
           <button
             type="button"
@@ -7882,6 +8354,18 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
             </div>
 
             <div className="flex items-center gap-1.5">
+              {canWriteProject && onCreateResource && selectedSketchElementIds.length > 0 && (
+                <button
+                  type="button"
+                  disabled={savingStencil}
+                  data-save-sketch-stencil="true"
+                  onClick={() => void handleSaveSelectedSketchAsStencil()}
+                  className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-[6px] border border-black/[0.12] bg-white px-2.5 text-[11.5px] font-medium text-[#141413] transition hover:border-black/[0.28] disabled:opacity-40"
+                >
+                  <Package className="h-3 w-3 shrink-0" />
+                  <span>{savingStencil ? '保存中...' : '存入模具库'}</span>
+                </button>
+              )}
               {!canWriteProject ? (
                 <span
                   data-sketch-readonly-badge="true"
@@ -9270,6 +9754,115 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                     仅保留实时变量
                   </button>
                 )}
+              </div>
+            </div>
+          )}
+
+          {/* Non-intrusive Resource Library Version Update Prompt (never breaks layout silently) */}
+          {canWriteProject && outdatedProjectResources.length > 0 && onSyncProjectResources && (
+            <div
+              data-hidesign-resource-update-banner="true"
+              className="flex flex-wrap items-center justify-between gap-2 border-b border-black/[0.07] bg-[#faf9f6] px-3.5 py-1.5 text-[11.5px] text-[#3d3d3a]"
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                <Package className="h-3.5 w-3.5 shrink-0 text-[#575652]" />
+                <span className="truncate">
+                  {isEn
+                    ? `${outdatedProjectResources.length} workspace asset(s) updated (${outdatedProjectResources
+                        .map((n) => n.name)
+                        .slice(0, 2)
+                        .join(', ')}) — historical versions remain locked.`
+                    : `空间资源库中有 ${outdatedProjectResources.length} 项引用资产发布了新版（${outdatedProjectResources
+                        .map((n) => n.name)
+                        .slice(0, 2)
+                        .join('、')}），历史快照与锁定分享保持不变`}
+                </span>
+              </div>
+              <button
+                type="button"
+                disabled={syncingProjectResources}
+                data-hidesign-confirm-resource-sync="true"
+                onClick={() => {
+                  setSyncingProjectResources(true);
+                  void Promise.resolve(onSyncProjectResources()).finally(() =>
+                    setSyncingProjectResources(false)
+                  );
+                }}
+                className="inline-flex h-6 shrink-0 items-center rounded-[5px] border border-transparent bg-[#181715] px-2.5 text-[11px] font-medium text-white transition hover:bg-[#2e2c29] disabled:opacity-45"
+              >
+                {syncingProjectResources ? '同步中...' : '同步至新版'}
+              </button>
+            </div>
+          )}
+
+          {/* Dropped Font Target Scope Choice Strip */}
+          {canWriteProject && pendingDroppedFont && (
+            <div
+              data-hidesign-dropped-font-bar="true"
+              className="flex flex-wrap items-center justify-between gap-2 border-b border-black/[0.07] bg-[#faf9f6] px-3.5 py-1.5 text-[11.5px] text-[#181715]"
+            >
+              <span className="truncate">
+                应用字体「<RawText>{pendingDroppedFont.fontFamily}</RawText>」至：
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    applyEditPatchToSource(
+                      {
+                        id: pendingDroppedFont.targetId,
+                        kind: 'set-style',
+                        styles: {
+                          fontFamily: `"${pendingDroppedFont.fontFamily}", sans-serif`,
+                        },
+                      },
+                      `应用字体 ${pendingDroppedFont.fontFamily}`
+                    );
+                    setPendingDroppedFont(null);
+                  }}
+                  className="inline-flex h-6 items-center rounded-[5px] border border-black/[0.12] bg-white px-2 text-[11px] font-medium text-[#181715] hover:border-black/[0.28]"
+                >
+                  仅当前元素
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onUpdateTweaks(
+                      {
+                        customFontDisplayUri: pendingDroppedFont.uri,
+                        customFontDisplay: pendingDroppedFont.fontFamily,
+                      },
+                      project.id
+                    );
+                    setPendingDroppedFont(null);
+                  }}
+                  className="inline-flex h-6 items-center rounded-[5px] border border-black/[0.12] bg-white px-2 text-[11px] font-medium text-[#181715] hover:border-black/[0.28]"
+                >
+                  全项目标题字体
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onUpdateTweaks(
+                      {
+                        customFontBodyUri: pendingDroppedFont.uri,
+                        customFontBody: pendingDroppedFont.fontFamily,
+                      },
+                      project.id
+                    );
+                    setPendingDroppedFont(null);
+                  }}
+                  className="inline-flex h-6 items-center rounded-[5px] border border-transparent bg-[#181715] px-2 text-[11px] font-medium text-white hover:bg-[#2e2c29]"
+                >
+                  全项目正文字体
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPendingDroppedFont(null)}
+                  className="grid h-6 w-6 place-items-center rounded-[5px] text-[#68665f] hover:bg-black/[0.05]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
               </div>
             </div>
           )}
@@ -11096,6 +11689,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                       tokensCss={rawTokensCssProp}
                       brandFontCss={brandFontCss}
                       brandAssets={brandAssets}
+                      resourceInlineMap={resourceInlineMap}
                       tokensPending={tokensPending}
                       tweaks={tweaks}
                       themePolarity={themePolarity}
@@ -11318,10 +11912,24 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                   tokensCss={tokensCss}
                   componentsHtml={resolvedComponentsHtml}
                   brandAssets={brandAssets}
+                  workspaceResources={workspaceResources}
                   flowReorderMode={flowReorderMode}
                   onToggleFlowReorderMode={handleToggleFlowReorderMode}
                   onOpenBrandAssetsModal={
                     onOpenBrandAssetsModal ? handleOpenBrandAssetsFromEdit : undefined
+                  }
+                  onOpenResourceDrawer={toggleResourceDrawer}
+                  onSaveElementToResourceLibrary={
+                    onCreateResource
+                      ? async (item) => {
+                          await onCreateResource({
+                            projectId: effectiveCanWriteDs ? null : project.id,
+                            kind: item.kind,
+                            name: item.name,
+                            textContent: item.textContent,
+                          });
+                        }
+                      : undefined
                   }
                   onNotify={onNotify}
                   contextKey={fileKey}
@@ -11355,6 +11963,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                 themePolarity={themePolarity}
                 dsIsNativeDark={themeInfo.dsIsNativeDark}
                 designSystems={designSystems}
+                workspaceFonts={workspaceFontsForProject}
                 activeDesignSystemSlug={project.productGraph.designSystemSlug}
                 onSelectDesignSystem={onSelectDesignSystem}
                 prototypeDesignSystemChanged={workflow.prototypeDesignSystemChanged}
@@ -11771,6 +12380,45 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
           </div>
         );
       })()}
+      {resourceDrawerOpen && (
+        <div className="pointer-events-none absolute inset-x-0 top-[40px] bottom-0 z-30">
+          <ProjectResourceDrawer
+            open={resourceDrawerOpen}
+            projectId={project.id}
+            stage={stage}
+            resources={workspaceResources}
+            brandKits={brandKits}
+            mountedBrandKitId={project.productGraph.brandKitId}
+            boundResourceUris={project.productGraph.boundResourceUris}
+            activeTargetTag={selectedEditTarget?.tagName?.toLowerCase()}
+            canWriteProject={canWriteProject}
+            canWriteWorkspaceResources={effectiveCanWriteDs}
+            canManageOfficialLock={canManageOfficialLock}
+            onChangeMountedBrandKit={onChangeMountedBrandKit}
+            onToggleBindResource={onToggleBindResource}
+            onInsertStencil={handleInsertStencilResource}
+            onApplyResourceToPrototype={handleApplyResourceToPrototype}
+            onStartPrototypeDrag={() => {
+              if (stage === 'prototype' && canWriteProject && !editMode) {
+                setEditMode(true);
+              }
+            }}
+            onCreateResource={async (payload) => {
+              if (!onCreateResource) throw new Error('当前工作区只读');
+              return onCreateResource(payload);
+            }}
+            onPromoteResource={async (id) => {
+              if (onPromoteResource) await onPromoteResource(id);
+            }}
+            onDeleteResource={async (id) => {
+              if (onDeleteResource) await onDeleteResource(id);
+            }}
+            onOpenFullLibrary={onOpenFullResourceLibrary}
+            onNotify={onNotify}
+            onClose={toggleResourceDrawer}
+          />
+        </div>
+      )}
     </section>
     )}
     </KitLocaleProvider>

@@ -76,6 +76,36 @@ export const RESOURCE_LICENSE_TYPES: readonly ResourceLicenseType[] = [
   'internal-demo',
 ];
 
+export type ResourceLibraryCategoryTab =
+  | 'all'
+  | 'brand-kits'
+  | 'typography'
+  | 'vectors'
+  | 'imagery'
+  | 'components'
+  | 'media'
+  | 'data'
+  | 'stencils'
+  | 'ai-craft';
+
+export const RESOURCE_LIBRARY_CATEGORY_TABS: ReadonlyArray<{
+  id: ResourceLibraryCategoryTab;
+  zhLabel: string;
+  enLabel: string;
+  kinds: readonly (WorkspaceResourceKind | 'design-system')[];
+}> = [
+  { id: 'all', zhLabel: '全部', enLabel: 'All', kinds: [] },
+  { id: 'brand-kits', zhLabel: '品牌套装', enLabel: 'Brand Kits', kinds: ['design-system'] },
+  { id: 'typography', zhLabel: '字体', enLabel: 'Fonts', kinds: ['font'] },
+  { id: 'vectors', zhLabel: 'Logo 与图标', enLabel: 'Logos & Icons', kinds: ['vector', 'icon-pack'] },
+  { id: 'imagery', zhLabel: '图片与序列帧', enLabel: 'Images & Sprites', kinds: ['image', 'spritesheet'] },
+  { id: 'components', zhLabel: '组件与动效', enLabel: 'Components & Motion', kinds: ['component', 'motion'] },
+  { id: 'media', zhLabel: '音效与视频', enLabel: 'Audio & Video', kinds: ['audio', 'video-loop'] },
+  { id: 'data', zhLabel: '数据与术语', enLabel: 'Datasets & Glossary', kinds: ['dataset', 'glossary'] },
+  { id: 'stencils', zhLabel: '模具与模板', enLabel: 'Stencils & Templates', kinds: ['stencil', 'template'] },
+  { id: 'ai-craft', zhLabel: 'AI 规则与清单', enLabel: 'AI Skills & Checklists', kinds: ['skill', 'checklist'] },
+];
+
 export type ResourceRenderProfile = 'live' | 'flow' | 'thumbnail' | 'pdf';
 
 export interface FontAxisRange {
@@ -1352,4 +1382,324 @@ export function buildAssetBomHtmlSection(
     </section>`;
 
   return { html, fallbackLines, title };
+}
+
+export interface EmbeddedDesignSystemResourceBundle {
+  kind: WorkspaceResourceKind;
+  name: string;
+  slug: string;
+  uri: string;
+  mimeType: string;
+  base64: string;
+  darkVariantBase64?: string;
+  darkVariantMimeType?: string;
+  fontFamily?: string;
+  fontWeight?: string;
+  fontStyle?: 'normal' | 'italic';
+  licenseType?: ResourceLicenseType;
+}
+
+function normalizeCssColorToHex6Simple(raw: string): string | null {
+  const s = String(raw || '').trim().toLowerCase();
+  if (!s) return null;
+  if (/^#[0-9a-f]{6}$/.test(s)) return s;
+  if (/^#[0-9a-f]{3}$/.test(s)) {
+    return `#${s[1]}${s[1]}${s[2]}${s[2]}${s[3]}${s[3]}`;
+  }
+  const rgb = /^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*[,/]\s*1(?:\.0+)?)?\s*\)$/.exec(
+    s
+  );
+  if (rgb) {
+    const toHex = (n: number) =>
+      Math.max(0, Math.min(255, n)).toString(16).padStart(2, '0');
+    return `#${toHex(Number(rgb[1]))}${toHex(Number(rgb[2]))}${toHex(Number(rgb[3]))}`;
+  }
+  return null;
+}
+
+/**
+ * Reverse-precipitation helper: scans selected DOM HTML or SVG and replaces hardcoded hex colors
+ * that match the active Design System's core semantic tokens (`--accent`, `--surface`, `--surface-warm`,
+ * `--bg`, `--fg`, `--muted`, `--border`) with `var(--token)` so the saved component reskins automatically
+ * across other Design Systems.
+ */
+export function tokenizeHtmlColorsAgainstTokensCss(
+  html: string,
+  tokensCss: string
+): {
+  tokenizedHtml: string;
+  replacedCount: number;
+  consumedTokens: string[];
+} {
+  const source = String(html || '');
+  if (!source.trim() || !tokensCss.trim()) {
+    return { tokenizedHtml: source, replacedCount: 0, consumedTokens: [] };
+  }
+
+  const rootMatch = /:root\s*\{([\s\S]*?)\}/i.exec(tokensCss);
+  const block = rootMatch ? rootMatch[1] || '' : tokensCss;
+  const priorityTokens = [
+    '--accent',
+    '--accent-on',
+    '--surface',
+    '--surface-warm',
+    '--bg',
+    '--fg',
+    '--muted',
+    '--border',
+  ];
+  const hexToToken = new Map<string, string>();
+
+  for (const tok of priorityTokens) {
+    const re = new RegExp(`${escapeRegExp(tok)}\\s*:\\s*([^;\\r\\n}]+)`, 'i');
+    const m = re.exec(block);
+    if (!m?.[1]) continue;
+    const hex = normalizeCssColorToHex6Simple(m[1]);
+    if (hex && !hexToToken.has(hex)) {
+      hexToToken.set(hex, tok);
+    }
+  }
+
+  if (hexToToken.size === 0) {
+    return { tokenizedHtml: source, replacedCount: 0, consumedTokens: [] };
+  }
+
+  // Strip internal Direct Edit ephemeral `data-od-*` attributes so saved components stay clean
+  let cleaned = source
+    .replace(/\sdata-od-(?:id|edit-selected|editing|edit-touch-draggable)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]*)/gi, '')
+    .replace(/\sdata-od-edit-selected(?=\s|>|\/)/gi, '');
+
+  let replacedCount = 0;
+  const used = new Set<string>();
+  cleaned = cleaned.replace(/#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{3})\b/g, (rawHex) => {
+    const norm = normalizeCssColorToHex6Simple(rawHex);
+    const tok = norm ? hexToToken.get(norm) : undefined;
+    if (!tok) return rawHex;
+    replacedCount += 1;
+    used.add(tok);
+    return `var(${tok})`;
+  });
+
+  const existingVarRe = /var\(\s*(--[a-zA-Z0-9_-]+)/g;
+  let vm: RegExpExecArray | null;
+  while ((vm = existingVarRe.exec(cleaned)) !== null) {
+    used.add(vm[1]!);
+  }
+
+  return {
+    tokenizedHtml: cleaned.trim(),
+    replacedCount,
+    consumedTokens: Array.from(used),
+  };
+}
+
+/**
+ * Expands a `component` resource into real editable HTML/CSS/JS stamped with
+ * `data-hd-component="res://component/<slug>"` and `data-hd-component-sha="<sha256>"`
+ * so Direct Edit can freely modify inner text/styles while preserving version provenance.
+ */
+export function expandComponentResourceForCanvas(
+  resource: Pick<WorkspaceResourceRecord, 'uri' | 'sha256' | 'name'>,
+  htmlContent: string
+): string {
+  const trimmed = String(htmlContent || '').trim();
+  if (!trimmed) return '';
+  const safeUri = resource.uri.replace(/"/g, '&quot;');
+  const safeSha = resource.sha256.replace(/"/g, '&quot;');
+  const openTagMatch = /^<([a-zA-Z][a-zA-Z0-9-]*)(\s[^>]*?)?(\/?)>/i.exec(trimmed);
+  if (!openTagMatch || /^(?:script|style)$/i.test(openTagMatch[1] || '')) {
+    return `<div data-hd-component="${safeUri}" data-hd-component-sha="${safeSha}">\n${trimmed}\n</div>`;
+  }
+  const tagName = openTagMatch[1]!;
+  const existingAttrs = (openTagMatch[2] || '')
+    .replace(/\sdata-hd-component(?:-sha)?\s*=\s*(?:"[^"]*"|'[^']*')/gi, '');
+  const selfClose = openTagMatch[3] || '';
+  const stampedOpen = `<${tagName}${existingAttrs} data-hd-component="${safeUri}" data-hd-component-sha="${safeSha}"${selfClose}>`;
+  return `${stampedOpen}${trimmed.slice(openTagMatch[0].length)}`;
+}
+
+/**
+ * Clones `.excalidrawlib` stencil elements with fresh IDs (`boundElements` & `containerId` remapped)
+ * and places them cleanly to the right of existing Stage 2 Sketch elements (or at `(120, 100)` on an empty canvas).
+ */
+export function cloneAndPlaceStencilElements(
+  excalidrawLibJson: string,
+  existingElements: ReadonlyArray<Record<string, unknown>>
+): Array<Record<string, unknown>> {
+  let parsed: Record<string, unknown> | null = null;
+  try {
+    parsed = JSON.parse(excalidrawLibJson) as Record<string, unknown>;
+  } catch {
+    return [];
+  }
+  if (!parsed || typeof parsed !== 'object') return [];
+
+  const rawItems = Array.isArray(parsed.libraryItems)
+    ? parsed.libraryItems
+    : Array.isArray(parsed.library)
+      ? parsed.library
+      : [];
+  const sourceEls: Array<Record<string, unknown>> = [];
+  for (const item of rawItems) {
+    const els = Array.isArray(item)
+      ? item
+      : item && typeof item === 'object' && Array.isArray((item as Record<string, unknown>).elements)
+        ? ((item as Record<string, unknown>).elements as unknown[])
+        : [];
+    for (const el of els) {
+      if (el && typeof el === 'object' && !(el as Record<string, unknown>).isDeleted) {
+        sourceEls.push(el as Record<string, unknown>);
+      }
+    }
+    if (sourceEls.length > 0) break; // Insert first stencil group cleanly; multi-item packs can also be picked
+  }
+  if (sourceEls.length === 0) return [];
+
+  let minX = Infinity;
+  let minY = Infinity;
+  for (const el of sourceEls) {
+    const x = Number(el.x);
+    const y = Number(el.y);
+    if (Number.isFinite(x) && x < minX) minX = x;
+    if (Number.isFinite(y) && y < minY) minY = y;
+  }
+  if (!Number.isFinite(minX)) minX = 0;
+  if (!Number.isFinite(minY)) minY = 0;
+
+  let targetOriginX = 120;
+  let targetOriginY = 100;
+  const liveExisting = existingElements.filter((e) => e && !e.isDeleted);
+  if (liveExisting.length > 0) {
+    let maxRight = -Infinity;
+    let topY = Infinity;
+    for (const el of liveExisting) {
+      const x = Number(el.x) || 0;
+      const y = Number(el.y) || 0;
+      const w = Math.max(0, Number(el.width) || 0);
+      if (x + w > maxRight) maxRight = x + w;
+      if (y < topY) topY = y;
+    }
+    if (Number.isFinite(maxRight)) targetOriginX = Math.round(maxRight + 72);
+    if (Number.isFinite(topY)) targetOriginY = Math.round(topY);
+  }
+
+  const dx = targetOriginX - minX;
+  const dy = targetOriginY - minY;
+  const stamp = Date.now().toString(36);
+  const idMap = new Map<string, string>();
+  const groupMap = new Map<string, string>();
+
+  sourceEls.forEach((el, idx) => {
+    const oldId = typeof el.id === 'string' && el.id ? el.id : `el-${idx}`;
+    idMap.set(oldId, `st-${stamp}-${idx}-${Math.random().toString(36).slice(2, 6)}`);
+    if (Array.isArray(el.groupIds)) {
+      for (const gid of el.groupIds) {
+        if (typeof gid === 'string' && gid && !groupMap.has(gid)) {
+          groupMap.set(gid, `stg-${stamp}-${groupMap.size}`);
+        }
+      }
+    }
+  });
+
+  const nowTs = Date.now();
+  return sourceEls.map((el, idx) => {
+    const oldId = typeof el.id === 'string' && el.id ? el.id : `el-${idx}`;
+    const newId = idMap.get(oldId)!;
+    const cloned: Record<string, unknown> = {
+      ...JSON.parse(JSON.stringify(el)),
+      id: newId,
+      x: Math.round(((Number(el.x) || 0) + dx) * 100) / 100,
+      y: Math.round(((Number(el.y) || 0) + dy) * 100) / 100,
+      version: ((Number(el.version) || 1) + 1),
+      versionNonce: Math.floor(Math.random() * 1_000_000_000),
+      updated: nowTs,
+      isDeleted: false,
+    };
+    if (typeof el.containerId === 'string' && idMap.has(el.containerId)) {
+      cloned.containerId = idMap.get(el.containerId);
+    }
+    if (Array.isArray(el.boundElements)) {
+      cloned.boundElements = el.boundElements
+        .map((b) => {
+          if (!b || typeof b !== 'object') return null;
+          const bRec = b as { id?: string; type?: string };
+          const mapped = bRec.id ? idMap.get(bRec.id) : undefined;
+          return mapped ? { ...bRec, id: mapped } : null;
+        })
+        .filter(Boolean);
+    }
+    if (Array.isArray(el.groupIds)) {
+      cloned.groupIds = el.groupIds
+        .map((g) => (typeof g === 'string' ? groupMap.get(g) || g : null))
+        .filter(Boolean);
+    }
+    return cloned;
+  });
+}
+
+/**
+ * Serializes currently selected Stage 2 Excalidraw elements (plus any bound text children)
+ * into a standard Excalidraw v2 `.excalidrawlib` JSON payload normalized to `(0, 0)`.
+ */
+export function buildExcalidrawLibFromSelectedElements(
+  elements: ReadonlyArray<Record<string, unknown>>,
+  selectedIds: readonly string[],
+  stencilName: string
+): string {
+  const pickedSet = new Set(selectedIds.filter(Boolean));
+  if (pickedSet.size === 0) return '';
+
+  // Automatically include bound text children whose `containerId` is selected
+  for (const el of elements) {
+    if (!el || el.isDeleted) continue;
+    if (
+      typeof el.containerId === 'string' &&
+      pickedSet.has(el.containerId) &&
+      typeof el.id === 'string'
+    ) {
+      pickedSet.add(el.id);
+    }
+  }
+
+  const chosen = elements.filter(
+    (el) => el && !el.isDeleted && typeof el.id === 'string' && pickedSet.has(el.id)
+  );
+  if (chosen.length === 0) return '';
+
+  let minX = Infinity;
+  let minY = Infinity;
+  for (const el of chosen) {
+    const x = Number(el.x);
+    const y = Number(el.y);
+    if (Number.isFinite(x) && x < minX) minX = x;
+    if (Number.isFinite(y) && y < minY) minY = y;
+  }
+  if (!Number.isFinite(minX)) minX = 0;
+  if (!Number.isFinite(minY)) minY = 0;
+
+  const normalized = chosen.map((el) => ({
+    ...JSON.parse(JSON.stringify(el)),
+    x: Math.round(((Number(el.x) || 0) - minX) * 100) / 100,
+    y: Math.round(((Number(el.y) || 0) - minY) * 100) / 100,
+    isDeleted: false,
+  }));
+
+  return JSON.stringify(
+    {
+      type: 'excalidrawlib',
+      version: 2,
+      source: 'HiDesign',
+      libraryItems: [
+        {
+          id: `stencil-${Date.now().toString(36)}`,
+          status: 'published',
+          name: (stencilName || 'Wireframe Stencil').trim().slice(0, 64),
+          created: Date.now(),
+          elements: normalized,
+        },
+      ],
+    },
+    null,
+    2
+  );
 }

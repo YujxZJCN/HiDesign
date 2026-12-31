@@ -435,6 +435,10 @@ export async function createCustomDesignSystem(
     });
 
     const clonedTags = sanitizeDesignSystemTags(input.tags ?? sourceItem?.tags);
+    const clonedLinkedResources =
+      input.linkedResources !== undefined
+        ? input.linkedResources || undefined
+        : sourceItem?.linkedResources;
     const item: DesignSystemCatalogItem = {
       id: slug,
       slug,
@@ -446,6 +450,10 @@ export async function createCustomDesignSystem(
       hasComponentsHtml: true,
       isCustom: true,
       ...(clonedTags ? { tags: clonedTags } : {}),
+      ...(clonedLinkedResources ? { linkedResources: clonedLinkedResources } : {}),
+      ...(input.officialLocked ? { officialLocked: true } : {}),
+      ...(input.deprecated ? { deprecated: true } : {}),
+      ...(input.licenseType ? { licenseType: input.licenseType } : {}),
       source: input.source || {
         type: 'clone',
         syncedAt: new Date().toISOString(),
@@ -683,6 +691,10 @@ export async function createCustomDesignSystem(
     isCustom: true,
     ...(createdTags ? { tags: createdTags } : {}),
     ...(input.source ? { source: input.source } : {}),
+    ...(input.linkedResources ? { linkedResources: input.linkedResources } : {}),
+    ...(input.officialLocked ? { officialLocked: true } : {}),
+    ...(input.deprecated ? { deprecated: true } : {}),
+    ...(input.licenseType ? { licenseType: input.licenseType } : {}),
   };
 
   await upsertCustomDsRecord({
@@ -809,6 +821,22 @@ export async function updateCustomDesignSystem(
   }
   if (input.source !== undefined && !nextSource) {
     delete nextManifest.source;
+  }
+  if (input.linkedResources !== undefined) {
+    if (input.linkedResources && Object.values(input.linkedResources).some(Boolean)) {
+      nextManifest.linkedResources = input.linkedResources;
+    } else {
+      delete nextManifest.linkedResources;
+    }
+  }
+  if (input.officialLocked !== undefined) {
+    nextManifest.officialLocked = Boolean(input.officialLocked);
+  }
+  if (input.deprecated !== undefined) {
+    nextManifest.deprecated = Boolean(input.deprecated);
+  }
+  if (input.licenseType !== undefined) {
+    nextManifest.licenseType = input.licenseType;
   }
 
   const hasStructuredTokenPatch = Boolean(

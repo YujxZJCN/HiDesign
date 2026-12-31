@@ -31,6 +31,7 @@ import {
   type ThemePolarity,
   type WorkspaceBrandAssetRecord,
 } from '@hidesign/shared';
+import type { PreInlinedResourceEntry } from '@hidesign/open-design-kit/preview-runtime';
 import { buildExplicitTweaksCss } from '../../lib/exporters';
 import {
   isParentFontCacheHydrating,
@@ -52,6 +53,7 @@ export interface PrototypeFlowCanvasProps {
   tokensCss: string;
   brandFontCss?: string;
   brandAssets?: readonly WorkspaceBrandAssetRecord[];
+  resourceInlineMap?: Readonly<Record<string, PreInlinedResourceEntry>>;
   tokensPending?: boolean;
   tweaks?: DesignTweaks;
   themePolarity?: ThemePolarity;
@@ -132,6 +134,7 @@ export interface PrewarmFlowCanvasOptions {
   tokensCss: string;
   brandFontCss?: string;
   brandAssets?: readonly WorkspaceBrandAssetRecord[];
+  resourceInlineMap?: Readonly<Record<string, PreInlinedResourceEntry>>;
   tokensPending?: boolean;
   tweaks?: DesignTweaks;
   themePolarity?: ThemePolarity;
@@ -227,6 +230,8 @@ export function schedulePrototypeFlowCanvasPrewarm(opts: PrewarmFlowCanvasOption
             locale: opts.locale || 'zh',
             allowExternalAssets,
             designSystemOverride,
+            renderProfile: 'flow',
+            resourceInlineMap: opts.resourceInlineMap,
           });
         }
         if (index < realNodes.length) {
@@ -874,6 +879,7 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
   tokensCss,
   brandFontCss = '',
   brandAssets,
+  resourceInlineMap,
   tokensPending = false,
   tweaks,
   themePolarity,
@@ -1895,6 +1901,8 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
         locale: isEn ? 'en' : 'zh',
         allowExternalAssets,
         designSystemOverride,
+        renderProfile: 'flow',
+        resourceInlineMap,
       });
       const isCardHydrated =
         hydratedScreenSet === null || hydratedScreenSet.has(node.filePath);
