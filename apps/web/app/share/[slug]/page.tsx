@@ -60,6 +60,7 @@ import {
 import {
   attachParentResourceFetchResponder,
   buildSynchronousResourceInlineMap,
+  notifyMountedSandboxFramesResourceHostReady,
 } from '../../../src/lib/parentResourceCache';
 import { formatDesignSystemCompactLabel } from '../../../src/lib/designSystemDisplay';
 import { HiDesignMark } from '../../../src/components/od/HiDesignMark';
@@ -306,12 +307,17 @@ export default function PublicSharePage() {
       resourceLock?: Record<string, string>;
     }) => {
       const normalized = normalizeProjectScreens(json.project);
+      const nextSharedRes = Array.isArray(json.sharedResources) ? json.sharedResources : [];
+      const nextShareToken = json.shareResourceToken || '';
+      sharedResourcesRef.current = nextSharedRes;
+      shareResourceTokenRef.current = nextShareToken;
       setProject(normalized);
       setTokensCss(json.tokensCss || '');
       setDesignSystemLabel(json.designSystemLabel || '');
-      setSharedResources(Array.isArray(json.sharedResources) ? json.sharedResources : []);
-      setShareResourceToken(json.shareResourceToken || '');
+      setSharedResources(nextSharedRes);
+      setShareResourceToken(nextShareToken);
       setShareResourceLock(json.resourceLock);
+      notifyMountedSandboxFramesResourceHostReady();
       const effectiveAllowComments =
         json.shareMeta?.allowComments !== undefined
           ? Boolean(json.shareMeta.allowComments)

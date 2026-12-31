@@ -51,7 +51,9 @@ import {
   type StageMode,
   type WorkspaceBrandAssetRecord,
   type WorkspaceBrandKitRecord,
+  type WorkspaceResourceFeedRecord,
   type WorkspaceResourceRecord,
+  type WorkspaceResourceSubscriptionRecord,
 } from '@hidesign/shared';
 import type { PreInlinedResourceEntry } from '@hidesign/open-design-kit/preview-runtime';
 import {
@@ -164,6 +166,8 @@ interface EntryHomeViewProps {
   resourceInlineMap?: Readonly<Record<string, PreInlinedResourceEntry>>;
   workspaceResources?: WorkspaceResourceRecord[];
   brandKits?: WorkspaceBrandKitRecord[];
+  resourceFeeds?: WorkspaceResourceFeedRecord[];
+  resourceSubscriptions?: WorkspaceResourceSubscriptionRecord[];
   canManageOfficialLock?: boolean;
   onCreateResource?: (payload: CreateOrUpdateResourcePayload) => Promise<WorkspaceResourceRecord>;
   onUpdateResource?: (
@@ -177,6 +181,7 @@ interface EntryHomeViewProps {
   onDeleteResource?: (resourceId: string) => Promise<void>;
   onUpsertBrandKit?: (payload: UpsertBrandKitPayload) => Promise<WorkspaceBrandKitRecord>;
   onDeleteBrandKit?: (kitId: string) => Promise<void>;
+  onFeedsOrSubscriptionsChanged?: () => Promise<void> | void;
   onUseBrandKit?: (kit: WorkspaceBrandKitRecord) => void;
   onEnsureDesignSystemTokens?: (slug: string) => void;
   onNotify?: (msg: string) => void;
@@ -966,12 +971,15 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
   resourceInlineMap,
   workspaceResources = [],
   brandKits = [],
+  resourceFeeds = [],
+  resourceSubscriptions = [],
   canManageOfficialLock = false,
   onCreateResource,
   onUpdateResource,
   onDeleteResource,
   onUpsertBrandKit,
   onDeleteBrandKit,
+  onFeedsOrSubscriptionsChanged,
   onUseBrandKit,
   onEnsureDesignSystemTokens,
   onNotify,
@@ -2836,11 +2844,14 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
           <ResourceLibraryView
             resources={workspaceResources}
             brandKits={brandKits}
+            feeds={resourceFeeds}
+            subscriptions={resourceSubscriptions}
             designSystems={designSystems}
             tokensBySlug={tokensBySlug}
             canWriteResources={canWriteDesignSystem}
             canManageOfficialLock={canManageOfficialLock}
             canWriteProject={canWriteProject}
+            onFeedsOrSubscriptionsChanged={onFeedsOrSubscriptionsChanged}
             initialSearch={initialHomeQuery?.q || ''}
             initialCategory={initialHomeQuery?.category || 'all'}
             onFiltersChange={(rf) =>

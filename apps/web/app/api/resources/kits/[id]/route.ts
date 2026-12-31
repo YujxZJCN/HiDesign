@@ -7,6 +7,7 @@ import {
   upsertWorkspaceBrandKit,
 } from '@hidesign/db';
 import { checkWorkspacePermission, localizeRequestError } from '../../../../../src/lib/authz';
+import { publishWorkspaceResourcesUpdated } from '../../../../../src/lib/collabHub';
 import {
   API_BODY_LIMIT_DEFAULT_BYTES,
   readJsonBodyWithLimit,
@@ -69,6 +70,12 @@ export async function PATCH(
       },
     });
 
+    publishWorkspaceResourcesUpdated(user.workspaceId, {
+      action: 'brand_kit_updated',
+      brandKitId: saved.id,
+      senderUserId: user.id,
+    });
+
     return NextResponse.json({ brandKit: saved });
   } catch (err) {
     if (err instanceof ResourceActionError) {
@@ -105,6 +112,11 @@ export async function DELETE(
         { status: 404 }
       );
     }
+    publishWorkspaceResourcesUpdated(user.workspaceId, {
+      action: 'brand_kit_deleted',
+      brandKitId: id,
+      senderUserId: user.id,
+    });
     return NextResponse.json({ ok: true });
   } catch (err) {
     if (err instanceof ResourceActionError) {

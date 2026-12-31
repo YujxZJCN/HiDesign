@@ -54,6 +54,13 @@ export interface UseProjectCollaborationOptions {
     isWorkspaceOwner?: boolean;
   }) => void;
   onAccessRevoked?: (message: string) => void;
+  onWorkspaceResourcesUpdated?: (payload: {
+    workspaceId: string;
+    action?: string;
+    resourceId?: string;
+    brandKitId?: string;
+    senderUserId?: string;
+  }) => void;
   onReconnected?: (projectId: string) => void;
   onHello?: (payload: { projectId: string; latestProjectUpdatedAt?: string }) => void;
 }
@@ -284,6 +291,16 @@ export function useProjectCollaboration(
             role: msg.role,
             canWrite: msg.canWrite,
             isWorkspaceOwner: msg.isWorkspaceOwner,
+          });
+          break;
+        }
+        case 'workspace_resources_updated': {
+          callbacksRef.current.onWorkspaceResourcesUpdated?.({
+            workspaceId: msg.workspaceId,
+            action: msg.action,
+            resourceId: msg.resourceId,
+            brandKitId: msg.brandKitId,
+            senderUserId: msg.senderUserId,
           });
           break;
         }

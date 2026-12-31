@@ -22,6 +22,7 @@ export interface NotificationWorkspaceSyncEvent {
   deletedWorkspaceId?: string;
   renamedWorkspaceId?: string;
   workspaceName?: string;
+  resourcesUpdatedWorkspaceId?: string;
 }
 
 interface NotificationBellProps {
@@ -138,6 +139,7 @@ export const NotificationBell: React.NamedExoticComponent<NotificationBellProps>
             deletedWorkspaceId?: string;
             renamedWorkspaceId?: string;
             workspaceName?: string;
+            workspaceId?: string;
           };
           if (msg.type === 'notification' && msg.notification) {
             const next = msg.notification;
@@ -183,6 +185,10 @@ export const NotificationBell: React.NamedExoticComponent<NotificationBellProps>
                 workspaceName: msg.workspaceName,
               });
             }
+          } else if (msg.type === 'workspace_resources_updated' && msg.workspaceId) {
+            onWorkspaceSyncEventRef.current?.({
+              resourcesUpdatedWorkspaceId: msg.workspaceId,
+            });
           }
         } catch {
           // ignore

@@ -241,9 +241,22 @@ export function publishCollabProjectDeleted(opts: {
 export function subscribeUserNotificationStream(
   userId: string,
   send: (msg: CollabServerMessage) => boolean | void,
-  close?: () => void
+  close?: () => void,
+  workspaceId?: string
 ): () => void {
-  return getCollabRuntime().subscribeUserStream(userId, send, close);
+  return getCollabRuntime().subscribeUserStream(userId, send, close, workspaceId);
+}
+
+export function publishWorkspaceResourcesUpdated(
+  workspaceId: string,
+  opts?: {
+    action?: string;
+    resourceId?: string;
+    brandKitId?: string;
+    senderUserId?: string;
+  }
+): number {
+  return getCollabRuntime().publishWorkspaceResourcesUpdated(workspaceId, opts);
 }
 
 export function publishRealtimeUserNotification(

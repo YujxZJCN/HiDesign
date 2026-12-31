@@ -13,6 +13,7 @@ import type {
   SpriteAnimationRange,
 } from '@hidesign/shared';
 import { checkWorkspacePermission, localizeRequestError } from '../../../../src/lib/authz';
+import { publishWorkspaceResourcesUpdated } from '../../../../src/lib/collabHub';
 import {
   API_BODY_LIMIT_RESOURCES_BYTES,
   readJsonBodyWithLimit,
@@ -144,6 +145,12 @@ export async function PATCH(
       },
     });
 
+    publishWorkspaceResourcesUpdated(user.workspaceId, {
+      action: body.promoteToWorkspace ? 'resource_promoted' : 'resource_updated',
+      resourceId: updated.id,
+      senderUserId: user.id,
+    });
+
     return NextResponse.json({ resource: updated });
   } catch (err) {
     if (err instanceof ResourceActionError) {
@@ -185,6 +192,14 @@ export async function DELETE(
         isWorkspaceOwner: user.isWorkspaceOwner,
       },
     });
+
+    if (result.deleted) {
+      publishWorkspaceResourcesUpdated(user.workspaceId, {
+        action: 'resource_deleted',
+        resourceId: id,
+        senderUserId: user.id,
+      });
+    }
 
     return NextResponse.json({ ok: result.deleted });
   } catch (err) {

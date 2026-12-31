@@ -1,5 +1,10 @@
 import crypto from 'node:crypto';
-import { getCasBlobBuffer, listWorkspaceBrandKits, listWorkspaceResources } from '@hidesign/db';
+import {
+  getCasBlobBuffer,
+  getCustomDsRecord,
+  listWorkspaceBrandKits,
+  listWorkspaceResources,
+} from '@hidesign/db';
 import {
   buildAssetBomHtmlSection,
   buildAssetBomMarkdownSection,
@@ -45,12 +50,16 @@ export async function loadResolvedProjectResourceClosure(
     overrideFiles?: Record<string, string>;
   }
 ): Promise<ResolvedProjectResourceClosure> {
-  const [allResources, brandKits] = await Promise.all([
+  const dsSlug = project.productGraph?.designSystemSlug?.trim() || '';
+  const [allResources, brandKits, customDs] = await Promise.all([
     listWorkspaceResources({
       workspaceId: project.workspaceId,
       projectId: project.id,
     }).catch(() => []),
     listWorkspaceBrandKits(project.workspaceId).catch(() => []),
+    !opts?.designSystemLinkedResources && dsSlug
+      ? getCustomDsRecord(dsSlug, project.workspaceId).catch(() => null)
+      : Promise.resolve(null),
   ]);
 
   const targetProject = opts?.overrideFiles
@@ -58,8 +67,9 @@ export async function loadResolvedProjectResourceClosure(
     : project;
 
   const closure = computeProjectResourceClosure(targetProject, allResources, {
-    tokensCss: opts?.tokensCss,
-    designSystemLinkedResources: opts?.designSystemLinkedResources,
+    tokensCss: opts?.tokensCss ?? customDs?.tokensCss,
+    designSystemLinkedResources:
+      opts?.designSystemLinkedResources ?? customDs?.manifest?.linkedResources,
     brandKits,
     versionResourceLock: opts?.versionResourceLock,
   });

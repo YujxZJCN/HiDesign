@@ -22,6 +22,7 @@ export * from './orchestrator';
 export * from './pdfRenderer';
 export * from './rateLimit';
 export * from './resourceAgentContext';
+export * from './resourceSubscriptions';
 export * from './runManager';
 export * from './tensionShuffle';
 export * from './urlGuard';

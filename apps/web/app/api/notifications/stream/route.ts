@@ -54,7 +54,7 @@ export async function GET(request: Request) {
       };
 
       send({ type: 'ready', userId: user.id, ts: Date.now() });
-      unsubscribe = subscribeUserNotificationStream(user.id, send, cleanup);
+      unsubscribe = subscribeUserNotificationStream(user.id, send, cleanup, user.workspaceId);
 
       heartbeat = setInterval(() => {
         if (closed) return;

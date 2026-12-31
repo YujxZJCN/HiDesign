@@ -65,6 +65,28 @@ async function openResourceCacheStorage(): Promise<Cache | null> {
 export interface ParentResourceFetchTransport {
   /** Custom blob URL builder (e.g. `/api/share/<slug>/res?sha=<sha256>&token=<hmac>` on public share pages) */
   buildBlobFetchUrl?: (sha256: string, uri: string) => string;
+  /** Optional lazy/in-flight resource metadata refresher invoked if a `res://` URI misses the current RAM snapshot */
+  reloadResourcesOnMiss?: () => Promise<readonly WorkspaceResourceRecord[]>;
+}
+
+/**
+ * Handshakes with any SSR-rendered `<iframe srcdoc>` that booted and posted `HIDESIGN_RES_FETCH`
+ * before React finished hydrating the parent window responder.
+ */
+export function notifyMountedSandboxFramesResourceHostReady(): void {
+  if (typeof document === 'undefined') return;
+  try {
+    const frames = document.querySelectorAll('iframe');
+    for (let i = 0; i < frames.length; i += 1) {
+      try {
+        frames[i]?.contentWindow?.postMessage({ type: 'HIDESIGN_RES_HOST_READY' }, '*');
+      } catch {
+        // frame already unmounted
+      }
+    }
+  } catch {
+    // ignore DOM query errors
+  }
 }
 
 export async function fetchCasBlobCached(
@@ -303,8 +325,16 @@ export function attachParentResourceFetchResponder(
     const requestedSha = typeof msg.sha256 === 'string' ? msg.sha256.trim().toLowerCase() : '';
 
     void (async () => {
-      const resources = getResources();
-      const match = resolveWorkspaceResourceByUri(uri, resources);
+      let resources = getResources();
+      let match = resolveWorkspaceResourceByUri(uri, resources);
+      if (!match && transport?.reloadResourcesOnMiss) {
+        try {
+          resources = await transport.reloadResourcesOnMiss();
+          match = resolveWorkspaceResourceByUri(uri, resources);
+        } catch {
+          // ignore reload failure
+        }
+      }
       if (!match) {
         replySource.postMessage({ type: 'HIDESIGN_RES_DATA', reqId, uri, ok: false }, '*');
         return;
@@ -403,5 +433,10 @@ export function attachParentResourceFetchResponder(
   };
 
   window.addEventListener('message', onMessage);
-  return () => window.removeEventListener('message', onMessage);
+  notifyMountedSandboxFramesResourceHostReady();
+  const earlyHandshakeTimer = setTimeout(notifyMountedSandboxFramesResourceHostReady, 80);
+  return () => {
+    clearTimeout(earlyHandshakeTimer);
+    window.removeEventListener('message', onMessage);
+  };
 }

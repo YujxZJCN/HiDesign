@@ -16,6 +16,7 @@ import {
   type WorkspaceResourceKind,
 } from '@hidesign/shared';
 import { checkWorkspacePermission, localizeRequestError } from '../../../src/lib/authz';
+import { publishWorkspaceResourcesUpdated } from '../../../src/lib/collabHub';
 import {
   API_BODY_LIMIT_RESOURCES_BYTES,
   readJsonBodyWithLimit,
@@ -135,7 +136,13 @@ export async function POST(request: Request) {
         actor,
       });
 
-      return NextResponse.json({ resource: created }, { status: 201 });
+      publishWorkspaceResourcesUpdated(user.workspaceId, {
+      action: 'resource_created',
+      resourceId: created.id,
+      senderUserId: user.id,
+    });
+
+    return NextResponse.json({ resource: created }, { status: 201 });
     }
 
     const parsed = await readJsonBodyWithLimit<{
@@ -211,6 +218,12 @@ export async function POST(request: Request) {
       spriteConfig: body.spriteConfig,
       audioConfig: body.audioConfig,
       actor,
+    });
+
+    publishWorkspaceResourcesUpdated(user.workspaceId, {
+      action: 'resource_created',
+      resourceId: created.id,
+      senderUserId: user.id,
     });
 
     return NextResponse.json({ resource: created }, { status: 201 });

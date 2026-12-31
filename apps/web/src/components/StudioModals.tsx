@@ -32,6 +32,8 @@ import {
 } from 'lucide-react';
 import {
   buildW3cDtcgTokensJson,
+  computeProjectResourceClosure,
+  detectLicenseGuardWarnings,
   formatCollaboratorDisplayName,
   formatModelDisplayLabel,
   formatProviderBadgeLabel,
@@ -63,6 +65,8 @@ import {
   type LocalRuntimesResponse,
   type PersonalAccessTokenSummary,
   type ProjectAntiSlopFinding,
+  type WorkspaceBrandKitRecord,
+  type WorkspaceResourceRecord,
   type ProjectRecord,
   type SavedModelProfile,
   type ScreenSpec,
@@ -3066,6 +3070,9 @@ export const ShareHandoffModal: React.FC<{
   designMd: string;
   tokensCss: string;
   brandFontCss?: string;
+  workspaceResources?: WorkspaceResourceRecord[];
+  brandKits?: WorkspaceBrandKitRecord[];
+  onOpenResourceLibrary?: () => void;
   agentBusy?: boolean;
   canShareProject?: boolean;
   canManageComments?: boolean;
@@ -3097,6 +3104,9 @@ export const ShareHandoffModal: React.FC<{
   designMd,
   tokensCss,
   brandFontCss = '',
+  workspaceResources = [],
+  brandKits = [],
+  onOpenResourceLibrary,
   agentBusy = false,
   canShareProject = true,
   canManageComments = true,
@@ -3209,6 +3219,16 @@ export const ShareHandoffModal: React.FC<{
     }
   }, [open, tab, effectiveFilePath]);
   const activeHtml = project.files[effectiveFilePath] || '';
+  const licenseGuardWarnings = useMemo(() => {
+    if (!open || workspaceResources.length === 0) return [];
+    const closure = computeProjectResourceClosure(project, workspaceResources, {
+      tokensCss,
+      designSystemLinkedResources: designSystem?.linkedResources,
+      brandKits,
+    });
+    return detectLicenseGuardWarnings(closure.resources);
+  }, [open, project, workspaceResources, tokensCss, designSystem?.linkedResources, brandKits]);
+  const hasInternalDemoDesignSystem = designSystem?.licenseType === 'internal-demo';
   const selectedScreenMeta = project.productGraph.screens.find(
     (s) => s.filePath === effectiveFilePath
   );
@@ -3771,6 +3791,59 @@ export const ShareHandoffModal: React.FC<{
         </div>
 
         <div ref={bodyScrollRef} className="thin-scroll flex-1 overflow-y-auto p-5">
+          {(tab === 'share' || tab === 'export' || tab === 'react' || tab === 'vue') &&
+            (licenseGuardWarnings.length > 0 || hasInternalDemoDesignSystem) && (
+              <div
+                data-hidesign-license-guard="true"
+                className="mb-4 flex flex-wrap items-start justify-between gap-3 rounded-[8px] border border-amber-300/70 bg-amber-50/55 px-3.5 py-2.5 text-[11.5px] text-[#3d3c37]"
+              >
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex items-center gap-1.5 font-medium text-[#181715]">
+                    <AlertCircle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                    <span>商用授权合规提醒（含仅限内部原型演示资源）</span>
+                  </div>
+                  <div className="text-[11px] leading-relaxed text-[#57554e]">
+                    {isEn ? (
+                      <>
+                        This project currently references assets marked{' '}
+                        <span className="font-medium text-[#181715]">Internal Demo Only</span>. Replace them with licensed commercial fonts/graphics before public release or production deployment:
+                      </>
+                    ) : (
+                      <>
+                        当前项目引用了标记为「仅限内部原型演示」的参考字体或提炼图形，对外公开或交付生产代码前建议替换为已获商用授权的正式资产：
+                      </>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5 pt-0.5">
+                    {hasInternalDemoDesignSystem && designSystem && (
+                      <span className="inline-flex items-center gap-1 rounded bg-white/80 px-1.5 py-0.5 font-mono text-[10.5px] text-[#181715]">
+                        <RawText>{`${designSystem.name} (${designSystem.slug})`}</RawText>
+                      </span>
+                    )}
+                    {licenseGuardWarnings.map((item) => (
+                      <span
+                        key={item.id}
+                        className="inline-flex items-center gap-1 rounded bg-white/80 px-1.5 py-0.5 font-mono text-[10.5px] text-[#181715]"
+                      >
+                        <RawText>{`${item.name} (${item.uri})`}</RawText>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+                {onOpenResourceLibrary && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenResourceLibrary();
+                    }}
+                    className="shrink-0 rounded-[6px] border border-black/[0.12] bg-white px-2.5 py-1 text-[11px] font-medium text-[#181715] hover:bg-[#f4f3ef]"
+                  >
+                    前往资源库替换
+                  </button>
+                )}
+              </div>
+            )}
           {tab === 'share' && (
             <div className="space-y-5">
               <div className="rounded-[9px] border border-black/[0.08] bg-[#faf9f6] p-4">

@@ -355,15 +355,32 @@ export function buildHiDesignAssetsRuntimeJs(
     finalizeEntry(k, INLINE_MAP[k]);
   });
 
+  function resendPendingRpcs() {
+    if (!window.parent || window.parent === window) return;
+    Object.keys(pendingRpc).forEach(function(id) {
+      var item = pendingRpc[id];
+      if (!item || !item.payload) return;
+      try {
+        window.parent.postMessage(item.payload, '*');
+      } catch (e) {}
+    });
+  }
+
   window.addEventListener('message', function(ev) {
     if (ev.source !== window.parent) return;
     if (EXPECTED_ORIGIN !== '*' && ev.origin !== EXPECTED_ORIGIN && ev.origin !== 'null') return;
     var d = ev.data;
     if (!d || typeof d !== 'object') return;
+    if (d.type === 'HIDESIGN_RES_HOST_READY') {
+      resendPendingRpcs();
+      return;
+    }
     if (d.type === 'HIDESIGN_RES_DATA' && d.reqId && pendingRpc[d.reqId]) {
-      var cb = pendingRpc[d.reqId];
+      var item = pendingRpc[d.reqId];
       delete pendingRpc[d.reqId];
-      cb(d);
+      if (item && typeof item.cb === 'function') {
+        item.cb(d);
+      }
     }
   });
 
@@ -379,29 +396,50 @@ export function buildHiDesignAssetsRuntimeJs(
 
     var reqId = 'hdres-' + (++reqSeq) + '-' + Date.now();
     var lockedSha = RESOURCE_LOCK[uri] || undefined;
+    var payload = {
+      type: 'HIDESIGN_RES_FETCH',
+      reqId: reqId,
+      uri: uri,
+      sha256: lockedSha,
+      renderProfile: PROFILE
+    };
     var p = new Promise(function(resolve) {
+      var retryTimers = [];
+      function clearAllTimers() {
+        clearTimeout(timer);
+        for (var i = 0; i < retryTimers.length; i++) clearTimeout(retryTimers[i]);
+      }
       var timer = setTimeout(function() {
         if (pendingRpc[reqId]) {
+          clearAllTimers();
           delete pendingRpc[reqId];
           delete inflight[uri];
           resolve(null);
         }
       }, 6000);
-      pendingRpc[reqId] = function(msg) {
-        clearTimeout(timer);
-        delete inflight[uri];
-        resolve(finalizeEntry(uri, msg));
+      [120, 450, 1200].forEach(function(delayMs) {
+        retryTimers.push(
+          setTimeout(function() {
+            if (pendingRpc[reqId] && window.parent && window.parent !== window) {
+              try {
+                window.parent.postMessage(payload, '*');
+              } catch (e) {}
+            }
+          }, delayMs)
+        );
+      });
+      pendingRpc[reqId] = {
+        payload: payload,
+        cb: function(msg) {
+          clearAllTimers();
+          delete inflight[uri];
+          resolve(finalizeEntry(uri, msg));
+        }
       };
       try {
-        window.parent.postMessage({
-          type: 'HIDESIGN_RES_FETCH',
-          reqId: reqId,
-          uri: uri,
-          sha256: lockedSha,
-          renderProfile: PROFILE
-        }, '*');
+        window.parent.postMessage(payload, '*');
       } catch (e) {
-        clearTimeout(timer);
+        clearAllTimers();
         delete pendingRpc[reqId];
         delete inflight[uri];
         resolve(null);
