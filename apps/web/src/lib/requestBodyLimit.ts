@@ -54,7 +54,11 @@ export function resolveApiBodyLimitBytes(pathname: string, method = 'POST'): num
   if (/^\/api\/projects\/[^/]+\/(?:comments|shuffle-tension)$/.test(pathname)) {
     return API_BODY_LIMIT_PROFILE_BYTES;
   }
-  if (pathname === '/api/resources' || pathname.startsWith('/api/resources/')) {
+  if (
+    pathname === '/api/resources' ||
+    pathname.startsWith('/api/resources/') ||
+    pathname === '/api/projects/import'
+  ) {
     return API_BODY_LIMIT_RESOURCES_BYTES;
   }
   if (

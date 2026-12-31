@@ -33,6 +33,10 @@ import {
 } from './prototypeScreens';
 import { sanitizeExcalidrawSceneJson } from './sketchSanitizer';
 import {
+  extractExpandedComponentStamps,
+  extractReferencedResourceUris,
+} from './resourceLibrary';
+import {
   applySketchElementPatchesCrdt,
   areJsonValuesDeepEqual,
   mergeProductGraphThreeWay,
@@ -1940,6 +1944,20 @@ function sanitizeVersionFilePath(
   return normalized || fallback;
 }
 
+function sanitizeResourceLockMap(raw: unknown): Record<string, string> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: Record<string, string> = {};
+  for (const [k, val] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof k !== 'string' || typeof val !== 'string') continue;
+    const cleanKey = k.trim();
+    const cleanVal = val.trim();
+    if (cleanKey && cleanVal) {
+      out[cleanKey] = cleanVal;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 function sanitizeNewVersionRecord(
   v: ArtifactVersionRecord,
   opts?: {
@@ -2004,6 +2022,10 @@ function sanitizeNewVersionRecord(
   }
   if (typeof v.groupLabel === 'string' && v.groupLabel.trim()) {
     nextNew.groupLabel = v.groupLabel.trim().slice(0, 120);
+  }
+  const cleanVerLock = sanitizeResourceLockMap(v.resourceLock);
+  if (cleanVerLock) {
+    nextNew.resourceLock = cleanVerLock;
   }
 
   if (opts?.actorForNew) {
@@ -2173,13 +2195,17 @@ function mergeVersionsDedup(
           v.filePath &&
           v.filePath !== existing.filePath
       );
-      if (needsContentHydration || needsGroupFill || needsFilePathSync) {
+      const hydratedLock = !existing.resourceLock
+        ? sanitizeResourceLockMap(v.resourceLock)
+        : undefined;
+      if (needsContentHydration || needsGroupFill || needsFilePathSync || hydratedLock) {
         const nextRec: ArtifactVersionRecord = {
           ...existing,
           ...(needsContentHydration ? { content: v.content } : {}),
           ...(needsFilePathSync
             ? { filePath: sanitizeVersionFilePath(existing.kind, v.filePath, existing.filePath) }
             : {}),
+          ...(hydratedLock ? { resourceLock: hydratedLock } : {}),
           ...(needsGroupFill && typeof v.groupId === 'string'
             ? {
                 groupId: v.groupId.trim().slice(0, 120),
@@ -2260,6 +2286,7 @@ export function computeProjectPatch(
     'files',
     'versions',
     'activeVersionByKey',
+    'resourceLock',
     'comments',
     'critiques',
     'messages',
@@ -2270,13 +2297,22 @@ export function computeProjectPatch(
   const CLEARABLE_OPTIONAL_PROJECT_KEYS = new Set<keyof ProjectRecord>([
     'activeVersionByKey',
     'stageSync',
+    'resourceLock',
   ]);
-  const clearedProjectKeys: Array<'stageSync' | 'activeVersionByKey'> = [];
+  const clearedProjectKeys: Array<'stageSync' | 'activeVersionByKey' | 'resourceLock'> = [];
   for (const key of keys) {
     if (!jsonEq(prev[key], next[key])) {
-      if (next[key] === undefined && CLEARABLE_OPTIONAL_PROJECT_KEYS.has(key)) {
-        if (prev[key] !== undefined) {
-          clearedProjectKeys.push(key as 'stageSync' | 'activeVersionByKey');
+      const nextIsClearedResourceLock =
+        key === 'resourceLock' && sanitizeResourceLockMap(next.resourceLock) === undefined;
+      if (
+        (next[key] === undefined && CLEARABLE_OPTIONAL_PROJECT_KEYS.has(key)) ||
+        nextIsClearedResourceLock
+      ) {
+        if (
+          prev[key] !== undefined &&
+          (key !== 'resourceLock' || sanitizeResourceLockMap(prev.resourceLock) !== undefined)
+        ) {
+          clearedProjectKeys.push(key as 'stageSync' | 'activeVersionByKey' | 'resourceLock');
         }
       } else if (key === 'shareEnabled' && next.shareEnabled === undefined && prev.shareEnabled !== undefined) {
         patch.shareEnabled = false;
@@ -2485,12 +2521,21 @@ export function coalesceProjectPatchPayloads(
       else delete combined.restoredFilePaths;
     }
 
-    // 3. Top-level clearedProjectKeys ('stageSync' | 'activeVersionByKey')
-    if (prevClearedKeys || cur.clearedProjectKeys) {
+    // 3. Top-level clearedProjectKeys ('stageSync' | 'activeVersionByKey' | 'resourceLock')
+    const curNullResourceLock =
+      'resourceLock' in cur &&
+      ((cur as Record<string, unknown>).resourceLock === null ||
+        (cur.resourceLock !== undefined && sanitizeResourceLockMap(cur.resourceLock) === undefined));
+    if (prevClearedKeys || cur.clearedProjectKeys || curNullResourceLock) {
       const cleared = new Set([...(prevClearedKeys || []), ...(cur.clearedProjectKeys || [])]);
       if ('stageSync' in cur && cur.stageSync !== undefined) cleared.delete('stageSync');
       if ('activeVersionByKey' in cur && cur.activeVersionByKey !== undefined) {
         cleared.delete('activeVersionByKey');
+      }
+      if (curNullResourceLock) {
+        cleared.add('resourceLock');
+      } else if ('resourceLock' in cur && sanitizeResourceLockMap(cur.resourceLock) !== undefined) {
+        cleared.delete('resourceLock');
       }
       if (cleared.size > 0) {
         combined.clearedProjectKeys = Array.from(cleared);
@@ -2506,6 +2551,12 @@ export function coalesceProjectPatchPayloads(
       !('activeVersionByKey' in cur)
     ) {
       delete combined.activeVersionByKey;
+    }
+    if (
+      combined.clearedProjectKeys?.includes('resourceLock') &&
+      (curNullResourceLock || !('resourceLock' in cur))
+    ) {
+      delete combined.resourceLock;
     }
 
     // 4. Versions & activeVersionByKey deltas
@@ -2723,8 +2774,8 @@ export function applyProjectPatch(
     Array.isArray(clearedProjectKeys) && clearedProjectKeys.length > 0
       ? new Set(
           clearedProjectKeys.filter(
-            (k): k is 'stageSync' | 'activeVersionByKey' =>
-              k === 'stageSync' || k === 'activeVersionByKey'
+            (k): k is 'stageSync' | 'activeVersionByKey' | 'resourceLock' =>
+              k === 'stageSync' || k === 'activeVersionByKey' || k === 'resourceLock'
           )
         )
       : undefined;
@@ -2733,6 +2784,12 @@ export function applyProjectPatch(
   const explicitNullActiveVersionByKey =
     'activeVersionByKey' in recordPatch &&
     (recordPatch as Record<string, unknown>).activeVersionByKey === null;
+  const sanitizedPatchResourceLock =
+    'resourceLock' in recordPatch ? sanitizeResourceLockMap(recordPatch.resourceLock) : undefined;
+  const explicitClearResourceLock =
+    'resourceLock' in recordPatch &&
+    ((recordPatch as Record<string, unknown>).resourceLock === null ||
+      sanitizedPatchResourceLock === undefined);
 
   let effectiveRecordPatch = { ...recordPatch };
   if (explicitNullStageSync) {
@@ -2740,6 +2797,13 @@ export function applyProjectPatch(
   }
   if (explicitNullActiveVersionByKey) {
     delete effectiveRecordPatch.activeVersionByKey;
+  }
+  if ('resourceLock' in recordPatch) {
+    if (sanitizedPatchResourceLock) {
+      effectiveRecordPatch.resourceLock = sanitizedPatchResourceLock;
+    } else {
+      delete effectiveRecordPatch.resourceLock;
+    }
   }
 
   // CRDT element-level merge for Sketch scenes unless caller explicitly requests full replacement (Clear / Version Restore)
@@ -2798,6 +2862,48 @@ export function applyProjectPatch(
           : hasBaseGraph
             ? undefined
             : existingGraph.designSystemLocked;
+
+    const sanitizedBrandKitId = ((): string | undefined => {
+      if ('brandKitId' in rawIncomingGraph) {
+        if (rawIncomingGraph.brandKitId === null || rawIncomingGraph.brandKitId === undefined) {
+          return undefined;
+        }
+        if (typeof rawIncomingGraph.brandKitId === 'string') {
+          const trimmed = rawIncomingGraph.brandKitId.trim();
+          return trimmed || undefined;
+        }
+        return existingGraph.brandKitId;
+      }
+      return hasBaseGraph ? undefined : existingGraph.brandKitId;
+    })();
+
+    const sanitizedBoundResourceUris = ((): string[] | undefined => {
+      if ('boundResourceUris' in rawIncomingGraph) {
+        if (
+          rawIncomingGraph.boundResourceUris === null ||
+          rawIncomingGraph.boundResourceUris === undefined
+        ) {
+          return undefined;
+        }
+        if (Array.isArray(rawIncomingGraph.boundResourceUris)) {
+          const cleaned = Array.from(
+            new Set(
+              rawIncomingGraph.boundResourceUris
+                .filter((u): u is string => typeof u === 'string' && u.trim().length > 0)
+                .map((u) => u.trim())
+            )
+          );
+          return cleaned.length > 0 ? cleaned : undefined;
+        }
+        return existingGraph.boundResourceUris && existingGraph.boundResourceUris.length > 0
+          ? existingGraph.boundResourceUris
+          : undefined;
+      }
+      if (hasBaseGraph) return undefined;
+      return existingGraph.boundResourceUris && existingGraph.boundResourceUris.length > 0
+        ? existingGraph.boundResourceUris
+        : undefined;
+    })();
 
     const sanitizedWireframeConfig = ((): ProductGraph['wireframeConfig'] => {
       if (rawIncomingGraph.wireframeConfig === null) return undefined;
@@ -2935,6 +3041,16 @@ export function applyProjectPatch(
       sanitizedIncoming.designSystemLocked = sanitizedDesignSystemLocked;
     } else {
       delete sanitizedIncoming.designSystemLocked;
+    }
+    if (sanitizedBrandKitId !== undefined) {
+      sanitizedIncoming.brandKitId = sanitizedBrandKitId;
+    } else {
+      delete sanitizedIncoming.brandKitId;
+    }
+    if (sanitizedBoundResourceUris !== undefined && sanitizedBoundResourceUris.length > 0) {
+      sanitizedIncoming.boundResourceUris = sanitizedBoundResourceUris;
+    } else {
+      delete sanitizedIncoming.boundResourceUris;
     }
     if (sanitizedWireframeConfig !== undefined) {
       sanitizedIncoming.wireframeConfig = sanitizedWireframeConfig;
@@ -3103,6 +3219,13 @@ export function applyProjectPatch(
   });
   if (clearedProjectKeySet?.has('stageSync') || explicitNullStageSync || next.stageSync === undefined) {
     delete next.stageSync;
+  }
+  if (
+    clearedProjectKeySet?.has('resourceLock') ||
+    explicitClearResourceLock ||
+    next.resourceLock === undefined
+  ) {
+    delete next.resourceLock;
   }
   const deletedSet =
     Array.isArray(deletedVersionIds) && deletedVersionIds.length > 0
@@ -3593,6 +3716,28 @@ function mergeStageSyncStates(
     if (!base.prototypeSyncedIdeaRev && fromRun.prototypeSyncedIdeaRev) {
       base.prototypeSyncedIdeaRev = fromRun.prototypeSyncedIdeaRev;
       base.prototypeBaseline = fromRun.prototypeBaseline;
+    } else if (
+      !base.prototypeBaseline?.designSystemSlug &&
+      fromRun.prototypeBaseline?.designSystemSlug
+    ) {
+      base.prototypeBaseline = fromRun.prototypeBaseline;
+    }
+    if (fromRun.prototypeDesignSystemEditedAt !== baseFromRun?.prototypeDesignSystemEditedAt) {
+      base.prototypeDesignSystemEditedAt = fromRun.prototypeDesignSystemEditedAt;
+    }
+    if (
+      JSON.stringify(fromRun.prototypeEditedDesignSystemSlugs || null) !==
+      JSON.stringify(baseFromRun?.prototypeEditedDesignSystemSlugs || null)
+    ) {
+      base.prototypeEditedDesignSystemSlugs = fromRun.prototypeEditedDesignSystemSlugs
+        ? {
+            ...(base.prototypeEditedDesignSystemSlugs || {}),
+            ...fromRun.prototypeEditedDesignSystemSlugs,
+          }
+        : undefined;
+    }
+    if (fromRun.dismissedPrototypeDesignSystemKey !== baseFromRun?.dismissedPrototypeDesignSystemKey) {
+      base.dismissedPrototypeDesignSystemKey = fromRun.dismissedPrototypeDesignSystemKey;
     }
     return base;
   }
@@ -3812,21 +3957,121 @@ export function mergeAgentResultIntoLatestProject(
     baseBeforeRun?.stageSync
   );
 
+  // Shared 3-way merge across ALL 3 stages for Brand Kit, bound resources, Design System switches, and resourceLock
+  const normKitId = (raw: unknown): string | undefined =>
+    typeof raw === 'string' && raw.trim() ? raw.trim() : undefined;
+  const baseBrandKitId = normKitId(baseBeforeRun?.productGraph.brandKitId);
+  const latestBrandKitId = normKitId(latestBeforeSave.productGraph.brandKitId);
+  const runBrandKitId = normKitId(agentResult.productGraph.brandKitId);
+  const mergedBrandKitId = baseBeforeRun
+    ? runBrandKitId !== baseBrandKitId
+      ? runBrandKitId
+      : latestBrandKitId
+    : runBrandKitId ?? latestBrandKitId;
+
+  const normBoundUris = (raw: unknown): string[] =>
+    Array.isArray(raw)
+      ? Array.from(
+          new Set(
+            raw
+              .filter((u): u is string => typeof u === 'string' && u.trim().length > 0)
+              .map((u) => u.trim())
+          )
+        )
+      : [];
+  const baseBoundUris = normBoundUris(baseBeforeRun?.productGraph.boundResourceUris);
+  const latestBoundUris = normBoundUris(latestBeforeSave.productGraph.boundResourceUris);
+  const runBoundUris = normBoundUris(agentResult.productGraph.boundResourceUris);
+  const mergedBoundResourceUris: string[] = baseBeforeRun
+    ? (() => {
+        if (jsonEq(runBoundUris, baseBoundUris)) {
+          return latestBoundUris;
+        }
+        const addedByRun = runBoundUris.filter((u) => !baseBoundUris.includes(u));
+        const removedByRun = new Set(baseBoundUris.filter((u) => !runBoundUris.includes(u)));
+        const combined = latestBoundUris.filter((u) => !removedByRun.has(u));
+        for (const u of addedByRun) {
+          if (!combined.includes(u)) combined.push(u);
+        }
+        return combined;
+      })()
+    : Array.from(new Set([...latestBoundUris, ...runBoundUris]));
+
+  const newlyMountedBrandKitWithoutBase =
+    !baseBeforeRun &&
+    runBrandKitId !== undefined &&
+    runBrandKitId !== latestBrandKitId &&
+    Boolean(agentResult.productGraph.designSystemLocked) &&
+    !latestBeforeSave.productGraph.designSystemLocked;
+  const designSystemChanged = baseBeforeRun
+    ? agentResult.productGraph.designSystemSlug !== baseBeforeRun.productGraph.designSystemSlug
+    : newlyMountedBrandKitWithoutBase &&
+      agentResult.productGraph.designSystemSlug !== latestBeforeSave.productGraph.designSystemSlug;
+  const designSystemLockedChanged = baseBeforeRun
+    ? Boolean(agentResult.productGraph.designSystemLocked) !==
+      Boolean(baseBeforeRun.productGraph.designSystemLocked)
+    : newlyMountedBrandKitWithoutBase;
+  const tweaksChanged = baseBeforeRun
+    ? !jsonEq(agentResult.productGraph.tweaks, baseBeforeRun.productGraph.tweaks)
+    : newlyMountedBrandKitWithoutBase &&
+      !jsonEq(agentResult.productGraph.tweaks, latestBeforeSave.productGraph.tweaks);
+  const mergedDesignSystemSlug = designSystemChanged
+    ? agentResult.productGraph.designSystemSlug
+    : latestBeforeSave.productGraph.designSystemSlug;
+  const mergedDesignSystemLocked =
+    designSystemChanged || designSystemLockedChanged
+      ? agentResult.productGraph.designSystemLocked
+      : latestBeforeSave.productGraph.designSystemLocked;
+  const mergedTweaks =
+    designSystemChanged || tweaksChanged
+      ? agentResult.productGraph.tweaks
+      : latestBeforeSave.productGraph.tweaks;
+
+  const applySharedGraphResourceAndDsFields = (graph: ProductGraph): ProductGraph => {
+    const out: ProductGraph = {
+      ...graph,
+      designSystemSlug: mergedDesignSystemSlug,
+      tweaks: mergedTweaks,
+    };
+    if (mergedDesignSystemLocked !== undefined) {
+      out.designSystemLocked = mergedDesignSystemLocked;
+    } else {
+      delete out.designSystemLocked;
+    }
+    if (mergedBrandKitId !== undefined) {
+      out.brandKitId = mergedBrandKitId;
+    } else {
+      delete out.brandKitId;
+    }
+    if (mergedBoundResourceUris.length > 0) {
+      out.boundResourceUris = mergedBoundResourceUris;
+    } else {
+      delete out.boundResourceUris;
+    }
+    return out;
+  };
+
+  const latestLock = sanitizeResourceLockMap(latestBeforeSave.resourceLock) || {};
+  const runLock = sanitizeResourceLockMap(agentResult.resourceLock) || {};
+  const baseLock = sanitizeResourceLockMap(baseBeforeRun?.resourceLock) || {};
+  const mergedResourceLockMap: Record<string, string> = { ...latestLock };
+  if (baseBeforeRun) {
+    for (const [uri, sha] of Object.entries(runLock)) {
+      if (baseLock[uri] !== sha) {
+        mergedResourceLockMap[uri] = sha;
+      }
+    }
+    for (const uri of Object.keys(baseLock)) {
+      if (!(uri in runLock) && latestLock[uri] === baseLock[uri]) {
+        delete mergedResourceLockMap[uri];
+      }
+    }
+  } else {
+    Object.assign(mergedResourceLockMap, runLock);
+  }
+
   if (runStage === 'idea') {
     const nameChanged = Boolean(baseBeforeRun && agentResult.name !== baseBeforeRun.name);
-    const designSystemChanged = Boolean(
-      baseBeforeRun &&
-        agentResult.productGraph.designSystemSlug !== baseBeforeRun.productGraph.designSystemSlug
-    );
-    const designSystemLockedChanged = Boolean(
-      baseBeforeRun &&
-        Boolean(agentResult.productGraph.designSystemLocked) !==
-          Boolean(baseBeforeRun.productGraph.designSystemLocked)
-    );
-    const tweaksChanged = Boolean(
-      baseBeforeRun &&
-        !jsonEq(agentResult.productGraph.tweaks, baseBeforeRun.productGraph.tweaks)
-    );
     const briefChanged =
       !baseBeforeRun || agentResult.productGraph.brief !== baseBeforeRun.productGraph.brief;
     const tensionsChanged =
@@ -3852,19 +4097,8 @@ export function mergeAgentResultIntoLatestProject(
       (s) => (s.stage || 'idea') !== 'idea'
     );
 
-    const nextIdeaDesignSystemLocked =
-      designSystemChanged || designSystemLockedChanged
-        ? agentResult.productGraph.designSystemLocked
-        : latestBeforeSave.productGraph.designSystemLocked;
-    const nextIdeaGraph: ProductGraph = {
+    const nextIdeaGraph = applySharedGraphResourceAndDsFields({
       ...latestBeforeSave.productGraph,
-      designSystemSlug: designSystemChanged
-        ? agentResult.productGraph.designSystemSlug
-        : latestBeforeSave.productGraph.designSystemSlug,
-      tweaks:
-        designSystemChanged || tweaksChanged
-          ? agentResult.productGraph.tweaks
-          : latestBeforeSave.productGraph.tweaks,
       brief: briefChanged ? agentResult.productGraph.brief : latestBeforeSave.productGraph.brief,
       tensionCards: tensionsChanged
         ? agentResult.productGraph.tensionCards
@@ -3876,12 +4110,7 @@ export function mergeAgentResultIntoLatestProject(
         ...(ideaSurfacesChanged ? ideaSurfacesFromRun : latestIdeaSurfaces),
         ...otherStageSurfacesFromLatest,
       ],
-    };
-    if (nextIdeaDesignSystemLocked !== undefined) {
-      nextIdeaGraph.designSystemLocked = nextIdeaDesignSystemLocked;
-    } else {
-      delete nextIdeaGraph.designSystemLocked;
-    }
+    });
     const mergedIdeaCritiques = mergeCritiquesForPrototype(
       latestBeforeSave.critiques || [],
       agentResult.critiques || [],
@@ -3900,6 +4129,11 @@ export function mergeAgentResultIntoLatestProject(
       nextIdeaProject.activeVersionByKey = mergedActiveVersionByKey;
     } else {
       delete nextIdeaProject.activeVersionByKey;
+    }
+    if (Object.keys(mergedResourceLockMap).length > 0) {
+      nextIdeaProject.resourceLock = mergedResourceLockMap;
+    } else {
+      delete nextIdeaProject.resourceLock;
     }
     if (mergedStageSync !== undefined) {
       nextIdeaProject.stageSync = mergedStageSync;
@@ -3960,18 +4194,19 @@ export function mergeAgentResultIntoLatestProject(
       agentResult.critiques || [],
       baseBeforeRun?.critiques
     );
+    const nextSketchGraph = applySharedGraphResourceAndDsFields({
+      ...latestBeforeSave.productGraph,
+      genuiSurfaces: [
+        ...(sketchSurfacesChanged ? sketchSurfacesFromRun : latestSketchSurfaces),
+        ...otherStageSurfacesFromLatest,
+      ],
+    });
     const nextSketchProject: ProjectRecord = {
       ...latestBeforeSave,
       sketchSceneJson: sketchChanged
         ? agentResult.sketchSceneJson
         : latestBeforeSave.sketchSceneJson,
-      productGraph: {
-        ...latestBeforeSave.productGraph,
-        genuiSurfaces: [
-          ...(sketchSurfacesChanged ? sketchSurfacesFromRun : latestSketchSurfaces),
-          ...otherStageSurfacesFromLatest,
-        ],
-      },
+      productGraph: nextSketchGraph,
       critiques: mergedSketchCritiques,
       messages: mergedMessages,
       versions: sketchMergedVersions,
@@ -3981,6 +4216,11 @@ export function mergeAgentResultIntoLatestProject(
       nextSketchProject.activeVersionByKey = mergedActiveVersionByKey;
     } else {
       delete nextSketchProject.activeVersionByKey;
+    }
+    if (Object.keys(mergedResourceLockMap).length > 0) {
+      nextSketchProject.resourceLock = mergedResourceLockMap;
+    } else {
+      delete nextSketchProject.resourceLock;
     }
     if (mergedStageSync !== undefined) {
       nextSketchProject.stageSync = mergedStageSync;
@@ -4333,18 +4573,66 @@ export function mergeAgentResultIntoLatestProject(
         ? latestBeforeSave.activeScreenFilePath
         : Object.keys(mergedFiles)[0] || latestBeforeSave.activeScreenFilePath;
 
-  const nextProductGraph: ProductGraph = {
+  const nextProductGraph = applySharedGraphResourceAndDsFields({
     ...latestBeforeSave.productGraph,
     screens: mergedScreens,
     genuiSurfaces: [
       ...(protoSurfacesChanged ? protoSurfacesFromRun : latestProtoSurfaces),
       ...otherStageSurfacesFromLatest,
     ],
-  };
+  });
   if (mergedPrototypeConfig) {
     nextProductGraph.prototypeConfig = mergedPrototypeConfig;
   } else {
     delete nextProductGraph.prototypeConfig;
+  }
+
+  // Incremental resourceLock pruning when screens were overwritten, renamed, or deleted
+  const protoResourceLockMap: Record<string, string> = { ...mergedResourceLockMap };
+  if (
+    baseBeforeRun &&
+    (anyFileMutated || agentDeletedFiles.size > 0 || agentRenamedMap.size > 0) &&
+    Object.keys(protoResourceLockMap).length > 0
+  ) {
+    const deletedOrModifiedBaseUris = new Set<string>();
+    const baseFiles = baseBeforeRun.files || {};
+    for (const [fp, baseHtml] of Object.entries(baseFiles)) {
+      if (typeof baseHtml !== 'string' || !baseHtml) continue;
+      if (agentDeletedFiles.has(fp) || mergedFiles[fp] !== baseHtml) {
+        for (const u of extractReferencedResourceUris(baseHtml)) {
+          deletedOrModifiedBaseUris.add(u);
+        }
+        for (const st of extractExpandedComponentStamps(baseHtml)) {
+          deletedOrModifiedBaseUris.add(st.uri);
+        }
+      }
+    }
+    if (deletedOrModifiedBaseUris.size > 0) {
+      const survivingDirectUris = new Set<string>();
+      for (const html of Object.values(mergedFiles)) {
+        if (typeof html !== 'string' || !html) continue;
+        for (const u of extractReferencedResourceUris(html)) {
+          survivingDirectUris.add(u);
+        }
+        for (const st of extractExpandedComponentStamps(html)) {
+          survivingDirectUris.add(st.uri);
+        }
+      }
+      for (const u of nextProductGraph.boundResourceUris || []) {
+        survivingDirectUris.add(u);
+      }
+      if (nextProductGraph.tweaks.customFontDisplayUri) {
+        survivingDirectUris.add(nextProductGraph.tweaks.customFontDisplayUri);
+      }
+      if (nextProductGraph.tweaks.customFontBodyUri) {
+        survivingDirectUris.add(nextProductGraph.tweaks.customFontBodyUri);
+      }
+      for (const uri of deletedOrModifiedBaseUris) {
+        if (!survivingDirectUris.has(uri) && latestLock[uri] === baseLock[uri]) {
+          delete protoResourceLockMap[uri];
+        }
+      }
+    }
   }
 
   const nextProtoProject: ProjectRecord = {
@@ -4362,6 +4650,11 @@ export function mergeAgentResultIntoLatestProject(
     nextProtoProject.activeVersionByKey = finalActiveVersionByKey;
   } else {
     delete nextProtoProject.activeVersionByKey;
+  }
+  if (Object.keys(protoResourceLockMap).length > 0) {
+    nextProtoProject.resourceLock = protoResourceLockMap;
+  } else {
+    delete nextProtoProject.resourceLock;
   }
   if (mergedStageSync !== undefined) {
     nextProtoProject.stageSync = mergedStageSync;
@@ -4705,6 +4998,7 @@ const stripHistoricalVersionCache = new WeakMap<
     activeScreenFilePath: string;
     files: Record<string, string>;
     productGraph: ProductGraph;
+    resourceLock: ProjectRecord['resourceLock'];
     comments: ProjectCommentRecord[];
     messages: ProjectRecord['messages'];
     critiques: ProjectRecord['critiques'];
@@ -4735,6 +5029,7 @@ export function stripHistoricalVersionContent(project: ProjectRecord): ProjectRe
     cached.activeScreenFilePath === project.activeScreenFilePath &&
     cached.files === project.files &&
     cached.productGraph === project.productGraph &&
+    cached.resourceLock === project.resourceLock &&
     cached.comments === project.comments &&
     cached.messages === project.messages &&
     cached.critiques === project.critiques
@@ -4811,6 +5106,7 @@ export function stripHistoricalVersionContent(project: ProjectRecord): ProjectRe
     activeScreenFilePath: project.activeScreenFilePath,
     files: project.files,
     productGraph: project.productGraph,
+    resourceLock: project.resourceLock,
     comments: project.comments,
     messages: project.messages,
     critiques: project.critiques,
@@ -4996,6 +5292,9 @@ export function toProjectListSummary(project: ProjectRecord): ProjectListSummary
       ? stripExcalidrawEmbeddedFilesForSummary(project.sketchSceneJson)
       : '',
     productGraph: buildSummaryProductGraph(project.productGraph),
+    ...(sanitizeResourceLockMap(project.resourceLock)
+      ? { resourceLock: sanitizeResourceLockMap(project.resourceLock)! }
+      : {}),
     ...(summaryStageSync ? { stageSync: summaryStageSync } : {}),
     shareSlug: project.shareSlug,
     shareEnabled: project.shareEnabled,
@@ -5015,6 +5314,7 @@ export function toProjectSummaryDescriptor(
     sketchSceneJson: _sketchSceneJson,
     productGraph: _productGraph,
     stageSync: _stageSync,
+    resourceLock: _resourceLock,
     ...descriptor
   } = summary;
   return descriptor;
@@ -5051,6 +5351,9 @@ export function stripProjectForListSummary(
     openCritiqueCountSummary: summary.openCritiqueCount,
     listSummaryOnly: true,
     versions: [],
+    ...(sanitizeResourceLockMap(summary.resourceLock)
+      ? { resourceLock: sanitizeResourceLockMap(summary.resourceLock)! }
+      : {}),
     comments: [],
     critiques: [],
     messages: [],
@@ -5557,45 +5860,68 @@ export function mergeRefreshedProjectSummaries(
     if (!existing.listSummaryOnly) {
       if (openIds.includes(existing.id)) {
         if (serverIsNewer) staleOpenIdsSet.add(existing.id);
-        merged.push(
-          syncGovernanceFields({
-            ...existing,
-            name: sp.name,
-            shareEnabled: sp.shareEnabled,
-            shareSlug: sp.shareSlug,
-            ...(serverIsNewer
-              ? (() => {
-                  const nextGraph: ProductGraph = {
-                    ...existing.productGraph,
-                    brief: sp.productGraph.brief,
-                    designSystemSlug: sp.productGraph.designSystemSlug,
-                    screens: sp.productGraph.screens,
-                    tweaks: sp.productGraph.tweaks,
-                  };
-                  if (sp.productGraph.designSystemLocked !== undefined) {
-                    nextGraph.designSystemLocked = sp.productGraph.designSystemLocked;
-                  } else {
-                    delete nextGraph.designSystemLocked;
-                  }
-                  if (sp.productGraph.wireframeConfig !== undefined) {
-                    nextGraph.wireframeConfig = sp.productGraph.wireframeConfig;
-                  } else {
-                    delete nextGraph.wireframeConfig;
-                  }
-                  if (sp.productGraph.prototypeConfig !== undefined) {
-                    nextGraph.prototypeConfig = sp.productGraph.prototypeConfig;
-                  } else {
-                    delete nextGraph.prototypeConfig;
-                  }
-                  return {
-                    updatedAt: sp.updatedAt,
-                    productGraph: nextGraph,
-                  };
-                })()
-              : {}),
-            screenCount: sp.screenCount ?? Object.keys(existing.files || {}).length,
-          })
-        );
+        const nextOpenBase: ProjectRecord = {
+          ...existing,
+          name: sp.name,
+          shareEnabled: sp.shareEnabled,
+          shareSlug: sp.shareSlug,
+          ...(serverIsNewer
+            ? (() => {
+                const nextGraph: ProductGraph = {
+                  ...existing.productGraph,
+                  brief: sp.productGraph.brief,
+                  designSystemSlug: sp.productGraph.designSystemSlug,
+                  screens: sp.productGraph.screens,
+                  tweaks: sp.productGraph.tweaks,
+                };
+                if (sp.productGraph.designSystemLocked !== undefined) {
+                  nextGraph.designSystemLocked = sp.productGraph.designSystemLocked;
+                } else {
+                  delete nextGraph.designSystemLocked;
+                }
+                if (
+                  typeof sp.productGraph.brandKitId === 'string' &&
+                  sp.productGraph.brandKitId.trim()
+                ) {
+                  nextGraph.brandKitId = sp.productGraph.brandKitId.trim();
+                } else {
+                  delete nextGraph.brandKitId;
+                }
+                if (
+                  Array.isArray(sp.productGraph.boundResourceUris) &&
+                  sp.productGraph.boundResourceUris.length > 0
+                ) {
+                  nextGraph.boundResourceUris = sp.productGraph.boundResourceUris;
+                } else {
+                  delete nextGraph.boundResourceUris;
+                }
+                if (sp.productGraph.wireframeConfig !== undefined) {
+                  nextGraph.wireframeConfig = sp.productGraph.wireframeConfig;
+                } else {
+                  delete nextGraph.wireframeConfig;
+                }
+                if (sp.productGraph.prototypeConfig !== undefined) {
+                  nextGraph.prototypeConfig = sp.productGraph.prototypeConfig;
+                } else {
+                  delete nextGraph.prototypeConfig;
+                }
+                return {
+                  updatedAt: sp.updatedAt,
+                  productGraph: nextGraph,
+                };
+              })()
+            : {}),
+          screenCount: sp.screenCount ?? Object.keys(existing.files || {}).length,
+        };
+        if (serverIsNewer) {
+          const cleanSpLock = sanitizeResourceLockMap(sp.resourceLock);
+          if (cleanSpLock) {
+            nextOpenBase.resourceLock = cleanSpLock;
+          } else {
+            delete nextOpenBase.resourceLock;
+          }
+        }
+        merged.push(syncGovernanceFields(nextOpenBase));
       } else if (!serverIsNewer) {
         merged.push(
           syncGovernanceFields({

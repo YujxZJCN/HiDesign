@@ -7,6 +7,9 @@ import type {
   DesignSystemLinkedResources,
   ResourceLicenseType,
   WorkspaceBrandKitRecord,
+  WorkspaceResourceHistoryEntry,
+  WorkspaceResourceKind,
+  WorkspaceResourceMeta,
   WorkspaceResourceRecord,
 } from './resourceLibrary';
 import type {
@@ -614,6 +617,7 @@ export interface ProjectListSummary {
   coverHtml: string;
   sketchSceneJson: string;
   productGraph: ProductGraph;
+  resourceLock?: Record<string, string>;
   stageSync?: StageSyncState;
   shareSlug: string;
   shareEnabled?: boolean;
@@ -630,7 +634,7 @@ export interface ProjectListSummary {
  */
 export type ProjectSummaryDescriptor = Omit<
   ProjectListSummary,
-  'coverHtml' | 'sketchSceneJson' | 'productGraph' | 'stageSync'
+  'coverHtml' | 'sketchSceneJson' | 'productGraph' | 'stageSync' | 'resourceLock'
 >;
 
 /** Public share view of a project with internal workspace identifiers stripped. */
@@ -1446,12 +1450,58 @@ export interface HiDesignEmbeddedCustomDesignSystem {
   componentsHtml: string;
 }
 
+export interface HiDesignEmbeddedCasBlob {
+  sha256: string;
+  mimeType: string;
+  byteSize: number;
+  base64: string;
+}
+
+export interface HiDesignEmbeddedResource {
+  id: string;
+  /** True when originally an L1 project-temporary resource in the source workspace */
+  projectScoped?: boolean;
+  kind: WorkspaceResourceKind;
+  name: string;
+  slug: string;
+  uri: string;
+  mimeType: string;
+  byteSize: number;
+  sha256: string;
+  darkVariantSha256?: string;
+  darkVariantMimeType?: string;
+  darkVariantByteSize?: number;
+  posterDataUrl?: string;
+  licenseType: ResourceLicenseType;
+  licenseNote?: string;
+  version?: number;
+  history?: WorkspaceResourceHistoryEntry[];
+  metaJson: WorkspaceResourceMeta;
+}
+
+export interface HiDesignEmbeddedBrandKit {
+  id: string;
+  name: string;
+  slug: string;
+  description: string;
+  designSystemSlug?: string;
+  resourceUris: string[];
+  tags?: string[];
+}
+
+export interface HiDesignEmbeddedResourceBundle {
+  resources: HiDesignEmbeddedResource[];
+  blobs: HiDesignEmbeddedCasBlob[];
+  brandKit?: HiDesignEmbeddedBrandKit;
+}
+
 export interface HiDesignProjectArchiveV1 {
   format: 'hidesign-project-archive/v1';
   appVersion: string;
   exportedAt: string;
   project: Omit<ProjectRecord, 'workspaceId' | 'deletedAt' | 'listSummaryOnly'>;
   customDesignSystem?: HiDesignEmbeddedCustomDesignSystem;
+  resourceBundle?: HiDesignEmbeddedResourceBundle;
 }
 
 export type PersonalAccessTokenScope = 'read' | 'write';

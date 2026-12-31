@@ -2001,6 +2001,7 @@ export async function importProjectFromArchive(
   archiveProject: Omit<ProjectRecord, 'workspaceId' | 'deletedAt' | 'listSummaryOnly'>,
   options?: {
     workspaceId?: string;
+    projectIdOverride?: string;
     nameOverride?: string;
     designSystemSlugOverride?: string;
     /** True when `designSystemSlugOverride` fell back to a different Design System (e.g. `'claude'`) rather than disambiguating an embedded custom DS slug */
@@ -2010,7 +2011,9 @@ export async function importProjectFromArchive(
   const ws = options?.workspaceId || DEFAULT_WORKSPACE_ID;
   const now = new Date().toISOString();
   const nowSuffix = Date.now().toString(36);
-  const freshId = `proj-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const freshId =
+    (options?.projectIdOverride && options.projectIdOverride.trim()) ||
+    `proj-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
   const cleanName =
     (options?.nameOverride || archiveProject.name || 'Imported Project')
       .replace(/[\0-\x1f\x7f]+/g, ' ')

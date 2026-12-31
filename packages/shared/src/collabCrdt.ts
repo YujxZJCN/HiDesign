@@ -2011,6 +2011,24 @@ export function mergeProductGraphThreeWay(
             : curTweaks.densityScale;
         const nextFontMood =
           incTweaks.fontMood !== baseTweaks.fontMood ? incTweaks.fontMood : curTweaks.fontMood;
+        const incDisplayFontChanged =
+          incTweaks.customFontDisplay !== baseTweaks.customFontDisplay ||
+          incTweaks.customFontDisplayUri !== baseTweaks.customFontDisplayUri;
+        const nextCustomFontDisplay = incDisplayFontChanged
+          ? incTweaks.customFontDisplay
+          : curTweaks.customFontDisplay;
+        const nextCustomFontDisplayUri = incDisplayFontChanged
+          ? incTweaks.customFontDisplayUri
+          : curTweaks.customFontDisplayUri;
+        const incBodyFontChanged =
+          incTweaks.customFontBody !== baseTweaks.customFontBody ||
+          incTweaks.customFontBodyUri !== baseTweaks.customFontBodyUri;
+        const nextCustomFontBody = incBodyFontChanged
+          ? incTweaks.customFontBody
+          : curTweaks.customFontBody;
+        const nextCustomFontBodyUri = incBodyFontChanged
+          ? incTweaks.customFontBodyUri
+          : curTweaks.customFontBodyUri;
         const incPolChanged = incTweaks.themePolarity !== baseTweaks.themePolarity;
         const incDarkChanged = incTweaks.darkMode !== baseTweaks.darkMode;
         let nextPolarity: ProductGraph['tweaks']['themePolarity'];
@@ -2042,6 +2060,20 @@ export function mergeProductGraphThreeWay(
         else delete outTw.accentColor;
         if (nextRadius !== undefined) outTw.radiusPx = nextRadius;
         else delete outTw.radiusPx;
+        if (nextCustomFontDisplay !== undefined) outTw.customFontDisplay = nextCustomFontDisplay;
+        else delete outTw.customFontDisplay;
+        if (nextCustomFontDisplayUri !== undefined) {
+          outTw.customFontDisplayUri = nextCustomFontDisplayUri;
+        } else {
+          delete outTw.customFontDisplayUri;
+        }
+        if (nextCustomFontBody !== undefined) outTw.customFontBody = nextCustomFontBody;
+        else delete outTw.customFontBody;
+        if (nextCustomFontBodyUri !== undefined) {
+          outTw.customFontBodyUri = nextCustomFontBodyUri;
+        } else {
+          delete outTw.customFontBodyUri;
+        }
         if (nextPolarity !== undefined) outTw.themePolarity = nextPolarity;
         else delete outTw.themePolarity;
         return outTw;
@@ -2050,6 +2082,10 @@ export function mergeProductGraphThreeWay(
         const outTw = { ...incTweaks };
         if (outTw.accentColor === undefined) delete outTw.accentColor;
         if (outTw.radiusPx === undefined) delete outTw.radiusPx;
+        if (outTw.customFontDisplay === undefined) delete outTw.customFontDisplay;
+        if (outTw.customFontDisplayUri === undefined) delete outTw.customFontDisplayUri;
+        if (outTw.customFontBody === undefined) delete outTw.customFontBody;
+        if (outTw.customFontBodyUri === undefined) delete outTw.customFontBodyUri;
         if (outTw.themePolarity === undefined) delete outTw.themePolarity;
         return outTw;
       })();
@@ -2191,6 +2227,47 @@ export function mergeProductGraphThreeWay(
 
   const mergedDesignSystemLocked = pickScalar('designSystemLocked');
 
+  const normalizeKitId = (raw: unknown): string | undefined =>
+    typeof raw === 'string' && raw.trim() ? raw.trim() : undefined;
+  const baseBrandKitId = normalizeKitId(baseGraph.brandKitId);
+  const curBrandKitId = normalizeKitId(currentGraph.brandKitId);
+  const incBrandKitId = normalizeKitId(incomingGraph.brandKitId);
+  const mergedBrandKitId =
+    incBrandKitId !== baseBrandKitId
+      ? incBrandKitId
+      : curBrandKitId !== baseBrandKitId
+        ? curBrandKitId
+        : incBrandKitId;
+
+  const normalizeBoundUris = (raw: unknown): string[] =>
+    Array.isArray(raw)
+      ? Array.from(
+          new Set(
+            raw
+              .filter((u): u is string => typeof u === 'string' && u.trim().length > 0)
+              .map((u) => u.trim())
+          )
+        )
+      : [];
+  const mergedBoundResourceUris = ((): string[] => {
+    const baseUris = normalizeBoundUris(baseGraph.boundResourceUris);
+    const curUris = normalizeBoundUris(currentGraph.boundResourceUris);
+    const incUris = normalizeBoundUris(incomingGraph.boundResourceUris);
+    const incChanged = !jsonEqual(incUris, baseUris);
+    const curChanged = !jsonEqual(curUris, baseUris);
+    if (!incChanged) return curUris;
+    if (!curChanged) return incUris;
+    const baseSet = new Set(baseUris);
+    const incSet = new Set(incUris);
+    const removedByInc = new Set(baseUris.filter((u) => !incSet.has(u)));
+    const addedByInc = incUris.filter((u) => !baseSet.has(u));
+    const combined = curUris.filter((u) => !removedByInc.has(u));
+    for (const u of addedByInc) {
+      if (!combined.includes(u)) combined.push(u);
+    }
+    return combined;
+  })();
+
   const outGraph: ProductGraph = {
     ...currentGraph,
     ...incomingGraph,
@@ -2208,6 +2285,16 @@ export function mergeProductGraphThreeWay(
     outGraph.designSystemLocked = mergedDesignSystemLocked;
   } else {
     delete outGraph.designSystemLocked;
+  }
+  if (mergedBrandKitId !== undefined) {
+    outGraph.brandKitId = mergedBrandKitId;
+  } else {
+    delete outGraph.brandKitId;
+  }
+  if (mergedBoundResourceUris.length > 0) {
+    outGraph.boundResourceUris = mergedBoundResourceUris;
+  } else {
+    delete outGraph.boundResourceUris;
   }
   if (mergedWireframeConfig !== undefined) {
     outGraph.wireframeConfig = mergedWireframeConfig;

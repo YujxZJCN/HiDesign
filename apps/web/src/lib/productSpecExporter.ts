@@ -6,26 +6,40 @@ import {
   formatCollaboratorDisplayName,
   getProjectLifecycleStatusLabel,
   isPrototypeDesignSystemOverridden,
+  isWorkspaceResourceKind,
   normalizeProjectFolder,
   normalizeProjectLifecycleStatus,
   normalizeProjectScreens,
   normalizeProjectTags,
   normalizePrototypeArchitecture,
+  normalizeResourceLicenseType,
   normalizeScreenFilePath,
+  normalizeWireframeDevice,
+  normalizeWireframeLayout,
+  parseResourceUri,
   resolveEffectivePrototypeArchitecture,
   resolveEntryScreenFilePath,
   sanitizeExcalidrawSceneJson,
   scanPrototypeScreenLinks,
   type ArtifactVersionRecord,
   type ChatTurnRecord,
+  type ContextChipRef,
   type CritiqueItemRecord,
   type DesignSystemCatalogItem,
+  type DesignSystemLinkedResources,
+  type HiDesignEmbeddedBrandKit,
+  type HiDesignEmbeddedCasBlob,
   type HiDesignEmbeddedCustomDesignSystem,
+  type HiDesignEmbeddedResource,
+  type HiDesignEmbeddedResourceBundle,
   type HiDesignProjectArchiveV1,
   type ProjectRecord,
   type StageMode,
+  type StageSyncState,
   type UiLocale,
   type WorkspaceBrandAssetRecord,
+  type WorkspaceResourceHistoryEntry,
+  type WorkspaceResourceMeta,
   type WorkspaceResourceRecord,
 } from '@hidesign/shared';
 import type { FallbackPdfSection } from '@hidesign/agent-core';
@@ -1319,6 +1333,7 @@ export function buildHiDesignProjectArchiveJson(
     appVersion?: string;
     exportedAt?: string;
     customDesignSystem?: HiDesignEmbeddedCustomDesignSystem;
+    resourceBundle?: HiDesignEmbeddedResourceBundle;
   }
 ): string {
   const normalized = coerceSafeProjectShape(rawProject);
@@ -1346,6 +1361,7 @@ export function buildHiDesignProjectArchiveJson(
     exportedAt: opts?.exportedAt || new Date().toISOString(),
     project: portableProject,
     ...(opts?.customDesignSystem ? { customDesignSystem: opts.customDesignSystem } : {}),
+    ...(opts?.resourceBundle ? { resourceBundle: opts.resourceBundle } : {}),
   };
   return JSON.stringify(archive, null, 2);
 }
@@ -1353,6 +1369,58 @@ export function buildHiDesignProjectArchiveJson(
 export interface ParsedHiDesignProjectArchive {
   project: Omit<ProjectRecord, 'workspaceId' | 'deletedAt' | 'listSummaryOnly'>;
   customDesignSystem?: HiDesignEmbeddedCustomDesignSystem;
+  resourceBundle?: HiDesignEmbeddedResourceBundle;
+}
+
+function sanitizeArchivedResourceLock(raw: unknown): Record<string, string> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: Record<string, string> = {};
+  for (const [rawUri, rawSha] of Object.entries(raw as Record<string, unknown>).slice(0, 500)) {
+    if (typeof rawUri !== 'string' || typeof rawSha !== 'string') continue;
+    const parsedUri = parseResourceUri(rawUri);
+    const cleanSha = rawSha.trim().toLowerCase();
+    if (parsedUri && /^[a-f0-9]{16,64}$/.test(cleanSha)) {
+      out[parsedUri.raw] = cleanSha;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function sanitizeArchivedLinkedResources(raw: unknown): DesignSystemLinkedResources | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const rec = raw as Record<string, unknown>;
+  const out: DesignSystemLinkedResources = {};
+  const checkUri = (v: unknown): string | undefined => {
+    if (typeof v !== 'string') return undefined;
+    return parseResourceUri(v)?.raw;
+  };
+  const fd = checkUri(rec.fontDisplayUri);
+  const fb = checkUri(rec.fontBodyUri);
+  const fm = checkUri(rec.fontMonoUri);
+  const lg = checkUri(rec.logoUri);
+  const iconPacks = Array.isArray(rec.iconPackUris)
+    ? Array.from(
+        new Set(
+          rec.iconPackUris
+            .map((u) => checkUri(u))
+            .filter((u): u is string => Boolean(u))
+        )
+      ).slice(0, 32)
+    : [];
+  const bk = typeof rec.brandKitId === 'string' && rec.brandKitId.trim() ? rec.brandKitId.trim().slice(0, 120) : undefined;
+  if (fd) out.fontDisplayUri = fd;
+  if (fb) out.fontBodyUri = fb;
+  if (fm) out.fontMonoUri = fm;
+  if (lg) out.logoUri = lg;
+  if (iconPacks.length > 0) out.iconPackUris = iconPacks;
+  if (bk) out.brandKitId = bk;
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function sanitizeCustomFontName(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const cleaned = raw.replace(/["'\\;\r\n{}]/g, '').trim().slice(0, 96);
+  return cleaned || undefined;
 }
 
 export function parseHiDesignProjectArchive(rawInput: unknown): ParsedHiDesignProjectArchive {
@@ -1518,6 +1586,9 @@ export function parseHiDesignProjectArchive(rawInput: unknown): ParsedHiDesignPr
             ...(typeof v.note === 'string' ? { note: v.note.slice(0, 400) } : {}),
             ...(typeof v.groupId === 'string' ? { groupId: v.groupId.slice(0, 80) } : {}),
             ...(typeof v.groupLabel === 'string' ? { groupLabel: v.groupLabel.slice(0, 160) } : {}),
+            ...(sanitizeArchivedResourceLock(v.resourceLock)
+              ? { resourceLock: sanitizeArchivedResourceLock(v.resourceLock)! }
+              : {}),
           };
         })
     : [];
@@ -1606,6 +1677,39 @@ export function parseHiDesignProjectArchive(rawInput: unknown): ParsedHiDesignPr
             m.stage === 'idea' || m.stage === 'sketch' || m.stage === 'prototype'
               ? m.stage
               : 'idea';
+          const rawContextRefs = Array.isArray(m.contextRefs)
+            ? (m.contextRefs as Array<Record<string, unknown>>)
+                .filter(
+                  (cr) =>
+                    cr &&
+                    typeof cr === 'object' &&
+                    typeof cr.kind === 'string' &&
+                    typeof cr.label === 'string' &&
+                    typeof cr.value === 'string'
+                )
+                .slice(0, 24)
+                .map((cr, crIdx): ContextChipRef => {
+                  const kind: ContextChipRef['kind'] =
+                    cr.kind === 'design-system' ||
+                    cr.kind === 'sketch' ||
+                    cr.kind === 'resource' ||
+                    cr.kind === 'brand-kit'
+                      ? cr.kind
+                      : 'file';
+                  return {
+                    id:
+                      typeof cr.id === 'string' && cr.id.trim()
+                        ? cr.id.trim().slice(0, 80)
+                        : `ctx-imp-${idx + 1}-${crIdx + 1}`,
+                    kind,
+                    label: String(cr.label).slice(0, 120),
+                    value: String(cr.value).slice(0, 180),
+                    ...(typeof cr.resourceKind === 'string' && cr.resourceKind.trim()
+                      ? { resourceKind: cr.resourceKind.trim().slice(0, 40) }
+                      : {}),
+                  };
+                })
+            : undefined;
           return {
             id:
               typeof m.id === 'string' && m.id.trim()
@@ -1615,6 +1719,7 @@ export function parseHiDesignProjectArchive(rawInput: unknown): ParsedHiDesignPr
             stage,
             content: String(m.content),
             ...(typeof m.displayContent === 'string' ? { displayContent: m.displayContent } : {}),
+            ...(rawContextRefs && rawContextRefs.length > 0 ? { contextRefs: rawContextRefs } : {}),
             createdAt:
               typeof m.createdAt === 'string' && Number.isFinite(Date.parse(m.createdAt))
                 ? new Date(Date.parse(m.createdAt)).toISOString()
@@ -1738,6 +1843,74 @@ export function parseHiDesignProjectArchive(rawInput: unknown): ParsedHiDesignPr
         })
     : [];
 
+  const survivingVersionIds = new Set(cleanVersions.map((v) => v.id));
+  const cleanActiveVersionByKey = ((): Record<string, string> | undefined => {
+    if (
+      !rawProj.activeVersionByKey ||
+      typeof rawProj.activeVersionByKey !== 'object' ||
+      Array.isArray(rawProj.activeVersionByKey)
+    ) {
+      return undefined;
+    }
+    const out: Record<string, string> = {};
+    for (const [k, vid] of Object.entries(rawProj.activeVersionByKey as Record<string, unknown>).slice(0, 64)) {
+      if (typeof k !== 'string' || typeof vid !== 'string') continue;
+      const cleanK = k === 'sketch' ? 'sketch' : normalizeScreenFilePath(k);
+      if (cleanK && survivingVersionIds.has(vid.trim())) {
+        out[cleanK] = vid.trim();
+      }
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
+  })();
+
+  const cleanProjectResourceLock = sanitizeArchivedResourceLock(rawProj.resourceLock);
+
+  const cleanStageSync =
+    rawProj.stageSync &&
+    typeof rawProj.stageSync === 'object' &&
+    !Array.isArray(rawProj.stageSync)
+      ? (rawProj.stageSync as StageSyncState)
+      : undefined;
+
+  const cleanBrandKitId =
+    typeof rawGraph.brandKitId === 'string' && rawGraph.brandKitId.trim()
+      ? rawGraph.brandKitId.trim().slice(0, 120)
+      : undefined;
+
+  const cleanBoundResourceUris = Array.isArray(rawGraph.boundResourceUris)
+    ? Array.from(
+        new Set(
+          rawGraph.boundResourceUris
+            .map((u) => (typeof u === 'string' ? parseResourceUri(u)?.raw : undefined))
+            .filter((u): u is string => Boolean(u))
+        )
+      ).slice(0, 200)
+    : [];
+
+  const rawWfCfg =
+    rawGraph.wireframeConfig &&
+    typeof rawGraph.wireframeConfig === 'object' &&
+    !Array.isArray(rawGraph.wireframeConfig)
+      ? (rawGraph.wireframeConfig as Record<string, unknown>)
+      : undefined;
+  const cleanWireframeConfig = rawWfCfg
+    ? {
+        ...(rawWfCfg.device ? { device: normalizeWireframeDevice(rawWfCfg.device) } : {}),
+        ...(rawWfCfg.layout ? { layout: normalizeWireframeLayout(rawWfCfg.layout) } : {}),
+      }
+    : undefined;
+
+  const cleanCustomFontDisplay = sanitizeCustomFontName(rawTweaks.customFontDisplay);
+  const cleanCustomFontDisplayUri =
+    typeof rawTweaks.customFontDisplayUri === 'string'
+      ? parseResourceUri(rawTweaks.customFontDisplayUri)?.raw
+      : undefined;
+  const cleanCustomFontBody = sanitizeCustomFontName(rawTweaks.customFontBody);
+  const cleanCustomFontBodyUri =
+    typeof rawTweaks.customFontBodyUri === 'string'
+      ? parseResourceUri(rawTweaks.customFontBodyUri)?.raw
+      : undefined;
+
   const project: Omit<ProjectRecord, 'workspaceId' | 'deletedAt' | 'listSummaryOnly'> = {
     id: 'proj-imported',
     name: cleanName,
@@ -1750,9 +1923,12 @@ export function parseHiDesignProjectArchive(rawInput: unknown): ParsedHiDesignPr
     sketchSceneJson: cleanSketchJson,
     files: cleanFiles,
     versions: cleanVersions,
+    ...(cleanActiveVersionByKey ? { activeVersionByKey: cleanActiveVersionByKey } : {}),
+    ...(cleanProjectResourceLock ? { resourceLock: cleanProjectResourceLock } : {}),
     comments: cleanComments,
     critiques: cleanCritiques,
     messages: cleanMessages,
+    ...(cleanStageSync ? { stageSync: cleanStageSync } : {}),
     shareSlug: '',
     shareEnabled: false,
     ...(rawProj.lifecycleStatus !== undefined
@@ -1774,10 +1950,15 @@ export function parseHiDesignProjectArchive(rawInput: unknown): ParsedHiDesignPr
       ...(typeof rawGraph.designSystemLocked === 'boolean'
         ? { designSystemLocked: rawGraph.designSystemLocked }
         : {}),
+      ...(cleanBrandKitId ? { brandKitId: cleanBrandKitId } : {}),
+      ...(cleanBoundResourceUris.length > 0 ? { boundResourceUris: cleanBoundResourceUris } : {}),
       wireframeTemplateSlug:
         typeof rawGraph.wireframeTemplateSlug === 'string' && rawGraph.wireframeTemplateSlug.trim()
           ? rawGraph.wireframeTemplateSlug.trim()
           : 'wireframe-sketch',
+      ...(cleanWireframeConfig && Object.keys(cleanWireframeConfig).length > 0
+        ? { wireframeConfig: cleanWireframeConfig }
+        : {}),
       prototypeTemplateSlug:
         typeof rawGraph.prototypeTemplateSlug === 'string' && rawGraph.prototypeTemplateSlug.trim()
           ? rawGraph.prototypeTemplateSlug.trim()
@@ -1808,6 +1989,10 @@ export function parseHiDesignProjectArchive(rawInput: unknown): ParsedHiDesignPr
           rawTweaks.fontMood === 'artistic'
             ? rawTweaks.fontMood
             : 'design-system',
+        ...(cleanCustomFontDisplay ? { customFontDisplay: cleanCustomFontDisplay } : {}),
+        ...(cleanCustomFontDisplayUri ? { customFontDisplayUri: cleanCustomFontDisplayUri } : {}),
+        ...(cleanCustomFontBody ? { customFontBody: cleanCustomFontBody } : {}),
+        ...(cleanCustomFontBodyUri ? { customFontBodyUri: cleanCustomFontBodyUri } : {}),
         darkMode: Boolean(rawTweaks.darkMode),
         ...(typeof rawTweaks.accentColor === 'string' && /^#[0-9a-f]{3,8}$/i.test(rawTweaks.accentColor.trim())
           ? { accentColor: rawTweaks.accentColor.trim() }
@@ -1890,6 +2075,9 @@ export function parseHiDesignProjectArchive(rawInput: unknown): ParsedHiDesignPr
           },
           files: ['DESIGN.md', 'tokens.css'],
           isCustom: true,
+          ...(sanitizeArchivedLinkedResources(rawManifest.linkedResources)
+            ? { linkedResources: sanitizeArchivedLinkedResources(rawManifest.linkedResources)! }
+            : {}),
         },
         designMd: typeof rawDs.designMd === 'string' ? rawDs.designMd.slice(0, 100_000) : '',
         tokensCss: String(rawDs.tokensCss).slice(0, 100_000),
@@ -1899,5 +2087,427 @@ export function parseHiDesignProjectArchive(rawInput: unknown): ParsedHiDesignPr
     }
   }
 
-  return { project, customDesignSystem };
+  let resourceBundle: HiDesignEmbeddedResourceBundle | undefined = undefined;
+  if (
+    obj.resourceBundle &&
+    typeof obj.resourceBundle === 'object' &&
+    !Array.isArray(obj.resourceBundle)
+  ) {
+    const rawBundle = obj.resourceBundle as Record<string, unknown>;
+    const cleanBlobs: HiDesignEmbeddedCasBlob[] = Array.isArray(rawBundle.blobs)
+      ? (rawBundle.blobs as Array<Record<string, unknown>>)
+          .filter(
+            (b) =>
+              b &&
+              typeof b === 'object' &&
+              typeof b.sha256 === 'string' &&
+              /^[a-f0-9]{64}$/i.test(b.sha256.trim()) &&
+              typeof b.base64 === 'string' &&
+              b.base64.trim().length > 0
+          )
+          .slice(0, 500)
+          .map((b) => ({
+            sha256: String(b.sha256).trim().toLowerCase(),
+            mimeType:
+              typeof b.mimeType === 'string' && b.mimeType.trim()
+                ? b.mimeType.trim().slice(0, 120)
+                : 'application/octet-stream',
+            byteSize:
+              typeof b.byteSize === 'number' && Number.isFinite(b.byteSize) && b.byteSize >= 0
+                ? Math.floor(b.byteSize)
+                : 0,
+            base64: String(b.base64).trim(),
+          }))
+      : [];
+
+    const cleanResources: HiDesignEmbeddedResource[] = Array.isArray(rawBundle.resources)
+      ? (rawBundle.resources as Array<Record<string, unknown>>)
+          .filter(
+            (r) =>
+              r &&
+              typeof r === 'object' &&
+              isWorkspaceResourceKind(r.kind) &&
+              typeof r.sha256 === 'string' &&
+              /^[a-f0-9]{64}$/i.test(r.sha256.trim())
+          )
+          .slice(0, 500)
+          .map((r, idx) => {
+            const kind = r.kind as HiDesignEmbeddedResource['kind'];
+            const slug =
+              (typeof r.slug === 'string' ? r.slug : '')
+                .trim()
+                .toLowerCase()
+                .replace(/[^a-z0-9-]+/g, '-')
+                .replace(/-+/g, '-')
+                .replace(/^-+|-+$/g, '')
+                .slice(0, 48) || `${kind}-${idx + 1}`;
+            const parsedUri = typeof r.uri === 'string' ? parseResourceUri(r.uri) : null;
+            const uri = parsedUri ? parsedUri.raw : `res://${kind}/${slug}`;
+            const cleanHist: WorkspaceResourceHistoryEntry[] = Array.isArray(r.history)
+              ? (r.history as Array<Record<string, unknown>>)
+                  .filter(
+                    (h) =>
+                      h &&
+                      typeof h === 'object' &&
+                      typeof h.sha256 === 'string' &&
+                      /^[a-f0-9]{64}$/i.test(h.sha256.trim())
+                  )
+                  .slice(0, 64)
+                  .map((h, hIdx) => ({
+                    version:
+                      typeof h.version === 'number' && Number.isFinite(h.version) && h.version >= 1
+                        ? Math.floor(h.version)
+                        : hIdx + 1,
+                    sha256: String(h.sha256).trim().toLowerCase(),
+                    mimeType:
+                      typeof h.mimeType === 'string' && h.mimeType.trim()
+                        ? h.mimeType.trim().slice(0, 120)
+                        : 'application/octet-stream',
+                    byteSize:
+                      typeof h.byteSize === 'number' && Number.isFinite(h.byteSize) && h.byteSize >= 0
+                        ? Math.floor(h.byteSize)
+                        : 0,
+                    ...(typeof h.darkVariantSha256 === 'string' &&
+                    /^[a-f0-9]{64}$/i.test(h.darkVariantSha256.trim())
+                      ? {
+                          darkVariantSha256: h.darkVariantSha256.trim().toLowerCase(),
+                          ...(typeof h.darkVariantMimeType === 'string' && h.darkVariantMimeType.trim()
+                            ? { darkVariantMimeType: h.darkVariantMimeType.trim().slice(0, 120) }
+                            : {}),
+                          ...(typeof h.darkVariantByteSize === 'number' &&
+                          Number.isFinite(h.darkVariantByteSize)
+                            ? { darkVariantByteSize: Math.floor(h.darkVariantByteSize) }
+                            : {}),
+                        }
+                      : {}),
+                    updatedAt:
+                      typeof h.updatedAt === 'string' && Number.isFinite(Date.parse(h.updatedAt))
+                        ? new Date(Date.parse(h.updatedAt)).toISOString()
+                        : new Date().toISOString(),
+                  }))
+              : [];
+            const metaJson: WorkspaceResourceMeta =
+              r.metaJson && typeof r.metaJson === 'object' && !Array.isArray(r.metaJson)
+                ? (r.metaJson as WorkspaceResourceMeta)
+                : ({ kind } as WorkspaceResourceMeta);
+            return {
+              id:
+                typeof r.id === 'string' && r.id.trim()
+                  ? r.id.trim().slice(0, 120)
+                  : `res-arch-${idx + 1}`,
+              ...(r.projectScoped === true ? { projectScoped: true } : {}),
+              kind,
+              name:
+                typeof r.name === 'string' && r.name.trim()
+                  ? r.name.trim().slice(0, 96)
+                  : slug,
+              slug,
+              uri,
+              mimeType:
+                typeof r.mimeType === 'string' && r.mimeType.trim()
+                  ? r.mimeType.trim().slice(0, 120)
+                  : 'application/octet-stream',
+              byteSize:
+                typeof r.byteSize === 'number' && Number.isFinite(r.byteSize) && r.byteSize >= 0
+                  ? Math.floor(r.byteSize)
+                  : 0,
+              sha256: String(r.sha256).trim().toLowerCase(),
+              ...(typeof r.darkVariantSha256 === 'string' &&
+              /^[a-f0-9]{64}$/i.test(r.darkVariantSha256.trim())
+                ? {
+                    darkVariantSha256: r.darkVariantSha256.trim().toLowerCase(),
+                    ...(typeof r.darkVariantMimeType === 'string' && r.darkVariantMimeType.trim()
+                      ? { darkVariantMimeType: r.darkVariantMimeType.trim().slice(0, 120) }
+                      : {}),
+                    ...(typeof r.darkVariantByteSize === 'number' &&
+                    Number.isFinite(r.darkVariantByteSize)
+                      ? { darkVariantByteSize: Math.floor(r.darkVariantByteSize) }
+                      : {}),
+                  }
+                : {}),
+              ...(typeof r.posterDataUrl === 'string' && r.posterDataUrl.startsWith('data:image/')
+                ? { posterDataUrl: r.posterDataUrl.slice(0, 128 * 1024) }
+                : {}),
+              licenseType: normalizeResourceLicenseType(r.licenseType),
+              ...(typeof r.licenseNote === 'string' && r.licenseNote.trim()
+                ? { licenseNote: r.licenseNote.trim().slice(0, 240) }
+                : {}),
+              ...(typeof r.version === 'number' && Number.isFinite(r.version) && r.version >= 1
+                ? { version: Math.floor(r.version) }
+                : {}),
+              ...(cleanHist.length > 0 ? { history: cleanHist } : {}),
+              metaJson,
+            };
+          })
+      : [];
+
+    let cleanBrandKit: HiDesignEmbeddedBrandKit | undefined = undefined;
+    if (
+      rawBundle.brandKit &&
+      typeof rawBundle.brandKit === 'object' &&
+      !Array.isArray(rawBundle.brandKit)
+    ) {
+      const bk = rawBundle.brandKit as Record<string, unknown>;
+      const bkUris = Array.isArray(bk.resourceUris)
+        ? Array.from(
+            new Set(
+              bk.resourceUris
+                .map((u) => (typeof u === 'string' ? parseResourceUri(u)?.raw : undefined))
+                .filter((u): u is string => Boolean(u))
+            )
+          ).slice(0, 200)
+        : [];
+      const bkTags = Array.isArray(bk.tags)
+        ? bk.tags
+            .filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+            .map((t) => t.trim().slice(0, 40))
+            .slice(0, 12)
+        : undefined;
+      cleanBrandKit = {
+        id:
+          typeof bk.id === 'string' && bk.id.trim()
+            ? bk.id.trim().slice(0, 120)
+            : 'kit-archived',
+        name:
+          typeof bk.name === 'string' && bk.name.trim()
+            ? bk.name.trim().slice(0, 80)
+            : 'Imported Brand Kit',
+        slug:
+          (typeof bk.slug === 'string' ? bk.slug : '')
+            .trim()
+            .toLowerCase()
+            .replace(/[^a-z0-9-]+/g, '-')
+            .replace(/-+/g, '-')
+            .replace(/^-+|-+$/g, '')
+            .slice(0, 48) || 'imported-brand-kit',
+        description:
+          typeof bk.description === 'string' ? bk.description.trim().slice(0, 280) : '',
+        ...(typeof bk.designSystemSlug === 'string' && bk.designSystemSlug.trim()
+          ? { designSystemSlug: bk.designSystemSlug.trim().slice(0, 64) }
+          : {}),
+        resourceUris: bkUris,
+        ...(bkTags && bkTags.length > 0 ? { tags: bkTags } : {}),
+      };
+    }
+
+    if (cleanResources.length > 0 || cleanBrandKit) {
+      resourceBundle = {
+        resources: cleanResources,
+        blobs: cleanBlobs,
+        ...(cleanBrandKit ? { brandKit: cleanBrandKit } : {}),
+      };
+    }
+  }
+
+  return {
+    project,
+    ...(customDesignSystem ? { customDesignSystem } : {}),
+    ...(resourceBundle ? { resourceBundle } : {}),
+  };
+}
+
+/**
+ * Applies cross-workspace resource URI, icon-pack prefix, SHA-256, and Brand Kit ID rewrites
+ * consistently across an imported `project` and embedded `customDesignSystem`.
+ */
+export function applyArchiveResourceRewrites(
+  parsed: ParsedHiDesignProjectArchive,
+  rewrites: {
+    uriRewriteMap: Record<string, string>;
+    iconPackSlugRewriteMap: Record<string, string>;
+    shaRewriteMap: Record<string, string>;
+    restoredBrandKitId?: string;
+    downgradedBrandKitUris?: string[];
+    clearUnresolvedBrandKitId?: boolean;
+  }
+): ParsedHiDesignProjectArchive {
+  const sortedUriEntries = Object.entries(rewrites.uriRewriteMap)
+    .filter(([oldU, newU]) => Boolean(oldU && newU && oldU !== newU))
+    .sort((a, b) => b[0].length - a[0].length);
+  const iconPackEntries = Object.entries(rewrites.iconPackSlugRewriteMap).filter(
+    ([oldP, newP]) => Boolean(oldP && newP && oldP !== newP)
+  );
+  const shaEntries = Object.entries(rewrites.shaRewriteMap).filter(
+    ([oldS, newS]) => Boolean(oldS && newS && oldS !== newS)
+  );
+
+  const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+  const rewriteText = (text: string): string => {
+    if (!text) return text;
+    let out = text;
+    for (const [oldU, newU] of sortedUriEntries) {
+      if (out.includes(oldU)) {
+        out = out.split(oldU).join(newU);
+      }
+    }
+    for (const [oldPack, newPack] of iconPackEntries) {
+      const re = new RegExp(`res://icon/${escapeRe(oldPack)}/`, 'gi');
+      out = out.replace(re, `res://icon/${newPack}/`);
+    }
+    for (const [oldSha, newSha] of shaEntries) {
+      if (out.includes(oldSha)) {
+        out = out.split(oldSha).join(newSha);
+      }
+    }
+    return out;
+  };
+
+  const rewriteUri = (uri: string | undefined): string | undefined => {
+    if (!uri) return undefined;
+    const trimmed = uri.trim();
+    if (!trimmed) return undefined;
+    if (rewrites.uriRewriteMap[trimmed]) return rewrites.uriRewriteMap[trimmed];
+    const lower = trimmed.toLowerCase();
+    const ciHit = sortedUriEntries.find(([k]) => k.toLowerCase() === lower);
+    if (ciHit) return ciHit[1];
+    for (const [oldPack, newPack] of iconPackEntries) {
+      const prefix = `res://icon/${oldPack}/`;
+      if (lower.startsWith(prefix.toLowerCase())) {
+        return `res://icon/${newPack}/${trimmed.slice(prefix.length)}`;
+      }
+    }
+    return trimmed;
+  };
+
+  const rewriteLock = (
+    lock: Record<string, string> | undefined
+  ): Record<string, string> | undefined => {
+    if (!lock) return undefined;
+    const next: Record<string, string> = {};
+    for (const [u, sha] of Object.entries(lock)) {
+      const mappedU = rewriteUri(u) || u;
+      const mappedSha = rewrites.shaRewriteMap[sha.toLowerCase()] || sha;
+      next[mappedU] = mappedSha;
+    }
+    return Object.keys(next).length > 0 ? next : undefined;
+  };
+
+  const nextFiles: Record<string, string> = {};
+  for (const [fp, html] of Object.entries(parsed.project.files || {})) {
+    nextFiles[fp] = rewriteText(html);
+  }
+
+  const nextVersions = (parsed.project.versions || []).map((v) => {
+    const nextVerLock = rewriteLock(v.resourceLock);
+    return {
+      ...v,
+      content: rewriteText(v.content),
+      ...(nextVerLock ? { resourceLock: nextVerLock } : {}),
+    };
+  });
+
+  const nextMessages = (parsed.project.messages || []).map((m) => {
+    if (!m.contextRefs || m.contextRefs.length === 0) return m;
+    return {
+      ...m,
+      contextRefs: m.contextRefs.map((cr) => {
+        if (cr.kind === 'resource') {
+          return { ...cr, value: rewriteUri(cr.value) || cr.value };
+        }
+        if (cr.kind === 'brand-kit' && rewrites.restoredBrandKitId) {
+          return { ...cr, value: rewrites.restoredBrandKitId };
+        }
+        return cr;
+      }),
+    };
+  });
+
+  const mappedBoundUris = Array.from(
+    new Set([
+      ...(parsed.project.productGraph.boundResourceUris || [])
+        .map((u) => rewriteUri(u))
+        .filter((u): u is string => Boolean(u)),
+      ...(rewrites.downgradedBrandKitUris || []),
+    ])
+  );
+
+  const nextTweaks = { ...parsed.project.productGraph.tweaks };
+  if (nextTweaks.customFontDisplayUri) {
+    nextTweaks.customFontDisplayUri = rewriteUri(nextTweaks.customFontDisplayUri);
+  }
+  if (nextTweaks.customFontBodyUri) {
+    nextTweaks.customFontBodyUri = rewriteUri(nextTweaks.customFontBodyUri);
+  }
+
+  const nextGraph = {
+    ...parsed.project.productGraph,
+    tweaks: nextTweaks,
+  };
+  if (rewrites.restoredBrandKitId) {
+    nextGraph.brandKitId = rewrites.restoredBrandKitId;
+  } else if (rewrites.downgradedBrandKitUris || rewrites.clearUnresolvedBrandKitId) {
+    delete nextGraph.brandKitId;
+  }
+  if (mappedBoundUris.length > 0) {
+    nextGraph.boundResourceUris = mappedBoundUris;
+  } else {
+    delete nextGraph.boundResourceUris;
+  }
+
+  const nextProjectLock = rewriteLock(parsed.project.resourceLock);
+  const nextProject = {
+    ...parsed.project,
+    sketchSceneJson: rewriteText(parsed.project.sketchSceneJson),
+    files: nextFiles,
+    versions: nextVersions,
+    messages: nextMessages,
+    productGraph: nextGraph,
+  };
+  if (nextProjectLock) {
+    nextProject.resourceLock = nextProjectLock;
+  } else {
+    delete nextProject.resourceLock;
+  }
+
+  let nextCustomDs = parsed.customDesignSystem;
+  if (nextCustomDs) {
+    const prevLinks = nextCustomDs.manifest.linkedResources;
+    let nextLinks: DesignSystemLinkedResources | undefined;
+    if (prevLinks) {
+      const mappedIconPacks = Array.isArray(prevLinks.iconPackUris)
+        ? Array.from(
+            new Set(
+              prevLinks.iconPackUris
+                .map((u) => rewriteUri(u))
+                .filter((u): u is string => Boolean(u))
+            )
+          )
+        : [];
+      const candidate: DesignSystemLinkedResources = {
+        ...(prevLinks.fontDisplayUri ? { fontDisplayUri: rewriteUri(prevLinks.fontDisplayUri) } : {}),
+        ...(prevLinks.fontBodyUri ? { fontBodyUri: rewriteUri(prevLinks.fontBodyUri) } : {}),
+        ...(prevLinks.fontMonoUri ? { fontMonoUri: rewriteUri(prevLinks.fontMonoUri) } : {}),
+        ...(prevLinks.logoUri ? { logoUri: rewriteUri(prevLinks.logoUri) } : {}),
+        ...(mappedIconPacks.length > 0 ? { iconPackUris: mappedIconPacks } : {}),
+        ...(rewrites.restoredBrandKitId
+          ? { brandKitId: rewrites.restoredBrandKitId }
+          : !rewrites.downgradedBrandKitUris &&
+              !rewrites.clearUnresolvedBrandKitId &&
+              prevLinks.brandKitId
+            ? { brandKitId: prevLinks.brandKitId }
+            : {}),
+      };
+      nextLinks = Object.keys(candidate).length > 0 ? candidate : undefined;
+    }
+    const nextManifest = { ...nextCustomDs.manifest };
+    if (nextLinks) {
+      nextManifest.linkedResources = nextLinks;
+    } else {
+      delete nextManifest.linkedResources;
+    }
+    nextCustomDs = {
+      ...nextCustomDs,
+      manifest: nextManifest,
+      designMd: rewriteText(nextCustomDs.designMd),
+      tokensCss: rewriteText(nextCustomDs.tokensCss),
+      componentsHtml: rewriteText(nextCustomDs.componentsHtml),
+    };
+  }
+
+  return {
+    ...parsed,
+    project: nextProject,
+    ...(nextCustomDs ? { customDesignSystem: nextCustomDs } : {}),
+  };
 }
