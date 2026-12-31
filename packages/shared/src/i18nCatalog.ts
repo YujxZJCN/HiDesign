@@ -3269,4 +3269,76 @@ export const ZH_TO_EN_EXACT: Readonly<Record<string, string>> = {
     'Custom brand fonts only support .woff2, .woff, .ttf, or .otf formats',
   '无效的字体文件（需包含有效的 wOF2 / wOFF / TTF / OTTO 文件头签名）':
     'Invalid font file (missing valid wOF2 / wOFF / TTF / OTTO header signature)',
+
+  // --- Unified Design Resource Library (CAS, 9 Categories, Brand Kits, Governance & Feeds) ---
+  '资源库': 'Resources',
+  '设计资源库': 'Resource Library',
+  '品牌套装': 'Brand Kits',
+  '自定义字体': 'Custom Font',
+  '矢量标识': 'Vector / Logo',
+  'SVG 图标集': 'SVG Icon Pack',
+  '高清配图': 'Image',
+  '精灵序列帧': 'Spritesheet',
+  '交互组件': 'Interactive Component',
+  'Lottie / 动效': 'Lottie / Motion',
+  '交互音效': 'Audio SFX',
+  '短循环视频': 'Video Loop',
+  '业务数据集': 'Business Dataset',
+  '品牌术语表': 'Brand Glossary',
+  '草图模具': 'Sketch Stencil',
+  '页面模板': 'Page Template',
+  '自定义 AI 技能': 'Custom AI Skill',
+  '走查清单': 'Review Checklist',
+  '开源可商用': 'Open Commercial',
+  '企业已购授权': 'Enterprise Licensed',
+  '仅限内部原型演示': 'Internal Prototype Only',
+  '无效的字体文件（文件长度不足）': 'Invalid font file (file too short)',
+  '无效的 WOFF2 字体文件头': 'Invalid WOFF2 font header',
+  '无效的 WOFF 字体文件头': 'Invalid WOFF font header',
+  '无效的图像文件（文件头过短）': 'Invalid image file (header too short)',
+  '图像与序列帧仅支持 PNG、JPG、WebP、AVIF、GIF 或 SVG 格式':
+    'Images and spritesheets only support PNG, JPG, WebP, AVIF, GIF, or SVG formats',
+  'SVG 图标集至少需要包含 1 个有效的 <svg> 或 <symbol> 图标':
+    'SVG icon packs must contain at least 1 valid <svg> or <symbol> icon',
+  '无效的音频文件': 'Invalid audio file',
+  '音效文件仅支持 MP3、WAV 或 OGG 格式': 'Audio assets only support MP3, WAV, or OGG formats',
+  '无效的视频文件': 'Invalid video file',
+  '短循环视频仅支持 MP4 或 WebM 格式': 'Video loops only support MP4 or WebM formats',
+  '交互组件需包含有效的 HTML 结构': 'Interactive components must contain valid HTML markup',
+  '动效资源仅支持 Lottie (.json) 或 Canvas 2D 动效片段':
+    'Motion assets only support Lottie (.json) or Canvas 2D animation snippets',
+  '业务数据集至少需要包含 1 条有效记录（支持 JSON 数组或带表头的 CSV）':
+    'Business datasets must contain at least 1 valid record (JSON array or CSV with header)',
+  '术语表内容不能为空': 'Glossary content cannot be empty',
+  '草图线框模具需为包含有效元素的 .excalidrawlib 或 Excalidraw JSON':
+    'Sketch stencils must be valid .excalidrawlib or Excalidraw JSON with elements',
+  '页面模板需为 HTML 原型页面或包含 screens/files 的 JSON 模板包':
+    'Page templates must be HTML prototype screens or JSON template bundles',
+  '自定义 AI 技能内容不能为空': 'Custom AI skill content cannot be empty',
+  '设计走查清单内容不能为空': 'Review checklist content cannot be empty',
+  '上传的资源文件内容为空': 'Uploaded resource file is empty',
+  '单个设计资源文件不能超过 25MB': 'Each design resource file must be 25 MB or smaller',
+  '无效的资源内容哈希 (SHA-256)': 'Invalid resource content hash (SHA-256)',
+  '上传的资源 Data URL 格式无效': 'Uploaded resource Data URL format is invalid',
+  '缺少有效的资源文件内容': 'Missing valid resource file payload',
+  '不支持的设计资源类别': 'Unsupported design resource category',
+  '仅空间所有者或管理员可将资源设为官方锁定':
+    'Only workspace owners or admins can mark resources as officially locked',
+  '引用的底层 CAS 资源块不存在': 'Referenced underlying CAS resource blob not found',
+  '目标设计资源不存在': 'Target design resource not found',
+  '该资源已被设为官方锁定，仅空间所有者或管理员可修改':
+    'This resource is officially locked — only workspace owners or admins can modify it',
+  '该资源已被设为官方锁定，仅空间所有者或管理员可删除':
+    'This resource is officially locked — only workspace owners or admins can delete it',
+  '官方锁定的品牌套装仅允许空间所有者或管理员修改':
+    'Officially locked Brand Kits can only be modified by workspace owners or admins',
+  '官方锁定的品牌套装仅允许空间所有者或管理员删除':
+    'Officially locked Brand Kits can only be deleted by workspace owners or admins',
+  '仅空间所有者或管理员可发布跨空间品牌订阅源':
+    'Only workspace owners or admins can publish cross-workspace Brand Kit feeds',
+  '品牌订阅源标识 (slug) 不能为空': 'Brand feed slug cannot be empty',
+  '关联的品牌套装不存在': 'Linked Brand Kit not found',
+  '无效的设计资源上传数据': 'Invalid design resource upload payload',
+  '无效的设计资源更新请求': 'Invalid design resource update request',
+  '无效的品牌套装请求数据': 'Invalid Brand Kit request payload',
 };

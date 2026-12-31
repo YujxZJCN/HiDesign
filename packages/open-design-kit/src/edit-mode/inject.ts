@@ -39,9 +39,25 @@ import {
   type SynchronousWebFontResolveResult,
 } from './fontRuntime';
 import { buildPrototypeDesignSystemCompatCss } from './dsOverrideCompat';
+import {
+  buildHiDesignAssetsRuntimeJs,
+  compilePrototypeResourceMarkup,
+  TRANSPARENT_1X1_GIF_DATA_URI,
+  type BuildHiDesignAssetsBridgeOptions,
+  type CompileResourceMarkupOptions,
+  type PreInlinedResourceEntry,
+  type SandboxRenderProfile,
+} from './resourceRuntime';
 
 export {
+  buildHiDesignAssetsRuntimeJs,
   buildPrototypeDesignSystemCompatCss,
+  compilePrototypeResourceMarkup,
+  TRANSPARENT_1X1_GIF_DATA_URI,
+  type BuildHiDesignAssetsBridgeOptions,
+  type CompileResourceMarkupOptions,
+  type PreInlinedResourceEntry,
+  type SandboxRenderProfile,
   buildRuntimeDynamicWebFontLoaderJs,
   bumpSynchronousWebFontCacheEpoch,
   CURATED_GOOGLE_FONT_MAP,
@@ -99,6 +115,12 @@ export interface InjectPreviewRuntimeOptions {
   designSystemOverride?: boolean;
   /** Disable browser RAM synchronous base64 `@font-face` inlining (e.g. for downloadable standalone HTML bundle exports) */
   disableSyncFontInlining?: boolean;
+  /** 4-tier sandbox rendering profile ('live' | 'flow' | 'thumbnail' | 'pdf'); flow/thumbnail/pdf auto-mute audio & static-degrade video/sprites/motion */
+  renderProfile?: SandboxRenderProfile;
+  /** Optional version-pinned `res://... -> sha256` lock for historical snapshots & pinned shares */
+  resourceLock?: Record<string, string>;
+  /** Optional synchronously pre-resolved `res://...` entries (e.g. `<24KB` SVGs in RAM or offline exports) */
+  resourceInlineMap?: Readonly<Record<string, PreInlinedResourceEntry>>;
 }
 
 export const ALLOWED_PROTOTYPE_FONT_STYLE_ORIGINS: readonly string[] = [
@@ -4594,6 +4616,9 @@ export function injectPreviewBridgesWithHooks(
     allowExternalAssets = false,
     designSystemOverride = false,
     disableSyncFontInlining = false,
+    renderProfile = 'live',
+    resourceLock,
+    resourceInlineMap,
   } = options;
 
   // Backward compatibility: legacy `stateMode: 'dark'` maps to view state 'populated' + themePolarity 'dark'
@@ -4604,9 +4629,16 @@ export function injectPreviewBridgesWithHooks(
   const resolvedThemePolarity =
     themePolarity ?? (stateMode === 'dark' ? 'dark' : undefined);
 
-  // Strip <base> / <meta http-equiv="refresh">, hoist misplaced CSS @import rules, and make external font CDNs non-blocking ONLY outside raw <script>/<style>/<textarea>/comments
-  const cleanedHtml = hoistCssImportsInHtmlStyles(
-    rewriteHtmlScriptsForSandboxLocation(sanitizePrototypeMarkupOutsideRaw(rawHtml))
+  // Strip <base> / <meta http-equiv="refresh">, hoist misplaced CSS @import rules, compile res:// zero-race placeholders/inline vectors, and make external font CDNs non-blocking ONLY outside raw <script>/<style>/<textarea>/comments
+  const cleanedHtml = compilePrototypeResourceMarkup(
+    hoistCssImportsInHtmlStyles(
+      rewriteHtmlScriptsForSandboxLocation(sanitizePrototypeMarkupOutsideRaw(rawHtml))
+    ),
+    {
+      renderProfile,
+      effectiveTheme,
+      resourceInlineMap,
+    }
   );
   let html = alreadyStamped ? cleanedHtml : stampSourceIds(cleanedHtml);
   const initialStateIsNative = hasNativeViewStateSupportInMarkup(html, normalizedState);
@@ -4671,9 +4703,15 @@ export function injectPreviewBridgesWithHooks(
     shouldAwaitInitialFonts,
     autoFontResolution.aliases
   );
+  const assetsRuntimeScriptTag = `<script data-od-sandbox-shim id="hidesign-assets-bridge">\n${buildHiDesignAssetsRuntimeJs({
+    renderProfile,
+    parentOrigin,
+    resourceLock,
+    resourceInlineMap,
+  })}\n</script>`;
   const preAuthorScripts = manualEditHooks
-    ? `${preAuthorBootstrap}\n${manualEditHooks.buildManualEditKeyboardGuard()}`
-    : preAuthorBootstrap;
+    ? `${assetsRuntimeScriptTag}\n${preAuthorBootstrap}\n${manualEditHooks.buildManualEditKeyboardGuard()}`
+    : `${assetsRuntimeScriptTag}\n${preAuthorBootstrap}`;
   const fallbackForcedPolarity =
     resolvedThemePolarity === 'dark' || resolvedThemePolarity === 'light'
       ? resolvedThemePolarity
@@ -5060,7 +5098,7 @@ export function prepareStreamingPreviewHtml(partialHtml: string): string {
     })
     .join('');
 
-  return cleaned;
+  return compilePrototypeResourceMarkup(cleaned, { renderProfile: 'live' });
 }
 
 /**
@@ -5082,6 +5120,8 @@ export function buildStreamingPreviewShellHtml(
     parentOrigin = '*',
     allowExternalAssets = false,
     designSystemOverride = false,
+    renderProfile = 'live',
+    resourceLock,
   } = options;
 
   const cspMetaTag = buildPrototypeSandboxCspMetaTag({ allowExternalAssets });
@@ -5188,9 +5228,15 @@ export function buildStreamingPreviewShellHtml(
   }
 
   const safeOriginJson = JSON.stringify(parentOrigin || '*');
+  const streamAssetsBridgeJs = buildHiDesignAssetsRuntimeJs({
+    renderProfile,
+    parentOrigin,
+    resourceLock,
+  });
   const receiverScript = `<script data-od-sandbox-shim id="hidesign-stream-receiver">
 (function () {
   var EXPECTED_ORIGIN = ${safeOriginJson};
+  ${streamAssetsBridgeJs}
   ${buildRuntimeDynamicWebFontLoaderJs({ initialAliases: streamFontResolution.aliases })}
   function hoistStreamImports(css) {
     if (!css || css.indexOf('@import') === -1) return css;

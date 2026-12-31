@@ -8,13 +8,19 @@ import {
   resolveRequestUser,
 } from '@hidesign/db';
 import {
-  buildBrandAssetsFontFaceCss,
   buildW3cDtcgTokensJson,
   isPrototypeDesignSystemOverridden,
   normalizeProjectScreens,
   resolveEntryScreenFilePath,
   resolveRequestUiLocale,
+  type DesignSystemLinkedResources,
 } from '@hidesign/shared';
+import {
+  buildEngineeringAssetExportPlan,
+  buildInlineExportResourceBundle,
+  loadResolvedProjectResourceClosure,
+  prefixEngineeringAssetZipEntries,
+} from '../../../../../src/lib/resourceExportCompiler';
 import {
   buildInteractiveMultiPageBundleHtml,
   buildReactAppRouter,
@@ -59,19 +65,30 @@ export async function GET(
     loadDesignSystemBundle(project.productGraph.designSystemSlug, project.workspaceId),
     listWorkspaceBrandAssets(project.workspaceId).catch(() => []),
   ]);
-  const brandFontCss = buildBrandAssetsFontFaceCss(brandAssets);
-  const runtimeTokensCss = [dsBundle.tokensCss, brandFontCss].filter(Boolean).join('\n');
   let dsHeaderLabel = formatDesignSystemCompactLabel(project.productGraph.designSystemSlug);
+  let dsLinkedResources: DesignSystemLinkedResources | undefined;
   if (dsBundle.isCustom && dsBundle.manifestJson) {
     try {
-      const parsed = JSON.parse(dsBundle.manifestJson) as { name?: string };
+      const parsed = JSON.parse(dsBundle.manifestJson) as {
+        name?: string;
+        linkedResources?: DesignSystemLinkedResources;
+      };
       if (typeof parsed.name === 'string' && parsed.name.trim()) {
         dsHeaderLabel = parsed.name.trim();
       }
+      dsLinkedResources = parsed.linkedResources;
     } catch {
       // ignore malformed manifest JSON
     }
   }
+
+  const resolvedClosure = await loadResolvedProjectResourceClosure(project, {
+    tokensCss: dsBundle.tokensCss,
+    designSystemLinkedResources: dsLinkedResources,
+  });
+  const inlineBundle = buildInlineExportResourceBundle(resolvedClosure);
+  const brandFontCss = inlineBundle.closureFontFaceCss;
+  const runtimeTokensCss = [dsBundle.tokensCss, brandFontCss].filter(Boolean).join('\n');
   const safeSlug =
     (project.slug || 'hidesign-project').replace(/[^a-zA-Z0-9._-]/g, '_') || 'hidesign-project';
 
@@ -81,7 +98,11 @@ export async function GET(
       rawHtml,
       runtimeTokensCss,
       project.productGraph.tweaks,
-      { designSystemOverride: isPrototypeDesignSystemOverridden(project) }
+      {
+        designSystemOverride: isPrototypeDesignSystemOverridden(project),
+        resourceInlineMap: inlineBundle.resourceInlineMap,
+        resourceLock: resolvedClosure.effectiveLock,
+      }
     );
     return new Response(standalone, {
       headers: {
@@ -91,13 +112,22 @@ export async function GET(
     });
   }
 
+  const engPlan = buildEngineeringAssetExportPlan(project.files, resolvedClosure);
+  const engTokensCss = [dsBundle.tokensCss, engPlan.engineeringFontFaceCss]
+    .filter(Boolean)
+    .join('\n');
+  const engProject = {
+    ...project,
+    files: engPlan.rewrittenFiles,
+  };
+
   if (format === 'react-tailwind') {
-    const rawHtml = project.files[targetFile] || Object.values(project.files)[0] || '';
+    const rawHtml = engProject.files[targetFile] || Object.values(engProject.files)[0] || '';
     const screenBase = targetFile.replace(/\.html$/i, '') || 'index';
     const tsx = buildReactTailwindComponent({
       componentName: `${project.slug}-${screenBase}`,
       html: rawHtml,
-      tokensCss: runtimeTokensCss,
+      tokensCss: engTokensCss,
       tweaks: project.productGraph.tweaks,
       designSystemSlug: project.productGraph.designSystemSlug,
       designSystemLabel: dsHeaderLabel,
@@ -118,9 +148,9 @@ export async function GET(
 
   if (format === 'nextjs-page') {
     const compiled = buildInteractiveNextJsScreen({
-      project,
+      project: engProject,
       filePath: targetFile,
-      tokensCss: runtimeTokensCss,
+      tokensCss: engTokensCss,
       designSystemLabel: dsHeaderLabel,
     });
     const screenBase = targetFile.replace(/\.html$/i, '') || 'index';
@@ -138,11 +168,14 @@ export async function GET(
   }
 
   if (format === 'nextjs-zip') {
-    const nextEntries = buildInteractiveNextJsBundle({
-      project,
-      tokensCss: runtimeTokensCss,
-      designSystemLabel: dsHeaderLabel,
-    });
+    const nextEntries: Array<{ name: string; content: string | Uint8Array }> = [
+      ...buildInteractiveNextJsBundle({
+        project: engProject,
+        tokensCss: engTokensCss,
+        designSystemLabel: dsHeaderLabel,
+      }),
+      ...prefixEngineeringAssetZipEntries(engPlan.assetZipEntries, 'nextjs'),
+    ];
     const nextZip = buildZipArchive(nextEntries, {
       deflateRaw: (raw) => new Uint8Array(deflateRawSync(raw)),
     });
@@ -156,9 +189,9 @@ export async function GET(
 
   if (format === 'vue3-sfc') {
     const compiled = buildInteractiveVue3Sfc({
-      project,
+      project: engProject,
       filePath: targetFile,
-      tokensCss: runtimeTokensCss,
+      tokensCss: engTokensCss,
       designSystemLabel: dsHeaderLabel,
       standaloneStyles: true,
     });
@@ -177,11 +210,14 @@ export async function GET(
   }
 
   if (format === 'vue3-zip') {
-    const vueEntries = buildInteractiveVue3Bundle({
-      project,
-      tokensCss: runtimeTokensCss,
-      designSystemLabel: dsHeaderLabel,
-    });
+    const vueEntries: Array<{ name: string; content: string | Uint8Array }> = [
+      ...buildInteractiveVue3Bundle({
+        project: engProject,
+        tokensCss: engTokensCss,
+        designSystemLabel: dsHeaderLabel,
+      }),
+      ...prefixEngineeringAssetZipEntries(engPlan.assetZipEntries, 'vue'),
+    ];
     const vueZip = buildZipArchive(vueEntries, {
       deflateRaw: (raw) => new Uint8Array(deflateRawSync(raw)),
     });
@@ -195,7 +231,15 @@ export async function GET(
 
   if (format === 'interactive-bundle') {
     const reqLocale = resolveRequestUiLocale(request.headers, url.searchParams.get('locale'));
-    const bundleHtml = buildInteractiveMultiPageBundleHtml(project, runtimeTokensCss, reqLocale);
+    const bundleHtml = buildInteractiveMultiPageBundleHtml(
+      project,
+      runtimeTokensCss,
+      reqLocale,
+      {
+        resourceInlineMap: inlineBundle.resourceInlineMap,
+        resourceLock: resolvedClosure.effectiveLock,
+      }
+    );
     return new Response(bundleHtml, {
       headers: {
         'Content-Type': 'text/html; charset=utf-8',
@@ -210,6 +254,8 @@ export async function GET(
       tokensCss: dsBundle.tokensCss,
       designMd: dsBundle.designMd,
       designSystemLabel: dsHeaderLabel,
+      closureResources: resolvedClosure.closureResources,
+      effectiveResourceLock: resolvedClosure.effectiveLock,
       locale: reqLocale,
     });
     const inline = url.searchParams.get('preview') === '1';
@@ -232,6 +278,9 @@ export async function GET(
       designMd: dsBundle.designMd,
       designSystemLabel: dsHeaderLabel,
       brandAssets,
+      closureResources: resolvedClosure.closureResources,
+      effectiveResourceLock: resolvedClosure.effectiveLock,
+      resourceInlineMap: inlineBundle.resourceInlineMap,
       locale: reqLocale,
     });
     if (format === 'spec-html') {
@@ -300,7 +349,7 @@ export async function GET(
     });
   }
 
-  const entries: Array<{ name: string; content: string }> = [];
+  const entries: Array<{ name: string; content: string | Uint8Array }> = [];
   const orderedFiles =
     project.productGraph.screens.length > 0
       ? project.productGraph.screens
@@ -311,10 +360,13 @@ export async function GET(
   const zipDsOverride = isPrototypeDesignSystemOverridden(project);
   for (const filePath of orderedFiles) {
     const html = project.files[filePath] || '';
+    const engHtml = engProject.files[filePath] || html;
     entries.push({
       name: filePath,
       content: buildStandaloneInlinedHtml(html, runtimeTokensCss, project.productGraph.tweaks, {
         designSystemOverride: zipDsOverride,
+        resourceInlineMap: inlineBundle.resourceInlineMap,
+        resourceLock: resolvedClosure.effectiveLock,
       }),
     });
     const baseName = filePath.replace(/\.html$/i, '') || 'screen';
@@ -322,8 +374,8 @@ export async function GET(
       name: `react/${baseName}.tsx`,
       content: buildReactTailwindComponent({
         componentName: `${project.slug}-${baseName}`,
-        html,
-        tokensCss: runtimeTokensCss,
+        html: engHtml,
+        tokensCss: engTokensCss,
         tweaks: project.productGraph.tweaks,
         designSystemSlug: project.productGraph.designSystemSlug,
         designSystemLabel: dsHeaderLabel,
@@ -334,7 +386,7 @@ export async function GET(
   if (orderedFiles.length >= 2) {
     entries.push({
       name: 'react/AppRouter.tsx',
-      content: buildReactAppRouter(project),
+      content: buildReactAppRouter(engProject),
     });
   }
   if (orderedFiles.length >= 1) {
@@ -350,15 +402,19 @@ export async function GET(
         hasMultiPageRouter: orderedFiles.length >= 2,
       }),
       ...buildInteractiveNextJsBundle({
-        project,
-        tokensCss: runtimeTokensCss,
+        project: engProject,
+        tokensCss: engTokensCss,
         designSystemLabel: dsHeaderLabel,
       }),
       ...buildInteractiveVue3Bundle({
-        project,
-        tokensCss: runtimeTokensCss,
+        project: engProject,
+        tokensCss: engTokensCss,
         designSystemLabel: dsHeaderLabel,
-      })
+      }),
+      ...prefixEngineeringAssetZipEntries(engPlan.assetZipEntries, 'nextjs'),
+      ...prefixEngineeringAssetZipEntries(engPlan.assetZipEntries, 'vue'),
+      ...prefixEngineeringAssetZipEntries(engPlan.assetZipEntries, 'react'),
+      ...engPlan.assetZipEntries
     );
   }
   if (dsBundle.designMd) entries.push({ name: 'DESIGN.md', content: dsBundle.designMd });

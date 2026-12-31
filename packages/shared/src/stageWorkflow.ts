@@ -1817,6 +1817,20 @@ export function ensureSnapshotBeforeOverwrite(
   ) {
     return versions;
   }
+  const existingLock: Record<string, string> = {};
+  if (project.resourceLock) {
+    for (const [k, v] of Object.entries(project.resourceLock)) {
+      if (existingHtml.includes(k) && typeof v === 'string' && v) {
+        existingLock[k] = v;
+      }
+    }
+  }
+  const compStampRe =
+    /data-hd-component\s*=\s*["'](res:\/\/component\/[a-zA-Z0-9._-]+)["'][^>]*?data-hd-component-sha\s*=\s*["']([a-f0-9]{16,64})["']/gi;
+  let cm: RegExpExecArray | null;
+  while ((cm = compStampRe.exec(existingHtml)) !== null) {
+    existingLock[cm[1]!] = cm[2]!;
+  }
   const backupVer: ArtifactVersionRecord = {
     id: `ver-bak-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
     projectId: project.id,
@@ -1831,6 +1845,7 @@ export function ensureSnapshotBeforeOverwrite(
         ? `Auto-backup before overwrite (${target.filePath})`
         : `覆盖前自动备份（${target.filePath}）`),
     content: existingHtml,
+    ...(Object.keys(existingLock).length > 0 ? { resourceLock: existingLock } : {}),
     createdAt: nowIso,
   };
   versions.push(actor ? stampVersionActor(backupVer, actor) : backupVer);
@@ -1861,7 +1876,7 @@ export type ProjectPatchPayload = Partial<ProjectRecord> & {
   /** Active-version map keys explicitly changed by the client (preserves concurrent teammate checkouts on other artifacts) */
   changedActiveVersionKeys?: string[];
   /** Top-level optional ProjectRecord keys explicitly cleared (`undefined`) by the client so JSON serialization never drops resets */
-  clearedProjectKeys?: Array<'stageSync' | 'activeVersionByKey'>;
+  clearedProjectKeys?: Array<'stageSync' | 'activeVersionByKey' | 'resourceLock'>;
   /** Prototype file paths added or modified by the client (preserves concurrently added/edited teammate screens) */
   updatedFilePaths?: string[];
   /** Prototype file paths explicitly deleted by the client (prevents wiping concurrently added teammate screens) */

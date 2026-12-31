@@ -24,8 +24,14 @@ import {
   type StageMode,
   type UiLocale,
   type WorkspaceBrandAssetRecord,
+  type WorkspaceResourceRecord,
 } from '@hidesign/shared';
 import type { FallbackPdfSection } from '@hidesign/agent-core';
+import type { PreInlinedResourceEntry } from '@hidesign/open-design-kit/preview-runtime';
+import {
+  buildAssetBomHtmlSection,
+  buildAssetBomMarkdownSection,
+} from './resourceExportCompiler';
 import { buildPrototypeThumbnailSrcDoc } from './thumbnailScale';
 import { buildStandaloneSketchSvgMarkup } from './sketchRasterizer';
 
@@ -34,6 +40,9 @@ export interface ProductSpecBuildOptions {
   designMd?: string;
   designSystemLabel?: string;
   brandAssets?: readonly WorkspaceBrandAssetRecord[];
+  closureResources?: readonly WorkspaceResourceRecord[];
+  effectiveResourceLock?: Record<string, string>;
+  resourceInlineMap?: Readonly<Record<string, PreInlinedResourceEntry>>;
   locale?: UiLocale;
   exportedAtIso?: string;
 }
@@ -576,6 +585,17 @@ export function buildStructuredPrdMarkdown(
   }
   lines.push('');
 
+  if (opts.closureResources && opts.closureResources.length > 0) {
+    lines.push(
+      buildAssetBomMarkdownSection(
+        opts.closureResources,
+        opts.effectiveResourceLock || project.resourceLock || {},
+        locale
+      )
+    );
+    lines.push('');
+  }
+
   return lines.join('\n');
 }
 
@@ -587,7 +607,9 @@ function buildPrintSafePrototypeSrcDoc(
   filePath: string,
   locale: UiLocale,
   brandAssets?: readonly WorkspaceBrandAssetRecord[],
-  designSystemOverride?: boolean
+  designSystemOverride?: boolean,
+  resourceInlineMap?: Readonly<Record<string, PreInlinedResourceEntry>>,
+  resourceLock?: Record<string, string>
 ): string {
   // Render inside an opaque null-origin `sandbox="allow-scripts"` iframe using the unified
   // pre-author <head> runtime parity shim + strict `connect-src 'none'` CSP (further locked down
@@ -607,6 +629,9 @@ function buildPrintSafePrototypeSrcDoc(
     locale,
     allowExternalAssets: false,
     designSystemOverride,
+    renderProfile: 'pdf',
+    resourceInlineMap,
+    resourceLock,
     extraCspOrigins: ['https://hidesign-pdf.invalid'],
     extraCss:
       'html,body{-webkit-print-color-adjust:exact!important;print-color-adjust:exact!important;}',
@@ -794,7 +819,9 @@ export function buildMergedProductSpecDocument(
           scr.filePath,
           locale,
           opts.brandAssets,
-          dsOverride
+          dsOverride,
+          opts.resourceInlineMap,
+          opts.effectiveResourceLock || project.resourceLock
         )
       );
       const darkSrcDoc = escapeSrcDocAttr(
@@ -806,7 +833,9 @@ export function buildMergedProductSpecDocument(
           scr.filePath,
           locale,
           opts.brandAssets,
-          dsOverride
+          dsOverride,
+          opts.resourceInlineMap,
+          opts.effectiveResourceLock || project.resourceLock
         )
       );
       const digest = analyzeScreenHtmlDigest(rawHtml);
@@ -1256,6 +1285,21 @@ export function buildMergedProductSpecDocument(
     <h2>${isEn ? '4. Team Comments & Design Review Summary' : '4. 批注清单与设计审查结论'}</h2>
     ${commentsRowsHtml}
   </section>
+  ${(() => {
+    const bom = buildAssetBomHtmlSection(
+      opts.closureResources || [],
+      opts.effectiveResourceLock || project.resourceLock || {},
+      locale
+    );
+    if (bom.fallbackLines.length > 0) {
+      fallbackSections.push({
+        id: 'asset-bom',
+        title: bom.title,
+        lines: bom.fallbackLines,
+      });
+    }
+    return bom.html;
+  })()}
 </body>
 </html>`;
 

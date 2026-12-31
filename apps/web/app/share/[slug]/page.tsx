@@ -55,7 +55,12 @@ import {
   type PublicProjectRecord,
   type PrototypeViewState,
   type ThemePolarity,
+  type WorkspaceResourceRecord,
 } from '@hidesign/shared';
+import {
+  attachParentResourceFetchResponder,
+  buildSynchronousResourceInlineMap,
+} from '../../../src/lib/parentResourceCache';
 import { formatDesignSystemCompactLabel } from '../../../src/lib/designSystemDisplay';
 import { HiDesignMark } from '../../../src/components/od/HiDesignMark';
 import { InfoTip } from '../../../src/components/od/InfoTip';
@@ -129,6 +134,15 @@ export default function PublicSharePage() {
   const [missingNotice, setMissingNotice] = useState<string | null>(null);
   const [tokensCss, setTokensCss] = useState('');
   const [designSystemLabel, setDesignSystemLabel] = useState('');
+  const [sharedResources, setSharedResources] = useState<WorkspaceResourceRecord[]>([]);
+  const [shareResourceToken, setShareResourceToken] = useState('');
+  const [shareResourceLock, setShareResourceLock] = useState<Record<string, string> | undefined>(
+    undefined
+  );
+  const sharedResourcesRef = useRef<WorkspaceResourceRecord[]>([]);
+  sharedResourcesRef.current = sharedResources;
+  const shareResourceTokenRef = useRef('');
+  shareResourceTokenRef.current = shareResourceToken;
   const [allowGuestComments, setAllowGuestComments] = useState(true);
   const [isPinnedSnapshot, setIsPinnedSnapshot] = useState(false);
   const [requiresPasscode, setRequiresPasscode] = useState(false);
@@ -220,6 +234,14 @@ export default function PublicSharePage() {
 
   useEffect(() => installParentWebFontCacheResponder(), []);
 
+  useEffect(() => {
+    if (!slug) return;
+    return attachParentResourceFetchResponder(() => sharedResourcesRef.current, {
+      buildBlobFetchUrl: (sha256) =>
+        `/api/share/${encodeURIComponent(slug)}/res?sha=${encodeURIComponent(sha256)}&token=${encodeURIComponent(shareResourceTokenRef.current)}`,
+    });
+  }, [slug]);
+
   // Keep unedited default guest author name aligned with active UI language
   useEffect(() => {
     setAuthor((prev) => {
@@ -279,11 +301,17 @@ export default function PublicSharePage() {
       tokensCss?: string;
       designSystemLabel?: string;
       shareMeta?: { allowComments?: boolean; isPinnedSnapshot?: boolean };
+      sharedResources?: WorkspaceResourceRecord[];
+      shareResourceToken?: string;
+      resourceLock?: Record<string, string>;
     }) => {
       const normalized = normalizeProjectScreens(json.project);
       setProject(normalized);
       setTokensCss(json.tokensCss || '');
       setDesignSystemLabel(json.designSystemLabel || '');
+      setSharedResources(Array.isArray(json.sharedResources) ? json.sharedResources : []);
+      setShareResourceToken(json.shareResourceToken || '');
+      setShareResourceLock(json.resourceLock);
       const effectiveAllowComments =
         json.shareMeta?.allowComments !== undefined
           ? Boolean(json.shareMeta.allowComments)
@@ -829,8 +857,10 @@ export default function PublicSharePage() {
       locale: localeRef.current,
       allowExternalAssets: Boolean(project.productGraph.prototypeConfig?.allowExternalAssets),
       designSystemOverride: dsOverride,
+      resourceLock: shareResourceLock,
+      resourceInlineMap: buildSynchronousResourceInlineMap(sharedResources),
     });
-  }, [project, rawHtml, tokensCss, activeFile, shareEnvRev]);
+  }, [project, rawHtml, tokensCss, activeFile, shareEnvRev, sharedResources, shareResourceLock]);
 
   const postComment = async (payload: {
     text: string;

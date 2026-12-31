@@ -7,6 +7,8 @@ export interface BlobStorageAdapter {
   readonly kind: 'local' | 's3';
   putObject(key: string, body: string | Buffer, contentType?: string): Promise<string>;
   getObject(key: string): Promise<string | null>;
+  getObjectBuffer(key: string): Promise<Buffer | null>;
+  hasObject(key: string): Promise<boolean>;
   deleteObject(key: string): Promise<void>;
 }
 
@@ -17,6 +19,8 @@ const EXTENSION_CONTENT_TYPES: Record<string, string> = {
   '.js': 'application/javascript; charset=utf-8',
   '.mjs': 'application/javascript; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
+  '.csv': 'text/csv; charset=utf-8',
+  '.excalidrawlib': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.md': 'text/markdown; charset=utf-8',
   '.txt': 'text/plain; charset=utf-8',
@@ -24,6 +28,17 @@ const EXTENSION_CONTENT_TYPES: Record<string, string> = {
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
+  '.avif': 'image/avif',
+  '.gif': 'image/gif',
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
+  '.ttf': 'font/ttf',
+  '.otf': 'font/otf',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.ogg': 'audio/ogg',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
 };
 
 export function inferBlobContentType(key: string): string {
@@ -73,6 +88,25 @@ export class LocalBlobStorage implements BlobStorageAdapter {
       return await fs.readFile(abs, 'utf8');
     } catch {
       return null;
+    }
+  }
+
+  async getObjectBuffer(key: string): Promise<Buffer | null> {
+    try {
+      const abs = this.resolveSafePath(key);
+      return await fs.readFile(abs);
+    } catch {
+      return null;
+    }
+  }
+
+  async hasObject(key: string): Promise<boolean> {
+    try {
+      const abs = this.resolveSafePath(key);
+      await fs.access(abs);
+      return true;
+    } catch {
+      return false;
     }
   }
 
@@ -176,7 +210,12 @@ export class S3BlobStorage implements BlobStorageAdapter {
     return AbortSignal.timeout(resolveS3RequestTimeoutMs(this.cfg.requestTimeoutMs));
   }
 
-  private signRequest(method: 'GET' | 'PUT' | 'DELETE', key: string, body: Buffer, contentType?: string) {
+  private signRequest(
+    method: 'GET' | 'HEAD' | 'PUT' | 'DELETE',
+    key: string,
+    body: Buffer,
+    contentType?: string
+  ) {
     const cleanKey = key
       .replace(/^\/+/, '')
       .split('/')
@@ -257,6 +296,35 @@ export class S3BlobStorage implements BlobStorageAdapter {
       throw new Error(`S3 getObject failed (${res.status})`);
     }
     return await res.text();
+  }
+
+  async getObjectBuffer(key: string): Promise<Buffer | null> {
+    const { url, headers } = this.signRequest('GET', key, Buffer.alloc(0));
+    const res = await fetch(url, {
+      method: 'GET',
+      headers,
+      signal: this.createTimeoutSignal(),
+    });
+    if (res.status === 404) return null;
+    if (!res.ok) {
+      throw new Error(`S3 getObjectBuffer failed (${res.status})`);
+    }
+    const ab = await res.arrayBuffer();
+    return Buffer.from(ab);
+  }
+
+  async hasObject(key: string): Promise<boolean> {
+    const { url, headers } = this.signRequest('HEAD', key, Buffer.alloc(0));
+    const res = await fetch(url, {
+      method: 'HEAD',
+      headers,
+      signal: this.createTimeoutSignal(),
+    });
+    if (res.status === 404) return false;
+    if (!res.ok) {
+      throw new Error(`S3 hasObject failed (${res.status})`);
+    }
+    return true;
   }
 
   async deleteObject(key: string): Promise<void> {

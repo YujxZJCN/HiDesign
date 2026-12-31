@@ -1,14 +1,19 @@
 import crypto from 'node:crypto';
 import { loadDesignSystemBundle } from '@hidesign/agent-core';
-import { listWorkspaceBrandAssets } from '@hidesign/db';
 import {
-  buildBrandAssetsFontFaceCss,
   isPrototypeDesignSystemOverridden,
   normalizeProjectScreens,
+  type DesignSystemLinkedResources,
   type ProjectRecord,
   type PublicProjectRecord,
   type PublicShareConfig,
+  type WorkspaceResourceRecord,
 } from '@hidesign/shared';
+import {
+  buildInlineExportResourceBundle,
+  createPublicShareResourceAccessToken,
+  loadResolvedProjectResourceClosure,
+} from './resourceExportCompiler';
 
 export const SHARE_UNLOCK_COOKIE_NAME = 'hidesign_share_unlock';
 export const SHARE_PASSCODE_HEADER_NAME = 'x-hidesign-share-passcode';
@@ -69,6 +74,7 @@ function resolvePublicShareFiles(project: ProjectRecord): {
   files: Record<string, string>;
   isPinnedSnapshot: boolean;
   pinnedVersionMissing?: boolean;
+  pinnedResourceLock?: Record<string, string>;
 } {
   const pinnedId = project.shareConfig?.pinnedVersionId?.trim();
   if (!pinnedId) {
@@ -83,6 +89,7 @@ function resolvePublicShareFiles(project: ProjectRecord): {
   }
   const targetVer = project.versions[targetIdx]!;
   const snapshotFiles: Record<string, string> = {};
+  const mergedLock: Record<string, string> = {};
 
   // Replay historical prototype_html snapshots up to targetIdx for screens present in the project
   for (let i = 0; i <= targetIdx; i += 1) {
@@ -90,6 +97,7 @@ function resolvePublicShareFiles(project: ProjectRecord): {
     if (v.kind === 'prototype_html' && v.filePath && typeof v.content === 'string') {
       if (v.filePath in project.files || v.filePath === targetVer.filePath) {
         snapshotFiles[v.filePath] = v.content;
+        if (v.resourceLock) Object.assign(mergedLock, v.resourceLock);
       }
     }
   }
@@ -104,18 +112,24 @@ function resolvePublicShareFiles(project: ProjectRecord): {
         typeof v.content === 'string'
       ) {
         snapshotFiles[v.filePath] = v.content;
+        if (v.resourceLock) Object.assign(mergedLock, v.resourceLock);
       }
     }
   }
 
   if (targetVer.filePath) {
     snapshotFiles[targetVer.filePath] = targetVer.content;
+    if (targetVer.resourceLock) Object.assign(mergedLock, targetVer.resourceLock);
   }
 
   if (Object.keys(snapshotFiles).length === 0) {
     return { files: {}, isPinnedSnapshot: false, pinnedVersionMissing: true };
   }
-  return { files: snapshotFiles, isPinnedSnapshot: true };
+  return {
+    files: snapshotFiles,
+    isPinnedSnapshot: true,
+    ...(Object.keys(mergedLock).length > 0 ? { pinnedResourceLock: mergedLock } : {}),
+  };
 }
 
 /**
@@ -203,39 +217,87 @@ export interface PublicShareResponseData {
   tokensCss: string;
   designSystemLabel?: string;
   shareMeta: PublicShareMeta;
+  /** Strictly minimal-closure sanitized resources (workspaceId & creator identities stripped) */
+  sharedResources?: WorkspaceResourceRecord[];
+  /** Time-bounded HMAC read-only token scoped strictly to `sharedResources` CAS SHA-256 digests */
+  shareResourceToken?: string;
+  /** Effective `res://... -> sha256` lock (pinned historical snapshot lock or active project lock) */
+  resourceLock?: Record<string, string>;
 }
 
 /**
- * Resolves the sanitized public share payload, active design system `tokensCss`,
- * and human-readable `designSystemLabel` for workspace custom design systems so the
- * public share header never exposes raw `custom-*` slugs or internal workspace IDs.
+ * Resolves the sanitized public share payload, active design system `tokensCss` (containing ONLY
+ * the project's minimal reference closure of custom fonts — never leaking unrelated workspace fonts),
+ * HMAC-scoped read-only resource access token, and human-readable `designSystemLabel`.
  */
 export async function buildPublicShareResponseData(
   project: ProjectRecord
 ): Promise<PublicShareResponseData> {
+  const { files: effectiveFiles, isPinnedSnapshot, pinnedResourceLock } =
+    resolvePublicShareFiles(project);
   let tokensCss = '';
   let designSystemLabel = '';
+  let sharedResources: WorkspaceResourceRecord[] | undefined;
+  let shareResourceToken: string | undefined;
+  let effectiveLock: Record<string, string> | undefined;
+
   try {
-    const [ds, brandAssets] = await Promise.all([
-      loadDesignSystemBundle(project.productGraph.designSystemSlug, project.workspaceId),
-      listWorkspaceBrandAssets(project.workspaceId).catch(() => []),
-    ]);
-    const brandFontCss = buildBrandAssetsFontFaceCss(brandAssets);
-    tokensCss = [ds.tokensCss, brandFontCss].filter(Boolean).join('\n');
+    const ds = await loadDesignSystemBundle(
+      project.productGraph.designSystemSlug,
+      project.workspaceId
+    );
+    let dsLinkedResources: DesignSystemLinkedResources | undefined;
     if (ds.isCustom && ds.manifestJson) {
       try {
-        const parsed = JSON.parse(ds.manifestJson) as { name?: string };
+        const parsed = JSON.parse(ds.manifestJson) as {
+          name?: string;
+          linkedResources?: DesignSystemLinkedResources;
+        };
         if (typeof parsed.name === 'string' && parsed.name.trim()) {
           designSystemLabel = parsed.name.trim();
         }
+        dsLinkedResources = parsed.linkedResources;
       } catch {
         // Ignore malformed custom manifest JSON
       }
     }
+
+    const resolvedClosure = await loadResolvedProjectResourceClosure(project, {
+      tokensCss: ds.tokensCss,
+      designSystemLinkedResources: dsLinkedResources,
+      versionResourceLock: isPinnedSnapshot ? pinnedResourceLock : project.resourceLock,
+      overrideFiles: effectiveFiles,
+    });
+    const inlineFonts = buildInlineExportResourceBundle({
+      ...resolvedClosure,
+      closureResources: resolvedClosure.closureFonts,
+    });
+    tokensCss = [ds.tokensCss, inlineFonts.closureFontFaceCss].filter(Boolean).join('\n');
+
+    const nonFontResources = resolvedClosure.closureResources.filter((r) => r.kind !== 'font');
+    if (nonFontResources.length > 0) {
+      const allowedShas = Array.from(resolvedClosure.blobsBySha.keys());
+      shareResourceToken = createPublicShareResourceAccessToken(project.shareSlug, allowedShas);
+      effectiveLock = resolvedClosure.effectiveLock;
+      sharedResources = nonFontResources.map((r) => {
+        const {
+          workspaceId: _stripWs,
+          projectId: _stripPid,
+          createdByUserId: _stripUid,
+          createdByName: _stripUname,
+          sourceFeedId: _stripFeed,
+          ...publicRes
+        } = r;
+        return {
+          ...publicRes,
+          workspaceId: '__public__',
+        };
+      });
+    }
   } catch {
     tokensCss = '';
   }
-  const { isPinnedSnapshot } = resolvePublicShareFiles(project);
+
   return {
     project: sanitizePublicProject(project),
     tokensCss,
@@ -245,6 +307,11 @@ export async function buildPublicShareResponseData(
       isPinnedSnapshot,
       ...(project.shareConfig?.expiresAt ? { expiresAt: project.shareConfig.expiresAt } : {}),
     },
+    ...(sharedResources ? { sharedResources } : {}),
+    ...(shareResourceToken ? { shareResourceToken } : {}),
+    ...(effectiveLock && Object.keys(effectiveLock).length > 0
+      ? { resourceLock: effectiveLock }
+      : {}),
   };
 }
 

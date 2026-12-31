@@ -4,6 +4,10 @@ import type { CommentMentionRecord } from './collabCrdt';
 import type { DesignSystemSourceMeta } from './designSystemTaxonomy';
 import type { UiLocale } from './i18nRuntime';
 import type {
+  DesignSystemLinkedResources,
+  ResourceLicenseType,
+} from './resourceLibrary';
+import type {
   SketchArrowhead,
   SketchFillStyle,
   SketchFontFamilyPreset,
@@ -348,6 +352,14 @@ export interface DesignTweaks {
   radiusPx?: number;
   densityScale: number;
   fontMood: 'design-system' | 'sans' | 'editorial' | 'mono' | 'rounded' | 'artistic';
+  /** Optional custom font family selected from the Workspace Resource Library for headings/display */
+  customFontDisplay?: string;
+  /** Optional canonical `res://font/...` URI for `customFontDisplay` */
+  customFontDisplayUri?: string;
+  /** Optional custom font family selected from the Workspace Resource Library for body copy */
+  customFontBody?: string;
+  /** Optional canonical `res://font/...` URI for `customFontBody` */
+  customFontBodyUri?: string;
   /** Legacy dark mode flag retained for backward compatibility with persisted projects */
   darkMode: boolean;
   /** Orthogonal theme polarity: 'auto' (follow Design System), 'light', or 'dark' */
@@ -371,6 +383,10 @@ export interface ProductGraph {
   designSystemSlug: string;
   /** True when the user or Agent explicitly chose/locked a design system (false/omitted for default placeholder 'claude') */
   designSystemLocked?: boolean;
+  /** Optional mounted Brand Kit ID / slug from the Workspace Resource Library */
+  brandKitId?: string;
+  /** Optional supplemental single-resource `res://...` bindings mounted onto this project */
+  boundResourceUris?: string[];
   wireframeTemplateSlug: string;
   /** Orthogonal Sketch device (auto | desktop | mobile) & screen layout (auto | single | multi-flow) */
   wireframeConfig?: WireframeLayoutConfig;
@@ -412,6 +428,8 @@ export interface ArtifactVersionRecord {
   groupId?: string;
   /** Optional human label for a coordinated multi-page snapshot group */
   groupLabel?: string;
+  /** Lightweight `res://... -> sha256` lock preserving exact historical asset versions for this snapshot */
+  resourceLock?: Record<string, string>;
   /** Wire-only hint set by `?lite=1` / SSR bootstrap when bulky historical `content` was stripped for lazy hydration */
   contentOmitted?: boolean;
   /** Wire-only original byte length when `contentOmitted` is true */
@@ -470,9 +488,11 @@ export interface ReferenceImageAttachment {
 
 export interface ContextChipRef {
   id: string;
-  kind: 'file' | 'design-system' | 'sketch';
+  kind: 'file' | 'design-system' | 'sketch' | 'resource' | 'brand-kit';
   label: string;
   value: string;
+  /** Optional resource category tag when `kind === 'resource'` */
+  resourceKind?: string;
 }
 
 export interface AgentToolStepRecord {
@@ -548,6 +568,8 @@ export interface ProjectRecord {
   versions: ArtifactVersionRecord[];
   /** Tracks the active baseline version ID per artifact key ('sketch' or filePath e.g. 'index.html') */
   activeVersionByKey?: Record<string, string>;
+  /** Active draft `res://... -> sha256` lock preventing silent layout breakage when workspace assets update */
+  resourceLock?: Record<string, string>;
   comments: ProjectCommentRecord[];
   critiques: CritiqueItemRecord[];
   messages: ChatTurnRecord[];
@@ -773,6 +795,14 @@ export interface DesignSystemCatalogItem {
   tags?: string[];
   /** Optional provenance metadata for URL-extracted, imported, subscribed, or custom specs */
   source?: DesignSystemSourceMeta;
+  /** Explicit resource bindings (custom fonts, dual-polarity logo, icon packs, Brand Kit) */
+  linkedResources?: DesignSystemLinkedResources;
+  /** Admin/Owner official lock protecting core brand design systems from accidental edits/deletes */
+  officialLocked?: boolean;
+  /** Soft-deprecation flag hiding retired systems from new-project defaults without breaking old projects */
+  deprecated?: boolean;
+  /** Commercial license classification */
+  licenseType?: ResourceLicenseType;
 }
 
 export interface TemplateCatalogItem {
@@ -959,6 +989,10 @@ export interface CreateCustomDesignSystemRequest {
   styleMood?: 'minimal' | 'editorial' | 'bold' | 'dark' | 'soft';
   fontDisplay?: string;
   fontBody?: string;
+  linkedResources?: DesignSystemLinkedResources | null;
+  officialLocked?: boolean;
+  deprecated?: boolean;
+  licenseType?: ResourceLicenseType;
   designMd?: string;
   tokensCss?: string;
   /** Skip secondary LLM enrichment call when the caller (e.g. Idea Agent) already authored tokens & DESIGN.md */
@@ -987,6 +1021,10 @@ export interface UpdateCustomDesignSystemRequest {
   styleMood?: 'minimal' | 'editorial' | 'bold' | 'dark' | 'soft';
   fontDisplay?: string;
   fontBody?: string;
+  linkedResources?: DesignSystemLinkedResources | null;
+  officialLocked?: boolean;
+  deprecated?: boolean;
+  licenseType?: ResourceLicenseType;
   designMd?: string;
   tokensCss?: string;
 }
@@ -1422,4 +1460,5 @@ export * from './collabCrdt';
 export * from './mentions';
 export * from './ideaFeatureCopy';
 export * from './showcaseBlueprints';
+export * from './resourceLibrary';
 export * from './i18nRuntime';

@@ -18,4 +18,5 @@ export {
 export * from './source-patches';
 export * from './figmaSvg';
 export * from './codeLocator';
+export * from './resourceRuntime';
 export * from './inject';

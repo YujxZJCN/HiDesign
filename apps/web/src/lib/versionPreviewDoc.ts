@@ -10,9 +10,11 @@ import {
   type UiLocale,
 } from '@hidesign/shared';
 import {
+  buildHiDesignAssetsRuntimeJs,
   buildOpaqueOriginBrowserApiShimsJs,
   buildPrototypeSandboxCspMetaTag,
   buildRuntimeDynamicWebFontLoaderJs,
+  compilePrototypeResourceMarkup,
   hasInitialWebFontsToAwait,
   HIDESIGN_FONT_GATE_CSS,
   hoistCssImportsInHtmlStyles,
@@ -23,6 +25,7 @@ import {
   rewriteHtmlScriptsForSandboxLocation,
   stripPreInlinedCssImportsInHtmlStyles,
   stripPreInlinedCssImportsInStyleText,
+  type PreInlinedResourceEntry,
 } from '@hidesign/open-design-kit/preview-runtime';
 
 export interface VersionPreviewOptions {
@@ -35,6 +38,8 @@ export interface VersionPreviewOptions {
   locale?: UiLocale;
   allowExternalAssets?: boolean;
   parentOrigin?: string;
+  resourceLock?: Record<string, string>;
+  resourceInlineMap?: Readonly<Record<string, PreInlinedResourceEntry>>;
 }
 
 function safeInlineJson(value: unknown): string {
@@ -249,9 +254,17 @@ export function buildVersionPreviewSrcDoc(
   const activeFilePath = options?.filePath || 'index.html';
 
   // Strip navigation-hijacking tags, rewrite legacy window.location / location.search references safely,
-  // hoist misplaced CSS @import rules, and prevent slow external font CDNs from blocking render or shim init
-  let doc = hoistCssImportsInHtmlStyles(
-    rewriteHtmlScriptsForSandboxLocation(sanitizeVersionMarkupOutsideRaw(source))
+  // hoist misplaced CSS @import rules, compile res:// placeholders, and prevent slow external font CDNs from blocking render or shim init
+  const prelimTheme = getHtmlThemeAttributes(tweaks, tokensCss, overridePolarity);
+  let doc = compilePrototypeResourceMarkup(
+    hoistCssImportsInHtmlStyles(
+      rewriteHtmlScriptsForSandboxLocation(sanitizeVersionMarkupOutsideRaw(source))
+    ),
+    {
+      renderProfile: 'live',
+      effectiveTheme: prelimTheme.effectivePolarity,
+      resourceInlineMap: options?.resourceInlineMap,
+    }
   );
   const initialStateIsNative = hasNativeVersionStateInMarkup(doc, initialViewState);
 
@@ -427,11 +440,18 @@ html[data-hidesign-state="error"][data-hidesign-state-native="false"] #hidesign-
     hoistCssImportsInStyleText(escapeVersionCssStyleClose(tokensCss || '')),
     syncWebFonts?.inlinedHrefs
   );
+  const versionAssetsBridgeTag = `<script data-hidesign-vdiff-assets-bridge id="hidesign-assets-bridge">\n${buildHiDesignAssetsRuntimeJs({
+    renderProfile: 'live',
+    parentOrigin: options?.parentOrigin,
+    resourceLock: options?.resourceLock,
+    resourceInlineMap: options?.resourceInlineMap,
+  })}\n</script>`;
   const baseTokensBlock = [
     cspMetaTag,
     autoWebFontLink,
     syncWebFonts?.styleTagsHtml || '',
     `<style id="hidesign-version-tokens">\n${safeVersionTokensCss}\n:root { --ink: var(--fg, #141413); --radius: var(--radius-md, 6px); --font: var(--font-body); --font-sans: var(--font-body); --font-heading: var(--font-display); --mono: var(--font-mono); }\n${HIDESIGN_FONT_GATE_CSS}\n</style>`,
+    versionAssetsBridgeTag,
   ]
     .filter(Boolean)
     .join('\n');

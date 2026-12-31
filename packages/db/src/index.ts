@@ -14,4 +14,6 @@ export * from './mailer';
 export * from './passwordReset';
 export * from './notifications';
 export * from './brandAssets';
+export * from './resourceParsers';
+export * from './resources';
 export * from './personalAccessTokens';

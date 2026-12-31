@@ -946,6 +946,21 @@ const ZH_TO_EN_PATTERNS: readonly PatternRule[] = [
   [/^MCP 远程写回\s*\((.+)\)$/, (_m, fp) => `MCP remote sync (${fp})`],
   [/^MCP 节点修补\s*\((.+)\)$/, (_m, id) => `MCP element patch (${id})`],
 
+  // --- Unified Design Resource Library Dynamic Rules ---
+  [
+    /^每个工作空间最多保存\s*(\d+)\s*项设计资源$/,
+    (_m, n) => `Each workspace can store up to ${pluralEn(n, 'design resource')}`,
+  ],
+  [
+    /^该资源正被\s*(\d+)\s*个项目引用，为防止历史页面与分享链接裂图，请改为标记「已废弃」$/,
+    (_m, n) =>
+      `This resource is referenced by ${pluralEn(n, 'project')}. Mark it as "Deprecated" instead to avoid breaking existing pages and share links.`,
+  ],
+  [
+    /^订阅源标识\s*"(.+?)"\s*已被其他工作空间占用$/,
+    (_m, slug) => `Feed slug "${slug}" is already in use by another workspace`,
+  ],
+
   // --- Broad Catch-All Suffix / Prefix Rules (MUST stay last so specific rules are never shadowed) ---
   [/^移除\s+(.+)$/, (_m, m) => `Remove ${trSub(m)}`],
   [/^(.+?)规范$/, (_m, p) => {

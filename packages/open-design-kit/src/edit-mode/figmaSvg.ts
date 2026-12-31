@@ -266,15 +266,61 @@ function sanitizeSvgMarkupFragment(raw: string): string {
   return out;
 }
 
+function tryDecodeSvgFromImgSource(
+  rawSrc: string,
+  resourceVectorLookup?: Readonly<Record<string, string>>
+): string | null {
+  const trimmed = (rawSrc || '').trim();
+  if (!trimmed) return null;
+
+  if (resourceVectorLookup && resourceVectorLookup[trimmed]) {
+    const candidate = resourceVectorLookup[trimmed]!.trim();
+    if (/<svg\b/i.test(candidate)) return candidate;
+  }
+
+  const dataSvgMatch = /^data:image\/svg\+xml(?:;charset=[^;,]+)?(;base64)?,([\s\S]+)$/i.exec(
+    trimmed
+  );
+  if (!dataSvgMatch) return null;
+  const isBase64 = Boolean(dataSvgMatch[1]);
+  const payload = dataSvgMatch[2] || '';
+  try {
+    if (isBase64) {
+      if (typeof Buffer !== 'undefined') {
+        const txt = Buffer.from(payload.replace(/\s+/g, ''), 'base64').toString('utf8');
+        return /<svg\b/i.test(txt) ? txt : null;
+      }
+      if (typeof atob === 'function') {
+        const bin = atob(payload.replace(/\s+/g, ''));
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+        const txt = new TextDecoder().decode(bytes);
+        return /<svg\b/i.test(txt) ? txt : null;
+      }
+    } else {
+      const txt = decodeURIComponent(payload);
+      return /<svg\b/i.test(txt) ? txt : null;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 /**
  * Converts a `ManualEditTarget` (plus optional pending inline style edits) into a self-contained,
  * inline-styled `<svg>` vector snippet ready to paste directly (`⌘V` / `Ctrl+V`) into Figma as
  * editable vector frames, rectangles, embedded SVG icons, images, and text layers.
+ *
+ * When `target` is an `<img>` referencing `res://vector/*`, `res://icon/*` (resolved via
+ * `resourceVectorLookup`), or an inline `data:image/svg+xml` URI, automatically strips the `<img>`
+ * bitmap shell and expands it into true editable `<svg>` vector paths for Figma.
  */
 export function buildFigmaPasteableSvgFromTarget(
   target: ManualEditTarget,
   overrideStyles?: Partial<ManualEditStyles>,
-  tokenValues?: Record<string, string>
+  tokenValues?: Record<string, string>,
+  resourceVectorLookup?: Readonly<Record<string, string>>
 ): string {
   const cs = target.computedSummary;
   const merged = {
@@ -424,21 +470,47 @@ export function buildFigmaPasteableSvgFromTarget(
     );
   }
 
-  // 2. Image content (`<img>`)
-  const imgSrc = target.fields?.src;
-  const safeImgSrc = imgSrc && !isDangerousSvgUri(imgSrc) ? imgSrc : '';
+  // 2. Image content (`<img>`) — expand `res://vector/*`, `res://icon/*`, or `data:image/svg+xml` into true editable `<svg>` vector paths!
+  const hdResMatch = /\bdata-hd-res\s*=\s*(?:"(res:\/\/[^"]+)"|'(res:\/\/[^']+)')/i.exec(
+    target.outerHtml || ''
+  );
+  const rawCandidateSrc = hdResMatch?.[1] || hdResMatch?.[2] || target.fields?.src || '';
+  const safeImgSrc = rawCandidateSrc && !isDangerousSvgUri(rawCandidateSrc) ? rawCandidateSrc : '';
   if ((target.kind === 'image' || target.tagName.toLowerCase() === 'img') && safeImgSrc) {
-    const clipId = `figma-clip-${escapeXml(target.id.replace(/[^a-zA-Z0-9_-]/g, '')) || 'img'}`;
-    if (radius > 0) {
-      layers.unshift(
-        `    <defs><clipPath id="${clipId}"><rect x="0" y="0" width="${width}" height="${height}" rx="${radius}" ry="${radius}" /></clipPath></defs>`
+    const vectorSvg = tryDecodeSvgFromImgSource(safeImgSrc, resourceVectorLookup);
+    if (vectorSvg) {
+      const openM = /<svg\b([^>]*)>([\s\S]*?)<\/svg\s*>/i.exec(vectorSvg);
+      if (openM) {
+        const vbM = /\bviewBox\s*=\s*(?:"([^"]+)"|'([^']+)')/i.exec(openM[1] || '');
+        const vb = vbM?.[1] || vbM?.[2] || `0 0 ${width} ${height}`;
+        const innerVectorPaths = sanitizeSvgMarkupFragment(openM[2] || '').replace(
+          /currentColor/g,
+          textColor
+        );
+        if (!hasBg && !hasBorder) {
+          return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="${escapeXml(
+            vb
+          )}" fill="none">${innerVectorPaths}</svg>`;
+        }
+        layers.push(
+          `    <svg x="0" y="0" width="${width}" height="${height}" viewBox="${escapeXml(
+            vb
+          )}" fill="none">${innerVectorPaths}</svg>`
+        );
+      }
+    } else {
+      const clipId = `figma-clip-${escapeXml(target.id.replace(/[^a-zA-Z0-9_-]/g, '')) || 'img'}`;
+      if (radius > 0) {
+        layers.unshift(
+          `    <defs><clipPath id="${clipId}"><rect x="0" y="0" width="${width}" height="${height}" rx="${radius}" ry="${radius}" /></clipPath></defs>`
+        );
+      }
+      layers.push(
+        `    <image href="${escapeXml(safeImgSrc)}" x="0" y="0" width="${width}" height="${height}" preserveAspectRatio="xMidYMid slice"${
+          radius > 0 ? ` clip-path="url(#${clipId})"` : ''
+        } />`
       );
     }
-    layers.push(
-      `    <image href="${escapeXml(safeImgSrc)}" x="0" y="0" width="${width}" height="${height}" preserveAspectRatio="xMidYMid slice"${
-        radius > 0 ? ` clip-path="url(#${clipId})"` : ''
-      } />`
-    );
   }
 
   // 3. Embedded child `<svg>` icon if present inside outerHtml (e.g., icon button / badge)
