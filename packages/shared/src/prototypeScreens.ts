@@ -10,6 +10,7 @@ import type {
 } from './index';
 import { lintPrototypeAntiSlop, type AntiSlopFinding } from './antiSlopLint';
 import type { UiLocale } from './i18n';
+import { extractExpandedComponentStamps } from './resourceLibrary';
 import { resolveWireframeConfig } from './wireframeConfig';
 
 const EXTERNAL_OR_NON_PAGE_RE = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
@@ -860,6 +861,17 @@ export function deleteScreenFromProject(
           ? `${titleHint} · ${filePath}`
           : filePath;
       const actorName = opts?.actor?.userName?.trim().slice(0, 80);
+      const existingLock: Record<string, string> = {};
+      if (normalized.resourceLock) {
+        for (const [k, v] of Object.entries(normalized.resourceLock)) {
+          if (existingHtml.includes(k) && typeof v === 'string' && v) {
+            existingLock[k] = v;
+          }
+        }
+      }
+      for (const stamp of extractExpandedComponentStamps(existingHtml)) {
+        existingLock[stamp.uri] = stamp.sha256;
+      }
       nextVersions = [
         ...nextVersions,
         {
@@ -875,6 +887,7 @@ export function deleteScreenFromProject(
               ? `Auto-backup before screen delete (${labelTarget})`
               : `删除页面前自动备份（${labelTarget}）`,
           content: existingHtml,
+          ...(Object.keys(existingLock).length > 0 ? { resourceLock: existingLock } : {}),
           createdAt: new Date().toISOString(),
           ...(opts?.actor?.userId ? { createdByUserId: opts.actor.userId } : {}),
           ...(actorName ? { createdByName: actorName } : {}),

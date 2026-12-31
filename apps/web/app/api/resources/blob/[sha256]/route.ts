@@ -32,6 +32,7 @@ export async function GET(
     const wsResources = await listWorkspaceResources({
       workspaceId: user.workspaceId,
       projectId,
+      includeAllProjectScoped: !projectId,
     });
 
     const authorized = wsResources.some(

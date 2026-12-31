@@ -18,6 +18,7 @@ import {
 import {
   buildEngineeringAssetExportPlan,
   buildInlineExportResourceBundle,
+  loadProjectArchiveResourceBundle,
   loadResolvedProjectResourceClosure,
   prefixEngineeringAssetZipEntries,
 } from '../../../../../src/lib/resourceExportCompiler';
@@ -321,26 +322,33 @@ export async function GET(
     });
   }
 
-  if (format === 'hidesign-json') {
-    let customDesignSystem = undefined;
-    if (dsBundle.isCustom) {
-      const storedCustom = await getCustomDsRecord(
-        project.productGraph.designSystemSlug,
-        project.workspaceId
-      );
-      if (storedCustom) {
-        customDesignSystem = {
+  const buildFullProjectArchiveJson = async (): Promise<string> => {
+    const [storedCustom, resourceBundle] = await Promise.all([
+      dsBundle.isCustom
+        ? getCustomDsRecord(project.productGraph.designSystemSlug, project.workspaceId)
+        : Promise.resolve(null),
+      loadProjectArchiveResourceBundle(project, {
+        tokensCss: dsBundle.tokensCss,
+        designSystemLinkedResources: dsLinkedResources,
+      }),
+    ]);
+    const customDesignSystem = storedCustom
+      ? {
           slug: storedCustom.slug,
           manifest: storedCustom.manifest,
           designMd: storedCustom.designMd,
           tokensCss: storedCustom.tokensCss,
           componentsHtml: storedCustom.componentsHtml,
-        };
-      }
-    }
-    const archiveJson = buildHiDesignProjectArchiveJson(project, {
+        }
+      : undefined;
+    return buildHiDesignProjectArchiveJson(project, {
       customDesignSystem,
+      resourceBundle,
     });
+  };
+
+  if (format === 'hidesign-json') {
+    const archiveJson = await buildFullProjectArchiveJson();
     return new Response(archiveJson, {
       headers: {
         'Content-Type': 'application/json; charset=utf-8',
@@ -436,6 +444,10 @@ export async function GET(
   entries.push({
     name: 'sketch.excalidraw.json',
     content: project.sketchSceneJson || '{}',
+  });
+  entries.push({
+    name: 'project.hidesign.json',
+    content: await buildFullProjectArchiveJson(),
   });
   entries.push({
     name: 'hidesign-handoff.mcp.json',

@@ -4983,12 +4983,18 @@ export const OpenDesignApp: React.FC<{
         const json = (await res.json().catch(() => ({}))) as {
           project?: ProjectRecord;
           importedCustomDesignSystem?: string;
+          restoredResourceCount?: number;
+          reusedResourceCount?: number;
+          restoredBrandKitId?: string;
           error?: string;
         };
         if (res.ok && json.project) {
-          if (json.importedCustomDesignSystem) {
-            await refreshCatalog().catch(() => undefined);
-          }
+          await Promise.all([
+            json.importedCustomDesignSystem
+              ? refreshCatalog().catch(() => undefined)
+              : Promise.resolve(),
+            refreshWorkspaceResources(json.project.id).catch(() => undefined),
+          ]);
           const structSeq = ++projectListStructureSeqRef.current;
           locallyAddedAtSeqByProjectRef.current.set(json.project.id, structSeq);
           locallyDeletedAtSeqByProjectRef.current.delete(json.project.id);
@@ -5015,6 +5021,7 @@ export const OpenDesignApp: React.FC<{
       notify,
       openProjectTab,
       refreshCatalog,
+      refreshWorkspaceResources,
       updateProjectsState,
     ]
   );

@@ -11,6 +11,7 @@ import {
   resolveWorkspaceResourceByUri,
   WORKSPACE_ROLE_RANK,
   type AudioTriggerTag,
+  type HiDesignEmbeddedResourceBundle,
   type ResourceLicenseType,
   type SpriteAnimationRange,
   type WorkspaceBrandKitRecord,
@@ -715,6 +716,8 @@ export interface ListWorkspaceResourcesOptions {
   projectId?: string | null;
   /** When true, returns ONLY L1 temporary resources scoped to `projectId` */
   onlyProjectTemp?: boolean;
+  /** When true, returns all L2 workspace shared resources AND all L1 project-scoped resources in `workspaceId` */
+  includeAllProjectScoped?: boolean;
   /** Filter by specific resource kind */
   kind?: WorkspaceResourceKind;
   /** Include soft-deprecated resources (defaults to true for management views, false when `excludeDeprecated` is true) */
@@ -884,6 +887,8 @@ export async function listWorkspaceResources(
   if (options.onlyProjectTemp) {
     const pid = (options.projectId || '').trim();
     items = pid ? items.filter((r) => r.projectId === pid) : [];
+  } else if (options.includeAllProjectScoped) {
+    // Keep all L2 shared and L1 project-scoped resources belonging to `ws`
   } else if (options.projectId) {
     const pid = options.projectId.trim();
     items = items.filter((r) => !r.projectId || r.projectId === pid);
@@ -2280,4 +2285,594 @@ export async function deleteResourcesByWorkspace(workspaceId: string): Promise<n
     await releaseCasBlobs(shasToRelease);
   }
   return existing.length;
+}
+
+export interface RestoreArchivedResourceBundleOptions {
+  workspaceId?: string;
+  targetProjectId: string;
+  bundle: HiDesignEmbeddedResourceBundle;
+  canWriteDesignSystem: boolean;
+  targetDesignSystemSlug?: string;
+  archivedDesignSystemSlug?: string;
+  actor?: ResourceActorContext;
+}
+
+export interface RestoreArchivedResourceBundleResult {
+  uriRewriteMap: Record<string, string>;
+  iconPackSlugRewriteMap: Record<string, string>;
+  shaRewriteMap: Record<string, string>;
+  restoredBrandKitId?: string;
+  downgradedBrandKitUris?: string[];
+  restoredResourceCount: number;
+  reusedResourceCount: number;
+}
+
+function escapeReForUri(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function rewriteResourceUrisInText(
+  text: string,
+  uriRewriteMap: Record<string, string>,
+  iconPackSlugRewriteMap: Record<string, string>
+): string {
+  if (!text) return text;
+  let out = text;
+  const entries = Object.entries(uriRewriteMap).sort((a, b) => b[0].length - a[0].length);
+  for (const [oldUri, newUri] of entries) {
+    if (oldUri !== newUri && out.includes(oldUri)) {
+      out = out.split(oldUri).join(newUri);
+    }
+  }
+  for (const [oldPackSlug, newPackSlug] of Object.entries(iconPackSlugRewriteMap)) {
+    if (oldPackSlug === newPackSlug) continue;
+    const prefixRe = new RegExp(`res://icon/${escapeReForUri(oldPackSlug)}/`, 'gi');
+    out = out.replace(prefixRe, `res://icon/${newPackSlug}/`);
+  }
+  return out;
+}
+
+function rewriteSingleResourceUri(
+  uri: string,
+  uriRewriteMap: Record<string, string>,
+  iconPackSlugRewriteMap: Record<string, string>
+): string {
+  const trimmed = (uri || '').trim();
+  if (!trimmed) return trimmed;
+  if (uriRewriteMap[trimmed]) return uriRewriteMap[trimmed]!;
+  const lower = trimmed.toLowerCase();
+  const ciHit = Object.entries(uriRewriteMap).find(([k]) => k.toLowerCase() === lower);
+  if (ciHit) return ciHit[1];
+  for (const [oldPackSlug, newPackSlug] of Object.entries(iconPackSlugRewriteMap)) {
+    const prefix = `res://icon/${oldPackSlug}/`;
+    if (lower.startsWith(prefix.toLowerCase())) {
+      return `res://icon/${newPackSlug}/${trimmed.slice(prefix.length)}`;
+    }
+  }
+  return trimmed;
+}
+
+/**
+ * Restores a `.hidesign.json` minimal-closure `resourceBundle` (CAS binary blobs, 15-kind resources,
+ * and optional Brand Kit) into `workspaceId`:
+ * - Automatically deduplicates by `sha256` (+ `darkVariantSha256` & font family) against existing L2 shared resources;
+ * - Resolves same-`kind+slug` but different-content collisions by disambiguating the imported slug and returning `uriRewriteMap`;
+ * - Falls back to project-private `projectId = targetProjectId` scope when `!canWriteDesignSystem` (or when originally `projectScoped`).
+ */
+export async function restoreArchivedResourceBundle(
+  opts: RestoreArchivedResourceBundleOptions
+): Promise<RestoreArchivedResourceBundleResult> {
+  const ws = (opts.workspaceId || '').trim() || DEFAULT_WORKSPACE_ID;
+  const targetProjectId = opts.targetProjectId.trim();
+  const uriRewriteMap: Record<string, string> = {};
+  const iconPackSlugRewriteMap: Record<string, string> = {};
+  const shaRewriteMap: Record<string, string> = {};
+  let restoredResourceCount = 0;
+  let reusedResourceCount = 0;
+
+  if (!opts.bundle || typeof opts.bundle !== 'object') {
+    return {
+      uriRewriteMap,
+      iconPackSlugRewriteMap,
+      shaRewriteMap,
+      restoredResourceCount: 0,
+      reusedResourceCount: 0,
+    };
+  }
+
+  // 1. Decode & cryptographically verify every embedded CAS blob against its claimed SHA-256
+  const verifiedBlobsBySha = new Map<string, { buffer: Buffer; mimeType: string }>();
+  for (const rawBlob of opts.bundle.blobs || []) {
+    if (!rawBlob || typeof rawBlob !== 'object') continue;
+    const claimedSha = String(rawBlob.sha256 || '').trim().toLowerCase();
+    if (!/^[a-f0-9]{64}$/.test(claimedSha) || typeof rawBlob.base64 !== 'string') continue;
+    const buf = Buffer.from(rawBlob.base64.replace(/\s+/g, ''), 'base64');
+    if (buf.length === 0 || buf.length > MAX_WORKSPACE_RESOURCE_BYTES) continue;
+    if (computeSha256Hex(buf) !== claimedSha) continue;
+    verifiedBlobsBySha.set(claimedSha, {
+      buffer: buf,
+      mimeType: String(rawBlob.mimeType || 'application/octet-stream').trim(),
+    });
+  }
+
+  await ensureLegacyBrandAssetsMigrated(ws);
+  const existingAll = await listRawWorkspaceResourcesInternal(ws);
+  const existingShared: WorkspaceResourceRecord[] = existingAll.filter((r) => !r.projectId);
+  const usedSharedUris = new Set(existingShared.map((r) => r.uri.toLowerCase()));
+  const usedProjectUris = new Set(
+    existingAll
+      .filter((r) => r.projectId === targetProjectId)
+      .map((r) => r.uri.toLowerCase())
+  );
+  let totalWorkspaceCount = existingAll.length;
+
+  const rawResources = Array.isArray(opts.bundle.resources) ? opts.bundle.resources : [];
+  const compositeKinds = new Set<WorkspaceResourceKind>(['dataset', 'component', 'template']);
+  const orderedResources = [
+    ...rawResources.filter((r) => r && !compositeKinds.has(r.kind)),
+    ...rawResources.filter((r) => r && compositeKinds.has(r.kind)),
+  ];
+
+  for (const archRes of orderedResources) {
+    if (!archRes || !isWorkspaceResourceKind(archRes.kind)) continue;
+    const origSha = String(archRes.sha256 || '').trim().toLowerCase();
+    const primaryBlob = verifiedBlobsBySha.get(origSha);
+    if (!primaryBlob) continue;
+
+    let workingBuffer = primaryBlob.buffer;
+    if (
+      compositeKinds.has(archRes.kind) &&
+      (Object.keys(uriRewriteMap).length > 0 || Object.keys(iconPackSlugRewriteMap).length > 0)
+    ) {
+      const origText = workingBuffer.toString('utf8');
+      const nextText = rewriteResourceUrisInText(
+        origText,
+        uriRewriteMap,
+        iconPackSlugRewriteMap
+      );
+      if (nextText !== origText) {
+        workingBuffer = Buffer.from(nextText, 'utf8');
+      }
+    }
+
+    const rawMeta = archRes.metaJson as Partial<WorkspaceResourceMeta> | undefined;
+    const fontFamily =
+      rawMeta && rawMeta.kind === 'font' && typeof rawMeta.fontFamily === 'string'
+        ? rawMeta.fontFamily
+        : undefined;
+    const fontWeight =
+      rawMeta && rawMeta.kind === 'font' && typeof rawMeta.fontWeight === 'string'
+        ? rawMeta.fontWeight
+        : undefined;
+    const fontStyle =
+      rawMeta &&
+      rawMeta.kind === 'font' &&
+      (rawMeta.fontStyle === 'normal' || rawMeta.fontStyle === 'italic')
+        ? rawMeta.fontStyle
+        : undefined;
+    const spriteConfig =
+      rawMeta && rawMeta.kind === 'spritesheet'
+        ? {
+            frameWidth: rawMeta.frameWidth,
+            frameHeight: rawMeta.frameHeight,
+            fps: rawMeta.fps,
+            animations: rawMeta.animations,
+          }
+        : undefined;
+    const audioConfig =
+      rawMeta && rawMeta.kind === 'audio'
+        ? {
+            triggerTags: rawMeta.triggerTags,
+            seamlessLoop: rawMeta.seamlessLoop,
+          }
+        : undefined;
+
+    let parsed: ReturnType<typeof parseAndValidateResourcePayload>;
+    try {
+      parsed = parseAndValidateResourcePayload({
+        kind: archRes.kind,
+        name: archRes.name || archRes.slug || archRes.kind,
+        buffer: workingBuffer,
+        mimeTypeHint: archRes.mimeType || primaryBlob.mimeType,
+        fontFamily,
+        fontWeight,
+        fontStyle,
+        autoCompressFontToWoff: false,
+        spriteConfig,
+        audioConfig,
+      });
+    } catch {
+      continue;
+    }
+
+    const finalPrimarySha = computeSha256Hex(parsed.buffer);
+    if (finalPrimarySha !== origSha) {
+      shaRewriteMap[origSha] = finalPrimarySha;
+    }
+
+    let validatedDark:
+      | {
+          buffer: Buffer;
+          mimeType: string;
+          sha256: string;
+          inlinePreviewText?: string;
+        }
+      | undefined;
+    if (archRes.darkVariantSha256) {
+      const darkBlob = verifiedBlobsBySha.get(archRes.darkVariantSha256.trim().toLowerCase());
+      if (darkBlob) {
+        try {
+          const darkHead = darkBlob.buffer.subarray(0, 512).toString('utf8');
+          if (/<svg\b/i.test(darkHead)) {
+            const darkSvg = parseVectorSvgResource(darkBlob.buffer.toString('utf8'));
+            const darkBuf = Buffer.from(darkSvg.sanitizedSvg, 'utf8');
+            validatedDark = {
+              buffer: darkBuf,
+              mimeType: 'image/svg+xml',
+              sha256: computeSha256Hex(darkBuf),
+              ...(darkBuf.length <= 24 * 1024 ? { inlinePreviewText: darkSvg.sanitizedSvg } : {}),
+            };
+          } else {
+            const raster = parseRasterImageDimensionsAndMeta(darkBlob.buffer);
+            validatedDark = {
+              buffer: darkBlob.buffer,
+              mimeType: raster.mimeType,
+              sha256: computeSha256Hex(darkBlob.buffer),
+            };
+          }
+        } catch {
+          validatedDark = undefined;
+        }
+      }
+    }
+
+    // Check SHA-256 deduplication against existing L2 shared resources in target workspace
+    const dedupCandidates = existingShared.filter((r) => {
+      if (r.deprecated || r.kind !== archRes.kind) return false;
+      if (r.sha256 !== finalPrimarySha) return false;
+      if ((r.darkVariantSha256 || '') !== (validatedDark?.sha256 || '')) return false;
+      if (
+        r.kind === 'font' &&
+        r.metaJson.kind === 'font' &&
+        parsed.metaJson.kind === 'font' &&
+        r.metaJson.fontFamily.trim().toLowerCase() !==
+          parsed.metaJson.fontFamily.trim().toLowerCase()
+      ) {
+        return false;
+      }
+      return true;
+    });
+    const matchedShared =
+      dedupCandidates.find(
+        (r) => r.slug.toLowerCase() === String(archRes.slug || '').trim().toLowerCase()
+      ) || dedupCandidates[0];
+
+    // Prepare any valid historical CAS blobs referenced by historical version locks
+    const prepareValidHistoryEntries = async (
+      excludeShas: Set<string>
+    ): Promise<WorkspaceResourceHistoryEntry[]> => {
+      const restoredHist: WorkspaceResourceHistoryEntry[] = [];
+      for (const h of archRes.history || []) {
+        if (!h || typeof h !== 'object') continue;
+        const hSha = String(h.sha256 || '').trim().toLowerCase();
+        if (!hSha || excludeShas.has(hSha)) continue;
+        const hBlob = verifiedBlobsBySha.get(hSha);
+        if (!hBlob) continue;
+        const hCas = await putCasBlob(hBlob.buffer, h.mimeType || hBlob.mimeType);
+        let hDarkSha: string | undefined;
+        let hDarkMime: string | undefined;
+        let hDarkSize: number | undefined;
+        if (h.darkVariantSha256) {
+          const hdBlob = verifiedBlobsBySha.get(h.darkVariantSha256.trim().toLowerCase());
+          if (hdBlob) {
+            const hdCas = await putCasBlob(
+              hdBlob.buffer,
+              h.darkVariantMimeType || hdBlob.mimeType
+            );
+            hDarkSha = hdCas.sha256;
+            hDarkMime = h.darkVariantMimeType || hdBlob.mimeType;
+            hDarkSize = hdCas.byteSize;
+          }
+        }
+        excludeShas.add(hCas.sha256);
+        restoredHist.push({
+          version: Math.max(1, Number(h.version || restoredHist.length + 1)),
+          sha256: hCas.sha256,
+          mimeType: h.mimeType || hBlob.mimeType,
+          byteSize: hCas.byteSize,
+          ...(hDarkSha ? { darkVariantSha256: hDarkSha } : {}),
+          ...(hDarkMime ? { darkVariantMimeType: hDarkMime } : {}),
+          ...(hDarkSize !== undefined ? { darkVariantByteSize: hDarkSize } : {}),
+          updatedAt:
+            typeof h.updatedAt === 'string' && Number.isFinite(Date.parse(h.updatedAt))
+              ? h.updatedAt
+              : new Date().toISOString(),
+        });
+      }
+      return restoredHist;
+    };
+
+    if (matchedShared) {
+      reusedResourceCount += 1;
+      if (archRes.uri && matchedShared.uri !== archRes.uri) {
+        uriRewriteMap[archRes.uri] = matchedShared.uri;
+        if (archRes.kind === 'icon-pack' && archRes.slug && matchedShared.slug !== archRes.slug) {
+          iconPackSlugRewriteMap[archRes.slug] = matchedShared.slug;
+        }
+      }
+      if (archRes.id) {
+        const idAlias = `res://${archRes.kind}/${archRes.id}`;
+        if (idAlias !== matchedShared.uri) {
+          uriRewriteMap[idAlias] = matchedShared.uri;
+        }
+      }
+      // Backfill any missing historical blobs onto matchedShared.history if needed
+      if (Array.isArray(archRes.history) && archRes.history.length > 0) {
+        const existingHistShas = new Set<string>([
+          matchedShared.sha256,
+          ...(matchedShared.history || []).map((h) => h.sha256),
+        ]);
+        const appendedHist = await prepareValidHistoryEntries(existingHistShas);
+        if (appendedHist.length > 0) {
+          const updatedHistory = [...(matchedShared.history || []), ...appendedHist];
+          matchedShared.history = updatedHistory;
+          const pgDb = getPgDb();
+          if (pgDb) {
+            await pgDb
+              .update(schema.workspaceResources)
+              .set({ historyJson: updatedHistory })
+              .where(
+                and(
+                  eq(schema.workspaceResources.id, matchedShared.id),
+                  eq(schema.workspaceResources.workspaceId, ws)
+                )
+              );
+          } else {
+            await withResourcesLock(async () => {
+              const store = await readLocalResourcesStore();
+              const target = store.resources.find(
+                (r) => r.id === matchedShared.id && (r.workspaceId || DEFAULT_WORKSPACE_ID) === ws
+              );
+              if (target) {
+                target.history = updatedHistory;
+                await writeLocalResourcesStore(store);
+              }
+            });
+          }
+        }
+      }
+      continue;
+    }
+
+    if (totalWorkspaceCount >= MAX_RESOURCES_PER_WORKSPACE) {
+      continue;
+    }
+
+    const scopedProjectId =
+      !opts.canWriteDesignSystem || archRes.projectScoped ? targetProjectId : null;
+
+    const primaryCas = await putCasBlob(parsed.buffer, parsed.mimeType);
+    let darkCas: { sha256: string; byteSize: number } | undefined;
+    if (validatedDark) {
+      darkCas = await putCasBlob(validatedDark.buffer, validatedDark.mimeType);
+    }
+    const finalMeta: WorkspaceResourceMeta =
+      darkCas && parsed.metaJson.kind === 'vector'
+        ? { ...parsed.metaJson, hasDarkVariant: true }
+        : parsed.metaJson;
+
+    const restoredHistory = await prepareValidHistoryEntries(new Set([primaryCas.sha256]));
+
+    const cleanName =
+      String(archRes.name || '')
+        .replace(/[\0-\x1f\x7f]+/g, ' ')
+        .trim()
+        .slice(0, 96) || `Resource ${archRes.kind}`;
+    const baseSlug = toResourceSlugBase(archRes.slug || cleanName, archRes.kind);
+    let slug = baseSlug;
+    let uri = buildCanonicalResourceUri(archRes.kind, slug);
+    while (
+      usedSharedUris.has(uri.toLowerCase()) ||
+      (scopedProjectId ? usedProjectUris.has(uri.toLowerCase()) : false)
+    ) {
+      slug = `${baseSlug.slice(0, 34).replace(/-+$/g, '')}-${crypto.randomBytes(2).toString('hex')}`;
+      uri = buildCanonicalResourceUri(archRes.kind, slug);
+    }
+    if (scopedProjectId) {
+      usedProjectUris.add(uri.toLowerCase());
+    } else {
+      usedSharedUris.add(uri.toLowerCase());
+    }
+
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const id = `res-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`;
+    const posterDataUrl =
+      typeof archRes.posterDataUrl === 'string' && archRes.posterDataUrl.startsWith('data:image/')
+        ? archRes.posterDataUrl.slice(0, 128 * 1024)
+        : undefined;
+    const version = Math.max(
+      1,
+      Number(archRes.version || 1),
+      restoredHistory.length > 0 ? restoredHistory.length + 1 : 1
+    );
+
+    const record: WorkspaceResourceRecord = {
+      id,
+      workspaceId: ws,
+      ...(scopedProjectId ? { projectId: scopedProjectId } : {}),
+      kind: archRes.kind,
+      name: cleanName,
+      slug,
+      uri,
+      mimeType: parsed.mimeType,
+      byteSize: primaryCas.byteSize,
+      sha256: primaryCas.sha256,
+      ...(darkCas && validatedDark
+        ? {
+            darkVariantSha256: darkCas.sha256,
+            darkVariantMimeType: validatedDark.mimeType,
+            darkVariantByteSize: darkCas.byteSize,
+            ...(validatedDark.inlinePreviewText
+              ? { darkInlinePreviewText: validatedDark.inlinePreviewText }
+              : {}),
+          }
+        : {}),
+      ...(posterDataUrl ? { posterDataUrl } : {}),
+      ...(parsed.inlinePreviewText ? { inlinePreviewText: parsed.inlinePreviewText } : {}),
+      officialLocked: false,
+      deprecated: false,
+      licenseType: normalizeResourceLicenseType(archRes.licenseType),
+      ...(typeof archRes.licenseNote === 'string' && archRes.licenseNote.trim()
+        ? { licenseNote: archRes.licenseNote.trim().slice(0, 240) }
+        : {}),
+      version,
+      ...(restoredHistory.length > 0 ? { history: restoredHistory } : {}),
+      metaJson: finalMeta,
+      ...(opts.actor?.userId ? { createdByUserId: opts.actor.userId } : {}),
+      ...(opts.actor?.userName ? { createdByName: opts.actor.userName } : {}),
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    const pgDb = getPgDb();
+    if (pgDb) {
+      await pgDb.insert(schema.workspaceResources).values({
+        id: record.id,
+        workspaceId: record.workspaceId,
+        projectId: scopedProjectId,
+        kind: record.kind,
+        name: record.name,
+        slug: record.slug,
+        uri: record.uri,
+        mimeType: record.mimeType,
+        byteSize: record.byteSize,
+        sha256: record.sha256,
+        darkVariantSha256: record.darkVariantSha256 ?? null,
+        darkVariantMimeType: record.darkVariantMimeType ?? null,
+        darkVariantByteSize: record.darkVariantByteSize ?? null,
+        posterDataUrl: record.posterDataUrl ?? null,
+        inlinePreviewText: record.inlinePreviewText ?? null,
+        darkInlinePreviewText: record.darkInlinePreviewText ?? null,
+        officialLocked: false,
+        deprecated: false,
+        licenseType: record.licenseType,
+        licenseNote: record.licenseNote ?? null,
+        sourceFeedId: null,
+        version: record.version,
+        historyJson: restoredHistory,
+        metaJson: record.metaJson,
+        createdByUserId: record.createdByUserId ?? null,
+        createdByName: record.createdByName ?? null,
+        createdAt: now,
+        updatedAt: now,
+      });
+    } else {
+      await withResourcesLock(async () => {
+        const store = await readLocalResourcesStore();
+        store.resources.unshift(record);
+        await writeLocalResourcesStore(store);
+      });
+    }
+
+    totalWorkspaceCount += 1;
+    restoredResourceCount += 1;
+    if (!scopedProjectId) {
+      existingShared.push(record);
+    }
+
+    if (archRes.uri && record.uri !== archRes.uri) {
+      uriRewriteMap[archRes.uri] = record.uri;
+      if (archRes.kind === 'icon-pack' && archRes.slug && record.slug !== archRes.slug) {
+        iconPackSlugRewriteMap[archRes.slug] = record.slug;
+      }
+    }
+    if (archRes.id) {
+      const idAlias = `res://${archRes.kind}/${archRes.id}`;
+      if (idAlias !== record.uri) {
+        uriRewriteMap[idAlias] = record.uri;
+      }
+    }
+  }
+
+  // 3. Restore or deduplicate Brand Kit
+  let restoredBrandKitId: string | undefined;
+  let downgradedBrandKitUris: string[] | undefined;
+
+  if (opts.bundle.brandKit && typeof opts.bundle.brandKit === 'object') {
+    const rawKit = opts.bundle.brandKit;
+    const mappedKitUris = Array.from(
+      new Set(
+        (rawKit.resourceUris || [])
+          .map((u) => rewriteSingleResourceUri(u, uriRewriteMap, iconPackSlugRewriteMap))
+          .filter(Boolean)
+      )
+    );
+    const rawKitDs =
+      typeof rawKit.designSystemSlug === 'string' && rawKit.designSystemSlug.trim()
+        ? rawKit.designSystemSlug.trim()
+        : undefined;
+    const kitDsSlug =
+      rawKitDs &&
+      opts.archivedDesignSystemSlug &&
+      rawKitDs.toLowerCase() === opts.archivedDesignSystemSlug.toLowerCase() &&
+      opts.targetDesignSystemSlug
+        ? opts.targetDesignSystemSlug
+        : rawKitDs;
+
+    const existingKits = await listWorkspaceBrandKits(ws);
+    const sortedMappedKey = [...mappedKitUris].sort().join('|');
+    const sharedUriSet = new Set(existingShared.map((r) => r.uri));
+    const sharedKitUris = mappedKitUris.filter((u) => sharedUriSet.has(u));
+    const projectOnlyKitUris = mappedKitUris.filter((u) => !sharedUriSet.has(u));
+
+    const matchedKits =
+      projectOnlyKitUris.length === 0
+        ? existingKits.filter((k) => {
+            if (k.deprecated) return false;
+            if ([...k.resourceUris].sort().join('|') !== sortedMappedKey) return false;
+            if ((k.designSystemSlug || '') === (kitDsSlug || '')) return true;
+            return (
+              Boolean(rawKit.name) &&
+              k.name.trim().toLowerCase() === String(rawKit.name).trim().toLowerCase()
+            );
+          })
+        : [];
+    const matchedKit =
+      matchedKits.find(
+        (k) => k.slug.toLowerCase() === String(rawKit.slug || '').trim().toLowerCase()
+      ) || matchedKits[0];
+
+    if (matchedKit) {
+      restoredBrandKitId = matchedKit.id;
+    } else if (opts.canWriteDesignSystem && sharedKitUris.length > 0) {
+      const createdKit = await upsertWorkspaceBrandKit({
+        workspaceId: ws,
+        name: rawKit.name || 'Imported Brand Kit',
+        slugHint: rawKit.slug || rawKit.name,
+        description: rawKit.description || '',
+        designSystemSlug: kitDsSlug,
+        resourceUris: sharedKitUris,
+        tags: rawKit.tags,
+        isDefault: false,
+        actor: opts.actor,
+      });
+      restoredBrandKitId = createdKit.id;
+      if (projectOnlyKitUris.length > 0) {
+        downgradedBrandKitUris = projectOnlyKitUris;
+      }
+    } else if (mappedKitUris.length > 0) {
+      downgradedBrandKitUris = mappedKitUris;
+    }
+  }
+
+  return {
+    uriRewriteMap,
+    iconPackSlugRewriteMap,
+    shaRewriteMap,
+    ...(restoredBrandKitId ? { restoredBrandKitId } : {}),
+    ...(downgradedBrandKitUris ? { downgradedBrandKitUris } : {}),
+    restoredResourceCount,
+    reusedResourceCount,
+  };
 }

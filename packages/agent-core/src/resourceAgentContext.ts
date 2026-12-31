@@ -2,6 +2,8 @@ import { getCasBlobBuffer } from '@hidesign/db';
 import {
   buildIconPackSymbolUri,
   expandComponentResourceForCanvas,
+  extractExpandedComponentStamps,
+  extractReferencedResourceUris,
   isWorkspaceResourceKind,
   resolveWorkspaceResourceByUri,
   suggestClosestResourceUris,
@@ -881,10 +883,12 @@ export function executeBindProjectResourcesTool(opts: {
   const accessible = resources.filter((r) => !r.projectId || r.projectId === project.id);
   const warnings: string[] = [];
   let appliedKit: WorkspaceBrandKitRecord | null = null;
+  const prevKitId = project.productGraph.brandKitId;
+  const prevBoundUris = [...(project.productGraph.boundResourceUris || [])];
 
   if (args.brandKitId !== undefined) {
     if (args.brandKitId === null || args.brandKitId.trim() === '') {
-      project.productGraph.brandKitId = undefined;
+      delete project.productGraph.brandKitId;
     } else {
       const kitQ = args.brandKitId.trim();
       const foundKit = brandKits.find(
@@ -936,15 +940,85 @@ export function executeBindProjectResourcesTool(opts: {
     currentSet.add(hit.resource.uri);
   }
 
+  const removedUris = new Set<string>();
+  if (Array.isArray(args.replaceResourceUris)) {
+    for (const oldUri of prevBoundUris) {
+      if (!currentSet.has(oldUri)) removedUris.add(oldUri);
+    }
+  }
   for (const rawRemove of args.removeResourceUris || []) {
     const trimmed = (rawRemove || '').trim();
     if (!trimmed) continue;
     currentSet.delete(trimmed);
+    removedUris.add(trimmed);
     const hit = resolveWorkspaceResourceByUri(trimmed, accessible);
-    if (hit) currentSet.delete(hit.resource.uri);
+    if (hit) {
+      currentSet.delete(hit.resource.uri);
+      removedUris.add(hit.resource.uri);
+    }
   }
 
-  project.productGraph.boundResourceUris = Array.from(currentSet);
+  if (prevKitId && prevKitId !== project.productGraph.brandKitId) {
+    const prevKit = brandKits.find((k) => k.id === prevKitId || k.slug === prevKitId);
+    for (const oldKitUri of prevKit?.resourceUris || []) {
+      removedUris.add(oldKitUri);
+    }
+  }
+
+  const nextBoundList = Array.from(currentSet);
+  if (nextBoundList.length > 0) {
+    project.productGraph.boundResourceUris = nextBoundList;
+  } else {
+    delete project.productGraph.boundResourceUris;
+  }
+
+  // Synchronously pin `project.resourceLock` across all 3 stages for newly mounted Brand Kit & bound resources,
+  // and prune locks of unbound URIs that are not referenced in active screen HTML or tweaks.
+  const nextLock: Record<string, string> = { ...(project.resourceLock || {}) };
+  const activeKit =
+    appliedKit ||
+    (project.productGraph.brandKitId
+      ? brandKits.find(
+          (k) =>
+            k.id === project.productGraph.brandKitId ||
+            k.slug === project.productGraph.brandKitId
+        ) || null
+      : null);
+  const activeKitUris = new Set(activeKit?.resourceUris || []);
+
+  if (removedUris.size > 0) {
+    const referencedInProject = new Set<string>();
+    for (const html of Object.values(project.files || {})) {
+      if (!html) continue;
+      for (const u of extractReferencedResourceUris(html)) referencedInProject.add(u);
+      for (const st of extractExpandedComponentStamps(html)) referencedInProject.add(st.uri);
+    }
+    if (project.productGraph.tweaks.customFontDisplayUri) {
+      referencedInProject.add(project.productGraph.tweaks.customFontDisplayUri);
+    }
+    if (project.productGraph.tweaks.customFontBodyUri) {
+      referencedInProject.add(project.productGraph.tweaks.customFontBodyUri);
+    }
+    for (const rem of removedUris) {
+      if (!currentSet.has(rem) && !activeKitUris.has(rem) && !referencedInProject.has(rem)) {
+        delete nextLock[rem];
+      }
+    }
+  }
+
+  const toLockUris = [...Array.from(activeKitUris), ...nextBoundList];
+  for (const uri of toLockUris) {
+    const hit = resolveWorkspaceResourceByUri(uri, accessible);
+    if (!hit) continue;
+    const pinned = nextLock[hit.resource.uri] || nextLock[uri] || hit.resource.sha256;
+    nextLock[hit.resource.uri] = pinned;
+  }
+
+  if (Object.keys(nextLock).length > 0) {
+    project.resourceLock = nextLock;
+  } else {
+    delete project.resourceLock;
+  }
 
   return {
     ok: true,
@@ -952,7 +1026,7 @@ export function executeBindProjectResourcesTool(opts: {
     ...(appliedKit
       ? { brandKitName: appliedKit.name, designSystemSlug: project.productGraph.designSystemSlug }
       : {}),
-    boundResourceUris: project.productGraph.boundResourceUris,
+    boundResourceUris: nextBoundList,
     ...(warnings.length > 0 ? { warnings } : {}),
   };
 }

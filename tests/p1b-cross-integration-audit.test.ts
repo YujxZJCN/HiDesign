@@ -67,6 +67,7 @@ import {
   API_BODY_LIMIT_AUTH_BYTES,
   API_BODY_LIMIT_IMPORT_BYTES,
   API_BODY_LIMIT_MULTIMODAL_BYTES,
+  API_BODY_LIMIT_RESOURCES_BYTES,
   resolveApiBodyLimitBytes,
 } from '../apps/web/src/lib/requestBodyLimit';
 // @ts-expect-error server.mjs is plain ESM JS
@@ -562,7 +563,7 @@ test('Cross-PR Audit 3: Custom entry screen Next.js/Vue 3 route uniqueness, Figm
     ['/api/mcp', 'POST', API_BODY_LIMIT_IMPORT_BYTES],
     ['/api/workspace/brand-assets', 'POST', API_BODY_LIMIT_ASSETS_BYTES],
     ['/api/workspace/brand-assets/ba-1', 'DELETE', API_BODY_LIMIT_DEFAULT_OR_CHECK()],
-    ['/api/projects/import', 'POST', API_BODY_LIMIT_MULTIMODAL_BYTES],
+    ['/api/projects/import', 'POST', API_BODY_LIMIT_RESOURCES_BYTES],
     ['/api/projects/trash', 'DELETE', API_BODY_LIMIT_MULTIMODAL_BYTES],
     ['/api/settings/pats', 'POST', API_BODY_LIMIT_AUTH_BYTES],
     ['/api/settings/pats/pat-1', 'DELETE', API_BODY_LIMIT_AUTH_BYTES],

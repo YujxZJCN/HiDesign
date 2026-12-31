@@ -11,10 +11,15 @@ import {
   buildIconPackSymbolUri,
   buildResourcesFontFaceCss,
   computeProjectResourceClosure,
+  extractExpandedComponentStamps,
+  extractReferencedResourceUris,
   inferResourceFileExtension,
   resolveWorkspaceResourceByUri,
   summarizeResourceTechSpecs,
   type DesignSystemLinkedResources,
+  type HiDesignEmbeddedCasBlob,
+  type HiDesignEmbeddedResource,
+  type HiDesignEmbeddedResourceBundle,
   type ProjectRecord,
   type WorkspaceBrandKitRecord,
   type WorkspaceResourceRecord,
@@ -201,6 +206,30 @@ export interface EngineeringAssetExportPlan {
   rewrittenFiles: Record<string, string>;
   /** Binary & JSON file entries (`public/assets/fonts/*`, `public/assets/media/*`, `public/assets/data/*`, `src/data/*`) */
   assetZipEntries: Array<{ name: string; content: string | Uint8Array }>;
+  /** Deterministic `res://...` -> `/assets/...` rewrite map for post-processing AI-transpiled components */
+  uriToPublicPath: Record<string, string>;
+}
+
+/**
+ * Rewrites `res://...` (and `brand-asset://...`) URIs inside HTML/TSX/Vue/JSON source text
+ * to their compiled `/assets/...` engineering paths (sorted longest URI first).
+ */
+export function rewriteEngineeringResourceUris(
+  text: string,
+  uriToPublicPath: Record<string, string>
+): string {
+  if (!text) return text;
+  const replacements = Object.entries(uriToPublicPath).sort(
+    (a, b) => b[0].length - a[0].length
+  );
+  if (replacements.length === 0) return text;
+  let out = text;
+  for (const [uri, pubPath] of replacements) {
+    if (out.includes(uri)) {
+      out = out.split(uri).join(pubPath);
+    }
+  }
+  return out;
 }
 
 /**
@@ -216,6 +245,7 @@ export function buildEngineeringAssetExportPlan(
 ): EngineeringAssetExportPlan {
   const assetZipEntries: Array<{ name: string; content: string | Uint8Array }> = [];
   const uriToPublicPath = new Map<string, string>();
+  const pendingDatasets: Array<{ relPath: string; rawJsonText: string }> = [];
 
   const engineeringFontFaceCss = buildResourcesFontFaceCss(resolved.closureFonts, (font) => {
     const sha = resolved.effectiveLock[font.uri] || font.sha256;
@@ -259,10 +289,7 @@ export function buildEngineeringAssetExportPlan(
     if (res.kind === 'dataset') {
       const jsonText = blob.buffer.toString('utf8');
       const relPath = `/assets/data/${res.slug}.json`;
-      assetZipEntries.push(
-        { name: `public${relPath}`, content: jsonText },
-        { name: `src/data/${res.slug}.json`, content: jsonText }
-      );
+      pendingDatasets.push({ relPath, rawJsonText: jsonText });
       uriToPublicPath.set(res.uri, relPath);
       continue;
     }
@@ -288,25 +315,305 @@ export function buildEngineeringAssetExportPlan(
     }
   }
 
-  // Rewrite `res://...` across all screen HTML files (sorted longest URI first to prevent prefix collisions)
-  const replacements = Array.from(uriToPublicPath.entries()).sort(
-    (a, b) => b[0].length - a[0].length
-  );
-  const rewrittenFiles: Record<string, string> = {};
-  for (const [fp, rawHtml] of Object.entries(files)) {
-    let out = rawHtml;
-    for (const [uri, pubPath] of replacements) {
-      if (out.includes(uri)) {
-        out = out.split(uri).join(pubPath);
+  // Also map any `brand-asset://`, ID-based `res://kind/<id>`, or case-insensitive `res://icon/...` aliases in `referencedUris`
+  for (const uri of resolved.referencedUris) {
+    if (uriToPublicPath.has(uri)) continue;
+    const match = resolveWorkspaceResourceByUri(uri, resolved.closureResources);
+    if (!match) continue;
+    if (match.iconName && match.iconSvg) {
+      const canonicalIconName =
+        (match.resource.metaJson.kind === 'icon-pack' && match.resource.metaJson.icons
+          ? Object.keys(match.resource.metaJson.icons).find(
+              (k) => k.toLowerCase() === match.iconName!.toLowerCase()
+            )
+          : undefined) || match.iconName;
+      const relPath = `/assets/icons/${match.resource.slug}/${canonicalIconName}.svg`;
+      if (!assetZipEntries.some((e) => e.name === `public${relPath}`)) {
+        assetZipEntries.push({
+          name: `public${relPath}`,
+          content: match.iconSvg,
+        });
+      }
+      uriToPublicPath.set(uri, relPath);
+    } else {
+      const targetPath = uriToPublicPath.get(match.resource.uri);
+      if (targetPath) {
+        uriToPublicPath.set(uri, targetPath);
       }
     }
-    rewrittenFiles[fp] = out;
+  }
+
+  const uriToPublicPathRecord = Object.fromEntries(uriToPublicPath.entries());
+
+  // Emit dataset JSON files with any internal `res://...` asset fields rewritten to `/assets/...`
+  for (const ds of pendingDatasets) {
+    const rewrittenJson = rewriteEngineeringResourceUris(ds.rawJsonText, uriToPublicPathRecord);
+    assetZipEntries.push(
+      { name: `public${ds.relPath}`, content: rewrittenJson },
+      { name: `src/data/${ds.relPath.split('/').pop()!}`, content: rewrittenJson }
+    );
+  }
+
+  // Rewrite `res://...` across all screen HTML files (sorted longest URI first to prevent prefix collisions)
+  const rewrittenFiles: Record<string, string> = {};
+  for (const [fp, rawHtml] of Object.entries(files)) {
+    rewrittenFiles[fp] = rewriteEngineeringResourceUris(rawHtml, uriToPublicPathRecord);
   }
 
   return {
     engineeringFontFaceCss,
     rewrittenFiles,
     assetZipEntries,
+    uriToPublicPath: uriToPublicPathRecord,
+  };
+}
+
+/**
+ * Loads the complete **Minimal Reference Closure** of resources, deduplicated CAS binary blobs
+ * (including dark-polarity variants and historical `resourceLock`-referenced versions), and any
+ * mounted `BrandKit` for portable `.hidesign.json` offline archiving and cross-workspace import.
+ */
+export async function loadProjectArchiveResourceBundle(
+  project: ProjectRecord,
+  opts?: {
+    tokensCss?: string;
+    designSystemLinkedResources?: DesignSystemLinkedResources;
+  }
+): Promise<HiDesignEmbeddedResourceBundle | undefined> {
+  const dsSlug = project.productGraph?.designSystemSlug?.trim() || '';
+  const [allResources, brandKits, customDs] = await Promise.all([
+    listWorkspaceResources({
+      workspaceId: project.workspaceId,
+      projectId: project.id,
+    }).catch(() => []),
+    listWorkspaceBrandKits(project.workspaceId).catch(() => []),
+    !opts?.designSystemLinkedResources && dsSlug
+      ? getCustomDsRecord(dsSlug, project.workspaceId).catch(() => null)
+      : Promise.resolve(null),
+  ]);
+
+  const eligible = allResources.filter(
+    (r) => !r.projectId || (project.id && r.projectId === project.id)
+  );
+  const effectiveTokensCss = opts?.tokensCss ?? customDs?.tokensCss;
+  const effectiveDsLinks =
+    opts?.designSystemLinkedResources ?? customDs?.manifest?.linkedResources;
+
+  const activeKitId = project.productGraph?.brandKitId || effectiveDsLinks?.brandKitId;
+  const matchedKit = activeKitId
+    ? brandKits.find((k) => k.id === activeKitId || k.slug === activeKitId)
+    : undefined;
+
+  if (eligible.length === 0 && !matchedKit) {
+    return undefined;
+  }
+
+  const baseClosure = computeProjectResourceClosure(project, eligible, {
+    tokensCss: effectiveTokensCss,
+    designSystemLinkedResources: effectiveDsLinks,
+    brandKits,
+  });
+
+  const collectedById = new Map<string, WorkspaceResourceRecord>();
+  const addResourceWithTransitive = (res: WorkspaceResourceRecord) => {
+    if (collectedById.has(res.id)) return;
+    collectedById.set(res.id, res);
+    if (res.metaJson.kind === 'dataset') {
+      for (const childUri of res.metaJson.referencedResourceUris || []) {
+        const hit = resolveWorkspaceResourceByUri(childUri, eligible);
+        if (hit) addResourceWithTransitive(hit.resource);
+      }
+    }
+    if (res.inlinePreviewText) {
+      for (const childUri of extractReferencedResourceUris(res.inlinePreviewText)) {
+        const hit = resolveWorkspaceResourceByUri(childUri, eligible);
+        if (hit) addResourceWithTransitive(hit.resource);
+      }
+    }
+  };
+
+  for (const res of baseClosure.resources) {
+    addResourceWithTransitive(res);
+  }
+
+  const addByUri = (rawUri: string | undefined) => {
+    if (!rawUri) return;
+    const hit = resolveWorkspaceResourceByUri(rawUri, eligible);
+    if (hit) addResourceWithTransitive(hit.resource);
+  };
+
+  // Include ALL project-bound resources (skills, checklists, glossaries, stencils, components, audio, etc.)
+  for (const boundUri of project.productGraph?.boundResourceUris || []) {
+    addByUri(boundUri);
+  }
+  // Include ALL resources in the mounted Brand Kit
+  if (matchedKit) {
+    for (const kitUri of matchedKit.resourceUris) {
+      addByUri(kitUri);
+    }
+  }
+  // Include Design System linked resources
+  if (effectiveDsLinks) {
+    addByUri(effectiveDsLinks.fontDisplayUri);
+    addByUri(effectiveDsLinks.fontBodyUri);
+    addByUri(effectiveDsLinks.fontMonoUri);
+    addByUri(effectiveDsLinks.logoUri);
+    for (const iconPackUri of effectiveDsLinks.iconPackUris || []) {
+      addByUri(iconPackUri);
+    }
+  }
+  // Include Stage 2 Sketch references if any
+  if (project.sketchSceneJson) {
+    for (const u of extractReferencedResourceUris(project.sketchSceneJson)) {
+      addByUri(u);
+    }
+  }
+  // Include live project resourceLock & expanded component stamps
+  const referencedLockedShas = new Set<string>();
+  for (const [u, sha] of Object.entries(project.resourceLock || {})) {
+    addByUri(u);
+    if (typeof sha === 'string' && sha) referencedLockedShas.add(sha.toLowerCase());
+  }
+  for (const html of Object.values(project.files || {})) {
+    for (const st of extractExpandedComponentStamps(html)) {
+      addByUri(st.uri);
+      referencedLockedShas.add(st.sha256.toLowerCase());
+    }
+  }
+  // Include historical version snapshots (`version.resourceLock` & `version.content`)
+  for (const ver of project.versions || []) {
+    for (const [u, sha] of Object.entries(ver.resourceLock || {})) {
+      addByUri(u);
+      if (typeof sha === 'string' && sha) referencedLockedShas.add(sha.toLowerCase());
+    }
+    if (typeof ver.content === 'string' && ver.content) {
+      for (const u of extractReferencedResourceUris(ver.content)) {
+        addByUri(u);
+      }
+      for (const st of extractExpandedComponentStamps(ver.content)) {
+        addByUri(st.uri);
+        referencedLockedShas.add(st.sha256.toLowerCase());
+      }
+    }
+  }
+
+  if (collectedById.size === 0 && !matchedKit) {
+    return undefined;
+  }
+
+  // Load CAS blobs and discover any transitive `res://` refs inside >24KB text blobs (`component`/`template`/`dataset`)
+  const blobsBySha = new Map<string, { buffer: Buffer; mimeType: string }>();
+  const ensureBlobLoaded = async (sha: string | undefined) => {
+    if (!sha || blobsBySha.has(sha)) return;
+    const hit = await getCasBlobBuffer(sha);
+    if (hit) {
+      blobsBySha.set(sha, { buffer: hit.buffer, mimeType: hit.mimeType });
+    }
+  };
+
+  let prevSize = -1;
+  while (collectedById.size !== prevSize) {
+    prevSize = collectedById.size;
+    const currentList = Array.from(collectedById.values());
+    await Promise.all(
+      currentList.map(async (res) => {
+        await ensureBlobLoaded(res.sha256);
+        if (res.darkVariantSha256) await ensureBlobLoaded(res.darkVariantSha256);
+        for (const h of res.history || []) {
+          if (
+            referencedLockedShas.has(h.sha256.toLowerCase()) ||
+            (h.darkVariantSha256 &&
+              referencedLockedShas.has(h.darkVariantSha256.toLowerCase()))
+          ) {
+            await ensureBlobLoaded(h.sha256);
+            if (h.darkVariantSha256) await ensureBlobLoaded(h.darkVariantSha256);
+          }
+        }
+      })
+    );
+    for (const res of currentList) {
+      if (res.kind === 'component' || res.kind === 'template' || res.kind === 'dataset') {
+        const blob = blobsBySha.get(res.sha256);
+        if (blob) {
+          for (const childUri of extractReferencedResourceUris(blob.buffer.toString('utf8'))) {
+            addByUri(childUri);
+          }
+        }
+      }
+    }
+  }
+
+  const embeddedResources: HiDesignEmbeddedResource[] = [];
+  for (const res of collectedById.values()) {
+    if (!blobsBySha.has(res.sha256)) continue;
+    const relevantHistory = (res.history || []).filter(
+      (h) =>
+        blobsBySha.has(h.sha256) &&
+        (referencedLockedShas.has(h.sha256.toLowerCase()) ||
+          Boolean(
+            h.darkVariantSha256 &&
+              referencedLockedShas.has(h.darkVariantSha256.toLowerCase())
+          ))
+    );
+    embeddedResources.push({
+      id: res.id,
+      ...(res.projectId ? { projectScoped: true } : {}),
+      kind: res.kind,
+      name: res.name,
+      slug: res.slug,
+      uri: res.uri,
+      mimeType: res.mimeType,
+      byteSize: res.byteSize,
+      sha256: res.sha256,
+      ...(res.darkVariantSha256 && blobsBySha.has(res.darkVariantSha256)
+        ? {
+            darkVariantSha256: res.darkVariantSha256,
+            darkVariantMimeType: res.darkVariantMimeType,
+            darkVariantByteSize: res.darkVariantByteSize,
+          }
+        : {}),
+      ...(res.posterDataUrl ? { posterDataUrl: res.posterDataUrl } : {}),
+      licenseType: res.licenseType,
+      ...(res.licenseNote ? { licenseNote: res.licenseNote } : {}),
+      version: res.version,
+      ...(relevantHistory.length > 0 ? { history: relevantHistory } : {}),
+      metaJson: res.metaJson,
+    });
+  }
+
+  const embeddedBlobs: HiDesignEmbeddedCasBlob[] = Array.from(blobsBySha.entries()).map(
+    ([sha256, blob]) => ({
+      sha256,
+      mimeType: blob.mimeType,
+      byteSize: blob.buffer.length,
+      base64: blob.buffer.toString('base64'),
+    })
+  );
+
+  if (embeddedResources.length === 0 && !matchedKit) {
+    return undefined;
+  }
+
+  return {
+    resources: embeddedResources,
+    blobs: embeddedBlobs,
+    ...(matchedKit
+      ? {
+          brandKit: {
+            id: matchedKit.id,
+            name: matchedKit.name,
+            slug: matchedKit.slug,
+            description: matchedKit.description,
+            ...(matchedKit.designSystemSlug
+              ? { designSystemSlug: matchedKit.designSystemSlug }
+              : {}),
+            resourceUris: [...matchedKit.resourceUris],
+            ...(matchedKit.tags && matchedKit.tags.length > 0
+              ? { tags: [...matchedKit.tags] }
+              : {}),
+          },
+        }
+      : {}),
   };
 }
 

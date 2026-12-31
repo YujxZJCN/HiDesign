@@ -6456,6 +6456,7 @@ export async function streamCloudDesignAgent(
                   const linkScan = scanPrototypeScreenLinks(next.files);
                   const incoming = linkScan.incomingByFile[filePath] || [];
                   const preDeleteSync = prepareStageSyncBeforePrototypeMutation(next);
+                  const prevDeleteLock = next.resourceLock;
                   const res = deleteScreenFromProject(next, filePath, {
                     ...(actor ? { actor } : {}),
                     locale: runLocale,
@@ -6466,6 +6467,17 @@ export async function streamCloudDesignAgent(
                       error: res.error || `Cannot delete ${filePath}`,
                       availableFiles: Object.keys(next.files),
                     };
+                  }
+                  if (res.createdBackupSnapshot && res.project.versions.length > 0) {
+                    const backupSnap = res.project.versions[res.project.versions.length - 1];
+                    if (backupSnap && !backupSnap.resourceLock) {
+                      const backupLock = buildSnapshotResourceLock(
+                        backupSnap.content,
+                        workspaceResources,
+                        prevDeleteLock
+                      );
+                      if (backupLock) backupSnap.resourceLock = backupLock;
+                    }
                   }
                   Object.assign(next, res.project);
                   if (preDeleteSync) {

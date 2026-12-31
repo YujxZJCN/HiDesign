@@ -20,7 +20,6 @@ import {
   resolveRequestUser,
 } from '@hidesign/db';
 import {
-  buildBrandAssetsFontFaceCss,
   dehydrateBrandAssetDataUrlsForPrompt,
   formatBrandAssetsForAgentPrompt,
   isLocalCliProvider,
@@ -29,6 +28,7 @@ import {
   resolveEntryScreenFilePath,
   resolveRequestUiLocale,
   type ByokProviderConfig,
+  type DesignSystemLinkedResources,
 } from '@hidesign/shared';
 import {
   checkRequestByokPermission,
@@ -41,9 +41,45 @@ import {
   buildInteractiveVue3Sfc,
 } from '../../../../../../src/lib/interactiveCodeExporter';
 import {
+  buildEngineeringAssetExportPlan,
+  loadResolvedProjectResourceClosure,
+  rewriteEngineeringResourceUris,
+} from '../../../../../../src/lib/resourceExportCompiler';
+import {
   API_BODY_LIMIT_AUTH_BYTES,
   readJsonBodyWithLimit,
 } from '../../../../../../src/lib/requestBodyLimit';
+
+const INLINE_DATA_URI_BUDGET_RE = /data:[a-zA-Z0-9.+/-]+(?:;charset=[a-zA-Z0-9_-]+)?;base64,[A-Za-z0-9+/=]{512,}/g;
+
+function dehydrateLargeInlineDataUris(
+  input: string,
+  vault: Map<string, string>
+): string {
+  if (!input || !input.includes(';base64,')) return input;
+  return input.replace(INLINE_DATA_URI_BUDGET_RE, (fullDataUri) => {
+    for (const [token, existingUri] of vault.entries()) {
+      if (existingUri === fullDataUri) return token;
+    }
+    const token = `data-inline-asset://${vault.size + 1}`;
+    vault.set(token, fullDataUri);
+    return token;
+  });
+}
+
+function rehydrateLargeInlineDataUris(
+  input: string,
+  vault: ReadonlyMap<string, string>
+): string {
+  if (!input || vault.size === 0 || !input.includes('data-inline-asset://')) return input;
+  let out = input;
+  for (const [token, fullDataUri] of vault.entries()) {
+    if (out.includes(token)) {
+      out = out.split(token).join(fullDataUri);
+    }
+  }
+  return out;
+}
 
 export const dynamic = 'force-dynamic';
 
@@ -100,42 +136,55 @@ export async function POST(
       );
     }
 
-    const [dsBundle, brandAssets] = await Promise.all([
+    const [dsBundle, allLegacyBrandAssets] = await Promise.all([
       loadDesignSystemBundle(project.productGraph.designSystemSlug, project.workspaceId),
       listWorkspaceBrandAssets(project.workspaceId).catch(() => []),
     ]);
-    const brandFontCss = buildBrandAssetsFontFaceCss(brandAssets);
-    const runtimeTokensCss = [dsBundle.tokensCss, brandFontCss].filter(Boolean).join('\n');
-    const dsLabel = formatDesignSystemCompactLabel(project.productGraph.designSystemSlug);
+    let dsLabel = formatDesignSystemCompactLabel(project.productGraph.designSystemSlug);
+    let dsLinkedResources: DesignSystemLinkedResources | undefined;
+    if (dsBundle.isCustom && dsBundle.manifestJson) {
+      try {
+        const parsedManifest = JSON.parse(dsBundle.manifestJson) as {
+          name?: string;
+          linkedResources?: DesignSystemLinkedResources;
+        };
+        if (typeof parsedManifest.name === 'string' && parsedManifest.name.trim()) {
+          dsLabel = parsedManifest.name.trim();
+        }
+        dsLinkedResources = parsedManifest.linkedResources;
+      } catch {
+        // ignore malformed manifest JSON
+      }
+    }
+
+    const resolvedClosure = await loadResolvedProjectResourceClosure(project, {
+      tokensCss: dsBundle.tokensCss,
+      designSystemLinkedResources: dsLinkedResources,
+    });
+    const engPlan = buildEngineeringAssetExportPlan(project.files, resolvedClosure);
+    const engFontCss = engPlan.engineeringFontFaceCss;
+    const engTokensCss = [dsBundle.tokensCss, engFontCss].filter(Boolean).join('\n');
+    const engProject = {
+      ...project,
+      files: engPlan.rewrittenFiles,
+    };
+    const engHtml = engProject.files[targetFile] || Object.values(engProject.files)[0] || rawHtml;
 
     const fullBaseline =
       framework === 'vue3'
         ? buildInteractiveVue3Sfc({
-            project,
+            project: engProject,
             filePath: targetFile,
-            tokensCss: runtimeTokensCss,
+            tokensCss: engTokensCss,
             designSystemLabel: dsLabel,
             standaloneStyles: true,
           }).sfcCode
         : buildInteractiveNextJsScreen({
-            project,
+            project: engProject,
             filePath: targetFile,
-            tokensCss: runtimeTokensCss,
+            tokensCss: engTokensCss,
             designSystemLabel: dsLabel,
           }).pageTsx;
-
-    // Prompt baseline excludes raw Base64 `.woff2` @font-face rules so the 14 KB prompt budget
-    // is never consumed or sliced mid-Base64 by binary font payloads.
-    const promptBaseline =
-      framework === 'vue3' && brandFontCss
-        ? buildInteractiveVue3Sfc({
-            project,
-            filePath: targetFile,
-            tokensCss: dsBundle.tokensCss,
-            designSystemLabel: dsLabel,
-            standaloneStyles: true,
-          }).sfcCode
-        : fullBaseline;
 
     const effectiveByok =
       body.byok && (isLocalCliProvider(body.byok.provider) || body.byok.apiKey?.trim())
@@ -213,10 +262,43 @@ export async function POST(
       );
     }
 
-    const dehydratedHtml = dehydrateBrandAssetDataUrlsForPrompt(rawHtml, brandAssets);
-    const dehydratedBaseline = dehydrateBrandAssetDataUrlsForPrompt(promptBaseline, brandAssets);
-    const brandPromptSummary = formatBrandAssetsForAgentPrompt(brandAssets);
-    const promptTokensContext = [dsBundle.tokensCss, brandPromptSummary]
+    // Restrict legacy `brand-asset://` / inline `data:` dehydration strictly to assets actually
+    // present in this screen so unreferenced workspace brand assets never leak across projects.
+    const referencedLegacyBrandAssets = allLegacyBrandAssets.filter(
+      (a) =>
+        a.kind !== 'font' &&
+        Boolean(
+          (a.dataUrl && engHtml.includes(a.dataUrl)) ||
+            engHtml.includes(`brand-asset://${a.id}`) ||
+            (a.slug && engHtml.includes(`brand-asset://${a.slug}`))
+        )
+    );
+
+    const inlineDataVault = new Map<string, string>();
+    const dehydratedHtml = dehydrateLargeInlineDataUris(
+      dehydrateBrandAssetDataUrlsForPrompt(engHtml, referencedLegacyBrandAssets),
+      inlineDataVault
+    );
+    const dehydratedBaseline = dehydrateLargeInlineDataUris(
+      dehydrateBrandAssetDataUrlsForPrompt(fullBaseline, referencedLegacyBrandAssets),
+      inlineDataVault
+    );
+    const closureAssetLines = Object.entries(engPlan.uriToPublicPath).map(
+      ([uri, pubPath]) => `- ${pubPath} (compiled from ${uri})`
+    );
+    const closurePromptSummary =
+      closureAssetLines.length > 0
+        ? `Compiled Project Engineering Assets (use these exact /assets/... paths; never emit res:// URIs):\n${closureAssetLines.join('\n')}`
+        : '';
+    const legacyBrandPromptSummary =
+      referencedLegacyBrandAssets.length > 0
+        ? formatBrandAssetsForAgentPrompt(referencedLegacyBrandAssets)
+        : '';
+    const promptTokensContext = [
+      engTokensCss,
+      closurePromptSummary,
+      legacyBrandPromptSummary,
+    ]
       .filter(Boolean)
       .join('\n\n');
 
@@ -253,20 +335,26 @@ export async function POST(
       () => undefined
     );
 
-    let rehydratedCode = rehydrateBrandAssetUrisInHtml(result.code, brandAssets);
-    if (framework === 'vue3' && brandFontCss && !rehydratedCode.includes('@font-face')) {
+    const postProcessComponentCode = (code: string): string => {
+      const withEngPaths = rewriteEngineeringResourceUris(code, engPlan.uriToPublicPath);
+      const withInlineData = rehydrateLargeInlineDataUris(withEngPaths, inlineDataVault);
+      return rehydrateBrandAssetUrisInHtml(withInlineData, referencedLegacyBrandAssets);
+    };
+
+    let rehydratedCode = postProcessComponentCode(result.code);
+    if (framework === 'vue3' && engFontCss && !rehydratedCode.includes('@font-face')) {
       if (/<style\b[^>]*>/i.test(rehydratedCode)) {
         rehydratedCode = rehydratedCode.replace(
           /<style\b[^>]*>/i,
-          (tag) => `${tag}\n${brandFontCss}`
+          (tag) => `${tag}\n${engFontCss}`
         );
       } else {
-        rehydratedCode = `${rehydratedCode.trimEnd()}\n\n<style>\n${brandFontCss}\n</style>\n`;
+        rehydratedCode = `${rehydratedCode.trimEnd()}\n\n<style>\n${engFontCss}\n</style>\n`;
       }
     }
     const rehydratedChildren = result.childComponents.map((c) => ({
       ...c,
-      code: rehydrateBrandAssetUrisInHtml(c.code, brandAssets),
+      code: postProcessComponentCode(c.code),
     }));
 
     return NextResponse.json({
