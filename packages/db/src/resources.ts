@@ -888,10 +888,17 @@ export async function listWorkspaceResources(
     const pid = (options.projectId || '').trim();
     items = pid ? items.filter((r) => r.projectId === pid) : [];
   } else if (options.includeAllProjectScoped) {
-    // Keep all L2 shared and L1 project-scoped resources belonging to `ws`
+    // Keep all L2 shared and L1 project-scoped resources belonging to `ws`, prioritizing L2 shared first
+    items = [
+      ...items.filter((r) => !r.projectId),
+      ...items.filter((r) => Boolean(r.projectId)),
+    ];
   } else if (options.projectId) {
     const pid = options.projectId.trim();
-    items = items.filter((r) => !r.projectId || r.projectId === pid);
+    items = [
+      ...items.filter((r) => r.projectId === pid),
+      ...items.filter((r) => !r.projectId),
+    ];
   } else {
     // Workspace shared library excludes other projects' private temporary assets
     items = items.filter((r) => !r.projectId);
@@ -2408,16 +2415,97 @@ export async function restoreArchivedResourceBundle(
 
   const rawResources = Array.isArray(opts.bundle.resources) ? opts.bundle.resources : [];
   const compositeKinds = new Set<WorkspaceResourceKind>(['dataset', 'component', 'template']);
-  const orderedResources = [
-    ...rawResources.filter((r) => r && !compositeKinds.has(r.kind)),
-    ...rawResources.filter((r) => r && compositeKinds.has(r.kind)),
-  ];
+  const leafResources = rawResources.filter((r) => r && !compositeKinds.has(r.kind));
+  const compositeResources = rawResources.filter((r) => r && compositeKinds.has(r.kind));
 
-  for (const archRes of orderedResources) {
-    if (!archRes || !isWorkspaceResourceKind(archRes.kind)) continue;
+  // Topologically sort composite resources bottom-up (dependencies before dependents) so multi-hop
+  // `template -> component -> dataset` slug collisions and deduplications rewrite transitively even
+  // when exported in BFS parent-before-child order.
+  const compositeIdxByUri = new Map<string, number>();
+  compositeResources.forEach((c, idx) => {
+    if (c.uri) compositeIdxByUri.set(c.uri.trim().toLowerCase(), idx);
+    if (c.id) compositeIdxByUri.set(`res://${c.kind}/${c.id}`.toLowerCase(), idx);
+  });
+  const compositeDeps: Array<Set<number>> = compositeResources.map((c, idx) => {
+    const deps = new Set<number>();
+    const sha = String(c.sha256 || '').trim().toLowerCase();
+    const blob = verifiedBlobsBySha.get(sha);
+    if (blob) {
+      for (const refUri of extractReferencedResourceUris(blob.buffer.toString('utf8'))) {
+        const depIdx = compositeIdxByUri.get(refUri.toLowerCase());
+        if (depIdx !== undefined && depIdx !== idx) {
+          deps.add(depIdx);
+        }
+      }
+    }
+    return deps;
+  });
+
+  const peeledSet = new Set<number>();
+  const acyclicCompositeIndices: number[] = [];
+  while (peeledSet.size < compositeResources.length) {
+    let progressed = false;
+    for (let i = 0; i < compositeResources.length; i += 1) {
+      if (peeledSet.has(i)) continue;
+      let hasUnresolvedDep = false;
+      for (const dep of compositeDeps[i]!) {
+        if (!peeledSet.has(dep)) {
+          hasUnresolvedDep = true;
+          break;
+        }
+      }
+      if (!hasUnresolvedDep) {
+        peeledSet.add(i);
+        acyclicCompositeIndices.push(i);
+        progressed = true;
+      }
+    }
+    if (!progressed) break;
+  }
+  const cyclicCompositeIndices: number[] = [];
+  for (let i = 0; i < compositeResources.length; i += 1) {
+    if (!peeledSet.has(i)) cyclicCompositeIndices.push(i);
+  }
+
+  const prePlannedTargetByResource = new WeakMap<
+    HiDesignEmbeddedResourceBundle['resources'][number],
+    { slug: string; uri: string; scopedProjectId: string | null }
+  >();
+
+  const allocateResourceUri = (
+    archRes: HiDesignEmbeddedResourceBundle['resources'][number],
+    scopedProjectId: string | null
+  ): { slug: string; uri: string } => {
+    const cleanName =
+      String(archRes.name || '')
+        .replace(/[\0-\x1f\x7f]+/g, ' ')
+        .trim()
+        .slice(0, 96) || `Resource ${archRes.kind}`;
+    const baseSlug = toResourceSlugBase(archRes.slug || cleanName, archRes.kind);
+    let slug = baseSlug;
+    let uri = buildCanonicalResourceUri(archRes.kind, slug);
+    while (
+      usedSharedUris.has(uri.toLowerCase()) ||
+      (scopedProjectId ? usedProjectUris.has(uri.toLowerCase()) : false)
+    ) {
+      slug = `${baseSlug.slice(0, 34).replace(/-+$/g, '')}-${crypto.randomBytes(2).toString('hex')}`;
+      uri = buildCanonicalResourceUri(archRes.kind, slug);
+    }
+    if (scopedProjectId) {
+      usedProjectUris.add(uri.toLowerCase());
+    } else {
+      usedSharedUris.add(uri.toLowerCase());
+    }
+    return { slug, uri };
+  };
+
+  const processSingleArchivedResource = async (
+    archRes: HiDesignEmbeddedResourceBundle['resources'][number]
+  ) => {
+    if (!archRes || !isWorkspaceResourceKind(archRes.kind)) return;
     const origSha = String(archRes.sha256 || '').trim().toLowerCase();
     const primaryBlob = verifiedBlobsBySha.get(origSha);
-    if (!primaryBlob) continue;
+    if (!primaryBlob) return;
 
     let workingBuffer = primaryBlob.buffer;
     if (
@@ -2482,7 +2570,7 @@ export async function restoreArchivedResourceBundle(
         audioConfig,
       });
     } catch {
-      continue;
+      return;
     }
 
     const finalPrimarySha = computeSha256Hex(parsed.buffer);
@@ -2531,21 +2619,44 @@ export async function restoreArchivedResourceBundle(
       if (r.deprecated || r.kind !== archRes.kind) return false;
       if (r.sha256 !== finalPrimarySha) return false;
       if ((r.darkVariantSha256 || '') !== (validatedDark?.sha256 || '')) return false;
-      if (
-        r.kind === 'font' &&
-        r.metaJson.kind === 'font' &&
-        parsed.metaJson.kind === 'font' &&
-        r.metaJson.fontFamily.trim().toLowerCase() !==
+      if (r.kind === 'font' && r.metaJson.kind === 'font' && parsed.metaJson.kind === 'font') {
+        if (
+          r.metaJson.fontFamily.trim().toLowerCase() !==
           parsed.metaJson.fontFamily.trim().toLowerCase()
-      ) {
-        return false;
+        ) {
+          return false;
+        }
+        if (
+          (r.metaJson.fontWeight || '').trim() !== (parsed.metaJson.fontWeight || '').trim() ||
+          (r.metaJson.fontStyle || 'normal') !== (parsed.metaJson.fontStyle || 'normal')
+        ) {
+          return false;
+        }
       }
       return true;
     });
-    const matchedShared =
+    let matchedShared: WorkspaceResourceRecord | undefined =
       dedupCandidates.find(
         (r) => r.slug.toLowerCase() === String(archRes.slug || '').trim().toLowerCase()
       ) || dedupCandidates[0];
+
+    // If matchedShared lacks historical blobs required by archived version locks and the caller
+    // cannot mutate L2 shared resources (`!canWriteDesignSystem` or `officialLocked`), fall back
+    // to a project-scoped L1 resource instead of mutating L2 without RBAC permission.
+    if (matchedShared && Array.isArray(archRes.history) && archRes.history.length > 0) {
+      const existingShas = new Set<string>([
+        matchedShared.sha256.toLowerCase(),
+        ...(matchedShared.history || []).map((h) => h.sha256.toLowerCase()),
+      ]);
+      const hasMissingValidHistory = archRes.history.some((h) => {
+        if (!h || typeof h !== 'object') return false;
+        const hSha = String(h.sha256 || '').trim().toLowerCase();
+        return Boolean(hSha && !existingShas.has(hSha) && verifiedBlobsBySha.has(hSha));
+      });
+      if (hasMissingValidHistory && (!opts.canWriteDesignSystem || matchedShared.officialLocked)) {
+        matchedShared = undefined;
+      }
+    }
 
     // Prepare any valid historical CAS blobs referenced by historical version locks
     const prepareValidHistoryEntries = async (
@@ -2555,10 +2666,33 @@ export async function restoreArchivedResourceBundle(
       for (const h of archRes.history || []) {
         if (!h || typeof h !== 'object') continue;
         const hSha = String(h.sha256 || '').trim().toLowerCase();
-        if (!hSha || excludeShas.has(hSha)) continue;
+        if (!hSha) continue;
         const hBlob = verifiedBlobsBySha.get(hSha);
         if (!hBlob) continue;
-        const hCas = await putCasBlob(hBlob.buffer, h.mimeType || hBlob.mimeType);
+        let histBuf = hBlob.buffer;
+        if (
+          compositeKinds.has(archRes.kind) &&
+          (Object.keys(uriRewriteMap).length > 0 || Object.keys(iconPackSlugRewriteMap).length > 0)
+        ) {
+          const origHistText = histBuf.toString('utf8');
+          const nextHistText = rewriteResourceUrisInText(
+            origHistText,
+            uriRewriteMap,
+            iconPackSlugRewriteMap
+          );
+          if (nextHistText !== origHistText) {
+            histBuf = Buffer.from(nextHistText, 'utf8');
+          }
+        }
+        const candidateHistSha = computeSha256Hex(histBuf);
+        if (excludeShas.has(candidateHistSha)) {
+          if (candidateHistSha !== hSha) shaRewriteMap[hSha] = candidateHistSha;
+          continue;
+        }
+        const hCas = await putCasBlob(histBuf, h.mimeType || hBlob.mimeType);
+        if (hCas.sha256 !== hSha) {
+          shaRewriteMap[hSha] = hCas.sha256;
+        }
         let hDarkSha: string | undefined;
         let hDarkMime: string | undefined;
         let hDarkSize: number | undefined;
@@ -2606,8 +2740,13 @@ export async function restoreArchivedResourceBundle(
           uriRewriteMap[idAlias] = matchedShared.uri;
         }
       }
-      // Backfill any missing historical blobs onto matchedShared.history if needed
-      if (Array.isArray(archRes.history) && archRes.history.length > 0) {
+      // Backfill any missing historical blobs onto matchedShared.history when authorized
+      if (
+        opts.canWriteDesignSystem &&
+        !matchedShared.officialLocked &&
+        Array.isArray(archRes.history) &&
+        archRes.history.length > 0
+      ) {
         const existingHistShas = new Set<string>([
           matchedShared.sha256,
           ...(matchedShared.history || []).map((h) => h.sha256),
@@ -2641,15 +2780,20 @@ export async function restoreArchivedResourceBundle(
           }
         }
       }
-      continue;
+      return;
     }
 
     if (totalWorkspaceCount >= MAX_RESOURCES_PER_WORKSPACE) {
-      continue;
+      return;
     }
 
+    const prePlanned = prePlannedTargetByResource.get(archRes);
     const scopedProjectId =
-      !opts.canWriteDesignSystem || archRes.projectScoped ? targetProjectId : null;
+      prePlanned !== undefined
+        ? prePlanned.scopedProjectId
+        : !opts.canWriteDesignSystem || archRes.projectScoped
+          ? targetProjectId
+          : null;
 
     const primaryCas = await putCasBlob(parsed.buffer, parsed.mimeType);
     let darkCas: { sha256: string; byteSize: number } | undefined;
@@ -2668,21 +2812,9 @@ export async function restoreArchivedResourceBundle(
         .replace(/[\0-\x1f\x7f]+/g, ' ')
         .trim()
         .slice(0, 96) || `Resource ${archRes.kind}`;
-    const baseSlug = toResourceSlugBase(archRes.slug || cleanName, archRes.kind);
-    let slug = baseSlug;
-    let uri = buildCanonicalResourceUri(archRes.kind, slug);
-    while (
-      usedSharedUris.has(uri.toLowerCase()) ||
-      (scopedProjectId ? usedProjectUris.has(uri.toLowerCase()) : false)
-    ) {
-      slug = `${baseSlug.slice(0, 34).replace(/-+$/g, '')}-${crypto.randomBytes(2).toString('hex')}`;
-      uri = buildCanonicalResourceUri(archRes.kind, slug);
-    }
-    if (scopedProjectId) {
-      usedProjectUris.add(uri.toLowerCase());
-    } else {
-      usedSharedUris.add(uri.toLowerCase());
-    }
+    const { slug, uri } = prePlanned
+      ? { slug: prePlanned.slug, uri: prePlanned.uri }
+      : allocateResourceUri(archRes, scopedProjectId);
 
     const now = new Date();
     const nowIso = now.toISOString();
@@ -2792,6 +2924,58 @@ export async function restoreArchivedResourceBundle(
       if (idAlias !== record.uri) {
         uriRewriteMap[idAlias] = record.uri;
       }
+    }
+  };
+
+  for (const leafRes of leafResources) {
+    await processSingleArchivedResource(leafRes);
+  }
+  for (const compIdx of acyclicCompositeIndices) {
+    await processSingleArchivedResource(compositeResources[compIdx]!);
+  }
+  if (cyclicCompositeIndices.length > 0) {
+    for (const cycIdx of cyclicCompositeIndices) {
+      const cycRes = compositeResources[cycIdx]!;
+      const origSha = String(cycRes.sha256 || '').trim().toLowerCase();
+      const blob = verifiedBlobsBySha.get(origSha);
+      if (!blob) continue;
+      const origText = blob.buffer.toString('utf8');
+      const afterPriorRewrites = rewriteResourceUrisInText(
+        origText,
+        uriRewriteMap,
+        iconPackSlugRewriteMap
+      );
+      const exactExisting =
+        afterPriorRewrites === origText
+          ? existingShared.find(
+              (r) => !r.deprecated && r.kind === cycRes.kind && r.sha256 === origSha
+            )
+          : undefined;
+      if (exactExisting) {
+        if (cycRes.uri && exactExisting.uri !== cycRes.uri) {
+          uriRewriteMap[cycRes.uri] = exactExisting.uri;
+        }
+        continue;
+      }
+      const scopedProjectId =
+        !opts.canWriteDesignSystem || cycRes.projectScoped ? targetProjectId : null;
+      const allocated = allocateResourceUri(cycRes, scopedProjectId);
+      prePlannedTargetByResource.set(cycRes, {
+        ...allocated,
+        scopedProjectId,
+      });
+      if (cycRes.uri && allocated.uri !== cycRes.uri) {
+        uriRewriteMap[cycRes.uri] = allocated.uri;
+      }
+      if (cycRes.id) {
+        const idAlias = `res://${cycRes.kind}/${cycRes.id}`;
+        if (idAlias !== allocated.uri) {
+          uriRewriteMap[idAlias] = allocated.uri;
+        }
+      }
+    }
+    for (const cycIdx of cyclicCompositeIndices) {
+      await processSingleArchivedResource(compositeResources[cycIdx]!);
     }
   }
 

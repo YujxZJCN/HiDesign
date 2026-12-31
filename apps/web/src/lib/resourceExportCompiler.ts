@@ -62,7 +62,7 @@ export async function loadResolvedProjectResourceClosure(
       projectId: project.id,
     }).catch(() => []),
     listWorkspaceBrandKits(project.workspaceId).catch(() => []),
-    !opts?.designSystemLinkedResources && dsSlug
+    dsSlug
       ? getCustomDsRecord(dsSlug, project.workspaceId).catch(() => null)
       : Promise.resolve(null),
   ]);
@@ -387,7 +387,7 @@ export async function loadProjectArchiveResourceBundle(
       projectId: project.id,
     }).catch(() => []),
     listWorkspaceBrandKits(project.workspaceId).catch(() => []),
-    !opts?.designSystemLinkedResources && dsSlug
+    dsSlug
       ? getCustomDsRecord(dsSlug, project.workspaceId).catch(() => null)
       : Promise.resolve(null),
   ]);
@@ -462,9 +462,14 @@ export async function loadProjectArchiveResourceBundle(
       addByUri(iconPackUri);
     }
   }
-  // Include Stage 2 Sketch references if any
-  if (project.sketchSceneJson) {
-    for (const u of extractReferencedResourceUris(project.sketchSceneJson)) {
+  // Include Stage 2 Sketch & embedded Custom Design System (`designMd` / `componentsHtml`) references if any
+  for (const extraSource of [
+    project.sketchSceneJson,
+    customDs?.designMd,
+    customDs?.componentsHtml,
+  ]) {
+    if (!extraSource) continue;
+    for (const u of extractReferencedResourceUris(extraSource)) {
       addByUri(u);
     }
   }
@@ -474,7 +479,10 @@ export async function loadProjectArchiveResourceBundle(
     addByUri(u);
     if (typeof sha === 'string' && sha) referencedLockedShas.add(sha.toLowerCase());
   }
-  for (const html of Object.values(project.files || {})) {
+  for (const html of [
+    ...Object.values(project.files || {}),
+    ...(customDs?.componentsHtml ? [customDs.componentsHtml] : []),
+  ]) {
     for (const st of extractExpandedComponentStamps(html)) {
       addByUri(st.uri);
       referencedLockedShas.add(st.sha256.toLowerCase());

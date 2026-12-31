@@ -32,6 +32,7 @@ export async function GET(request: Request) {
     const url = new URL(request.url);
     const projectId = url.searchParams.get('projectId')?.trim() || undefined;
     const onlyProjectTemp = url.searchParams.get('onlyProjectTemp') === '1';
+    const includeAllProjectScoped = url.searchParams.get('includeProjectScoped') === '1';
     const rawKind = url.searchParams.get('kind')?.trim();
     const kind: WorkspaceResourceKind | undefined = isWorkspaceResourceKind(rawKind)
       ? rawKind
@@ -44,6 +45,7 @@ export async function GET(request: Request) {
         workspaceId: user.workspaceId,
         projectId,
         onlyProjectTemp,
+        includeAllProjectScoped,
         kind,
         excludeDeprecated,
         includeRefCounts,

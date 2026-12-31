@@ -10,7 +10,10 @@ import type {
 } from './index';
 import { lintPrototypeAntiSlop, type AntiSlopFinding } from './antiSlopLint';
 import type { UiLocale } from './i18n';
-import { extractExpandedComponentStamps } from './resourceLibrary';
+import {
+  extractExpandedComponentStamps,
+  extractResourceLockCandidateUris,
+} from './resourceLibrary';
 import { resolveWireframeConfig } from './wireframeConfig';
 
 const EXTERNAL_OR_NON_PAGE_RE = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
@@ -863,8 +866,9 @@ export function deleteScreenFromProject(
       const actorName = opts?.actor?.userName?.trim().slice(0, 80);
       const existingLock: Record<string, string> = {};
       if (normalized.resourceLock) {
+        const candidateSet = new Set(extractResourceLockCandidateUris(existingHtml));
         for (const [k, v] of Object.entries(normalized.resourceLock)) {
-          if (existingHtml.includes(k) && typeof v === 'string' && v) {
+          if ((candidateSet.has(k) || existingHtml.includes(k)) && typeof v === 'string' && v) {
             existingLock[k] = v;
           }
         }

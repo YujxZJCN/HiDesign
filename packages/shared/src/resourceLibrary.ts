@@ -1156,6 +1156,28 @@ export function buildSnapshotResourceLock(
   return Object.keys(lock).length > 0 ? lock : undefined;
 }
 
+/**
+ * Extracts all `resourceLock`-keyable URIs from HTML/CSS/JS or Excalidraw JSON, including
+ * canonical `res://icon-pack/<packSlug>` parent keys for `res://icon/<packSlug>/<iconName>`
+ * symbol references as well as expanded `data-hd-component` provenance stamps.
+ */
+export function extractResourceLockCandidateUris(source: string | undefined | null): string[] {
+  if (!source || typeof source !== 'string') return [];
+  const seen = new Set<string>();
+  const add = (u: string | undefined) => {
+    if (!u) return;
+    if (!seen.has(u)) seen.add(u);
+    const parsed = parseResourceUri(u);
+    if (parsed && parsed.scheme === 'res' && parsed.namespace === 'icon' && parsed.slugOrId) {
+      const packUri = `res://icon-pack/${parsed.slugOrId}`;
+      if (!seen.has(packUri)) seen.add(packUri);
+    }
+  };
+  for (const u of extractReferencedResourceUris(source)) add(u);
+  for (const stamp of extractExpandedComponentStamps(source)) add(stamp.uri);
+  return Array.from(seen);
+}
+
 export interface OutdatedProjectResourceNotice {
   uri: string;
   resourceId: string;

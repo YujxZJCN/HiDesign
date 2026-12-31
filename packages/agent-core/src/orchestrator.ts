@@ -100,6 +100,7 @@ import {
   executeInspectResourceTool,
   executeSearchResourcesTool,
   formatMentionedResourceContextNote,
+  pruneStaleProjectResourceLocks,
 } from './resourceAgentContext';
 export { countSketchScreenFrames, sanitizeSketchLabel };
 import {
@@ -6122,6 +6123,7 @@ export async function streamCloudDesignAgent(
                       ...writeSnapshotLock,
                     };
                   }
+                  pruneStaleProjectResourceLocks(next, workspaceResources, workspaceBrandKits);
                   next.activeScreenFilePath = filePath;
                   writtenScreensThisRun.add(filePath);
                   registerOrUpdateScreen(next, filePath, title, purpose);
@@ -6374,6 +6376,7 @@ export async function streamCloudDesignAgent(
                       ...patchSnapshotLock,
                     };
                   }
+                  pruneStaleProjectResourceLocks(next, workspaceResources, workspaceBrandKits);
                   writtenScreensThisRun.add(filePath);
                   if (isBlankProject || Boolean(request.syncSource) || Boolean(syncedWithUpstream)) {
                     next.stageSync = markPrototypeSynced(next, undefined, {
@@ -6480,6 +6483,7 @@ export async function streamCloudDesignAgent(
                     }
                   }
                   Object.assign(next, res.project);
+                  pruneStaleProjectResourceLocks(next, workspaceResources, workspaceBrandKits);
                   if (preDeleteSync) {
                     next.stageSync = preDeleteSync;
                   }
@@ -6545,6 +6549,7 @@ export async function streamCloudDesignAgent(
                     };
                   }
                   Object.assign(next, res.project);
+                  pruneStaleProjectResourceLocks(next, workspaceResources, workspaceBrandKits);
                   if (preRenameSync) {
                     next.stageSync = preRenameSync;
                   }
@@ -7737,6 +7742,7 @@ export async function streamCloudDesignAgent(
                 ...fallbackSnapshotLock,
               };
             }
+            pruneStaleProjectResourceLocks(next, workspaceResources, workspaceBrandKits);
             next.activeScreenFilePath = activeFilePath;
             writtenScreensThisRun.add(activeFilePath);
             registerOrUpdateScreen(next, activeFilePath, next.name);

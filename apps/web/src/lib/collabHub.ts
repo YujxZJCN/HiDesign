@@ -117,6 +117,7 @@ const COMPACT_SYNC_ALLOWED_KEYS = new Set([
   'sketchElementPatches',
   'sketchAppStateVisual',
   'productGraph',
+  'resourceLock',
   'stageSync',
   'messages',
 ]);
@@ -163,6 +164,10 @@ export function buildCompactProjectSyncPatch(
     } else if (key === 'productGraph') {
       patch.productGraph = project.productGraph;
       touchesSyncMeta = true;
+    } else if (key === 'resourceLock') {
+      if (project.resourceLock !== undefined) {
+        patch.resourceLock = project.resourceLock;
+      }
     } else if (key === 'stageSync') {
       touchesSyncMeta = true;
     } else if (key === 'messages') {

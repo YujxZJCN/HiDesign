@@ -263,6 +263,7 @@ export async function POST(request: Request) {
             'sketchSceneJson',
             ...(effectiveRequest.stage === 'sketch' ? ['replaceSketchScene'] : []),
             'productGraph',
+            'resourceLock',
             'versions',
             'messages',
           ],
