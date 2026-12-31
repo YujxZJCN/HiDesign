@@ -1971,10 +1971,60 @@ export function mergeProductGraphThreeWay(
   currentGraph: ProductGraph,
   incomingGraph: ProductGraph
 ): ProductGraph {
-  if (!baseGraph) return incomingGraph;
+  const normOptStr = (raw: unknown): string | undefined =>
+    typeof raw === 'string' && raw.trim() ? raw.trim() : undefined;
+  const sanitizeFastPathGraph = (graph: ProductGraph): ProductGraph => {
+    const cleanTw = { ...graph.tweaks };
+    const cleanAccent = normOptStr(cleanTw.accentColor);
+    if (cleanAccent) cleanTw.accentColor = cleanAccent;
+    else delete cleanTw.accentColor;
+    if (cleanTw.radiusPx === undefined || cleanTw.radiusPx === null) delete cleanTw.radiusPx;
+    const cleanDisp = normOptStr(cleanTw.customFontDisplay);
+    if (cleanDisp) cleanTw.customFontDisplay = cleanDisp;
+    else delete cleanTw.customFontDisplay;
+    const cleanDispUri = normOptStr(cleanTw.customFontDisplayUri);
+    if (cleanDispUri) cleanTw.customFontDisplayUri = cleanDispUri;
+    else delete cleanTw.customFontDisplayUri;
+    const cleanBody = normOptStr(cleanTw.customFontBody);
+    if (cleanBody) cleanTw.customFontBody = cleanBody;
+    else delete cleanTw.customFontBody;
+    const cleanBodyUri = normOptStr(cleanTw.customFontBodyUri);
+    if (cleanBodyUri) cleanTw.customFontBodyUri = cleanBodyUri;
+    else delete cleanTw.customFontBodyUri;
+    if (cleanTw.themePolarity === undefined) delete cleanTw.themePolarity;
+
+    const out: ProductGraph = {
+      ...graph,
+      tweaks: cleanTw,
+    };
+    if (out.designSystemLocked === undefined || out.designSystemLocked === null) {
+      delete out.designSystemLocked;
+    }
+    const cleanKit = normOptStr(out.brandKitId);
+    if (cleanKit) out.brandKitId = cleanKit;
+    else delete out.brandKitId;
+    const cleanBound = Array.isArray(out.boundResourceUris)
+      ? Array.from(
+          new Set(
+            out.boundResourceUris
+              .filter((u): u is string => typeof u === 'string' && u.trim().length > 0)
+              .map((u) => u.trim())
+          )
+        )
+      : [];
+    if (cleanBound.length > 0) out.boundResourceUris = cleanBound;
+    else delete out.boundResourceUris;
+    if (out.wireframeConfig === undefined) delete out.wireframeConfig;
+    if (out.prototypeConfig === undefined) delete out.prototypeConfig;
+    return out;
+  };
+
+  if (!baseGraph) return sanitizeFastPathGraph(incomingGraph);
   // Fast path: when server `currentGraph` has no concurrent changes relative to `baseGraph`,
-  // incoming supersedes cleanly with zero JSON.stringify allocations.
-  if (areJsonValuesDeepEqual(baseGraph, currentGraph)) return incomingGraph;
+  // incoming supersedes cleanly while stripping cleared optional keys.
+  if (areJsonValuesDeepEqual(baseGraph, currentGraph)) {
+    return sanitizeFastPathGraph(incomingGraph);
+  }
 
   const pickScalar = <K extends keyof ProductGraph>(key: K): ProductGraph[K] => {
     const baseVal = baseGraph[key];
@@ -1999,36 +2049,41 @@ export function mergeProductGraphThreeWay(
   const incTweaks = incomingGraph.tweaks;
   const mergedTweaks: ProductGraph['tweaks'] = baseTweaks
     ? (() => {
-        const nextAccent =
-          incTweaks.accentColor !== baseTweaks.accentColor
-            ? incTweaks.accentColor
-            : curTweaks.accentColor;
+        const baseAccent = normOptStr(baseTweaks.accentColor);
+        const curAccent = normOptStr(curTweaks.accentColor);
+        const incAccent = normOptStr(incTweaks.accentColor);
+        const nextAccent = incAccent !== baseAccent ? incAccent : curAccent;
         const nextRadius =
-          incTweaks.radiusPx !== baseTweaks.radiusPx ? incTweaks.radiusPx : curTweaks.radiusPx;
+          incTweaks.radiusPx !== baseTweaks.radiusPx && incTweaks.radiusPx !== null
+            ? incTweaks.radiusPx
+            : incTweaks.radiusPx === null
+              ? undefined
+              : curTweaks.radiusPx;
         const nextDensity =
           incTweaks.densityScale !== baseTweaks.densityScale
             ? incTweaks.densityScale
             : curTweaks.densityScale;
         const nextFontMood =
           incTweaks.fontMood !== baseTweaks.fontMood ? incTweaks.fontMood : curTweaks.fontMood;
+        const baseDisplay = normOptStr(baseTweaks.customFontDisplay);
+        const baseDisplayUri = normOptStr(baseTweaks.customFontDisplayUri);
+        const curDisplay = normOptStr(curTweaks.customFontDisplay);
+        const curDisplayUri = normOptStr(curTweaks.customFontDisplayUri);
+        const incDisplay = normOptStr(incTweaks.customFontDisplay);
+        const incDisplayUri = normOptStr(incTweaks.customFontDisplayUri);
         const incDisplayFontChanged =
-          incTweaks.customFontDisplay !== baseTweaks.customFontDisplay ||
-          incTweaks.customFontDisplayUri !== baseTweaks.customFontDisplayUri;
-        const nextCustomFontDisplay = incDisplayFontChanged
-          ? incTweaks.customFontDisplay
-          : curTweaks.customFontDisplay;
-        const nextCustomFontDisplayUri = incDisplayFontChanged
-          ? incTweaks.customFontDisplayUri
-          : curTweaks.customFontDisplayUri;
-        const incBodyFontChanged =
-          incTweaks.customFontBody !== baseTweaks.customFontBody ||
-          incTweaks.customFontBodyUri !== baseTweaks.customFontBodyUri;
-        const nextCustomFontBody = incBodyFontChanged
-          ? incTweaks.customFontBody
-          : curTweaks.customFontBody;
-        const nextCustomFontBodyUri = incBodyFontChanged
-          ? incTweaks.customFontBodyUri
-          : curTweaks.customFontBodyUri;
+          incDisplay !== baseDisplay || incDisplayUri !== baseDisplayUri;
+        const nextCustomFontDisplay = incDisplayFontChanged ? incDisplay : curDisplay;
+        const nextCustomFontDisplayUri = incDisplayFontChanged ? incDisplayUri : curDisplayUri;
+        const baseBody = normOptStr(baseTweaks.customFontBody);
+        const baseBodyUri = normOptStr(baseTweaks.customFontBodyUri);
+        const curBody = normOptStr(curTweaks.customFontBody);
+        const curBodyUri = normOptStr(curTweaks.customFontBodyUri);
+        const incBody = normOptStr(incTweaks.customFontBody);
+        const incBodyUri = normOptStr(incTweaks.customFontBodyUri);
+        const incBodyFontChanged = incBody !== baseBody || incBodyUri !== baseBodyUri;
+        const nextCustomFontBody = incBodyFontChanged ? incBody : curBody;
+        const nextCustomFontBodyUri = incBodyFontChanged ? incBodyUri : curBodyUri;
         const incPolChanged = incTweaks.themePolarity !== baseTweaks.themePolarity;
         const incDarkChanged = incTweaks.darkMode !== baseTweaks.darkMode;
         let nextPolarity: ProductGraph['tweaks']['themePolarity'];
@@ -2058,7 +2113,7 @@ export function mergeProductGraphThreeWay(
         };
         if (nextAccent !== undefined) outTw.accentColor = nextAccent;
         else delete outTw.accentColor;
-        if (nextRadius !== undefined) outTw.radiusPx = nextRadius;
+        if (nextRadius !== undefined && nextRadius !== null) outTw.radiusPx = nextRadius;
         else delete outTw.radiusPx;
         if (nextCustomFontDisplay !== undefined) outTw.customFontDisplay = nextCustomFontDisplay;
         else delete outTw.customFontDisplay;
@@ -2080,12 +2135,22 @@ export function mergeProductGraphThreeWay(
       })()
     : (() => {
         const outTw = { ...incTweaks };
-        if (outTw.accentColor === undefined) delete outTw.accentColor;
-        if (outTw.radiusPx === undefined) delete outTw.radiusPx;
-        if (outTw.customFontDisplay === undefined) delete outTw.customFontDisplay;
-        if (outTw.customFontDisplayUri === undefined) delete outTw.customFontDisplayUri;
-        if (outTw.customFontBody === undefined) delete outTw.customFontBody;
-        if (outTw.customFontBodyUri === undefined) delete outTw.customFontBodyUri;
+        const cleanAccent = normOptStr(outTw.accentColor);
+        if (cleanAccent) outTw.accentColor = cleanAccent;
+        else delete outTw.accentColor;
+        if (outTw.radiusPx === undefined || outTw.radiusPx === null) delete outTw.radiusPx;
+        const cleanDisp = normOptStr(outTw.customFontDisplay);
+        if (cleanDisp) outTw.customFontDisplay = cleanDisp;
+        else delete outTw.customFontDisplay;
+        const cleanDispUri = normOptStr(outTw.customFontDisplayUri);
+        if (cleanDispUri) outTw.customFontDisplayUri = cleanDispUri;
+        else delete outTw.customFontDisplayUri;
+        const cleanBody = normOptStr(outTw.customFontBody);
+        if (cleanBody) outTw.customFontBody = cleanBody;
+        else delete outTw.customFontBody;
+        const cleanBodyUri = normOptStr(outTw.customFontBodyUri);
+        if (cleanBodyUri) outTw.customFontBodyUri = cleanBodyUri;
+        else delete outTw.customFontBodyUri;
         if (outTw.themePolarity === undefined) delete outTw.themePolarity;
         return outTw;
       })();

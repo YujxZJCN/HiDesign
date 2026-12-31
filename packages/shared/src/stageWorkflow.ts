@@ -33,8 +33,7 @@ import {
 } from './prototypeScreens';
 import { sanitizeExcalidrawSceneJson } from './sketchSanitizer';
 import {
-  extractExpandedComponentStamps,
-  extractReferencedResourceUris,
+  extractResourceLockCandidateUris,
 } from './resourceLibrary';
 import {
   applySketchElementPatchesCrdt,
@@ -3723,21 +3722,31 @@ function mergeStageSyncStates(
       base.prototypeBaseline = fromRun.prototypeBaseline;
     }
     if (fromRun.prototypeDesignSystemEditedAt !== baseFromRun?.prototypeDesignSystemEditedAt) {
-      base.prototypeDesignSystemEditedAt = fromRun.prototypeDesignSystemEditedAt;
+      if (fromRun.prototypeDesignSystemEditedAt !== undefined) {
+        base.prototypeDesignSystemEditedAt = fromRun.prototypeDesignSystemEditedAt;
+      } else {
+        delete base.prototypeDesignSystemEditedAt;
+      }
     }
     if (
       JSON.stringify(fromRun.prototypeEditedDesignSystemSlugs || null) !==
       JSON.stringify(baseFromRun?.prototypeEditedDesignSystemSlugs || null)
     ) {
-      base.prototypeEditedDesignSystemSlugs = fromRun.prototypeEditedDesignSystemSlugs
-        ? {
-            ...(base.prototypeEditedDesignSystemSlugs || {}),
-            ...fromRun.prototypeEditedDesignSystemSlugs,
-          }
-        : undefined;
+      if (fromRun.prototypeEditedDesignSystemSlugs) {
+        base.prototypeEditedDesignSystemSlugs = {
+          ...(base.prototypeEditedDesignSystemSlugs || {}),
+          ...fromRun.prototypeEditedDesignSystemSlugs,
+        };
+      } else {
+        delete base.prototypeEditedDesignSystemSlugs;
+      }
     }
     if (fromRun.dismissedPrototypeDesignSystemKey !== baseFromRun?.dismissedPrototypeDesignSystemKey) {
-      base.dismissedPrototypeDesignSystemKey = fromRun.dismissedPrototypeDesignSystemKey;
+      if (fromRun.dismissedPrototypeDesignSystemKey !== undefined) {
+        base.dismissedPrototypeDesignSystemKey = fromRun.dismissedPrototypeDesignSystemKey;
+      } else {
+        delete base.dismissedPrototypeDesignSystemKey;
+      }
     }
     return base;
   }
@@ -3764,9 +3773,42 @@ function mergeStageSyncStates(
       base.prototypeSyncedSketchRev = fromRun.prototypeSyncedSketchRev;
       base.prototypeSyncedAt = fromRun.prototypeSyncedAt;
       base.dismissedPrototypeDriftKey = fromRun.dismissedPrototypeDriftKey;
-      base.prototypeDesignSystemEditedAt = fromRun.prototypeDesignSystemEditedAt;
-      base.prototypeEditedDesignSystemSlugs = fromRun.prototypeEditedDesignSystemSlugs;
-      base.dismissedPrototypeDesignSystemKey = fromRun.dismissedPrototypeDesignSystemKey;
+    } else if (
+      !base.prototypeBaseline?.designSystemSlug &&
+      fromRun.prototypeBaseline?.designSystemSlug
+    ) {
+      base.prototypeBaseline = fromRun.prototypeBaseline;
+    }
+    if (
+      fromRun.prototypeSyncedIdeaRev ||
+      fromRun.prototypeDesignSystemEditedAt !== baseFromRun?.prototypeDesignSystemEditedAt
+    ) {
+      if (fromRun.prototypeDesignSystemEditedAt !== undefined) {
+        base.prototypeDesignSystemEditedAt = fromRun.prototypeDesignSystemEditedAt;
+      } else {
+        delete base.prototypeDesignSystemEditedAt;
+      }
+    }
+    if (
+      fromRun.prototypeSyncedIdeaRev ||
+      JSON.stringify(fromRun.prototypeEditedDesignSystemSlugs || null) !==
+        JSON.stringify(baseFromRun?.prototypeEditedDesignSystemSlugs || null)
+    ) {
+      if (fromRun.prototypeEditedDesignSystemSlugs) {
+        base.prototypeEditedDesignSystemSlugs = fromRun.prototypeEditedDesignSystemSlugs;
+      } else {
+        delete base.prototypeEditedDesignSystemSlugs;
+      }
+    }
+    if (
+      fromRun.prototypeSyncedIdeaRev ||
+      fromRun.dismissedPrototypeDesignSystemKey !== baseFromRun?.dismissedPrototypeDesignSystemKey
+    ) {
+      if (fromRun.dismissedPrototypeDesignSystemKey !== undefined) {
+        base.dismissedPrototypeDesignSystemKey = fromRun.dismissedPrototypeDesignSystemKey;
+      } else {
+        delete base.dismissedPrototypeDesignSystemKey;
+      }
     }
     if (fromRun.prototypeSyncedProtoRev && !base.prototypeSyncedProtoRev) {
       base.prototypeSyncedProtoRev = fromRun.prototypeSyncedProtoRev;
@@ -3997,34 +4039,48 @@ export function mergeAgentResultIntoLatestProject(
       })()
     : Array.from(new Set([...latestBoundUris, ...runBoundUris]));
 
-  const newlyMountedBrandKitWithoutBase =
+  const brandKitSwitchedWithoutBase =
     !baseBeforeRun &&
     runBrandKitId !== undefined &&
     runBrandKitId !== latestBrandKitId &&
+    Boolean(agentResult.productGraph.designSystemLocked);
+  const ideaDsSwitchedWithoutBase =
+    !baseBeforeRun &&
+    runStage === 'idea' &&
     Boolean(agentResult.productGraph.designSystemLocked) &&
-    !latestBeforeSave.productGraph.designSystemLocked;
+    agentResult.productGraph.designSystemSlug !== latestBeforeSave.productGraph.designSystemSlug;
+  const dsMutatedWithoutBase = brandKitSwitchedWithoutBase || ideaDsSwitchedWithoutBase;
   const designSystemChanged = baseBeforeRun
     ? agentResult.productGraph.designSystemSlug !== baseBeforeRun.productGraph.designSystemSlug
-    : newlyMountedBrandKitWithoutBase &&
+    : dsMutatedWithoutBase &&
       agentResult.productGraph.designSystemSlug !== latestBeforeSave.productGraph.designSystemSlug;
   const designSystemLockedChanged = baseBeforeRun
     ? Boolean(agentResult.productGraph.designSystemLocked) !==
       Boolean(baseBeforeRun.productGraph.designSystemLocked)
-    : newlyMountedBrandKitWithoutBase;
+    : dsMutatedWithoutBase &&
+      Boolean(agentResult.productGraph.designSystemLocked) !==
+        Boolean(latestBeforeSave.productGraph.designSystemLocked);
   const tweaksChanged = baseBeforeRun
     ? !jsonEq(agentResult.productGraph.tweaks, baseBeforeRun.productGraph.tweaks)
-    : newlyMountedBrandKitWithoutBase &&
+    : (dsMutatedWithoutBase || runStage === 'idea') &&
       !jsonEq(agentResult.productGraph.tweaks, latestBeforeSave.productGraph.tweaks);
   const mergedDesignSystemSlug = designSystemChanged
     ? agentResult.productGraph.designSystemSlug
     : latestBeforeSave.productGraph.designSystemSlug;
   const mergedDesignSystemLocked =
-    designSystemChanged || designSystemLockedChanged
+    designSystemChanged || (designSystemLockedChanged ? true : !baseBeforeRun && dsMutatedWithoutBase)
       ? agentResult.productGraph.designSystemLocked
       : latestBeforeSave.productGraph.designSystemLocked;
-  const mergedTweaks =
-    designSystemChanged || tweaksChanged
-      ? agentResult.productGraph.tweaks
+  const mergedTweaks = designSystemChanged
+    ? agentResult.productGraph.tweaks
+    : tweaksChanged
+      ? baseBeforeRun
+        ? mergeProductGraphThreeWay(
+            baseBeforeRun.productGraph,
+            latestBeforeSave.productGraph,
+            agentResult.productGraph
+          ).tweaks
+        : agentResult.productGraph.tweaks
       : latestBeforeSave.productGraph.tweaks;
 
   const applySharedGraphResourceAndDsFields = (graph: ProductGraph): ProductGraph => {
@@ -4590,36 +4646,37 @@ export function mergeAgentResultIntoLatestProject(
   // Incremental resourceLock pruning when screens were overwritten, renamed, or deleted
   const protoResourceLockMap: Record<string, string> = { ...mergedResourceLockMap };
   if (
-    baseBeforeRun &&
     (anyFileMutated || agentDeletedFiles.size > 0 || agentRenamedMap.size > 0) &&
     Object.keys(protoResourceLockMap).length > 0
   ) {
-    const deletedOrModifiedBaseUris = new Set<string>();
-    const baseFiles = baseBeforeRun.files || {};
-    for (const [fp, baseHtml] of Object.entries(baseFiles)) {
-      if (typeof baseHtml !== 'string' || !baseHtml) continue;
-      if (agentDeletedFiles.has(fp) || mergedFiles[fp] !== baseHtml) {
-        for (const u of extractReferencedResourceUris(baseHtml)) {
-          deletedOrModifiedBaseUris.add(u);
-        }
-        for (const st of extractExpandedComponentStamps(baseHtml)) {
-          deletedOrModifiedBaseUris.add(st.uri);
+    const deletedOrModifiedRefUris = new Set<string>();
+    const refFiles = (baseBeforeRun ? baseBeforeRun.files : latestBeforeSave.files) || {};
+    for (const [fp, refHtml] of Object.entries(refFiles)) {
+      if (typeof refHtml !== 'string' || !refHtml) continue;
+      if (agentDeletedFiles.has(fp) || mergedFiles[fp] !== refHtml) {
+        for (const u of extractResourceLockCandidateUris(refHtml)) {
+          deletedOrModifiedRefUris.add(u);
         }
       }
     }
-    if (deletedOrModifiedBaseUris.size > 0) {
+    if (deletedOrModifiedRefUris.size > 0) {
       const survivingDirectUris = new Set<string>();
       for (const html of Object.values(mergedFiles)) {
         if (typeof html !== 'string' || !html) continue;
-        for (const u of extractReferencedResourceUris(html)) {
+        for (const u of extractResourceLockCandidateUris(html)) {
           survivingDirectUris.add(u);
         }
-        for (const st of extractExpandedComponentStamps(html)) {
-          survivingDirectUris.add(st.uri);
+      }
+      if (latestBeforeSave.sketchSceneJson) {
+        for (const u of extractResourceLockCandidateUris(latestBeforeSave.sketchSceneJson)) {
+          survivingDirectUris.add(u);
         }
       }
       for (const u of nextProductGraph.boundResourceUris || []) {
         survivingDirectUris.add(u);
+        for (const cand of extractResourceLockCandidateUris(u)) {
+          survivingDirectUris.add(cand);
+        }
       }
       if (nextProductGraph.tweaks.customFontDisplayUri) {
         survivingDirectUris.add(nextProductGraph.tweaks.customFontDisplayUri);
@@ -4627,8 +4684,16 @@ export function mergeAgentResultIntoLatestProject(
       if (nextProductGraph.tweaks.customFontBodyUri) {
         survivingDirectUris.add(nextProductGraph.tweaks.customFontBodyUri);
       }
-      for (const uri of deletedOrModifiedBaseUris) {
-        if (!survivingDirectUris.has(uri) && latestLock[uri] === baseLock[uri]) {
+      for (const uri of deletedOrModifiedRefUris) {
+        if (survivingDirectUris.has(uri)) continue;
+        if (baseBeforeRun) {
+          if (
+            latestLock[uri] === baseLock[uri] &&
+            (!nextProductGraph.brandKitId || !(uri in runLock))
+          ) {
+            delete protoResourceLockMap[uri];
+          }
+        } else if (!(uri in runLock)) {
           delete protoResourceLockMap[uri];
         }
       }

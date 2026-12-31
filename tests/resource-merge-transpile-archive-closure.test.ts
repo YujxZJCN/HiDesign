@@ -11,8 +11,10 @@ import { MockLanguageModelV1, simulateReadableStream } from 'ai/test';
 import {
   applyDesignTweaksPatch,
   applyProjectPatch,
+  buildSnapshotResourceLock,
   coalesceProjectPatchPayloads,
   computeProjectPatch,
+  deleteScreenFromProject,
   mergeAgentResultIntoLatestProject,
   mergeProductGraphThreeWay,
   mergeRefreshedProjectSummaries,
@@ -28,6 +30,7 @@ import {
   createWorkspaceBrandAsset,
   createWorkspaceResource,
   flushPendingProjectStoreWrites,
+  getCasBlobBuffer,
   getCustomDsRecord,
   getPgDb,
   getProjectById,
@@ -55,8 +58,11 @@ import {
 import { resolveServerApiBodyLimitBytes } from '../apps/web/server.mjs';
 import { GET as projectExportGet } from '../apps/web/app/api/projects/[id]/export/route';
 import { POST as aiTranspilePost } from '../apps/web/app/api/projects/[id]/export/ai-transpile/route';
+import { PUT as projectPatchPut } from '../apps/web/app/api/projects/[id]/route';
 import { POST as projectImportPost } from '../apps/web/app/api/projects/import/route';
+import { GET as resourcesListGet } from '../apps/web/app/api/resources/route';
 import { GET as resourceBlobGet } from '../apps/web/app/api/resources/blob/[sha256]/route';
+import { buildCompactProjectSyncPatch } from '../apps/web/src/lib/collabHub';
 
 registerEnglishExactCatalog(ZH_TO_EN_EXACT);
 
@@ -1038,7 +1044,96 @@ test('Defect (3): POST /api/projects/[id]/export/ai-transpile compiles minimal-c
           'Large inline Base64 data: URLs must be dehydrated before entering the 14KB/22KB prompt budget'
         );
         assert.ok(promptPayload.includes('/assets/media/client-a-logo.svg'));
+        assert.ok(
+          promptPayload.includes('Compiled Project Engineering Assets'),
+          '8KB+ Design System tokensCss must never slice off Compiled Project Engineering Assets summary'
+        );
+        assert.ok(
+          promptPayload.includes('@font-face'),
+          '8KB+ Design System tokensCss must never slice off minimal-closure @font-face rules'
+        );
+        assert.ok(
+          promptPayload.includes('Legacy Gold Seal'),
+          '8KB+ Design System tokensCss must never slice off screen-referenced legacy brand-asset summary'
+        );
       }
+
+      // C) 11+ large inline Base64 data: URIs (including arbitrary MIME params `;name=...`) must never suffer
+      //    `data-inline-asset://1` vs `data-inline-asset://10` / `11` prefix corruption on rehydration!
+      const manyInlineUris = Array.from({ length: 11 }, (_, idx) => {
+        const fillByte = 0x21 + idx;
+        return `data:image/png;name=shot-${idx + 1}.png;base64,${Buffer.alloc(700, fillByte).toString('base64')}`;
+      });
+      const multiInlineProj = makeBaseProject('proj-transpile-11-inline', wsId);
+      multiInlineProj.activeStage = 'prototype';
+      multiInlineProj.files = {
+        'index.html': `<!doctype html><html><body>${manyInlineUris
+          .map((u, idx) => `<img src="${u}" alt="Shot ${idx + 1}">`)
+          .join('')}</body></html>`,
+      };
+      await saveProject(multiInlineProj, wsId);
+
+      let multiInlinePrompt = '';
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (url.includes('api.openai.com')) {
+          multiInlinePrompt =
+            typeof init?.body === 'string'
+              ? init.body
+              : init?.body
+                ? await new Response(init.body as BodyInit).text()
+                : '';
+          const echoed = `"use client";\nexport default function Gallery() {\n  return <div><img src="data-inline-asset://1" /><img src="data-inline-asset://10" /><img src="data-inline-asset://11" /></div>;\n}`;
+          return new Response(
+            JSON.stringify({
+              id: 'chatcmpl-multi-inline',
+              object: 'chat.completion',
+              created: Math.floor(Date.now() / 1000),
+              model: 'gpt-4.1',
+              choices: [
+                {
+                  index: 0,
+                  message: { role: 'assistant', content: JSON.stringify({ code: echoed, childComponents: [] }) },
+                  finishReason: 'stop',
+                  finish_reason: 'stop',
+                },
+              ],
+              usage: { prompt_tokens: 200, completion_tokens: 100, total_tokens: 300 },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return origFetch(input, init);
+      }) as typeof globalThis.fetch;
+
+      const multiInlineRes = await aiTranspilePost(
+        new Request(`http://localhost:3000/api/projects/${multiInlineProj.id}/export/ai-transpile`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            framework: 'react-nextjs',
+            filePath: 'index.html',
+            byok: { provider: 'openai', model: 'gpt-4.1', apiKey: 'sk-unit-test-key' },
+          }),
+        }),
+        { params: Promise.resolve({ id: multiInlineProj.id }) }
+      );
+      assert.equal(multiInlineRes.status, 200);
+      const multiInlineJson = (await multiInlineRes.json()) as { code: string };
+      assert.equal(
+        multiInlinePrompt.includes(';name=shot-11.png;base64,'),
+        false,
+        'Inline data: URIs with extra MIME parameters must also be dehydrated before prompt serialization'
+      );
+      assert.ok(multiInlineJson.code.includes(`"${manyInlineUris[0]!}"`));
+      assert.ok(
+        multiInlineJson.code.includes(`"${manyInlineUris[9]!}"`),
+        'data-inline-asset://10 must rehydrate cleanly without data-inline-asset://1 prefix collision'
+      );
+      assert.ok(
+        multiInlineJson.code.includes(`"${manyInlineUris[10]!}"`),
+        'data-inline-asset://11 must rehydrate cleanly without data-inline-asset://1 prefix collision'
+      );
     } finally {
       globalThis.fetch = origFetch;
     }
@@ -1701,4 +1796,543 @@ test('Defect (4): Cross-workspace .hidesign.json & format=zip archive export -> 
       await fs.rm(ephemeralPg.pgRoot, { recursive: true, force: true }).catch(() => undefined);
     }
   }
+});
+
+test('Audit Hardening: locked-DS Brand Kit switch without baseBeforeRun, concurrent tweaks 3-way merge, icon-pack/Sketch/BrandKit lock safety, collab resourceLock clear sync, and composite DAG + cycle + RBAC history archive import', async () => {
+  await withIsolatedEnv(
+    {
+      HIDESIGN_AUTH_MODE: 'accounts',
+      HIDESIGN_ALLOW_SIGNUP: 'true',
+      HIDESIGN_ENCRYPTION_KEY: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+    },
+    async () => {
+      const userSrc = await registerUser({
+        email: 'src-hardening@example.com',
+        password: 'Password123!',
+        name: 'Source Owner',
+      });
+      const userTarget = await registerUser({
+        email: 'dst-hardening@example.com',
+        password: 'Password123!',
+        name: 'Target Owner',
+      });
+      const cookieSrc = `${SESSION_COOKIE_NAME}=${userSrc.token}`;
+      const cookieTarget = `${SESSION_COOKIE_NAME}=${userTarget.token}`;
+      const wsA = userSrc.user.workspaceId;
+      const wsTarget = userTarget.user.workspaceId;
+
+    const logoV1 = await createWorkspaceResource({
+      workspaceId: wsA,
+      kind: 'vector',
+      name: 'Hardening Mark',
+      slugHint: 'hardening-mark',
+      textContent:
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40"><rect width="40" height="40" fill="#111"/></svg>',
+    });
+    const logoV2 = await updateWorkspaceResource({
+      id: logoV1.id,
+      workspaceId: wsA,
+      textContent:
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40"><circle cx="20" cy="20" r="18" fill="#0f766e"/></svg>',
+    });
+    const dsBadge = await createWorkspaceResource({
+      workspaceId: wsA,
+      kind: 'vector',
+      name: 'DS Specimen Only Badge',
+      slugHint: 'ds-specimen-badge',
+      textContent:
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 2L22 20H2z" fill="#0ea5e9"/></svg>',
+    });
+    const packRes = await createWorkspaceResource({
+      workspaceId: wsA,
+      kind: 'icon-pack',
+      name: 'Hardening Icons',
+      slugHint: 'hardening-icons',
+      textContent: JSON.stringify({
+        icons: {
+          star: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 2l3 7h7l-5.5 4.5L18 21l-6-4-6 4 1.5-7.5L2 9h7z"/></svg>',
+          heart: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/></svg>',
+        },
+      }),
+      mimeTypeHint: 'application/json',
+    });
+    const kitFont = await createWorkspaceResource({
+      workspaceId: wsA,
+      kind: 'font',
+      name: 'HardeningSerif',
+      slugHint: 'hardening-serif',
+      buffer: buildMinimalSfntTtf('HardeningSerif', 600),
+      fontFamily: 'HardeningSerif',
+      fontWeight: '600',
+    });
+    const brandKit = await upsertWorkspaceBrandKit({
+      workspaceId: wsA,
+      name: 'Hardening Brand Kit',
+      slugHint: 'hardening-kit',
+      designSystemSlug: 'apple',
+      resourceUris: [logoV2.uri, kitFont.uri],
+    });
+
+    // 1. Locked-DS project (`designSystemLocked: true`) mounting a Brand Kit in Sketch & Prototype WITHOUT `baseBeforeRun`
+    for (const stage of ['sketch', 'prototype'] as const) {
+      const lockedLatest = makeBaseProject(`proj-locked-${stage}`, wsA);
+      lockedLatest.activeStage = stage;
+      lockedLatest.productGraph.designSystemSlug = 'claude';
+      lockedLatest.productGraph.designSystemLocked = true;
+      lockedLatest.productGraph.tweaks.accentColor = '#dc2626';
+      lockedLatest.productGraph.tweaks.customFontDisplay = 'OldStaleFont';
+      lockedLatest.productGraph.tweaks.customFontDisplayUri = 'res://font/old-stale';
+
+      const runResult = structuredClone(lockedLatest);
+      runResult.productGraph.brandKitId = brandKit.id;
+      runResult.productGraph.designSystemSlug = 'apple';
+      runResult.productGraph.designSystemLocked = true;
+      runResult.productGraph.tweaks = {
+        densityScale: 1,
+        fontMood: 'design-system',
+        darkMode: false,
+        themePolarity: 'auto',
+      };
+      runResult.resourceLock = {
+        [logoV2.uri]: logoV2.sha256,
+        [kitFont.uri]: kitFont.sha256,
+      };
+
+      const mergedNoBase = mergeAgentResultIntoLatestProject(lockedLatest, runResult, stage);
+      assert.equal(
+        mergedNoBase.productGraph.designSystemSlug,
+        'apple',
+        `[${stage}] Mounting Brand Kit without baseBeforeRun must still switch designSystemSlug even when designSystemLocked was already true`
+      );
+      assert.equal(mergedNoBase.productGraph.tweaks.accentColor, undefined);
+      assert.equal(mergedNoBase.productGraph.tweaks.customFontDisplay, undefined);
+    }
+
+    // 2. Concurrent user tweaks (`darkMode: true`) + AI tweaks (`customFontDisplay`) compose via 3-way merge
+    const twBase = makeBaseProject('proj-tw-3way', wsA);
+    const twLatest = structuredClone(twBase);
+    twLatest.productGraph.tweaks = applyDesignTweaksPatch(twLatest.productGraph.tweaks, {
+      darkMode: true,
+      themePolarity: 'dark',
+    });
+    const twAgent = structuredClone(twBase);
+    twAgent.productGraph.tweaks = applyDesignTweaksPatch(twAgent.productGraph.tweaks, {
+      customFontDisplay: 'HardeningSerif',
+      customFontDisplayUri: kitFont.uri,
+    });
+    const twMerged = mergeAgentResultIntoLatestProject(twLatest, twAgent, 'prototype', twBase);
+    assert.equal(twMerged.productGraph.tweaks.darkMode, true);
+    assert.equal(twMerged.productGraph.tweaks.themePolarity, 'dark');
+    assert.equal(twMerged.productGraph.tweaks.customFontDisplay, 'HardeningSerif');
+    assert.equal(twMerged.productGraph.tweaks.customFontDisplayUri, kitFont.uri);
+
+    // Direct mergeProductGraphThreeWay with empty-string / null font fields deletes keys cleanly
+    // on BOTH fast path (base === current) AND concurrent 3-way path (base !== current)
+    for (const concurrentBrief of [twMerged.productGraph.brief, '并发同事修改简报']) {
+      const clearedTwGraph = mergeProductGraphThreeWay(
+        twMerged.productGraph,
+        { ...twMerged.productGraph, brief: concurrentBrief },
+        {
+          ...twMerged.productGraph,
+          brandKitId: '' as unknown as undefined,
+          boundResourceUris: [],
+          tweaks: {
+            ...twMerged.productGraph.tweaks,
+            customFontDisplay: '' as unknown as undefined,
+            customFontDisplayUri: null as unknown as undefined,
+          },
+        }
+      );
+      assert.equal(clearedTwGraph.brief, concurrentBrief);
+      assert.equal('brandKitId' in clearedTwGraph, false);
+      assert.equal('boundResourceUris' in clearedTwGraph, false);
+      assert.equal('customFontDisplay' in clearedTwGraph.tweaks, false);
+      assert.equal('customFontDisplayUri' in clearedTwGraph.tweaks, false);
+    }
+
+    // 3. Icon-pack parent lock (`res://icon-pack/<pack>`) + Sketch lock + BrandKit lock preservation & pruning
+    const allWsAResources = await listWorkspaceResources({ workspaceId: wsA });
+    const iconStarUri = `res://icon/${packRes.slug}/star`;
+    const iconHeartUri = `res://icon/${packRes.slug}/heart`;
+    const protoLockProj = makeBaseProject('proj-icon-lock', wsA);
+    protoLockProj.activeStage = 'prototype';
+    protoLockProj.productGraph.brandKitId = brandKit.id;
+    protoLockProj.productGraph.screens = [
+      { id: 's1', code: '01', title: 'Home', route: '/', filePath: 'index.html', purpose: 'Home' },
+      { id: 's2', code: '02', title: 'Fav', route: '/fav', filePath: 'fav.html', purpose: 'Fav' },
+    ];
+    protoLockProj.files = {
+      'index.html': `<!doctype html><html><body><img src="${logoV2.uri}"><img src="${iconStarUri}"></body></html>`,
+      'fav.html': `<!doctype html><html><body><img src="${iconHeartUri}"></body></html>`,
+    };
+    protoLockProj.resourceLock = {
+      ...(buildSnapshotResourceLock(protoLockProj.files['index.html']!, allWsAResources) || {}),
+      ...(buildSnapshotResourceLock(protoLockProj.files['fav.html']!, allWsAResources) || {}),
+      [kitFont.uri]: kitFont.sha256,
+    };
+    assert.equal(protoLockProj.resourceLock[packRes.uri], packRes.sha256);
+
+    // Deleting `fav.html` captures `res://icon-pack/<pack>` on auto-backup snapshot AND keeps `res://icon-pack/<pack>` active because `index.html` still uses `star`
+    const delFav = deleteScreenFromProject(protoLockProj, 'fav.html');
+    assert.equal(delFav.deleted, true);
+    const favBackup = delFav.project.versions[delFav.project.versions.length - 1]!;
+    assert.equal(
+      favBackup.resourceLock?.[packRes.uri],
+      packRes.sha256,
+      'deleteScreenFromProject backup snapshot must retain canonical res://icon-pack/<pack> lock'
+    );
+
+    // Overwriting `index.html` via orchestrator to remove BOTH `logoV2` and `iconStarUri` after deleting `fav.html`:
+    // - `packRes.uri` & `iconStarUri` & `iconHeartUri` are pruned (even without baseBeforeRun!)
+    // - `logoV2.uri` & `kitFont.uri` STAY locked because `brandKit` is still mounted!
+    const singleScreenBase = delFav.project;
+    let overwriteStep = 0;
+    const overwriteModel = new MockLanguageModelV1({
+      doStream: async () => {
+        overwriteStep += 1;
+        if (overwriteStep === 1) {
+          return {
+            stream: simulateReadableStream({
+              chunks: [
+                {
+                  type: 'tool-call',
+                  toolCallType: 'function',
+                  toolCallId: 'tc-overwrite-clean',
+                  toolName: 'write_html',
+                  args: JSON.stringify({
+                    filePath: 'index.html',
+                    title: 'Minimal Text Home',
+                    label: 'Pure typography rewrite',
+                    html: '<!doctype html><html lang="en"><head><style>body{background:var(--bg);color:var(--fg);font-family:var(--font-sans,sans-serif);line-height:1.6}</style></head><body><main style="padding:32px"><h1>Pure Typography</h1><p>Editorial layout without icon-pack symbols.</p></main></body></html>',
+                  }),
+                },
+                {
+                  type: 'finish',
+                  finishReason: 'tool-calls',
+                  usage: { promptTokens: 80, completionTokens: 60 },
+                },
+              ],
+            }),
+            rawCall: { rawPrompt: null, rawSettings: {} },
+          };
+        }
+        return {
+          stream: simulateReadableStream({
+            chunks: [
+              { type: 'text-delta', textDelta: 'Done.' },
+              { type: 'finish', finishReason: 'stop', usage: { promptTokens: 90, completionTokens: 10 } },
+            ],
+          }),
+          rawCall: { rawPrompt: null, rawSettings: {} },
+        };
+      },
+    });
+    const overwriteRun = await streamCloudDesignAgent(
+      structuredClone(singleScreenBase),
+      { projectId: singleScreenBase.id, stage: 'prototype', prompt: 'Rewrite index to pure text' },
+      () => {},
+      undefined,
+      { model: overwriteModel, provider: 'openai', modelId: 'gpt-4.1', visionSupported: true }
+    );
+    for (const withBase of [true, false]) {
+      const mergedAfterOverwrite = mergeAgentResultIntoLatestProject(
+        structuredClone(singleScreenBase),
+        overwriteRun.project,
+        'prototype',
+        withBase ? singleScreenBase : undefined
+      );
+      assert.equal(
+        mergedAfterOverwrite.resourceLock?.[packRes.uri],
+        undefined,
+        `[withBase=${withBase}] Unused canonical res://icon-pack/<pack> lock must be pruned when last symbol is removed`
+      );
+      assert.equal(mergedAfterOverwrite.resourceLock?.[iconStarUri], undefined);
+      assert.equal(
+        mergedAfterOverwrite.resourceLock?.[logoV2.uri],
+        logoV2.sha256,
+        `[withBase=${withBase}] Mounted Brand Kit resource lock must never be pruned when a screen stops referencing it`
+      );
+      assert.equal(mergedAfterOverwrite.resourceLock?.[kitFont.uri], kitFont.sha256);
+    }
+
+    // 4. PUT /api/projects/[id] + buildCompactProjectSyncPatch propagates `resourceLock` clear to collaborators
+    await saveProject(protoLockProj, wsA);
+    const unlockedClientProj: ProjectRecord = {
+      ...structuredClone(protoLockProj),
+      resourceLock: undefined,
+    };
+    delete unlockedClientProj.resourceLock;
+    const clearLockWirePatch = JSON.parse(
+      JSON.stringify(computeProjectPatch(protoLockProj, unlockedClientProj))
+    );
+    const putClearRes = await projectPatchPut(
+      new Request(`http://localhost:3000/api/projects/${protoLockProj.id}`, {
+        method: 'PUT',
+        headers: { Cookie: cookieSrc, 'Content-Type': 'application/json' },
+        body: JSON.stringify(clearLockWirePatch),
+      }),
+      { params: Promise.resolve({ id: protoLockProj.id }) }
+    );
+    assert.equal(putClearRes.status, 200);
+    const savedAfterClear = (await getProjectById(protoLockProj.id, wsA))!;
+    assert.equal('resourceLock' in savedAfterClear, false);
+    const compactClearSync = buildCompactProjectSyncPatch(savedAfterClear, [
+      'productGraph',
+      'resourceLock',
+    ]);
+    assert.ok(compactClearSync, 'productGraph + resourceLock must remain eligible for compact sync');
+    assert.equal(
+      'resourceLock' in compactClearSync!,
+      false,
+      'Cleared resourceLock must be omitted from compact sync patch while resourceLock is in changedKeys'
+    );
+
+    // 5. Multi-hop BFS parent-before-child composite collision (`template -> component -> dataset`) +
+    //    mutual composite cycle (`cycle-a <-> cycle-b`) + custom DS `componentsHtml`-only asset +
+    //    RBAC L2 officialLocked history immutability
+    const compDataset = await createWorkspaceResource({
+      workspaceId: wsA,
+      kind: 'dataset',
+      name: 'Nested Menu Data',
+      slugHint: 'nested-menu',
+      textContent: JSON.stringify([{ id: 'm1', logo: logoV2.uri }]),
+      mimeTypeHint: 'application/json',
+    });
+    const childCardComp = await createWorkspaceResource({
+      workspaceId: wsA,
+      kind: 'component',
+      name: 'Child Menu Card',
+      slugHint: 'child-menu-card',
+      textContent: `<article data-src="${compDataset.uri}"><img src="${logoV2.uri}" alt="Card"></article>`,
+      mimeTypeHint: 'text/html',
+    });
+    const parentShellTpl = await createWorkspaceResource({
+      workspaceId: wsA,
+      kind: 'template',
+      name: 'Parent Flagship Shell',
+      slugHint: 'parent-flagship-shell',
+      textContent: `<!doctype html><html><body><div data-embed="${childCardComp.uri}"></div></body></html>`,
+      mimeTypeHint: 'text/html',
+    });
+    // Mutual cycle: cycle-a references cycle-b AND cycle-b references cycle-a
+    const cycleA = await createWorkspaceResource({
+      workspaceId: wsA,
+      kind: 'component',
+      name: 'Cycle Component A',
+      slugHint: 'cycle-comp-a',
+      textContent: `<div data-peer="res://component/cycle-comp-b">A</div>`,
+      mimeTypeHint: 'text/html',
+    });
+    const cycleB = await createWorkspaceResource({
+      workspaceId: wsA,
+      kind: 'component',
+      name: 'Cycle Component B',
+      slugHint: 'cycle-comp-b',
+      textContent: `<div data-peer="${cycleA.uri}">B</div>`,
+      mimeTypeHint: 'text/html',
+    });
+
+    const dsOnlySlug = 'hardening-custom-ds';
+    await upsertCustomDsRecord({
+      slug: dsOnlySlug,
+      workspaceId: wsA,
+      manifest: {
+        id: dsOnlySlug,
+        slug: dsOnlySlug,
+        name: 'Hardening DS',
+        category: '品牌规范',
+        description: 'Specimen badge test',
+        swatch: { accent: '#0f766e', bg: '#ffffff', ink: '#111111' },
+        files: ['DESIGN.md', 'tokens.css'],
+        isCustom: true,
+      },
+      designMd: '# Hardening DS',
+      tokensCss: ':root { --bg: #fff; --fg: #111; --accent: #0f766e; }',
+      componentsHtml: `<header><img src="${dsBadge.uri}" alt="Specimen Badge"></header>`,
+    });
+
+    const compositeProj = makeBaseProject('proj-composite-dag', wsA);
+    compositeProj.activeStage = 'prototype';
+    compositeProj.productGraph.designSystemSlug = dsOnlySlug;
+    compositeProj.productGraph.boundResourceUris = [cycleA.uri];
+    // Screen only directly references `parentShellTpl.uri`, so BFS discovers `parentShellTpl` BEFORE `childCardComp` BEFORE `compDataset`!
+    compositeProj.files = {
+      'index.html': `<!doctype html><html><body><section data-tpl="${parentShellTpl.uri}"></section><img src="${logoV2.uri}"></body></html>`,
+    };
+    compositeProj.versions = [
+      {
+        id: 'ver-logo-v1',
+        projectId: compositeProj.id,
+        parentVersionId: null,
+        branchName: 'main',
+        stage: 'prototype',
+        kind: 'prototype_html',
+        filePath: 'index.html',
+        label: 'Logo V1 Snapshot',
+        content: `<!doctype html><html><body><img src="${logoV2.uri}"></body></html>`,
+        resourceLock: { [logoV2.uri]: logoV1.sha256 },
+        createdAt: '2026-12-31T02:00:00.000Z',
+      },
+    ];
+    await saveProject(compositeProj, wsA);
+
+    const exportCompRes = await projectExportGet(
+      new Request(`http://localhost:3000/api/projects/${compositeProj.id}/export?format=hidesign-json`, {
+        headers: { Cookie: cookieSrc },
+      }),
+      { params: Promise.resolve({ id: compositeProj.id }) }
+    );
+    assert.equal(exportCompRes.status, 200);
+    const compArchive = JSON.parse(await exportCompRes.text());
+    const exportedResList = compArchive.resourceBundle.resources as Array<{ uri: string }>;
+    assert.ok(
+      exportedResList.some((r) => r.uri === dsBadge.uri),
+      'Resources referenced exclusively in customDesignSystem.componentsHtml must be bundled into resourceBundle'
+    );
+    // Confirm BFS exported parentShellTpl BEFORE childCardComp BEFORE compDataset
+    const tplIdx = exportedResList.findIndex((r) => r.uri === parentShellTpl.uri);
+    const cardIdx = exportedResList.findIndex((r) => r.uri === childCardComp.uri);
+    const dsIdx = exportedResList.findIndex((r) => r.uri === compDataset.uri);
+    assert.ok(tplIdx >= 0 && cardIdx > tplIdx && dsIdx > cardIdx);
+
+    // Seed target workspace with colliding `officialLocked: true` composites AND an `officialLocked: true` logoV2 WITHOUT v1 history!
+    await createWorkspaceResource({
+      workspaceId: wsTarget,
+      kind: 'dataset',
+      name: 'Target Existing Nested Menu',
+      slugHint: 'nested-menu',
+      officialLocked: true,
+      textContent: JSON.stringify([{ id: 'other' }]),
+      mimeTypeHint: 'application/json',
+    });
+    await createWorkspaceResource({
+      workspaceId: wsTarget,
+      kind: 'component',
+      name: 'Target Existing Child Card',
+      slugHint: 'child-menu-card',
+      officialLocked: true,
+      textContent: '<div>Different Card</div>',
+      mimeTypeHint: 'text/html',
+    });
+    await createWorkspaceResource({
+      workspaceId: wsTarget,
+      kind: 'template',
+      name: 'Target Existing Shell',
+      slugHint: 'parent-flagship-shell',
+      officialLocked: true,
+      textContent: '<!doctype html><html><body>Different Shell</body></html>',
+      mimeTypeHint: 'text/html',
+    });
+    await createWorkspaceResource({
+      workspaceId: wsTarget,
+      kind: 'component',
+      name: 'Target Existing Cycle A',
+      slugHint: 'cycle-comp-a',
+      officialLocked: true,
+      textContent: '<div>Native Cycle A</div>',
+      mimeTypeHint: 'text/html',
+    });
+    await createWorkspaceResource({
+      workspaceId: wsTarget,
+      kind: 'component',
+      name: 'Target Existing Cycle B',
+      slugHint: 'cycle-comp-b',
+      officialLocked: true,
+      textContent: '<div>Native Cycle B</div>',
+      mimeTypeHint: 'text/html',
+    });
+    const lockedSharedLogoNoHistory = await createWorkspaceResource({
+      workspaceId: wsTarget,
+      kind: 'vector',
+      name: 'Official Locked Same V2 Logo',
+      slugHint: 'hardening-mark',
+      officialLocked: true,
+      textContent:
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40"><circle cx="20" cy="20" r="18" fill="#0f766e"/></svg>',
+    });
+    assert.equal(lockedSharedLogoNoHistory.sha256, logoV2.sha256);
+
+    // Import with `canWriteDesignSystem: false` (editor RBAC):
+    // - Must NOT mutate `lockedSharedLogoNoHistory.history` on L2!
+    // - Must rewrite multi-hop `parent-flagship-shell -> child-menu-card -> nested-menu` bottom-up!
+    // - Must rewrite mutual cycle `cycle-comp-a <-> cycle-comp-b` simultaneously!
+    const targetPid = 'proj-target-l1-dag';
+    const dagRestore = await restoreArchivedResourceBundle({
+      workspaceId: wsTarget,
+      targetProjectId: targetPid,
+      bundle: compArchive.resourceBundle,
+      canWriteDesignSystem: false,
+      actor: { userId: 'u-editor', userName: 'Editor', role: 'editor' },
+    });
+
+    const targetSharedAfter = await listWorkspaceResources({ workspaceId: wsTarget });
+    const sharedLogoAfter = targetSharedAfter.find((r) => r.id === lockedSharedLogoNoHistory.id)!;
+    assert.equal(
+      (sharedLogoAfter.history || []).length,
+      0,
+      'canWriteDesignSystem=false must never mutate officialLocked/shared L2 resource history'
+    );
+
+    const targetL1List = await listWorkspaceResources({
+      workspaceId: wsTarget,
+      onlyProjectTemp: true,
+      projectId: targetPid,
+    });
+    const l1LogoWithHist = targetL1List.find((r) => r.kind === 'vector' && (r.history || []).length > 0);
+    assert.ok(
+      l1LogoWithHist && l1LogoWithHist.history?.some((h) => h.sha256 === logoV1.sha256),
+      'L1 project-scoped fallback must preserve historical v1 lock blob without mutating L2'
+    );
+
+    const newDsUri = dagRestore.uriRewriteMap[compDataset.uri]!;
+    const newCardUri = dagRestore.uriRewriteMap[childCardComp.uri]!;
+    const newTplUri = dagRestore.uriRewriteMap[parentShellTpl.uri]!;
+    assert.ok(newDsUri && newDsUri !== compDataset.uri);
+    assert.ok(newCardUri && newCardUri !== childCardComp.uri);
+    assert.ok(newTplUri && newTplUri !== parentShellTpl.uri);
+
+    const restoredCard = targetL1List.find((r) => r.uri === newCardUri)!;
+    const restoredTpl = targetL1List.find((r) => r.uri === newTplUri)!;
+    const restoredCardBlob = (await getCasBlobBuffer(restoredCard.sha256))!;
+    const restoredTplBlob = (await getCasBlobBuffer(restoredTpl.sha256))!;
+    assert.ok(
+      restoredCardBlob.buffer.toString('utf8').includes(newDsUri),
+      'Child component CAS blob must rewrite nested dataset URI'
+    );
+    assert.ok(
+      restoredTplBlob.buffer.toString('utf8').includes(newCardUri),
+      'Parent template exported BEFORE child component must still rewrite child component URI via topological sort'
+    );
+
+    const newCycleAUri = dagRestore.uriRewriteMap[cycleA.uri]!;
+    const newCycleBUri = dagRestore.uriRewriteMap[cycleB.uri]!;
+    assert.ok(newCycleAUri && newCycleAUri !== cycleA.uri);
+    assert.ok(newCycleBUri && newCycleBUri !== cycleB.uri);
+    const restoredCycleA = targetL1List.find((r) => r.uri === newCycleAUri)!;
+    const restoredCycleB = targetL1List.find((r) => r.uri === newCycleBUri)!;
+    const cycleABlob = (await getCasBlobBuffer(restoredCycleA.sha256))!;
+    const cycleBBlob = (await getCasBlobBuffer(restoredCycleB.sha256))!;
+    assert.ok(
+      cycleABlob.buffer.toString('utf8').includes(newCycleBUri) &&
+        cycleBBlob.buffer.toString('utf8').includes(newCycleAUri),
+      'Mutual composite cycle (A <-> B) must rewrite both disambiguated URIs simultaneously'
+    );
+
+    // Verify GET /api/resources?includeProjectScoped=1 returns both L2 and L1 resources (L2 first)
+    const allScopedResp = await resourcesListGet(
+      new Request('http://localhost:3000/api/resources?includeProjectScoped=1', {
+        headers: { Cookie: cookieTarget },
+      })
+    );
+    assert.equal(allScopedResp.status, 200);
+    const allScopedJson = (await allScopedResp.json()) as {
+      resources: Array<{ id: string; projectId?: string }>;
+    };
+    assert.ok(allScopedJson.resources.some((r) => !r.projectId));
+    assert.ok(allScopedJson.resources.some((r) => r.projectId === targetPid));
+    const firstL1Pos = allScopedJson.resources.findIndex((r) => Boolean(r.projectId));
+    const lastL2Pos = allScopedJson.resources.map((r) => !r.projectId).lastIndexOf(true);
+    assert.ok(lastL2Pos < firstL1Pos, 'includeProjectScoped=1 must prioritize L2 shared resources ahead of L1');
+    }
+  );
 });

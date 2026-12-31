@@ -50,7 +50,8 @@ import {
   readJsonBodyWithLimit,
 } from '../../../../../../src/lib/requestBodyLimit';
 
-const INLINE_DATA_URI_BUDGET_RE = /data:[a-zA-Z0-9.+/-]+(?:;charset=[a-zA-Z0-9_-]+)?;base64,[A-Za-z0-9+/=]{512,}/g;
+const INLINE_DATA_URI_BUDGET_RE =
+  /data:[a-zA-Z0-9.+/-]+(?:;[a-zA-Z0-9_.+-]+=[^;,]+)*;base64,[A-Za-z0-9+/=]{512,}/g;
 
 function dehydrateLargeInlineDataUris(
   input: string,
@@ -73,7 +74,8 @@ function rehydrateLargeInlineDataUris(
 ): string {
   if (!input || vault.size === 0 || !input.includes('data-inline-asset://')) return input;
   let out = input;
-  for (const [token, fullDataUri] of vault.entries()) {
+  const ordered = Array.from(vault.entries()).sort((a, b) => b[0].length - a[0].length);
+  for (const [token, fullDataUri] of ordered) {
     if (out.includes(token)) {
       out = out.split(token).join(fullDataUri);
     }
@@ -294,10 +296,14 @@ export async function POST(
       referencedLegacyBrandAssets.length > 0
         ? formatBrandAssetsForAgentPrompt(referencedLegacyBrandAssets)
         : '';
+    // Place compiled `/assets/...` mapping, minimal-closure `@font-face` rules, and any screen-scoped
+    // legacy `brand-asset://` descriptors BEFORE `dsBundle.tokensCss` so `tokensCss` prompt slicing
+    // on 8KB-18KB Design Systems never truncates project asset context.
     const promptTokensContext = [
-      engTokensCss,
       closurePromptSummary,
+      engFontCss,
       legacyBrandPromptSummary,
+      dsBundle.tokensCss,
     ]
       .filter(Boolean)
       .join('\n\n');

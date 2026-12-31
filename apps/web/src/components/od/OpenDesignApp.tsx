@@ -1950,9 +1950,12 @@ export const OpenDesignApp: React.FC<{
       const reqId = (inflightResourcesSeqRef.current += 1);
       const task = (async (): Promise<WorkspaceResourceRecord[]> => {
         try {
-          const qs = projectIdHint
-            ? `?projectId=${encodeURIComponent(projectIdHint)}&includeRefCounts=1`
-            : '?includeRefCounts=1';
+          const qs =
+            projectIdHint === '__all_projects__'
+              ? '?includeProjectScoped=1&includeRefCounts=1'
+              : projectIdHint
+                ? `?projectId=${encodeURIComponent(projectIdHint)}&includeRefCounts=1`
+                : '?includeRefCounts=1';
           const res = await fetch(`/api/resources${qs}`, { cache: 'no-store' });
           if (!res.ok) return workspaceResourcesRef.current;
           const json = (await res.json()) as {
@@ -1989,7 +1992,8 @@ export const OpenDesignApp: React.FC<{
 
   useEffect(() => {
     const detach = attachParentResourceFetchResponder(() => workspaceResourcesRef.current, {
-      reloadResourcesOnMiss: () => refreshWorkspaceResources(activeProjectIdRef.current),
+      reloadResourcesOnMiss: () =>
+        refreshWorkspaceResources(activeProjectIdRef.current || '__all_projects__'),
     });
     return detach;
   }, [refreshWorkspaceResources]);
@@ -8364,6 +8368,13 @@ export const OpenDesignApp: React.FC<{
                 ) {
                   delete patched.shareConfig;
                 }
+                if (
+                  projectPatch &&
+                  changedKeys?.includes('resourceLock') &&
+                  !('resourceLock' in projectPatch)
+                ) {
+                  delete patched.resourceLock;
+                }
                 return patched;
               })();
           const keepScreen =
@@ -9107,16 +9118,23 @@ export const OpenDesignApp: React.FC<{
       const proj = activeProjectRef.current;
       if (!proj || !canWriteProject) return;
       const pickedKit = brandKitId ? brandKits.find((k) => k.id === brandKitId) : undefined;
-      void mutateAndPersistProject(proj.id, (latest) => ({
-        ...latest,
-        productGraph: {
+      void mutateAndPersistProject(proj.id, (latest) => {
+        const nextGraph = {
           ...latest.productGraph,
-          brandKitId,
           ...(pickedKit?.designSystemSlug
             ? { designSystemSlug: pickedKit.designSystemSlug, designSystemLocked: true }
             : {}),
-        },
-      }));
+        };
+        if (brandKitId && brandKitId.trim()) {
+          nextGraph.brandKitId = brandKitId.trim();
+        } else {
+          delete nextGraph.brandKitId;
+        }
+        return {
+          ...latest,
+          productGraph: nextGraph,
+        };
+      });
       notify(
         pickedKit
           ? `已为项目挂载品牌套装「${pickedKit.name}」`
@@ -9133,13 +9151,21 @@ export const OpenDesignApp: React.FC<{
       const cur = proj.productGraph.boundResourceUris || [];
       const exists = cur.includes(uri);
       const nextUris = exists ? cur.filter((u) => u !== uri) : [...cur, uri];
-      void mutateAndPersistProject(proj.id, (latest) => ({
-        ...latest,
-        productGraph: {
-          ...latest.productGraph,
-          boundResourceUris: nextUris,
-        },
-      }));
+      void mutateAndPersistProject(proj.id, (latest) => {
+        const curUris = latest.productGraph.boundResourceUris || [];
+        const hasUri = curUris.includes(uri);
+        const updatedUris = hasUri ? curUris.filter((u) => u !== uri) : [...curUris, uri];
+        const nextGraph = { ...latest.productGraph };
+        if (updatedUris.length > 0) {
+          nextGraph.boundResourceUris = updatedUris;
+        } else {
+          delete nextGraph.boundResourceUris;
+        }
+        return {
+          ...latest,
+          productGraph: nextGraph,
+        };
+      });
       notify(exists ? `已从项目卸载 ${uri}` : `已挂载资源 ${uri}`);
     },
     [canWriteProject, mutateAndPersistProject, notify]

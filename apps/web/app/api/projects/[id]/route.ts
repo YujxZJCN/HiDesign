@@ -232,7 +232,7 @@ export async function PUT(
     );
     if (Array.isArray(safePatch.clearedProjectKeys)) {
       for (const ck of safePatch.clearedProjectKeys) {
-        if (ck === 'stageSync' || ck === 'activeVersionByKey') {
+        if (ck === 'stageSync' || ck === 'activeVersionByKey' || ck === 'resourceLock') {
           changedKeySet.add(ck);
         }
       }

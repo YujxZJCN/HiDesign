@@ -1,9 +1,9 @@
 import { getCasBlobBuffer } from '@hidesign/db';
 import {
   buildIconPackSymbolUri,
+  computeProjectResourceClosure,
   expandComponentResourceForCanvas,
-  extractExpandedComponentStamps,
-  extractReferencedResourceUris,
+  extractResourceLockCandidateUris,
   isWorkspaceResourceKind,
   resolveWorkspaceResourceByUri,
   suggestClosestResourceUris,
@@ -987,20 +987,13 @@ export function executeBindProjectResourcesTool(opts: {
   const activeKitUris = new Set(activeKit?.resourceUris || []);
 
   if (removedUris.size > 0) {
-    const referencedInProject = new Set<string>();
-    for (const html of Object.values(project.files || {})) {
-      if (!html) continue;
-      for (const u of extractReferencedResourceUris(html)) referencedInProject.add(u);
-      for (const st of extractExpandedComponentStamps(html)) referencedInProject.add(st.uri);
-    }
-    if (project.productGraph.tweaks.customFontDisplayUri) {
-      referencedInProject.add(project.productGraph.tweaks.customFontDisplayUri);
-    }
-    if (project.productGraph.tweaks.customFontBodyUri) {
-      referencedInProject.add(project.productGraph.tweaks.customFontBodyUri);
-    }
+    const referencedInProject = collectLiveProjectResourceLockUris(
+      project,
+      accessible,
+      brandKits
+    );
     for (const rem of removedUris) {
-      if (!currentSet.has(rem) && !activeKitUris.has(rem) && !referencedInProject.has(rem)) {
+      if (!referencedInProject.has(rem)) {
         delete nextLock[rem];
       }
     }
@@ -1029,4 +1022,77 @@ export function executeBindProjectResourcesTool(opts: {
     boundResourceUris: nextBoundList,
     ...(warnings.length > 0 ? { warnings } : {}),
   };
+}
+
+export function collectLiveProjectResourceLockUris(
+  project: ProjectRecord,
+  resources: readonly WorkspaceResourceRecord[],
+  brandKits: readonly WorkspaceBrandKitRecord[]
+): Set<string> {
+  const accessible = resources.filter((r) => !r.projectId || r.projectId === project.id);
+  const live = new Set<string>();
+  const addWithCanonical = (rawUri: string | undefined) => {
+    if (!rawUri) return;
+    live.add(rawUri);
+    const hit = resolveWorkspaceResourceByUri(rawUri, accessible);
+    if (hit) live.add(hit.resource.uri);
+  };
+
+  for (const html of Object.values(project.files || {})) {
+    if (!html) continue;
+    for (const u of extractResourceLockCandidateUris(html)) addWithCanonical(u);
+  }
+  if (project.sketchSceneJson) {
+    for (const u of extractResourceLockCandidateUris(project.sketchSceneJson)) {
+      addWithCanonical(u);
+    }
+  }
+  for (const boundUri of project.productGraph.boundResourceUris || []) {
+    addWithCanonical(boundUri);
+  }
+  addWithCanonical(project.productGraph.tweaks.customFontDisplayUri);
+  addWithCanonical(project.productGraph.tweaks.customFontBodyUri);
+
+  if (project.productGraph.brandKitId) {
+    const activeKit = brandKits.find(
+      (k) =>
+        k.id === project.productGraph.brandKitId ||
+        k.slug === project.productGraph.brandKitId
+    );
+    for (const kitUri of activeKit?.resourceUris || []) {
+      addWithCanonical(kitUri);
+    }
+  }
+
+  if (accessible.length > 0) {
+    const closure = computeProjectResourceClosure(project, accessible, { brandKits });
+    for (const r of closure.resources) live.add(r.uri);
+    for (const u of closure.referencedUris) addWithCanonical(u);
+  }
+
+  return live;
+}
+
+/**
+ * Prunes any orphaned `project.resourceLock` entries that are no longer referenced by active
+ * prototype screens, Stage 2 sketch canvas, tweaks, bound resources, or mounted Brand Kit.
+ */
+export function pruneStaleProjectResourceLocks(
+  project: ProjectRecord,
+  resources: readonly WorkspaceResourceRecord[],
+  brandKits: readonly WorkspaceBrandKitRecord[]
+): void {
+  if (!project.resourceLock || Object.keys(project.resourceLock).length === 0) return;
+  const liveUris = collectLiveProjectResourceLockUris(project, resources, brandKits);
+  const nextLock: Record<string, string> = {};
+  for (const [uri, sha] of Object.entries(project.resourceLock)) {
+    if (liveUris.has(uri) && typeof sha === 'string' && sha) {
+      nextLock[uri] = sha;
+    }
+  }
+  if (Object.keys(nextLock).length > 0) {
+    project.resourceLock = nextLock;
+  } else {
+    delete project.resourceLock;
+  }
 }
