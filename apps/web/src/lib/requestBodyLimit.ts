@@ -12,6 +12,7 @@ export const API_BODY_LIMIT_PROFILE_BYTES = 512 * 1024; // 512 KB: profile avata
 export const API_BODY_LIMIT_IMPORT_BYTES = 5 * 1024 * 1024; // 5 MB: design system bundle / URL extract
 export const API_BODY_LIMIT_ASSETS_BYTES = 8 * 1024 * 1024; // 8 MB: custom design system with reference image
 export const API_BODY_LIMIT_MULTIMODAL_BYTES = 20 * 1024 * 1024; // 20 MB: multimodal agent runs & full project saves
+export const API_BODY_LIMIT_RESOURCES_BYTES = 36 * 1024 * 1024; // 36 MB: 25 MB CJK commercial fonts & multimedia resources
 export const API_BODY_LIMIT_DEFAULT_BYTES = 1 * 1024 * 1024; // 1 MB default cap for other API writes
 
 const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
@@ -52,6 +53,9 @@ export function resolveApiBodyLimitBytes(pathname: string, method = 'POST'): num
   }
   if (/^\/api\/projects\/[^/]+\/(?:comments|shuffle-tension)$/.test(pathname)) {
     return API_BODY_LIMIT_PROFILE_BYTES;
+  }
+  if (pathname === '/api/resources' || pathname.startsWith('/api/resources/')) {
+    return API_BODY_LIMIT_RESOURCES_BYTES;
   }
   if (
     pathname.startsWith('/api/agent/') ||

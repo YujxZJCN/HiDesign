@@ -346,4 +346,6 @@ export interface StreamingPreviewShellOptions {
   parentOrigin?: string;
   allowExternalAssets?: boolean;
   designSystemOverride?: boolean;
+  renderProfile?: 'live' | 'flow' | 'thumbnail' | 'pdf';
+  resourceLock?: Record<string, string>;
 }

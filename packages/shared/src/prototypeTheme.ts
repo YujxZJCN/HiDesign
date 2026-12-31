@@ -99,6 +99,10 @@ export interface DesignTweaksPatch {
   radiusPx?: number | null;
   densityScale?: number;
   fontMood?: DesignTweaks['fontMood'];
+  customFontDisplay?: string | null;
+  customFontDisplayUri?: string | null;
+  customFontBody?: string | null;
+  customFontBodyUri?: string | null;
   darkMode?: boolean;
   themePolarity?: ThemePolarity | null;
   [extraKey: string]: unknown;
@@ -197,6 +201,41 @@ export function applyDesignTweaksPatch(
     out.fontMood = baseObj.fontMood;
   } else {
     out.fontMood = 'design-system';
+  }
+
+  // Optional custom Resource Library font bindings (`customFontDisplay`, `customFontBody`, and URIs)
+  for (const fontKey of [
+    'customFontDisplay',
+    'customFontDisplayUri',
+    'customFontBody',
+    'customFontBodyUri',
+  ] as const) {
+    if (fontKey in patchObj) {
+      const raw = patchObj[fontKey];
+      const cleaned =
+        typeof raw === 'string'
+          ? raw.replace(/["'\\;\r\n{}]/g, '').trim().slice(0, 96)
+          : '';
+      if (cleaned) {
+        out[fontKey] = cleaned;
+      } else {
+        delete out[fontKey];
+      }
+    } else if (opts?.replaceOptionalIfOmitted) {
+      delete out[fontKey];
+    } else if (typeof out[fontKey] === 'string') {
+      const cleaned = String(out[fontKey])
+        .replace(/["'\\;\r\n{}]/g, '')
+        .trim()
+        .slice(0, 96);
+      if (cleaned) {
+        out[fontKey] = cleaned;
+      } else {
+        delete out[fontKey];
+      }
+    } else {
+      delete out[fontKey];
+    }
   }
 
   // themePolarity (optional 'auto' | 'light' | 'dark') & darkMode (required boolean)
@@ -1102,6 +1141,26 @@ export function buildExplicitTweaksVars(
       vars['--font-body'] = sansStack;
       vars['--font-sans'] = sansStack;
     }
+  }
+
+  const customDisplay = safeTweaks.customFontDisplay
+    ?.replace(/["'\\;\r\n{}]/g, '')
+    .trim();
+  if (customDisplay) {
+    const stack = `"${customDisplay}", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif`;
+    vars['--font-display'] = stack;
+    vars['--font-heading'] = stack;
+    vars['--font-sign'] = stack;
+  }
+
+  const customBody = safeTweaks.customFontBody
+    ?.replace(/["'\\;\r\n{}]/g, '')
+    .trim();
+  if (customBody) {
+    const stack = `"${customBody}", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif`;
+    vars['--font-body'] = stack;
+    vars['--font'] = stack;
+    vars['--font-sans'] = stack;
   }
 
   return vars;

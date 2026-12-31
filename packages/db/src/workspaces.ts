@@ -43,6 +43,7 @@ import { hashPasswordAsync, sha256Token, timingSafeEqualStrings, verifyPasswordA
 import { deleteBrandAssetsByWorkspace } from './brandAssets';
 import { deleteCustomDsByWorkspace } from './customDesignSystems';
 import { deleteDsSubscriptionsByWorkspace } from './designSystemSubscriptions';
+import { deleteResourcesByWorkspace } from './resources';
 import {
   deletePersonalAccessTokensByUser,
   deletePersonalAccessTokensByWorkspace,
@@ -210,6 +211,7 @@ export async function cascadeCleanupWorkspaceData(workspaceId: string): Promise<
     deleteCustomDsByWorkspace(workspaceId).catch(() => 0),
     deleteDsSubscriptionsByWorkspace(workspaceId).catch(() => 0),
     deleteBrandAssetsByWorkspace(workspaceId).catch(() => 0),
+    deleteResourcesByWorkspace(workspaceId).catch(() => 0),
     deletePersonalAccessTokensByWorkspace(workspaceId).catch(() => 0),
     deleteWorkspaceByokSecret(workspaceId).catch(() => undefined),
     deleteWorkspaceUsage(workspaceId).catch(() => 0),

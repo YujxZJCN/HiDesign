@@ -13,8 +13,10 @@ import {
   type UiLocale,
 } from '@hidesign/shared';
 import {
+  buildHiDesignAssetsRuntimeJs,
   buildOpaqueOriginBrowserApiShimsJs,
   buildRuntimeDynamicWebFontLoaderJs,
+  compilePrototypeResourceMarkup,
   hasInitialWebFontsToAwait,
   HIDESIGN_DECLARATIVE_STATE_CORE_CSS,
   HIDESIGN_FONT_GATE_CSS,
@@ -24,6 +26,7 @@ import {
   resolveAutoGoogleFontLinkTag,
   resolveAutoGoogleFontResolution,
   resolveAutoGoogleFontsHref,
+  type PreInlinedResourceEntry,
 } from '@hidesign/open-design-kit/preview-runtime';
 
 /**
@@ -59,7 +62,7 @@ export interface BuildZipArchiveOptions {
 }
 
 export function buildZipArchive(
-  entries: Array<{ name: string; content: string }>,
+  entries: Array<{ name: string; content: string | Uint8Array }>,
   options?: BuildZipArchiveOptions
 ): Uint8Array {
   const encoder = new TextEncoder();
@@ -69,7 +72,10 @@ export function buildZipArchive(
 
   for (const entry of entries) {
     const nameBytes = encoder.encode(entry.name);
-    const rawBytes = encoder.encode(entry.content);
+    const rawBytes =
+      typeof entry.content === 'string'
+        ? encoder.encode(entry.content)
+        : entry.content;
     const crc = crc32(rawBytes);
 
     let payloadBytes: Uint8Array = rawBytes;
@@ -414,11 +420,16 @@ function syncExportedHtmlTagTheme(
   });
 }
 
+export interface StandaloneInlinedHtmlOptions extends BuildExplicitTweaksOptions {
+  resourceInlineMap?: Readonly<Record<string, PreInlinedResourceEntry>>;
+  resourceLock?: Record<string, string>;
+}
+
 export function buildStandaloneInlinedHtml(
   html: string,
   tokensCss: string,
   tweaks: DesignTweaks,
-  options?: BuildExplicitTweaksOptions
+  options?: StandaloneInlinedHtmlOptions
 ): string {
   const safeTokens = hoistCssImportsInStyleText(tokensCss.replace(/<\/(style)/gi, '<\\/$1'));
   const compatCss = options?.designSystemOverride
@@ -439,21 +450,28 @@ export function buildStandaloneInlinedHtml(
     .join('\n');
   const themeAttrs = getHtmlThemeAttributes(tweaks, tokensCss, undefined, options);
 
-  let out = hoistCssImportsInHtmlStyles(syncExportedHtmlTagTheme(html, themeAttrs)).replace(
-    /<link\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/gi,
-    (full, attrs: string) => {
-      if (!/\brel\s*=\s*(?:"stylesheet"|'stylesheet'|stylesheet\b)/i.test(attrs)) return full;
-      if (
-        !/\bhref\s*=\s*["']?https?:\/\/(?:fonts\.googleapis\.com|fonts\.bunny\.net|use\.typekit\.net|fonts\.font\.im)\b/i.test(
-          attrs
-        )
-      ) {
-        return full;
+  let out = compilePrototypeResourceMarkup(
+    hoistCssImportsInHtmlStyles(syncExportedHtmlTagTheme(html, themeAttrs)).replace(
+      /<link\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/gi,
+      (full, attrs: string) => {
+        if (!/\brel\s*=\s*(?:"stylesheet"|'stylesheet'|stylesheet\b)/i.test(attrs)) return full;
+        if (
+          !/\bhref\s*=\s*["']?https?:\/\/(?:fonts\.googleapis\.com|fonts\.bunny\.net|use\.typekit\.net|fonts\.font\.im)\b/i.test(
+            attrs
+          )
+        ) {
+          return full;
+        }
+        if (/\bcrossorigin\b/i.test(attrs)) return full;
+        const trimmed = attrs.replace(/\s*\/\s*$/, '');
+        const selfClosing = /\/\s*$/.test(attrs) ? ' /' : '';
+        return `<link${trimmed} crossorigin="anonymous"${selfClosing}>`;
       }
-      if (/\bcrossorigin\b/i.test(attrs)) return full;
-      const trimmed = attrs.replace(/\s*\/\s*$/, '');
-      const selfClosing = /\/\s*$/.test(attrs) ? ' /' : '';
-      return `<link${trimmed} crossorigin="anonymous"${selfClosing}>`;
+    ),
+    {
+      renderProfile: 'live',
+      effectiveTheme: themeAttrs.effectivePolarity,
+      resourceInlineMap: options?.resourceInlineMap,
     }
   );
   const autoFontResolution = resolveAutoGoogleFontResolution(out, [explicitTweaks, tokensCss]);
@@ -465,14 +483,23 @@ export function buildStandaloneInlinedHtml(
     [explicitTweaks, tokensCss],
     autoFontLink
   );
+  const standaloneAssetsRuntime =
+    html.includes('res://') ||
+    (options?.resourceInlineMap && Object.keys(options.resourceInlineMap).length > 0)
+      ? `${buildHiDesignAssetsRuntimeJs({
+          renderProfile: 'live',
+          resourceLock: options?.resourceLock,
+          resourceInlineMap: options?.resourceInlineMap,
+        })}\n  `
+      : '';
   const offlineNavScript = OFFLINE_MULTI_PAGE_NAV_SCRIPT_TEMPLATE.replace(
     '__HD_STANDALONE_FONT_LOADER_PLACEHOLDER__',
     () =>
-      buildRuntimeDynamicWebFontLoaderJs({
+      `${standaloneAssetsRuntime}${buildRuntimeDynamicWebFontLoaderJs({
         includeSandboxShimAttr: false,
         awaitInitialFonts,
         initialAliases: autoFontResolution.aliases,
-      })
+      })}`
   );
   const htmlLessExportAttrScript =
     !/<html\b[^>]*>/i.test(out) &&
@@ -1302,7 +1329,11 @@ function escapeHtmlAttr(text: string): string {
 export function buildInteractiveMultiPageBundleHtml(
   project: ProjectRecord,
   tokensCss: string,
-  locale: UiLocale = 'zh'
+  locale: UiLocale = 'zh',
+  bundleOpts?: {
+    resourceInlineMap?: Readonly<Record<string, PreInlinedResourceEntry>>;
+    resourceLock?: Record<string, string>;
+  }
 ): string {
   const isEn = locale === 'en';
   const normalized = normalizeProjectScreens(project);
@@ -1359,6 +1390,8 @@ export function buildInteractiveMultiPageBundleHtml(
       allowExternalAssets: Boolean(normalized.productGraph.prototypeConfig?.allowExternalAssets),
       designSystemOverride: dsOverride,
       disableSyncFontInlining: true,
+      resourceInlineMap: bundleOpts?.resourceInlineMap,
+      resourceLock: bundleOpts?.resourceLock ?? normalized.resourceLock,
     });
     return {
       filePath: scr.filePath,

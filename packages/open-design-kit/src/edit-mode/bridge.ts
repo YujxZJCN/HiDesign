@@ -1192,7 +1192,7 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
       fields.text = tInfo.canEdit ? tInfo.text : (el.textContent || '').trim();
       fields.href = el.getAttribute('href') || '';
     } else if (kind === 'image') {
-      fields.src = el.getAttribute('src') || '';
+      fields.src = el.getAttribute('data-hd-res') || el.getAttribute('src') || '';
       fields.alt = el.getAttribute('alt') || '';
     } else {
       fields.text = tInfo.canEdit ? tInfo.text : (el.textContent || '').trim();
@@ -2886,7 +2886,19 @@ export function buildManualEditBridge(enabled: boolean, parentOrigin = '*'): str
         if (typeof ev.data.src === 'string') {
           var nextSrc = ev.data.src.trim();
           if (!/^(?:javascript|vbscript):/i.test(nextSrc)) {
-            imgEl.setAttribute('src', ev.data.src);
+            if (nextSrc.toLowerCase().indexOf('res://') === 0) {
+              imgEl.removeAttribute('data-hd-light-src');
+              imgEl.removeAttribute('data-hd-dark-src');
+              imgEl.setAttribute('data-hd-res', nextSrc);
+              if (window.HiDesignAssets && typeof window.HiDesignAssets.hydrateDom === 'function') {
+                window.HiDesignAssets.hydrateDom(imgEl);
+              }
+            } else {
+              imgEl.removeAttribute('data-hd-res');
+              imgEl.removeAttribute('data-hd-light-src');
+              imgEl.removeAttribute('data-hd-dark-src');
+              imgEl.setAttribute('src', ev.data.src);
+            }
           }
         }
         if (typeof ev.data.alt === 'string') imgEl.setAttribute('alt', ev.data.alt);

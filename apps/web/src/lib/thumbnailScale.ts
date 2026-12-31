@@ -26,9 +26,11 @@ import {
   upgradeExternalFontLinksOutsideRawHtml,
 } from './versionPreviewDoc';
 import {
+  buildHiDesignAssetsRuntimeJs,
   buildOpaqueOriginBrowserApiShimsJs,
   buildPrototypeSandboxCspMetaTag,
   buildRuntimeDynamicWebFontLoaderJs,
+  compilePrototypeResourceMarkup,
   getSynchronousWebFontCacheEpoch,
   hasInitialWebFontsToAwait,
   HIDESIGN_FONT_GATE_CSS,
@@ -1253,6 +1255,9 @@ export interface BuildPrototypeThumbnailSrcDocOptions {
   designSystemOverride?: boolean;
   extraCspOrigins?: readonly string[];
   extraCss?: string;
+  renderProfile?: 'live' | 'flow' | 'thumbnail' | 'pdf';
+  resourceLock?: Record<string, string>;
+  resourceInlineMap?: Readonly<Record<string, import('@hidesign/open-design-kit/preview-runtime').PreInlinedResourceEntry>>;
   /**
    * When explicitly set to `false` (e.g. Multi-Page Flow Canvas cards), skips the `<head>`
    * `data-hd-fonts-loading="1"` body-opacity gate so multi-screen cards paint immediately on
@@ -1297,7 +1302,10 @@ export function buildPrototypeThumbnailSrcDoc(opts: BuildPrototypeThumbnailSrcDo
       ? JSON.stringify(opts.initialStore)
       : '';
   const fontGateModeKey = opts.awaitInitialFonts === false ? 'fg:0' : '';
-  const extraVariantKey = `${filePath}|${viewState}|${opts.themePolarity || ''}|${locale}|${
+  const profile = opts.renderProfile || 'thumbnail';
+  const lockKey = opts.resourceLock ? JSON.stringify(opts.resourceLock) : '';
+  const inlineCountKey = opts.resourceInlineMap ? String(Object.keys(opts.resourceInlineMap).length) : '';
+  const extraVariantKey = `${filePath}|${viewState}|${opts.themePolarity || ''}|${locale}|${profile}|${lockKey}|${inlineCountKey}|${
     opts.extraCspOrigins?.join(',') || ''
   }|${opts.extraCss || ''}|${storeKey}${fontGateModeKey ? `|${fontGateModeKey}` : ''}`;
 
@@ -1344,6 +1352,11 @@ export function buildPrototypeThumbnailSrcDoc(opts: BuildPrototypeThumbnailSrcDo
     designSystemOverride: dsOverride,
   });
   doc = syncThumbnailHtmlTagTheme(doc, themeAttrs, viewState, stateIsNative);
+  doc = compilePrototypeResourceMarkup(doc, {
+    renderProfile: profile,
+    effectiveTheme: themeAttrs.effectivePolarity,
+    resourceInlineMap: opts.resourceInlineMap,
+  });
 
   const cspMetaTag = buildPrototypeSandboxCspMetaTag({
     allowExternalAssets,
@@ -1419,12 +1432,18 @@ export function buildPrototypeThumbnailSrcDoc(opts: BuildPrototypeThumbnailSrcDo
   const dsCompatCss = dsOverride
     ? escapeCssStyleClose(buildPrototypeDesignSystemCompatCss(doc))
     : '';
+  const thumbAssetsScript = `<script id="hidesign-assets-bridge">${buildHiDesignAssetsRuntimeJs({
+    renderProfile: profile,
+    resourceLock: opts.resourceLock,
+    resourceInlineMap: opts.resourceInlineMap,
+  })}</script>`;
   const baseTokenBlock = [
     cspMetaTag,
     htmlLessThumbAttrScript,
     autoWebFontLink,
     syncWebFonts?.styleTagsHtml || '',
     `<style id="hidesign-design-tokens">${stripPreInlinedCssImportsInStyleText(safeTokensCss, syncWebFonts?.inlinedHrefs)}\n${BASE_TOKEN_ALIASES_CSS}\n${HIDESIGN_FONT_GATE_CSS}\nhtml{height:100%;}body{min-height:100%;}</style>`,
+    thumbAssetsScript,
     shimScript,
   ]
     .filter(Boolean)

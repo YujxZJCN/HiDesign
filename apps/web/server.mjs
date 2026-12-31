@@ -294,6 +294,9 @@ export function resolveServerApiBodyLimitBytes(pathname, method = 'POST') {
   if (/^\/api\/projects\/[^/]+\/(?:comments|shuffle-tension)$/.test(pathname)) {
     return 512 * 1024;
   }
+  if (pathname === '/api/resources' || pathname.startsWith('/api/resources/')) {
+    return 36 * 1024 * 1024;
+  }
   if (
     pathname.startsWith('/api/agent/') ||
     pathname === '/api/projects' ||
