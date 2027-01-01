@@ -4,6 +4,7 @@ import {
   detectPrototypeNaturalViewport,
   extractHtmlTitle,
   formatCollaboratorDisplayName,
+  formatCommentElementLabel,
   getProjectLifecycleStatusLabel,
   isPrototypeDesignSystemOverridden,
   isWorkspaceResourceKind,
@@ -582,7 +583,8 @@ export function buildStructuredPrdMarkdown(
     for (const c of project.comments) {
       const checked = c.status === 'resolved_by_agent' ? 'x' : ' ';
       const author = formatCollaboratorDisplayName(c.author, locale);
-      const target = [c.filePath, c.elementLabel].filter(Boolean).join(' · ');
+      const elemLabel = formatCommentElementLabel(c.elementLabel, locale);
+      const target = [c.filePath, elemLabel].filter(Boolean).join(' · ');
       lines.push(`- [${checked}] **[${author}]** (${target}): ${c.body.replace(/\r?\n/g, ' ').trim()}`);
     }
     for (const cr of project.critiques) {
@@ -777,7 +779,7 @@ export function buildMergedProductSpecDocument(
           : [
               ...project.comments.map(
                 (c) =>
-                  `[${c.status === 'resolved_by_agent' ? 'RESOLVED' : 'OPEN'}] ${formatCollaboratorDisplayName(c.author, locale)} (${c.filePath} · ${c.elementLabel}): ${c.body}`
+                  `[${c.status === 'resolved_by_agent' ? 'RESOLVED' : 'OPEN'}] ${formatCollaboratorDisplayName(c.author, locale)} (${c.filePath} · ${formatCommentElementLabel(c.elementLabel, locale)}): ${c.body}`
               ),
               ...project.critiques.map(
                 (cr) =>
@@ -922,7 +924,7 @@ export function buildMergedProductSpecDocument(
                         : '待处理'
                   }</span></td>
                   <td>${escapeHtml(formatCollaboratorDisplayName(c.author, locale))}</td>
-                  <td><code>${escapeHtml(c.filePath)}</code> · ${escapeHtml(c.elementLabel)}</td>
+                  <td><code>${escapeHtml(c.filePath)}</code> · ${escapeHtml(formatCommentElementLabel(c.elementLabel, locale))}</td>
                   <td>${escapeHtml(c.body)}</td>
                 </tr>`
               )

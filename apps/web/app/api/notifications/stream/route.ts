@@ -12,8 +12,9 @@ export async function GET(request: Request) {
     });
   }
 
-  if (getAuthMode() !== 'accounts' || user.isGuest) {
-    return new Response(JSON.stringify({ error: 'Notifications require accounts mode' }), {
+  const mode = getAuthMode();
+  if (mode === 'accounts' && user.isGuest) {
+    return new Response(JSON.stringify({ error: 'Notifications require sign-in' }), {
       status: 403,
       headers: { 'Content-Type': 'application/json' },
     });
@@ -22,7 +23,7 @@ export async function GET(request: Request) {
   const reqUrl = new URL(request.url);
   const requestedWs = (reqUrl.searchParams.get('ws') || '').trim();
   let streamWorkspaceId = user.workspaceId;
-  if (requestedWs && requestedWs !== user.workspaceId) {
+  if (mode === 'accounts' && requestedWs && requestedWs !== user.workspaceId) {
     const memberWorkspaces = await listUserWorkspaces(user).catch(() => []);
     if (memberWorkspaces.some((ws) => ws.id === requestedWs)) {
       streamWorkspaceId = requestedWs;

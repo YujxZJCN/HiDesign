@@ -10,6 +10,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import {
   applyProjectPatch,
   computeCollaboratorColor,
+  formatCommentElementLabel,
   mergeSketchSceneJsonCrdtWithMeta,
   pickWinningSketchElement,
   stripHistoricalVersionContent,
@@ -1565,4 +1566,84 @@ test('Workspace-scoped SSE stream re-subscription on workspace switch & English 
     'Switched to workspace "砚山设计组"',
     'user-named workspaces must remain verbatim'
   );
+});
+
+test('Non-accounts (none & unlocked password) workspace SSE parity, inspect_resource unspecified localization, and canvas comment elementLabel bilingual parity', async () => {
+  // 1. Empty inspect_resource target localization in English
+  assert.equal(
+    translateUiText('查看设计资源详情（未指定）', 'en'),
+    'Inspected design resource (unspecified)'
+  );
+  assert.equal(
+    translateUiText('查看设计资源详情（res://icon-pack/shop）', 'en'),
+    'Inspected design resource (res://icon-pack/shop)'
+  );
+
+  // 2. System comment elementLabel bilingual localization without mangling custom element labels
+  assert.equal(formatCommentElementLabel('画布元素', 'en'), 'Element');
+  assert.equal(formatCommentElementLabel('整体页面', 'en'), 'Whole Screen');
+  assert.equal(formatCommentElementLabel('Element', 'zh'), '画布元素');
+  assert.equal(formatCommentElementLabel('Whole Screen', 'zh'), '整体页面');
+  assert.equal(formatCommentElementLabel('button.cta-order', 'en'), 'button.cta-order');
+
+  // 3. Verify GET /api/notifications/stream supports `none` mode, blocks locked `password` mode with 401, and POST /api/projects/[id]/comments respects English default elementLabel
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'hd-nonacc-sse-test-'));
+  const prevDataDir = process.env.HIDESIGN_DATA_DIR;
+  const prevAuthMode = process.env.HIDESIGN_AUTH_MODE;
+  const prevPw = process.env.HIDESIGN_ACCESS_PASSWORD;
+  try {
+    process.env.HIDESIGN_DATA_DIR = tmpDir;
+    process.env.HIDESIGN_AUTH_MODE = 'none';
+
+    const { GET: getStreamRoute } = await import(
+      '../apps/web/app/api/notifications/stream/route'
+    );
+    const { POST: postCommentRoute } = await import(
+      '../apps/web/app/api/projects/[id]/comments/route'
+    );
+
+    const ac = new AbortController();
+    const noneStreamResp = await getStreamRoute(
+      new Request('http://127.0.0.1:3000/api/notifications/stream?ws=ws-demo', {
+        signal: ac.signal,
+      })
+    );
+    assert.equal(noneStreamResp.status, 200, 'none mode must open SSE stream for live /resources & /api/mcp pushes');
+    ac.abort();
+
+    const proj = await createNewProject('EN Pin Check', 'Test', { workspaceId: 'ws-demo' });
+    const cmtResp = await postCommentRoute(
+      new Request(`http://127.0.0.1:3000/api/projects/${proj.id}/comments`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-HiDesign-Locale': 'en',
+        },
+        body: JSON.stringify({
+          filePath: 'index.html',
+          body: 'Please tighten card padding here',
+        }),
+      }),
+      { params: Promise.resolve({ id: proj.id }) }
+    );
+    assert.equal(cmtResp.status, 201);
+    const cmtJson = (await cmtResp.json()) as { project: ProjectRecord };
+    assert.equal(cmtJson.project.comments[0]?.elementLabel, 'Element');
+
+    process.env.HIDESIGN_AUTH_MODE = 'password';
+    process.env.HIDESIGN_ACCESS_PASSWORD = 'test-secret-password';
+    const lockedStreamResp = await getStreamRoute(
+      new Request('http://127.0.0.1:3000/api/notifications/stream?ws=ws-demo')
+    );
+    assert.equal(lockedStreamResp.status, 401, 'locked password mode must reject unauthenticated SSE stream');
+  } finally {
+    await flushPendingProjectStoreWrites();
+    if (prevDataDir === undefined) delete process.env.HIDESIGN_DATA_DIR;
+    else process.env.HIDESIGN_DATA_DIR = prevDataDir;
+    if (prevAuthMode === undefined) delete process.env.HIDESIGN_AUTH_MODE;
+    else process.env.HIDESIGN_AUTH_MODE = prevAuthMode;
+    if (prevPw === undefined) delete process.env.HIDESIGN_ACCESS_PASSWORD;
+    else process.env.HIDESIGN_ACCESS_PASSWORD = prevPw;
+    await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
+  }
 });

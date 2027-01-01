@@ -9,6 +9,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import {
   buildExcalidrawLibFromSelectedElements,
   cloneAndPlaceStencilElements,
+  dehydrateSandboxRuntimeDomHtml,
   detectOutdatedProjectResources,
   ensureEnglishExactCatalogLoaded,
   expandComponentResourceForCanvas,
@@ -24,12 +25,17 @@ import {
   createWorkspaceResource,
   flushPendingProjectStoreWrites,
   listWorkspaceResources,
+  parseComponentResource,
   saveProject,
   updateWorkspaceResource,
   upsertWorkspaceBrandKit,
 } from '@hidesign/db';
 import { createCustomDesignSystem } from '@hidesign/agent-core';
-import { buildManualEditBridge } from '@hidesign/open-design-kit/edit-mode';
+import {
+  buildFigmaPasteableSvgFromTarget,
+  buildManualEditBridge,
+  type ManualEditTarget,
+} from '@hidesign/open-design-kit/edit-mode';
 import { GET as assetsGet } from '../apps/web/app/api/assets/route';
 import { POST as assetsImportPost } from '../apps/web/app/api/assets/import/route';
 import { PATCH as patchResourceRoute } from '../apps/web/app/api/resources/[id]/route';
@@ -1219,4 +1225,122 @@ test('ResourceUpsertModal preserves uploaded text files & custom code across kin
       }
     }
   });
+});
+
+test('Stage 3 canvas round-trip regressions: Figma SVG copy resolves raster res://image/* & dark paired logos, reverse precipitation dehydrates blob:/dual-Base64 DOM, data-hd-slot survives v1->v2 sync, Brand Kit mount resets tweaks, and ProjectResourceDrawer handles Escape', async () => {
+  // 1. Figma SVG copy on blob-hydrated raster `res://image/*` resolves self-contained `data:image/...`
+  const rasterTarget: ManualEditTarget = {
+    id: 'od-1',
+    kind: 'image',
+    label: 'Hero Banner',
+    tagName: 'img',
+    className: '',
+    text: '',
+    rect: { x: 0, y: 0, width: 120, height: 80 },
+    fields: { src: 'res://image/hero-small', alt: 'Hero Banner' },
+    attributes: {},
+    styles: {},
+    outerHtml:
+      '<img id="hero-small" src="blob:null/df5bab9a-3e61-4147-958e-1f96a94a1bcf" data-hd-res="res://image/hero-small" alt="Hero Banner" width="120" height="80">',
+  };
+  const rasterSvg = buildFigmaPasteableSvgFromTarget(
+    rasterTarget,
+    undefined,
+    undefined,
+    { 'res://image/hero-small': 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' }
+  );
+  assert.doesNotMatch(rasterSvg, /href="res:\/\//, 'Figma SVG must never emit unresolvable res:// href');
+  assert.doesNotMatch(rasterSvg, /href="blob:/, 'Figma SVG must never emit iframe-local blob: href');
+  assert.match(rasterSvg, /href="data:image\/png;base64,iVBORw0KGgo/, 'Figma SVG must embed raster data:image/png URI');
+
+  // 2. Figma SVG copy on dual-polarity paired `res://vector/*` in dark prototype polarity preserves active dark SVG paths
+  const lightLogoSvg =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 36"><rect width="120" height="36" rx="6" fill="#181715"/><circle cx="18" cy="18" r="8" fill="#111111"/></svg>';
+  const darkLogoSvg =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 36"><rect width="120" height="36" rx="6" fill="#F5F4EF"/><circle cx="18" cy="18" r="8" fill="#38BDF8"/></svg>';
+  const darkB64 = `data:image/svg+xml;base64,${Buffer.from(darkLogoSvg, 'utf8').toString('base64')}`;
+  const lightB64 = `data:image/svg+xml;base64,${Buffer.from(lightLogoSvg, 'utf8').toString('base64')}`;
+
+  const darkLogoTarget: ManualEditTarget = {
+    id: 'od-2',
+    kind: 'image',
+    label: 'Dual Brand',
+    tagName: 'img',
+    className: '',
+    text: '',
+    rect: { x: 0, y: 0, width: 120, height: 36 },
+    fields: { src: 'res://vector/dual-brand', alt: 'Dual Brand' },
+    attributes: {},
+    styles: {},
+    outerHtml: `<img id="brand-logo" src="${darkB64}" data-hd-res="res://vector/dual-brand" data-hd-light-src="${lightB64}" data-hd-dark-src="${darkB64}" alt="Dual Brand" width="120" height="36">`,
+  };
+  const copiedDarkLogoSvg = buildFigmaPasteableSvgFromTarget(
+    darkLogoTarget,
+    undefined,
+    undefined,
+    { 'res://vector/dual-brand': lightLogoSvg }
+  );
+  assert.match(copiedDarkLogoSvg, /#38BDF8/i, 'Dark-polarity paired logo copy must emit active dark variant paths');
+  assert.doesNotMatch(copiedDarkLogoSvg, /#111111/i, 'Dark-polarity paired logo copy must not revert to light variant');
+
+  // 3. Stage 3 reverse precipitation (`入库`) dehydrates `blob:null/...` & dual-Base64 attrs back to clean `src="res://..."`
+  const hydratedLiveCardDom = `<div id="precip-card" data-od-id="od-card-9" data-od-edit-selected data-od-edit-touch-draggable="true" style="padding:16px">
+    <img id="card-logo" src="${darkB64}" data-hd-res="res://vector/dual-brand" data-hd-light-src="${lightB64}" data-hd-dark-src="${darkB64}" alt="Card Logo">
+    <img id="card-large" src="blob:null/154ab161-ea17-4a55-94b4-88e09eeb9901" data-hd-res="res://image/hero-large" alt="Card Large">
+    <video poster="data:image/png;base64,AAAA" data-hd-res-poster="res://image/video-cover" src="blob:null/999" data-hd-res="res://video-loop/intro"></video>
+    <h4 data-hd-slot="headline">Seasonal Oolong</h4>
+  </div>`;
+  const dehydrated = dehydrateSandboxRuntimeDomHtml(hydratedLiveCardDom);
+  const parsedComp = parseComponentResource(hydratedLiveCardDom);
+  for (const cleaned of [dehydrated, parsedComp.sanitizedHtml]) {
+    assert.equal(cleaned.includes('blob:'), false, 'Saved component HTML must never retain dead blob: URLs');
+    assert.equal(cleaned.includes('data-hd-light-src'), false, 'Saved component HTML must strip pre-inlined dual Base64');
+    assert.equal(cleaned.includes('data-hd-dark-src'), false);
+    assert.equal(cleaned.includes('data-od-id'), false);
+    assert.equal(cleaned.includes('data-od-edit-touch-draggable'), false);
+    assert.match(cleaned, /src="res:\/\/vector\/dual-brand"/);
+    assert.match(cleaned, /src="res:\/\/image\/hero-large"/);
+    assert.match(cleaned, /poster="res:\/\/image\/video-cover"/);
+    assert.match(cleaned, /src="res:\/\/video-loop\/intro"/);
+  }
+  assert.ok(parsedComp.meta.slots.includes('headline'), 'parseComponentResource must recognize data-hd-slot');
+
+  // 4. `upgradeExpandedComponentsInHtml` preserves BOTH `data-hd-slot` and `data-slot` across v1 -> v2 sync
+  const v1OnCanvas =
+    '<div data-hd-component="res://component/slot-card" data-hd-component-sha="1111"><article class="v1"><h3 data-hd-slot="title">Custom HD Title</h3><p data-slot="desc">Custom Std Desc</p></article></div>';
+  const v2Expanded = expandComponentResourceForCanvas(
+    { uri: 'res://component/slot-card', sha256: '2222', name: 'Slot Card' },
+    '<article class="v2-upgraded"><h3 data-hd-slot="title">Template V2 Title</h3><p data-slot="desc">Template V2 Desc</p><span>V2 Badge</span></article>'
+  );
+  const upgraded = upgradeExpandedComponentsInHtml(
+    v1OnCanvas,
+    new Map([['res://component/slot-card', { sha256: '2222', html: v2Expanded }]])
+  );
+  assert.match(upgraded, /v2-upgraded/);
+  assert.match(upgraded, /Custom HD Title/, 'data-hd-slot edited text must survive v1 -> v2 upgrade');
+  assert.match(upgraded, /Custom Std Desc/, 'data-slot edited text must survive v1 -> v2 upgrade');
+
+  // 5. Verify Brand Kit mount resets stale tweaks + fetches bundle + updates stageSync, ProjectResourceDrawer handles Escape, and handleDeleteFeed surfaces errors
+  const [appSrc, drawerSrc, libViewSrc] = await Promise.all([
+    fs.readFile(path.join(process.cwd(), 'apps/web/src/components/od/OpenDesignApp.tsx'), 'utf8'),
+    fs.readFile(path.join(process.cwd(), 'apps/web/src/components/od/ProjectResourceDrawer.tsx'), 'utf8'),
+    fs.readFile(path.join(process.cwd(), 'apps/web/src/components/od/ResourceLibraryView.tsx'), 'utf8'),
+  ]);
+  const kitHandlerStart = appSrc.indexOf('const handleChangeProjectBrandKit = useCallback(');
+  assert.ok(kitHandlerStart > 0);
+  const kitHandlerBlock = appSrc.slice(kitHandlerStart, kitHandlerStart + 2400);
+  assert.match(
+    kitHandlerBlock,
+    /fetchDesignSystemBundle\(nextDsSlug,\s*\{\s*forceActive:\s*true\s*\}\)/
+  );
+  assert.match(
+    kitHandlerBlock,
+    /applyDesignTweaksPatch\([\s\S]+?replaceOptionalIfOmitted:\s*true/
+  );
+  assert.match(
+    kitHandlerBlock,
+    /prepareStageSyncBeforeDesignSystemMutation\(latest,\s*nextDsSlug\)/
+  );
+  assert.match(drawerSrc, /if\s*\(!open\s*\|\|\s*uploadOpen\)\s*return;[\s\S]{0,200}e\.key\s*===\s*'Escape'/);
+  assert.match(libViewSrc, /handleDeleteFeed[\s\S]{0,400}setError\(json\.error\s*\|\|\s*'移除品牌套装发布源失败'\)/);
 });

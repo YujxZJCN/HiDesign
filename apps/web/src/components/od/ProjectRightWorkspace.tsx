@@ -116,6 +116,7 @@ import {
   evaluateStageWorkflow,
   expandComponentResourceForCanvas,
   formatCollaboratorDisplayName,
+  formatCommentElementLabel,
   generateSafeScreenFilePath,
   getActiveCustomBranchName,
   getBranchColor,
@@ -3095,6 +3096,8 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     if (
       !editingTensionId &&
       !addingScreen &&
+      !pendingDroppedFont &&
+      !resourceDrawerOpen &&
       !showTweaks &&
       !stateMenuOpen &&
       !deckStateMenuOpen &&
@@ -3110,7 +3113,13 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     const onKey = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
       if (e.key !== 'Escape') return;
-      if (document.querySelector('[data-hidesign-notifications-popover="true"]')) return;
+      if (
+        document.querySelector(
+          '[data-hidesign-notifications-popover="true"], [role="dialog"]'
+        )
+      ) {
+        return;
+      }
       const target = e.target as HTMLElement | null;
       const inEditableField =
         target &&
@@ -3122,10 +3131,12 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       else if (stateMenuOpen) setStateMenuOpen(false);
       else if (deckStateMenuOpen) setDeckStateMenuOpen(false);
       else if (addingScreen) setAddingScreen(false);
+      else if (pendingDroppedFont) setPendingDroppedFont(null);
       else if (pendingPin) setPendingPin(null);
       else if (activePinId) setActivePinId(null);
       else if (confirmDeleteScreenFp) setConfirmDeleteScreenFp(null);
       else if (confirmCollapseSingle) setConfirmCollapseSingle(false);
+      else if (resourceDrawerOpen) toggleResourceDrawer();
       else if (showTweaks) setShowTweaks(false);
       else if (!inEditableField && editMode) {
         if (selectedEditTarget) {
@@ -3156,6 +3167,9 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
   }, [
     editingTensionId,
     addingScreen,
+    pendingDroppedFont,
+    resourceDrawerOpen,
+    toggleResourceDrawer,
     showTweaks,
     stateMenuOpen,
     deckStateMenuOpen,
@@ -11785,7 +11799,8 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                                     ? 'bg-[#141413] text-white ring-2 ring-[#141413]/25'
                                     : 'bg-[#141413] text-white'
                               }`}
-                              title={`${cmt.elementLabel} (${resolved.state}): ${cmt.body}`}
+                              data-i18n-raw="true"
+                              title={`${formatCommentElementLabel(cmt.elementLabel, locale)} (${resolved.state}): ${cmt.body}`}
                             >
                               {isResolved ? '✓' : index + 1}
                             </button>
@@ -11909,7 +11924,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                         </div>
                         <div className="mt-0.5 flex items-center justify-between gap-2 font-mono text-[10px] text-[#8e8d87]">
                           <span className="truncate">
-                            <RawText>{cmt.elementLabel}</RawText>
+                            <RawText>{formatCommentElementLabel(cmt.elementLabel, locale)}</RawText>
                           </span>
                           <span className="shrink-0">{resolved.state}</span>
                         </div>
@@ -11926,8 +11941,8 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                                 onClick={() => {
                                   onQuoteToChat(
                                     isEn
-                                      ? `[Comment Pin · ${cmt.filePath} · ${cmt.elementLabel}] ${cmt.body}`
-                                      : `[评论图钉 · ${cmt.filePath} · ${cmt.elementLabel}] ${cmt.body}`
+                                      ? `[Comment Pin · ${cmt.filePath} · ${formatCommentElementLabel(cmt.elementLabel, 'en')}] ${cmt.body}`
+                                      : `[评论图钉 · ${cmt.filePath} · ${formatCommentElementLabel(cmt.elementLabel, 'zh')}] ${cmt.body}`
                                   );
                                   setActivePinId(null);
                                 }}

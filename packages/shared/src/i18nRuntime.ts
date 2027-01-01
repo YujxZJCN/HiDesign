@@ -395,7 +395,7 @@ const ZH_TO_EN_PATTERNS: readonly PatternRule[] = [
   [/^已提炼设计规范与品牌套装草稿「(.+?)」$/, (_m, s) => `Extracted design system & draft Brand Kit "${s}"`],
   [/^检索设计资源「(.+?)」$/, (_m, q) => `Searched design resources "${q}"`],
   [/^检索「(.+?)」类别设计资源$/, (_m, k) => `Searched "${k}" design resources`],
-  [/^查看设计资源详情（(.+?)）$/, (_m, u) => `Inspected design resource (${u})`],
+  [/^查看设计资源详情（(.+?)）$/, (_m, u) => `Inspected design resource (${u === '未指定' ? 'unspecified' : u})`],
   [/^挂载品牌套装（(.+?)）$/, (_m, k) => `Mounted Brand Kit (${k})`],
   [/^挂载品牌套装「(.+?)」$/, (_m, k) => `Mounted Brand Kit "${k}"`],
   [/^更新项目挂载资源（(\d+)\s*项）$/, (_m, n) => `Updated bound project resources (${pluralEn(n, 'item')})`],
@@ -1707,4 +1707,22 @@ export function formatLocalizedNotification(
     title: translateUiText(ntf.title, locale),
     body: ntf.type === 'comment_mention' ? ntf.body : translateUiText(ntf.body, locale),
   };
+}
+
+export function formatCommentElementLabel(
+  rawLabel: string | undefined | null,
+  locale: UiLocale = 'zh'
+): string {
+  const trimmed = (rawLabel || '').trim();
+  if (!trimmed) {
+    return locale === 'en' ? 'Element' : '画布元素';
+  }
+  if (locale === 'en') {
+    if (trimmed === '画布元素') return 'Element';
+    if (trimmed === '整体页面') return 'Whole Screen';
+    return trimmed;
+  }
+  if (trimmed === 'Element') return '画布元素';
+  if (trimmed === 'Whole Screen') return '整体页面';
+  return trimmed;
 }

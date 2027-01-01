@@ -286,6 +286,7 @@ const BrandAssetsModal = dynamic<BrandAssetsModalProps>(
 );
 import { CommandPaletteModal } from './CommandPaletteModal';
 import type { NotificationWorkspaceSyncEvent } from './NotificationBell';
+import { subscribeSharedNotificationStream } from '../../lib/notificationStreamCoordinator';
 import { StudioErrorBoundary } from './StudioErrorBoundary';
 import {
   classifyDraggableToastRegion,
@@ -8588,6 +8589,34 @@ export const OpenDesignApp: React.FC<{
     ]
   );
 
+  // In `none` and unlocked `password` modes (where accounts-only `<NotificationBell>` is unmounted),
+  // subscribe via the cross-tab shared SSE coordinator so `/resources` and Home views live-update
+  // immediately when `/api/mcp` (`push_workspace_component`) or another tab/teammate mutates resources.
+  const workspaceNotifSyncRef = useRef(handleWorkspaceNotificationSync);
+  workspaceNotifSyncRef.current = handleWorkspaceNotificationSync;
+  useEffect(() => {
+    if (authMode === 'accounts') return;
+    if (authRequired && !user) return;
+    const streamUserId = user?.id || 'local-studio';
+    const streamWsId = user?.workspaceId || 'ws-demo';
+    return subscribeSharedNotificationStream({
+      userId: streamUserId,
+      workspaceId: streamWsId,
+      onMessage: (rawData) => {
+        try {
+          const msg = JSON.parse(rawData) as { type?: string; workspaceId?: string };
+          if (msg.type === 'workspace_resources_updated' && msg.workspaceId) {
+            workspaceNotifSyncRef.current({
+              resourcesUpdatedWorkspaceId: msg.workspaceId,
+            });
+          }
+        } catch {
+          // ignore malformed SSE frame
+        }
+      },
+    });
+  }, [authMode, authRequired, user]);
+
   const handleNavigateNotification = useCallback(
     async (ntf: NotificationRecord) => {
       // Cross-workspace notification: switch workspace first, then jump once projects load
@@ -9152,11 +9181,29 @@ export const OpenDesignApp: React.FC<{
       const proj = activeProjectRef.current;
       if (!proj || !canWriteProject) return;
       const pickedKit = brandKitId ? brandKits.find((k) => k.id === brandKitId) : undefined;
+      const nextDsSlug = pickedKit?.designSystemSlug?.trim();
+      if (nextDsSlug) {
+        void fetchDesignSystemBundle(nextDsSlug, { forceActive: true });
+      }
       void mutateAndPersistProject(proj.id, (latest) => {
+        const prevDsSlug = latest.productGraph.designSystemSlug?.trim() || '';
         const nextGraph = {
           ...latest.productGraph,
-          ...(pickedKit?.designSystemSlug
-            ? { designSystemSlug: pickedKit.designSystemSlug, designSystemLocked: true }
+          ...(nextDsSlug
+            ? {
+                designSystemSlug: nextDsSlug,
+                designSystemLocked: true,
+                tweaks: applyDesignTweaksPatch(
+                  latest.productGraph.tweaks,
+                  {
+                    densityScale: latest.productGraph.tweaks.densityScale,
+                    fontMood: 'design-system',
+                    darkMode: false,
+                    themePolarity: 'auto',
+                  },
+                  { replaceOptionalIfOmitted: true }
+                ),
+              }
             : {}),
         };
         if (brandKitId && brandKitId.trim()) {
@@ -9166,6 +9213,10 @@ export const OpenDesignApp: React.FC<{
         }
         return {
           ...latest,
+          stageSync:
+            nextDsSlug && nextDsSlug !== prevDsSlug
+              ? prepareStageSyncBeforeDesignSystemMutation(latest, nextDsSlug)
+              : latest.stageSync,
           productGraph: nextGraph,
         };
       });
@@ -9175,7 +9226,7 @@ export const OpenDesignApp: React.FC<{
           : '已解除项目品牌套装绑定'
       );
     },
-    [brandKits, canWriteProject, mutateAndPersistProject, notify]
+    [brandKits, canWriteProject, fetchDesignSystemBundle, mutateAndPersistProject, notify]
   );
 
   const handleToggleProjectBoundResource = useCallback(

@@ -1,7 +1,11 @@
 import { NextResponse } from 'next/server';
 import { checkRateLimit } from '@hidesign/agent-core';
 import { changeUserPassword, resolveRequestUser } from '@hidesign/db';
-import { getRequestSessionToken, handleAuthRouteError } from '../../../../src/lib/authz';
+import {
+  getRequestSessionToken,
+  handleAuthRouteError,
+  localizeRequestError,
+} from '../../../../src/lib/authz';
 import { revokeCollabUser } from '../../../../src/lib/collabHub';
 import {
   API_BODY_LIMIT_AUTH_BYTES,
@@ -19,7 +23,7 @@ export async function POST(request: Request) {
     if (!rl.allowed) {
       const retryAfter = Math.max(1, rl.resetAtEpochSec - Math.floor(Date.now() / 1000));
       return NextResponse.json(
-        { error: '修改密码过于频繁，请稍后再试' },
+        { error: localizeRequestError(request, '修改密码过于频繁，请稍后再试') },
         { status: 429, headers: { 'Retry-After': String(retryAfter) } }
       );
     }

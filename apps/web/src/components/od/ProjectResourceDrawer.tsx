@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowUpRight,
   Check,
@@ -126,6 +126,19 @@ export const ProjectResourceDrawer: React.FC<ProjectResourceDrawerProps> = ({
         .includes(q);
     });
   }, [scopeTab, projectTempItems, workspaceItems, kindGroup, search, locale]);
+
+  useEffect(() => {
+    if (!open || uploadOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, uploadOpen, onClose]);
 
   if (!open) return null;
 

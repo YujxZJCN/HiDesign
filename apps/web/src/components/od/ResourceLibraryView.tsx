@@ -2361,10 +2361,15 @@ const BrandKitFeedsAndSubscriptionsModal: React.FC<{
       const res = await fetch(`/api/resources/feeds?id=${encodeURIComponent(id)}`, {
         method: 'DELETE',
       });
-      if (res.ok) {
-        await onChanged();
-        onNotify?.('已停用并移除品牌套装发布源');
+      if (!res.ok) {
+        const json = (await res.json().catch(() => ({}))) as { error?: string };
+        setError(json.error || '移除品牌套装发布源失败');
+        return;
       }
+      await onChanged();
+      onNotify?.('已停用并移除品牌套装发布源');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '移除品牌套装发布源失败');
     } finally {
       setBusy(false);
     }

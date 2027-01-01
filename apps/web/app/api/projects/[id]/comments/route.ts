@@ -20,7 +20,7 @@ import {
   resolveRequestUiLocale,
   stripHistoricalVersionContent,
 } from '@hidesign/shared';
-import { checkWorkspacePermission } from '../../../../../src/lib/authz';
+import { checkWorkspacePermission, localizeRequestError } from '../../../../../src/lib/authz';
 import {
   API_BODY_LIMIT_PROFILE_BYTES,
   readJsonBodyWithLimit,
@@ -87,7 +87,10 @@ export async function POST(
 
   const trimmedBody = body.body?.trim();
   if (!trimmedBody) {
-    return NextResponse.json({ error: '评论内容不能为空' }, { status: 400 });
+    return NextResponse.json(
+      { error: localizeRequestError(request, '评论内容不能为空') },
+      { status: 400 }
+    );
   }
 
   // In multi-account mode, enforce server-authenticated `user.name` and role label to prevent spoofing
@@ -140,7 +143,9 @@ export async function POST(
       ...(user.isGuest ? {} : { authorUserId: user.id }),
       role: resolvedRoleLabel,
       elementId: (body.elementId || 'canvas').slice(0, 120),
-      elementLabel: (body.elementLabel || '画布元素').slice(0, 160),
+      elementLabel: (
+        body.elementLabel || (reqLocale === 'en' ? 'Element' : '画布元素')
+      ).slice(0, 160),
       selector: body.selector ? body.selector.slice(0, 300) : undefined,
       htmlHint: body.htmlHint ? body.htmlHint.slice(0, 400) : undefined,
       xPct: body.xPct,
