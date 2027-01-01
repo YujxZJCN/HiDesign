@@ -565,6 +565,91 @@ test('3-Tier Progressive AI Context, Cloud + Local CLI MCP Resource Tools, Stage
     );
     assert.equal(latestSnap.resourceLock?.[datasetRes.uri], datasetRes.sha256);
     assert.ok(zodToMcpInputSchema(z.object({ uriOrId: z.string() })).properties);
+
+    // Verify Cloud Agent inspect_resource accepts common LLM parameter aliases `uri` and `id` without Zod stream failure
+    let aliasStep = 0;
+    const aliasEvents: AgentStreamEvent[] = [];
+    const aliasModel = new MockLanguageModelV1({
+      doStream: async () => {
+        aliasStep += 1;
+        if (aliasStep === 1) {
+          return {
+            stream: simulateReadableStream({
+              chunks: [
+                {
+                  type: 'tool-call',
+                  toolCallType: 'function',
+                  toolCallId: 'tc-inspect-uri-alias',
+                  toolName: 'inspect_resource',
+                  args: JSON.stringify({ uri: datasetRes.uri, maxRows: 5 }),
+                },
+                {
+                  type: 'finish',
+                  finishReason: 'tool-calls',
+                  usage: { promptTokens: 80, completionTokens: 20 },
+                },
+              ],
+            }),
+            rawCall: { rawPrompt: null, rawSettings: {} },
+          };
+        }
+        if (aliasStep === 2) {
+          return {
+            stream: simulateReadableStream({
+              chunks: [
+                {
+                  type: 'tool-call',
+                  toolCallType: 'function',
+                  toolCallId: 'tc-inspect-id-alias',
+                  toolName: 'inspect_resource',
+                  args: JSON.stringify({ id: logoRes.id }),
+                },
+                {
+                  type: 'finish',
+                  finishReason: 'tool-calls',
+                  usage: { promptTokens: 90, completionTokens: 20 },
+                },
+              ],
+            }),
+            rawCall: { rawPrompt: null, rawSettings: {} },
+          };
+        }
+        return {
+          stream: simulateReadableStream({
+            chunks: [
+              { type: 'text-delta', textDelta: 'Inspected dataset via uri alias and logo via id alias.' },
+              { type: 'finish', finishReason: 'stop', usage: { promptTokens: 100, completionTokens: 15 } },
+            ],
+          }),
+          rawCall: { rawPrompt: null, rawSettings: {} },
+        };
+      },
+    });
+
+    await streamCloudDesignAgent(
+      runResult.project,
+      {
+        projectId: project.id,
+        stage: 'idea',
+        prompt: '检视鲜茶数据集与标志资源详情',
+      },
+      (ev) => aliasEvents.push(ev),
+      undefined,
+      { model: aliasModel, provider: 'openai', modelId: 'gpt-4.1', visionSupported: true }
+    );
+    const inspectDoneEvents = aliasEvents.filter(
+      (e) => e.type === 'tool_done' && e.step.name === 'inspect_resource' && e.step.status === 'done'
+    );
+    assert.equal(
+      inspectDoneEvents.length,
+      2,
+      'inspect_resource must succeed for both { uri } and { id } parameter aliases'
+    );
+    assert.equal(
+      aliasEvents.some((e) => e.type === 'error'),
+      false,
+      'inspect_resource alias invocations must emit zero stream error events'
+    );
   } finally {
     if (prevDataDir === undefined) delete process.env.HIDESIGN_DATA_DIR;
     else process.env.HIDESIGN_DATA_DIR = prevDataDir;

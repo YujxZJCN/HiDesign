@@ -7082,7 +7082,16 @@ export async function streamCloudDesignAgent(
             parameters: z.object({
               uriOrId: z
                 .string()
+                .optional()
                 .describe('Target resource URI (e.g. "res://icon-pack/shop", "res://component/top-nav", "res://dataset/products") or Brand Kit id/slug'),
+              uri: z
+                .string()
+                .optional()
+                .describe('Alias for uriOrId when passing a resource URI directly from search_resources results'),
+              id: z
+                .string()
+                .optional()
+                .describe('Alias for uriOrId when passing a resource or Brand Kit id'),
               iconFilter: z
                 .string()
                 .optional()
@@ -7095,21 +7104,23 @@ export async function streamCloudDesignAgent(
                 .optional()
                 .describe('Max dataset rows to return (default 20)'),
             }),
-            execute: async ({ uriOrId, iconFilter, maxRows }) =>
-              runToolStep(
+            execute: async ({ uriOrId, uri, id, iconFilter, maxRows }) => {
+              const resolvedTarget = (uriOrId || uri || id || '').trim();
+              return runToolStep(
                 'inspect_resource',
-                `查看设计资源详情（${uriOrId}）`,
+                `查看设计资源详情（${resolvedTarget || '未指定'}）`,
                 () =>
                   executeInspectResourceTool({
-                    uriOrId,
+                    uriOrId: resolvedTarget,
                     iconFilter,
                     maxRows,
                     project: next,
                     resources: workspaceResources,
                     brandKits: workspaceBrandKits,
                   }),
-                uriOrId
-              ),
+                resolvedTarget
+              );
+            },
           }),
           bind_project_resources: tool({
             description:
