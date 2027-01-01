@@ -19,10 +19,12 @@ import {
   type WorkspaceResourceRecord,
 } from '@hidesign/shared';
 import {
+  createNewProject,
   closePgDb,
   createWorkspaceResource,
   flushPendingProjectStoreWrites,
   listWorkspaceResources,
+  saveProject,
   updateWorkspaceResource,
   upsertWorkspaceBrandKit,
 } from '@hidesign/db';
@@ -30,7 +32,12 @@ import { createCustomDesignSystem } from '@hidesign/agent-core';
 import { buildManualEditBridge } from '@hidesign/open-design-kit/edit-mode';
 import { GET as assetsGet } from '../apps/web/app/api/assets/route';
 import { POST as assetsImportPost } from '../apps/web/app/api/assets/import/route';
-import { ResourceLibraryView } from '../apps/web/src/components/od/ResourceLibraryView';
+import { PATCH as patchResourceRoute } from '../apps/web/app/api/resources/[id]/route';
+import {
+  isDefaultResourceTextTemplate,
+  ResourceLibraryView,
+  shouldReplaceResourceDraftWithDefaultTemplate,
+} from '../apps/web/src/components/od/ResourceLibraryView';
 import { syncLiveExcalidrawStencilLibrary } from '../apps/web/src/components/od/SketchCanvasHost';
 import { ProjectResourceDrawer } from '../apps/web/src/components/od/ProjectResourceDrawer';
 import { WorkspaceChrome } from '../apps/web/src/components/od/WorkspaceChrome';
@@ -1056,4 +1063,160 @@ test('Stage 2 Stencil save/insert round-trip, Stage 3 component expansion + outd
   assert.match(specimenCheckHtml, /BrandCustom/, 'Component specimen iframe must receive workspace brandFontCss');
   assert.match(specimenCheckHtml, /data-hd-res/, 'Component specimen iframe must compile res:// URIs');
   assertZeroUnmarkedCjkInEnglishHtml('ResourceLibraryView regression cards EN', specimenCheckHtml);
+});
+
+test('ResourceUpsertModal preserves uploaded text files & custom code across kind switches, PATCH /api/resources/[id] preserves projectRefCount, and /resources cross-nav + Restore buttons render cleanly in ZH/EN', async () => {
+  await ensureEnglishExactCatalogLoaded();
+
+  // 1. Draft overwrite protection on kind dropdown switch
+  assert.equal(
+    shouldReplaceResourceDraftWithDefaultTemplate({
+      editing: false,
+      dataUrl: '',
+      fileNameLabel: '',
+      textContent: '',
+    }),
+    true,
+    'Fresh empty draft should populate default template on kind change'
+  );
+  assert.equal(
+    shouldReplaceResourceDraftWithDefaultTemplate({
+      editing: false,
+      dataUrl: '',
+      fileNameLabel: 'brand-icons.svg (4.2 KB)',
+      textContent: '<svg xmlns="http://www.w3.org/2000/svg"><symbol id="custom"/></svg>',
+    }),
+    false,
+    'Uploaded text-backed file (fileNameLabel set, dataUrl empty) MUST NOT be overwritten when switching kind (e.g. vector -> icon-pack)'
+  );
+  assert.equal(
+    shouldReplaceResourceDraftWithDefaultTemplate({
+      editing: false,
+      dataUrl: '',
+      fileNameLabel: '',
+      textContent: '<section class="user-authored">Custom Markup</section>',
+    }),
+    false,
+    'User-authored custom code MUST NOT be overwritten by default demo templates on kind switch'
+  );
+  assert.equal(isDefaultResourceTextTemplate('   '), true);
+  assert.equal(isDefaultResourceTextTemplate('<div id="my-custom">Hi</div>'), false);
+
+  // 2. PATCH /api/resources/[id] live projectRefCount enrichment + soft-deprecated Restore button visibility
+  await withIsolatedTouchpointEnv(async () => {
+    const logo = await createWorkspaceResource({
+      workspaceId: 'ws-demo',
+      kind: 'vector',
+      name: 'Referenced Brand Seal',
+      slugHint: 'ref-brand-seal',
+      textContent: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/></svg>',
+    });
+
+    const proj = await createNewProject('Consumer App', 'Uses brand seal', {
+      workspaceId: 'ws-demo',
+      designSystemSlug: 'claude',
+    });
+    await saveProject({
+      ...proj,
+      activeStage: 'prototype',
+      files: {
+        'index.html': `<!doctype html><html><body><img src="${logo.uri}" alt="seal"></body></html>`,
+      },
+    });
+
+    const patchReq = new Request(`http://127.0.0.1:3000/api/resources/${logo.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deprecated: true }),
+    });
+    const patchResp = await patchResourceRoute(patchReq, {
+      params: Promise.resolve({ id: logo.id }),
+    });
+    assert.equal(patchResp.status, 200);
+    const patchJson = (await patchResp.json()) as { resource: WorkspaceResourceRecord };
+    assert.equal(patchJson.resource.deprecated, true);
+    assert.equal(
+      patchJson.resource.projectRefCount,
+      1,
+      'PATCH /api/resources/[id] must return live projectRefCount so Restore button and usage badge remain intact'
+    );
+
+    const unreferencedDeprecated: WorkspaceResourceRecord = {
+      ...patchJson.resource,
+      id: 'res-unref-dep',
+      slug: 'unref-dep-seal',
+      uri: 'res://vector/unref-dep-seal',
+      projectRefCount: 0,
+      deprecated: true,
+    };
+
+    for (const loc of ['zh', 'en'] as const) {
+      const writerHtml = renderToStaticMarkup(
+        React.createElement(
+          I18nProvider,
+          { initialLocale: loc },
+          React.createElement(ResourceLibraryView, {
+            resources: [patchJson.resource, unreferencedDeprecated],
+            brandKits: [],
+            designSystems: [],
+            tokensBySlug: {},
+            canWriteResources: true,
+            onOpenDesignSystems: () => {},
+            onOpenExtractUrl: () => {},
+            onOpenImport: () => {},
+            onCreateResource: async () => logo,
+            onUpdateResource: async () => logo,
+            onDeleteResource: async () => {},
+            onUpsertBrandKit: async () => ({} as WorkspaceBrandKitRecord),
+            onDeleteBrandKit: async () => {},
+          })
+        )
+      );
+      assert.match(writerHtml, /data-hidesign-jump-design-systems="true"/);
+      assert.match(writerHtml, /data-hidesign-resources-extract-url="true"/);
+      assert.match(writerHtml, /data-hidesign-resources-import="true"/);
+
+      const viewerHtml = renderToStaticMarkup(
+        React.createElement(
+          I18nProvider,
+          { initialLocale: loc },
+          React.createElement(ResourceLibraryView, {
+            resources: [],
+            brandKits: [],
+            designSystems: [],
+            tokensBySlug: {},
+            canWriteResources: false,
+            onOpenDesignSystems: () => {},
+            onOpenExtractUrl: () => {},
+            onOpenImport: () => {},
+            onCreateResource: async () => logo,
+            onUpdateResource: async () => logo,
+            onDeleteResource: async () => {},
+            onUpsertBrandKit: async () => ({} as WorkspaceBrandKitRecord),
+            onDeleteBrandKit: async () => {},
+          })
+        )
+      );
+      assert.match(
+        viewerHtml,
+        /data-hidesign-jump-design-systems="true"/,
+        'Read-only Viewer must still see Design Systems cross-navigation button on /resources'
+      );
+      assert.doesNotMatch(
+        viewerHtml,
+        /data-hidesign-resources-extract-url="true"/,
+        'Read-only Viewer must not see Extract URL write action on /resources'
+      );
+      assert.doesNotMatch(
+        viewerHtml,
+        /data-hidesign-resources-import="true"/,
+        'Read-only Viewer must not see Import write action on /resources'
+      );
+
+      if (loc === 'en') {
+        assertZeroUnmarkedCjkInEnglishHtml('ResourceLibraryView cross-nav writer EN', writerHtml);
+        assertZeroUnmarkedCjkInEnglishHtml('ResourceLibraryView cross-nav viewer EN', viewerHtml);
+      }
+    }
+  });
 });

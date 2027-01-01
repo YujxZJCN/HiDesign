@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import {
+  computeWorkspaceResourceUsageMap,
   deleteWorkspaceResource,
   getCasBlobBuffer,
   getWorkspaceResourceById,
@@ -145,13 +146,25 @@ export async function PATCH(
       },
     });
 
+    const usage = !updated.projectId
+      ? await computeWorkspaceResourceUsageMap(user.workspaceId).catch(() => null)
+      : null;
+    const counts = usage?.get(updated.id);
+    const enriched = counts
+      ? {
+          ...updated,
+          projectRefCount: counts.projectRefCount,
+          publicShareRefCount: counts.publicShareRefCount,
+        }
+      : updated;
+
     publishWorkspaceResourcesUpdated(user.workspaceId, {
       action: body.promoteToWorkspace ? 'resource_promoted' : 'resource_updated',
       resourceId: updated.id,
       senderUserId: user.id,
     });
 
-    return NextResponse.json({ resource: updated });
+    return NextResponse.json({ resource: enriched });
   } catch (err) {
     if (err instanceof ResourceActionError) {
       return NextResponse.json(

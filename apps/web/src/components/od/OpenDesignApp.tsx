@@ -740,9 +740,20 @@ export const OpenDesignApp: React.FC<{
       resolvedInitialHomeSection === 'design-systems' && initialHomeQuery?.q
         ? initialHomeQuery.q
         : '',
-    dsCategory: initialHomeQuery?.category ?? 'all',
+    dsCategory:
+      resolvedInitialHomeSection === 'design-systems' && initialHomeQuery?.category
+        ? initialHomeQuery.category
+        : 'all',
     dsPolarityFilter: initialHomeQuery?.polarity ?? 'all',
     dsSourceFilter: initialHomeQuery?.source ?? 'all',
+    resSearch:
+      resolvedInitialHomeSection === 'resources' && initialHomeQuery?.q
+        ? initialHomeQuery.q
+        : '',
+    resCategory:
+      resolvedInitialHomeSection === 'resources' && initialHomeQuery?.category
+        ? initialHomeQuery.category
+        : 'all',
   });
   const [workspaceSyncQuery, setWorkspaceSyncQuery] = useState<ProjectRouteQuery | undefined>(
     initialProjectQuery
@@ -1714,9 +1725,13 @@ export const OpenDesignApp: React.FC<{
         prev.tagFilter === snapshot.tagFilter &&
         prev.dsCategory === snapshot.dsCategory &&
         prev.dsPolarityFilter === snapshot.dsPolarityFilter &&
-        prev.dsSourceFilter === snapshot.dsSourceFilter;
+        prev.dsSourceFilter === snapshot.dsSourceFilter &&
+        (prev.resCategory || 'all') === (snapshot.resCategory || 'all');
       if (discreteUnchanged) {
-        if (prev.dsSearch !== snapshot.dsSearch) {
+        if (
+          prev.dsSearch !== snapshot.dsSearch ||
+          (prev.resSearch || '') !== (snapshot.resSearch || '')
+        ) {
           scheduleDebouncedRouteQuerySync();
         }
         return;
@@ -1827,6 +1842,8 @@ export const OpenDesignApp: React.FC<{
         dsCategory: 'all',
         dsPolarityFilter: 'all',
         dsSourceFilter: 'all',
+        resSearch: '',
+        resCategory: 'all',
       };
       setHomeSyncQuery(undefined);
       workspaceViewRef.current = {};
@@ -3148,9 +3165,13 @@ export const OpenDesignApp: React.FC<{
           folderFilter: hq.folder ?? 'all',
           tagFilter: hq.tag ?? 'all',
           dsSearch: parsed.homeSection === 'design-systems' && hq.q ? hq.q : '',
-          dsCategory: hq.category ?? 'all',
+          dsCategory:
+            parsed.homeSection === 'design-systems' && hq.category ? hq.category : 'all',
           dsPolarityFilter: hq.polarity ?? 'all',
           dsSourceFilter: hq.source ?? 'all',
+          resSearch: parsed.homeSection === 'resources' && hq.q ? hq.q : '',
+          resCategory:
+            parsed.homeSection === 'resources' && hq.category ? hq.category : 'all',
         };
         setHomeSyncQuery(hq);
         setHomeQuerySyncRev((r) => r + 1);
@@ -9018,7 +9039,16 @@ export const OpenDesignApp: React.FC<{
         throw new Error(json.error || '更新设计资源失败');
       }
       setWorkspaceResources((prev) =>
-        prev.map((r) => (r.id === json.resource!.id ? json.resource! : r))
+        prev.map((r) =>
+          r.id === json.resource!.id
+            ? {
+                ...json.resource!,
+                projectRefCount: json.resource!.projectRefCount ?? r.projectRefCount,
+                publicShareRefCount:
+                  json.resource!.publicShareRefCount ?? r.publicShareRefCount,
+              }
+            : r
+        )
       );
       if (patch.promoteToWorkspace) {
         notify(`已将「${json.resource.name}」晋升收入空间共享库`);

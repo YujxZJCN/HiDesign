@@ -10,6 +10,7 @@ import {
   Database,
   FileCheck2,
   Film,
+  Globe,
   Grid2x2,
   Image as ImageIcon,
   Layers,
@@ -25,6 +26,7 @@ import {
   Search,
   Shapes,
   ShieldAlert,
+  SwatchBook,
   Trash2,
   Type,
   Upload,
@@ -110,7 +112,11 @@ export interface ResourceLibraryViewProps {
   canWriteProject?: boolean;
   initialSearch?: string;
   initialCategory?: string;
+  syncRev?: number;
   onFiltersChange?: (filters: { resSearch: string; resCategory: string }) => void;
+  onOpenDesignSystems?: () => void;
+  onOpenExtractUrl?: () => void;
+  onOpenImport?: () => void;
   onCreateResource: (input: CreateOrUpdateResourcePayload) => Promise<WorkspaceResourceRecord>;
   onUpdateResource: (
     resourceId: string,
@@ -213,6 +219,28 @@ const DEFAULT_TEXT_TEMPLATES: Partial<Record<WorkspaceResourceKind, string>> = {
   checklist: `# 设计走查清单\n- [ ] 正文字号不小于 14px，正文与背景对比度达到 4.5:1\n- [ ] 所有空状态、加载态与报错态均具备明确操作引导`,
 };
 
+const DEFAULT_TEXT_TEMPLATE_SET = new Set(
+  Object.values(DEFAULT_TEXT_TEMPLATES).filter((v): v is string => typeof v === 'string')
+);
+
+export function isDefaultResourceTextTemplate(textContent: string): boolean {
+  const trimmed = textContent.trim();
+  if (!trimmed) return true;
+  return DEFAULT_TEXT_TEMPLATE_SET.has(textContent);
+}
+
+export function shouldReplaceResourceDraftWithDefaultTemplate(opts: {
+  editing: boolean;
+  dataUrl: string;
+  fileNameLabel: string;
+  textContent: string;
+}): boolean {
+  if (opts.editing) return false;
+  if (opts.dataUrl) return false;
+  if (opts.fileNameLabel) return false;
+  return isDefaultResourceTextTemplate(opts.textContent);
+}
+
 function getLicenseBadgeStyle(lic: ResourceLicenseType): string {
   if (lic === 'internal-demo') {
     return 'border border-amber-300/80 bg-amber-50 text-amber-800';
@@ -312,6 +340,19 @@ export const ResourceUpsertModal: React.FC<{
     };
   }, [open, editingResource]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented && !submitting) {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [open, submitting, onClose]);
+
   if (!open) return null;
 
   const handlePrimaryFile = async (file: File) => {
@@ -336,6 +377,7 @@ export const ResourceUpsertModal: React.FC<{
     } else {
       const url = await readLocalFileAsDataUrl(file);
       setDataUrl(url);
+      setTextContent((prev) => (isDefaultResourceTextTemplate(prev) ? '' : prev));
     }
   };
 
@@ -454,7 +496,14 @@ export const ResourceUpsertModal: React.FC<{
                 onChange={(e) => {
                   const next = e.target.value as WorkspaceResourceKind;
                   setKind(next);
-                  if (!editingResource && !dataUrl && DEFAULT_TEXT_TEMPLATES[next]) {
+                  if (
+                    shouldReplaceResourceDraftWithDefaultTemplate({
+                      editing: Boolean(editingResource),
+                      dataUrl,
+                      fileNameLabel,
+                      textContent,
+                    })
+                  ) {
                     setTextContent(DEFAULT_TEXT_TEMPLATES[next] || '');
                   }
                 }}
@@ -701,6 +750,19 @@ const BrandKitUpsertModal: React.FC<{
     setOfficialLocked(Boolean(editingKit?.officialLocked));
     setError(null);
   }, [open, editingKit]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented && !submitting) {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [open, submitting, onClose]);
 
   if (!open) return null;
 
@@ -1537,7 +1599,11 @@ export const ResourceLibraryView: React.FC<ResourceLibraryViewProps> = ({
   canWriteProject = true,
   initialSearch = '',
   initialCategory = 'all',
+  syncRev = 0,
   onFiltersChange,
+  onOpenDesignSystems,
+  onOpenExtractUrl,
+  onOpenImport,
   onCreateResource,
   onUpdateResource,
   onDeleteResource,
@@ -1562,6 +1628,15 @@ export const ResourceLibraryView: React.FC<ResourceLibraryViewProps> = ({
   const [editingKit, setEditingKit] = useState<WorkspaceBrandKitRecord | null>(null);
   const [feedsModalOpen, setFeedsModalOpen] = useState(false);
   const [copiedUri, setCopiedUri] = useState<string | null>(null);
+  const prevSyncRevRef = useRef(syncRev);
+
+  useEffect(() => {
+    if (prevSyncRevRef.current === syncRev) return;
+    prevSyncRevRef.current = syncRev;
+    setSearch(initialSearch);
+    const found = RESOURCE_LIBRARY_CATEGORY_TABS.find((t) => t.id === initialCategory);
+    setActiveTab(found ? found.id : 'all');
+  }, [syncRev, initialSearch, initialCategory]);
 
   useEffect(() => {
     onFiltersChange?.({ resSearch: search, resCategory: activeTab });
@@ -1632,45 +1707,85 @@ export const ResourceLibraryView: React.FC<ResourceLibraryViewProps> = ({
           </p>
         </div>
 
-        {canWriteResources && (
+        {(Boolean(onOpenDesignSystems) || canWriteResources) && (
           <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              data-hidesign-open-brand-kit-feeds="true"
-              onClick={() => setFeedsModalOpen(true)}
-              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[7px] border border-black/[0.12] bg-white px-3 text-[12px] font-medium text-[#181715] transition hover:border-black/[0.28] hover:bg-[#faf9f6]"
-            >
-              <Rss className="h-3.5 w-3.5 text-[#575652]" />
-              <span>分发与订阅</span>
-              {feeds.length + subscriptions.length > 0 && (
-                <span className="rounded bg-[#f4f3ef] px-1.5 py-0.5 font-mono text-[10.5px] text-[#575652]">
-                  {feeds.length + subscriptions.length}
-                </span>
-              )}
-            </button>
+            {onOpenDesignSystems && (
+              <button
+                type="button"
+                data-hidesign-jump-design-systems="true"
+                onClick={onOpenDesignSystems}
+                className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[7px] border border-black/[0.12] bg-white px-3 text-[12px] font-medium text-[#181715] transition hover:border-black/[0.28] hover:bg-[#faf9f6]"
+              >
+                <SwatchBook className="h-3.5 w-3.5 text-[#575652]" />
+                <span>设计规范库</span>
+              </button>
+            )}
 
-            <button
-              type="button"
-              data-hidesign-create-brand-kit="true"
-              onClick={() => {
-                setEditingKit(null);
-                setKitModalOpen(true);
-              }}
-              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[7px] border border-black/[0.12] bg-white px-3 text-[12px] font-medium text-[#181715] transition hover:border-black/[0.28] hover:bg-[#faf9f6]"
-            >
-              <Layers className="h-3.5 w-3.5 text-[#575652]" />
-              <span>新建品牌套装</span>
-            </button>
+            {canWriteResources && onOpenExtractUrl && (
+              <button
+                type="button"
+                data-hidesign-resources-extract-url="true"
+                onClick={onOpenExtractUrl}
+                className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[7px] border border-black/[0.12] bg-white px-3 text-[12px] font-medium text-[#181715] transition hover:border-black/[0.28] hover:bg-[#faf9f6]"
+              >
+                <Globe className="h-3.5 w-3.5 text-[#575652]" />
+                <span>网址提炼</span>
+              </button>
+            )}
 
-            <button
-              type="button"
-              data-hidesign-open-upload-resource="true"
-              onClick={handleOpenCreateForTab}
-              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[7px] border border-transparent bg-[#181715] px-3.5 text-[12px] font-medium text-white transition hover:bg-[#2e2c29]"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>添加设计资源</span>
-            </button>
+            {canWriteResources && onOpenImport && (
+              <button
+                type="button"
+                data-hidesign-resources-import="true"
+                onClick={onOpenImport}
+                className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[7px] border border-black/[0.12] bg-white px-3 text-[12px] font-medium text-[#181715] transition hover:border-black/[0.28] hover:bg-[#faf9f6]"
+              >
+                <Upload className="h-3.5 w-3.5 text-[#575652]" />
+                <span>导入</span>
+              </button>
+            )}
+
+            {canWriteResources && (
+              <>
+                <button
+                  type="button"
+                  data-hidesign-open-brand-kit-feeds="true"
+                  onClick={() => setFeedsModalOpen(true)}
+                  className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[7px] border border-black/[0.12] bg-white px-3 text-[12px] font-medium text-[#181715] transition hover:border-black/[0.28] hover:bg-[#faf9f6]"
+                >
+                  <Rss className="h-3.5 w-3.5 text-[#575652]" />
+                  <span>分发与订阅</span>
+                  {feeds.length + subscriptions.length > 0 && (
+                    <span className="rounded bg-[#f4f3ef] px-1.5 py-0.5 font-mono text-[10.5px] text-[#575652]">
+                      {feeds.length + subscriptions.length}
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  data-hidesign-create-brand-kit="true"
+                  onClick={() => {
+                    setEditingKit(null);
+                    setKitModalOpen(true);
+                  }}
+                  className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[7px] border border-black/[0.12] bg-white px-3 text-[12px] font-medium text-[#181715] transition hover:border-black/[0.28] hover:bg-[#faf9f6]"
+                >
+                  <Layers className="h-3.5 w-3.5 text-[#575652]" />
+                  <span>新建品牌套装</span>
+                </button>
+
+                <button
+                  type="button"
+                  data-hidesign-open-upload-resource="true"
+                  onClick={handleOpenCreateForTab}
+                  className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[7px] border border-transparent bg-[#181715] px-3.5 text-[12px] font-medium text-white transition hover:bg-[#2e2c29]"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>添加设计资源</span>
+                </button>
+              </>
+            )}
           </div>
         )}
       </div>
@@ -1980,7 +2095,7 @@ export const ResourceLibraryView: React.FC<ResourceLibraryViewProps> = ({
                         </button>
                       )}
 
-                      {refCount > 0 ? (
+                      {(refCount > 0 || res.deprecated) && (
                         <button
                           type="button"
                           onClick={() =>
@@ -1996,7 +2111,9 @@ export const ResourceLibraryView: React.FC<ResourceLibraryViewProps> = ({
                           <Archive className="h-3 w-3" />
                           <span>{res.deprecated ? '恢复' : '废弃'}</span>
                         </button>
-                      ) : (
+                      )}
+
+                      {refCount === 0 && (
                         <button
                           type="button"
                           onClick={() => void onDeleteResource(res.id)}
@@ -2100,6 +2217,19 @@ const BrandKitFeedsAndSubscriptionsModal: React.FC<{
       setFeedSlug(brandKits[0].slug);
     }
   }, [brandKits, feedKitId]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented && !busy) {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [open, busy, onClose]);
 
   if (!open) return null;
 

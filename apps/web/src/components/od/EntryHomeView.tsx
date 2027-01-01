@@ -1070,14 +1070,20 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
   const [dsSearch, setDsSearch] = useState(() =>
     section === 'design-systems' && initialHomeQuery?.q ? initialHomeQuery.q : ''
   );
-  const [dsCategory, setDsCategory] = useState<string>(
-    () => initialHomeQuery?.category ?? 'all'
+  const [dsCategory, setDsCategory] = useState<string>(() =>
+    section === 'design-systems' && initialHomeQuery?.category ? initialHomeQuery.category : 'all'
   );
   const [dsSourceFilter, setDsSourceFilter] = useState<DesignSystemSourceFilter>(
     () => initialHomeQuery?.source ?? 'all'
   );
   const [dsPolarityFilter, setDsPolarityFilter] = useState<DesignSystemPolarityFilter>(
     () => initialHomeQuery?.polarity ?? 'all'
+  );
+  const [resSearch, setResSearch] = useState(() =>
+    section === 'resources' && initialHomeQuery?.q ? initialHomeQuery.q : ''
+  );
+  const [resCategory, setResCategory] = useState<string>(() =>
+    section === 'resources' && initialHomeQuery?.category ? initialHomeQuery.category : 'all'
   );
   const prevHomeQuerySyncRevRef = useRef(homeQuerySyncRev);
   useEffect(() => {
@@ -1087,9 +1093,19 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
     setFolderFilter(initialHomeQuery?.folder ?? 'all');
     setTagFilter(initialHomeQuery?.tag ?? 'all');
     setDsSearch(section === 'design-systems' && initialHomeQuery?.q ? initialHomeQuery.q : '');
-    setDsCategory(initialHomeQuery?.category ?? 'all');
+    setDsCategory(
+      section === 'design-systems' && initialHomeQuery?.category
+        ? initialHomeQuery.category
+        : 'all'
+    );
     setDsSourceFilter(initialHomeQuery?.source ?? 'all');
     setDsPolarityFilter(initialHomeQuery?.polarity ?? 'all');
+    setResSearch(section === 'resources' && initialHomeQuery?.q ? initialHomeQuery.q : '');
+    setResCategory(
+      section === 'resources' && initialHomeQuery?.category
+        ? initialHomeQuery.category
+        : 'all'
+    );
   }, [homeQuerySyncRev, initialHomeQuery, section]);
 
   useEffect(() => {
@@ -1101,6 +1117,8 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
       dsCategory,
       dsPolarityFilter,
       dsSourceFilter,
+      resSearch,
+      resCategory,
     });
   }, [
     onHomeFiltersChange,
@@ -1111,6 +1129,8 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
     dsCategory,
     dsPolarityFilter,
     dsSourceFilter,
+    resSearch,
+    resCategory,
   ]);
   const heroFileRef = useRef<HTMLInputElement>(null);
   const importArchiveFileRef = useRef<HTMLInputElement>(null);
@@ -2855,21 +2875,16 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
             canManageOfficialLock={canManageOfficialLock}
             canWriteProject={canWriteProject}
             onFeedsOrSubscriptionsChanged={onFeedsOrSubscriptionsChanged}
-            initialSearch={initialHomeQuery?.q || ''}
-            initialCategory={initialHomeQuery?.category || 'all'}
-            onFiltersChange={(rf) =>
-              onHomeFiltersChange?.({
-                statusFilter,
-                folderFilter,
-                tagFilter,
-                dsSearch,
-                dsCategory,
-                dsPolarityFilter,
-                dsSourceFilter,
-                resSearch: rf.resSearch,
-                resCategory: rf.resCategory,
-              })
-            }
+            initialSearch={resSearch}
+            initialCategory={resCategory}
+            syncRev={homeQuerySyncRev}
+            onOpenDesignSystems={() => onChangeSection('design-systems')}
+            onOpenExtractUrl={onOpenExtractUrlDesignSystem}
+            onOpenImport={onOpenImportDesignSystem}
+            onFiltersChange={(rf) => {
+              setResSearch(rf.resSearch);
+              setResCategory(rf.resCategory);
+            }}
             onCreateResource={async (payload) => {
               if (!onCreateResource) throw new Error('当前工作区只读');
               return onCreateResource(payload);
