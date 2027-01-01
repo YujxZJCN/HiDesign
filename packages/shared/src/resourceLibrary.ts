@@ -1625,24 +1625,94 @@ function findBalancedHtmlElementRange(
   return null;
 }
 
+function escapeDehydratedHtmlAttr(val: string): string {
+  return val
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+/**
+ * Reverses live Stage 3 sandbox runtime DOM mutations (`data-hd-res="res://..."` with hydrated
+ * `blob:null/...` or pre-inlined `data:...` `src` + `data-hd-light-src` / `data-hd-dark-src`,
+ * `data-hd-res-poster="res://..."`, and Direct Edit `data-od-*` markers) back into clean,
+ * portable HTML referencing canonical `res://...` URIs.
+ */
+export function dehydrateSandboxRuntimeDomHtml(fragment: string): string {
+  if (!fragment) return '';
+  const tokenRe =
+    /<!--[\s\S]*?(?:-->|$)|<script\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?(?:<\/script\s*>|$)|<style\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?(?:<\/style\s*>|$)|<([a-zA-Z][a-zA-Z0-9:-]*)(\s(?:"[^"]*"|'[^']*'|[^>"'])*)?\s*(\/?)>/gi;
+  return fragment.replace(
+    tokenRe,
+    (full, tagName?: string, rawAttrs?: string, selfClose?: string) => {
+      if (!tagName) return full;
+      let attrs = rawAttrs || '';
+      if (!attrs) return full;
+
+      const hdResUri = (readHtmlOpenTagAttr(attrs, 'data-hd-res') || '').trim();
+      if (/^res:\/\//i.test(hdResUri)) {
+        const safeUri = escapeDehydratedHtmlAttr(hdResUri);
+        const srcAttrRe = /\s+src\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>"']+)/i;
+        if (srcAttrRe.test(attrs)) {
+          attrs = attrs.replace(srcAttrRe, ` src="${safeUri}"`);
+        } else {
+          attrs = ` src="${safeUri}"${attrs}`;
+        }
+        attrs = attrs.replace(
+          /\s+data-hd-(?:res|light-src|dark-src|res-static|res-muted|res-hydrated)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>"']*)/gi,
+          ''
+        );
+      }
+
+      const hdPosterUri = (readHtmlOpenTagAttr(attrs, 'data-hd-res-poster') || '').trim();
+      if (/^res:\/\//i.test(hdPosterUri)) {
+        const safePoster = escapeDehydratedHtmlAttr(hdPosterUri);
+        const posterAttrRe = /\s+poster\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>"']+)/i;
+        if (posterAttrRe.test(attrs)) {
+          attrs = attrs.replace(posterAttrRe, ` poster="${safePoster}"`);
+        } else {
+          attrs = ` poster="${safePoster}"${attrs}`;
+        }
+        attrs = attrs.replace(
+          /\s+data-hd-res-poster\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>"']*)/gi,
+          ''
+        );
+      }
+
+      attrs = attrs
+        .replace(
+          /\s+data-od-(?:id|runtime-id|source-path|label|edit|edit-selected|editing|edit-touch-draggable)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>"']*)/gi,
+          ''
+        )
+        .replace(/\s+data-od-edit-selected(?=\s|>|\/|$)/gi, '');
+
+      return `<${tagName}${attrs}${selfClose ? ' /' : ''}>`;
+    }
+  );
+}
+
 function stripEphemeralOdAttrs(fragment: string): string {
-  return fragment
-    .replace(
-      /\sdata-od-(?:id|edit-selected|editing|edit-touch-draggable)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]*)/gi,
-      ''
-    )
-    .replace(/\sdata-od-edit-selected(?=\s|>|\/)/gi, '');
+  return dehydrateSandboxRuntimeDomHtml(fragment);
+}
+
+function readDataSlotAttrName(attrs: string): string {
+  return (
+    readHtmlOpenTagAttr(attrs, 'data-slot') ||
+    readHtmlOpenTagAttr(attrs, 'data-hd-slot') ||
+    ''
+  ).trim();
 }
 
 function extractDataSlotInnerHtmlMap(fragmentHtml: string): Map<string, string> {
   const slots = new Map<string, string>();
-  if (!fragmentHtml || !/data-slot/i.test(fragmentHtml)) return slots;
+  if (!fragmentHtml || !/data-(?:hd-)?slot/i.test(fragmentHtml)) return slots;
   const openRe =
     /<!--[\s\S]*?(?:-->|$)|<script\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?(?:<\/script\s*>|$)|<style\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?(?:<\/style\s*>|$)|<([a-zA-Z][a-zA-Z0-9:-]*)(\s(?:"[^"]*"|'[^']*'|[^>"'])*)?\s*(\/?)>/gi;
   let m: RegExpExecArray | null;
   while ((m = openRe.exec(fragmentHtml)) !== null) {
-    if (!m[1] || !m[2] || !/data-slot/i.test(m[2])) continue;
-    const slotName = (readHtmlOpenTagAttr(m[2], 'data-slot') || '').trim();
+    if (!m[1] || !m[2] || !/data-(?:hd-)?slot/i.test(m[2])) continue;
+    const slotName = readDataSlotAttrName(m[2]);
     if (!slotName || slots.has(slotName)) continue;
     const range = findBalancedHtmlElementRange(
       fragmentHtml,
@@ -1660,14 +1730,14 @@ function applyDataSlotInnerHtmlMap(
   templateHtml: string,
   slotMap: ReadonlyMap<string, string>
 ): string {
-  if (slotMap.size === 0 || !/data-slot/i.test(templateHtml)) return templateHtml;
+  if (slotMap.size === 0 || !/data-(?:hd-)?slot/i.test(templateHtml)) return templateHtml;
   const edits: Array<{ start: number; end: number; replacement: string }> = [];
   const openRe =
     /<!--[\s\S]*?(?:-->|$)|<script\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?(?:<\/script\s*>|$)|<style\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?(?:<\/style\s*>|$)|<([a-zA-Z][a-zA-Z0-9:-]*)(\s(?:"[^"]*"|'[^']*'|[^>"'])*)?\s*(\/?)>/gi;
   let m: RegExpExecArray | null;
   while ((m = openRe.exec(templateHtml)) !== null) {
-    if (!m[1] || !m[2] || !/data-slot/i.test(m[2])) continue;
-    const slotName = (readHtmlOpenTagAttr(m[2], 'data-slot') || '').trim();
+    if (!m[1] || !m[2] || !/data-(?:hd-)?slot/i.test(m[2])) continue;
+    const slotName = readDataSlotAttrName(m[2]);
     if (!slotName || !slotMap.has(slotName)) continue;
     const range = findBalancedHtmlElementRange(
       templateHtml,

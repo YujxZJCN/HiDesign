@@ -3549,6 +3549,7 @@ export const ZH_TO_EN_EXACT: Readonly<Record<string, string>> = {
   '已完成品牌套装增量同步': 'Completed incremental Brand Kit sync',
   '已取消品牌套装订阅': 'Unsubscribed from Brand Kit feed',
   '发布品牌套装订阅源失败': 'Failed to publish Brand Kit feed',
+  '移除品牌套装发布源失败': 'Failed to remove Brand Kit feed',
   '已发布跨空间品牌套装订阅源': 'Published cross-workspace Brand Kit feed',
   '已停用并移除品牌套装发布源': 'Removed published Brand Kit feed',
   '取消订阅失败': 'Failed to unsubscribe',

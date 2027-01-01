@@ -35,6 +35,7 @@ import {
   computeProjectResourceClosure,
   detectLicenseGuardWarnings,
   formatCollaboratorDisplayName,
+  formatCommentElementLabel,
   formatModelDisplayLabel,
   formatProviderBadgeLabel,
   formatSavedModelGatewaySuffix,
@@ -3652,7 +3653,7 @@ export const ShareHandoffModal: React.FC<{
               <RawText>{formatCollaboratorDisplayName(c.author, locale)}</RawText>
             </span>
             <span className="truncate font-mono text-[10.5px] text-[#8a8880]">
-              <RawText>{screenTitle ? `${screenTitle} (${c.filePath})` : c.filePath}</RawText> · <RawText>{c.elementLabel}</RawText>
+              <RawText>{screenTitle ? `${screenTitle} (${c.filePath})` : c.filePath}</RawText> · <RawText>{formatCommentElementLabel(c.elementLabel, locale)}</RawText>
             </span>
           </div>
           <p className={`mt-1 ${resolved ? 'text-[#8a8880] line-through' : 'text-[#3d3c37]'}`}>

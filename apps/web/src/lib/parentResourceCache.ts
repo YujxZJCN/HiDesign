@@ -240,28 +240,56 @@ export function buildSynchronousResourceInlineMap(
 }
 
 /**
- * Builds a `res://... -> <svg>` lookup map for `buildFigmaPasteableSvgFromTarget` so copying
- * an `<img src="res://vector/...">` or `<img src="res://icon/...">` to Figma expands true vector paths.
+ * Builds a `res://... -> <svg> | data:image/...` lookup map for `buildFigmaPasteableSvgFromTarget`
+ * so copying `<img src="res://vector/...">` / `<img src="res://icon/...">` expands true vector paths
+ * (honoring paired dark variants when `preferDarkVariant` is true) and copying `<img src="res://image/...">`
+ * embeds a self-contained `data:image/...;base64,...` bitmap instead of a raw `res://` URI.
  */
 export function buildFigmaResourceVectorLookup(
-  resources: readonly WorkspaceResourceRecord[] | undefined
+  resources: readonly WorkspaceResourceRecord[] | undefined,
+  opts?: { preferDarkVariant?: boolean }
 ): Record<string, string> {
   const out: Record<string, string> = {};
   if (!resources || resources.length === 0) return out;
+  const preferDark = Boolean(opts?.preferDarkVariant);
   for (const res of resources) {
-    if (res.inlinePreviewText && /<svg\b/i.test(res.inlinePreviewText)) {
-      out[res.uri] = res.inlinePreviewText;
-    } else if (res.mimeType === 'image/svg+xml') {
-      const ram = ramBufferBySha.get(res.sha256);
-      if (ram) {
+    if (preferDark && res.darkInlinePreviewText && /<svg\b/i.test(res.darkInlinePreviewText)) {
+      out[res.uri] = res.darkInlinePreviewText;
+    } else if (preferDark && res.darkVariantSha256) {
+      const darkRam = ramBufferBySha.get(res.darkVariantSha256);
+      if (darkRam) {
         try {
-          const decoded = new TextDecoder().decode(ram.buffer);
-          if (/<svg\b/i.test(decoded)) out[res.uri] = decoded;
+          const decodedDark = new TextDecoder().decode(darkRam.buffer);
+          if (/<svg\b/i.test(decodedDark)) out[res.uri] = decodedDark;
         } catch {
           // ignore decode error
         }
       }
     }
+
+    if (!out[res.uri]) {
+      if (res.inlinePreviewText && /<svg\b/i.test(res.inlinePreviewText)) {
+        out[res.uri] = res.inlinePreviewText;
+      } else if (res.mimeType === 'image/svg+xml') {
+        const ram = ramBufferBySha.get(res.sha256);
+        if (ram) {
+          try {
+            const decoded = new TextDecoder().decode(ram.buffer);
+            if (/<svg\b/i.test(decoded)) out[res.uri] = decoded;
+          } catch {
+            // ignore decode error
+          }
+        }
+      } else if (/^image\//i.test(res.mimeType)) {
+        const ram = ramBufferBySha.get(res.sha256);
+        if (ram) {
+          out[res.uri] = `data:${ram.mimeType};base64,${arrayBufferToBase64(ram.buffer)}`;
+        } else if (res.posterDataUrl?.startsWith('data:image/')) {
+          out[res.uri] = res.posterDataUrl;
+        }
+      }
+    }
+
     if (res.kind === 'icon-pack' && res.metaJson.kind === 'icon-pack' && res.metaJson.icons) {
       for (const [iconName, svg] of Object.entries(res.metaJson.icons)) {
         out[buildIconPackSymbolUri(res.slug, iconName)] = svg;

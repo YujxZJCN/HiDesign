@@ -1,5 +1,6 @@
 import zlib from 'node:zlib';
 import {
+  dehydrateSandboxRuntimeDomHtml,
   extractReferencedResourceUris,
   type AudioResourceMeta,
   type AudioTriggerTag,
@@ -1319,15 +1320,15 @@ export function parseComponentResource(rawHtml: string): {
   sanitizedHtml: string;
   meta: ComponentResourceMeta;
 } {
-  const clean = String(rawHtml || '')
-    .replace(/^\uFEFF/, '')
-    .trim();
+  const clean = dehydrateSandboxRuntimeDomHtml(
+    String(rawHtml || '').replace(/^\uFEFF/, '')
+  ).trim();
   if (!clean || !/<[a-zA-Z]/.test(clean)) {
     throw new Error('交互组件需包含有效的 HTML 结构');
   }
 
   const slots = new Set<string>();
-  const slotRe = /\bdata-slot\s*=\s*(?:"([^"]+)"|'([^']+)')/gi;
+  const slotRe = /\bdata-(?:hd-)?slot\s*=\s*(?:"([^"]+)"|'([^']+)')/gi;
   let sm: RegExpExecArray | null;
   while ((sm = slotRe.exec(clean)) !== null) {
     const s = (sm[1] || sm[2] || '').trim();

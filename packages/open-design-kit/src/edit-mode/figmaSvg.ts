@@ -470,14 +470,41 @@ export function buildFigmaPasteableSvgFromTarget(
     );
   }
 
-  // 2. Image content (`<img>`) — expand `res://vector/*`, `res://icon/*`, or `data:image/svg+xml` into true editable `<svg>` vector paths!
+  // 2. Image content (`<img>`) — expand `res://vector/*`, `res://icon/*`, or `data:image/svg+xml` into true editable `<svg>` vector paths,
+  // and resolve raster `res://image/*` / `blob:` sources to self-contained `data:image/...` URIs for Figma!
+  const rootOpenTagMatch = /^<img\b[^>]*>/i.exec((target.outerHtml || '').trim());
+  const rootImgAttrs = rootOpenTagMatch ? rootOpenTagMatch[0] : target.outerHtml || '';
+  const outerSrcMatch = /\ssrc\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(rootImgAttrs);
+  const liveOuterSrc = (outerSrcMatch?.[1] ?? outerSrcMatch?.[2] ?? '').trim();
   const hdResMatch = /\bdata-hd-res\s*=\s*(?:"(res:\/\/[^"]+)"|'(res:\/\/[^']+)')/i.exec(
-    target.outerHtml || ''
+    rootImgAttrs
   );
-  const rawCandidateSrc = hdResMatch?.[1] || hdResMatch?.[2] || target.fields?.src || '';
-  const safeImgSrc = rawCandidateSrc && !isDangerousSvgUri(rawCandidateSrc) ? rawCandidateSrc : '';
-  if ((target.kind === 'image' || target.tagName.toLowerCase() === 'img') && safeImgSrc) {
-    const vectorSvg = tryDecodeSvgFromImgSource(safeImgSrc, resourceVectorLookup);
+  const hdResUri = (
+    hdResMatch?.[1] ||
+    hdResMatch?.[2] ||
+    (/^res:\/\//i.test(target.fields?.src || '') ? target.fields!.src!.trim() : '')
+  ).trim();
+  const placeholderGif = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+  const rawFieldSrc = (target.fields?.src || '').trim();
+  const hasCustomFieldOverride =
+    Boolean(rawFieldSrc) && rawFieldSrc !== hdResUri && !/^blob:/i.test(rawFieldSrc);
+
+  if (target.kind === 'image' || target.tagName.toLowerCase() === 'img') {
+    // Prefer explicit user field override first, then live active `data:image/svg+xml` on `<img>` (preserves dark-polarity paired vector variant!), then `res://` lookup
+    const vectorSvg =
+      (hasCustomFieldOverride && !isDangerousSvgUri(rawFieldSrc)
+        ? tryDecodeSvgFromImgSource(rawFieldSrc, resourceVectorLookup)
+        : null) ||
+      (liveOuterSrc && !isDangerousSvgUri(liveOuterSrc)
+        ? tryDecodeSvgFromImgSource(liveOuterSrc)
+        : null) ||
+      (hdResUri && !isDangerousSvgUri(hdResUri)
+        ? tryDecodeSvgFromImgSource(hdResUri, resourceVectorLookup)
+        : null) ||
+      (rawFieldSrc && !isDangerousSvgUri(rawFieldSrc)
+        ? tryDecodeSvgFromImgSource(rawFieldSrc, resourceVectorLookup)
+        : null);
+
     if (vectorSvg) {
       const openM = /<svg\b([^>]*)>([\s\S]*?)<\/svg\s*>/i.exec(vectorSvg);
       if (openM) {
@@ -499,17 +526,39 @@ export function buildFigmaPasteableSvgFromTarget(
         );
       }
     } else {
-      const clipId = `figma-clip-${escapeXml(target.id.replace(/[^a-zA-Z0-9_-]/g, '')) || 'img'}`;
-      if (radius > 0) {
-        layers.unshift(
-          `    <defs><clipPath id="${clipId}"><rect x="0" y="0" width="${width}" height="${height}" rx="${radius}" ry="${radius}" /></clipPath></defs>`
+      const mappedRasterDataUri =
+        (hdResUri && resourceVectorLookup?.[hdResUri]?.startsWith('data:image/')
+          ? resourceVectorLookup[hdResUri]
+          : undefined) ||
+        (rawFieldSrc && resourceVectorLookup?.[rawFieldSrc]?.startsWith('data:image/')
+          ? resourceVectorLookup[rawFieldSrc]
+          : undefined);
+      const candidateRasterSrc =
+        (hasCustomFieldOverride && !/^res:\/\//i.test(rawFieldSrc) ? rawFieldSrc : '') ||
+        mappedRasterDataUri ||
+        (liveOuterSrc &&
+        liveOuterSrc !== placeholderGif &&
+        !/^(?:blob:|res:\/\/)/i.test(liveOuterSrc)
+          ? liveOuterSrc
+          : '') ||
+        (rawFieldSrc && !/^(?:blob:|res:\/\/)/i.test(rawFieldSrc) ? rawFieldSrc : '') ||
+        hdResUri ||
+        rawFieldSrc;
+      const safeImgSrc =
+        candidateRasterSrc && !isDangerousSvgUri(candidateRasterSrc) ? candidateRasterSrc : '';
+      if (safeImgSrc) {
+        const clipId = `figma-clip-${escapeXml(target.id.replace(/[^a-zA-Z0-9_-]/g, '')) || 'img'}`;
+        if (radius > 0) {
+          layers.unshift(
+            `    <defs><clipPath id="${clipId}"><rect x="0" y="0" width="${width}" height="${height}" rx="${radius}" ry="${radius}" /></clipPath></defs>`
+          );
+        }
+        layers.push(
+          `    <image href="${escapeXml(safeImgSrc)}" x="0" y="0" width="${width}" height="${height}" preserveAspectRatio="xMidYMid slice"${
+            radius > 0 ? ` clip-path="url(#${clipId})"` : ''
+          } />`
         );
       }
-      layers.push(
-        `    <image href="${escapeXml(safeImgSrc)}" x="0" y="0" width="${width}" height="${height}" preserveAspectRatio="xMidYMid slice"${
-          radius > 0 ? ` clip-path="url(#${clipId})"` : ''
-        } />`
-      );
     }
   }
 

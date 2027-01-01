@@ -267,6 +267,25 @@ export interface SyncBrandKitFeedResult {
   channel: 'internal-zero-copy' | 'external-https';
 }
 
+const workspaceFeedSyncChains = new Map<string, Promise<unknown>>();
+
+function withWorkspaceFeedSyncLock<T>(workspaceId: string, fn: () => Promise<T>): Promise<T> {
+  const key = (workspaceId || 'ws-demo').trim() || 'ws-demo';
+  const prev = workspaceFeedSyncChains.get(key) ?? Promise.resolve();
+  const next = prev.then(fn, fn);
+  const tracked = next.then(
+    () => undefined,
+    () => undefined
+  );
+  workspaceFeedSyncChains.set(key, tracked);
+  void tracked.finally(() => {
+    if (workspaceFeedSyncChains.get(key) === tracked) {
+      workspaceFeedSyncChains.delete(key);
+    }
+  });
+  return next;
+}
+
 export async function subscribeAndSyncBrandKitFeed(opts: {
   workspaceId: string;
   url?: string;
@@ -277,6 +296,21 @@ export async function subscribeAndSyncBrandKitFeed(opts: {
   guard?: OutboundUrlGuardOptions & { baseFetch?: typeof globalThis.fetch };
 }): Promise<SyncBrandKitFeedResult> {
   const wsId = (opts.workspaceId || '').trim() || 'ws-demo';
+  return withWorkspaceFeedSyncLock(wsId, () => runSubscribeAndSyncBrandKitFeedUnlocked(wsId, opts));
+}
+
+async function runSubscribeAndSyncBrandKitFeedUnlocked(
+  wsId: string,
+  opts: {
+    workspaceId: string;
+    url?: string;
+    subscriptionId?: string;
+    name?: string;
+    autoSync?: boolean;
+    actor?: ResourceActorContext & { isAuthenticated?: boolean };
+    guard?: OutboundUrlGuardOptions & { baseFetch?: typeof globalThis.fetch };
+  }
+): Promise<SyncBrandKitFeedResult> {
   const existingSubs = await listWorkspaceResourceSubscriptions(wsId);
   const existingSub = opts.subscriptionId
     ? existingSubs.find((s) => s.id === opts.subscriptionId)

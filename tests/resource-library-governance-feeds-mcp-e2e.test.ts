@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import net from 'node:net';
@@ -17,6 +18,7 @@ import {
   deleteWorkspaceResourceFeed,
   getCasBlobBuffer,
   listWorkspaceBrandKits,
+  listWorkspaceResourceSubscriptions,
   listWorkspaceResources,
   putCasBlob,
   registerUser,
@@ -790,6 +792,126 @@ test('PostgreSQL 16 Parity: hidesign://feed/ Zero-Copy CAS Sharing, Brand Kit Su
       ['-h', '127.0.0.1', '-d', 'postgres', '-c', `DROP DATABASE IF EXISTS "${dbName}" WITH (FORCE);`],
       { stdio: 'ignore' }
     );
+    await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+});
+
+test('Concurrent Brand Kit feed subscriptions serialize per workspace: zero duplicate subscriptions/resources/kits on simultaneous initial sync and monotonic v2->v3 ordering under slow external blob rotation', async () => {
+  const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'hd-feed-mutex-test-'));
+  const prevDataDir = process.env.HIDESIGN_DATA_DIR;
+  const prevAuthMode = process.env.HIDESIGN_AUTH_MODE;
+  process.env.HIDESIGN_DATA_DIR = tmpDir;
+  process.env.HIDESIGN_AUTH_MODE = 'none';
+
+  try {
+    let upstreamVer = 1;
+    const htmlForVer = (v: number) =>
+      `<section class="rotating-feed-v${v}" style="padding:16px"><h3 data-hd-slot="title">Feed v${v}</h3></section>`;
+
+    const mockFetch: typeof globalThis.fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.startsWith('https://brand.example.com/feed/hq')) {
+        const v = upstreamVer;
+        const html = htmlForVer(v);
+        const buf = Buffer.from(html, 'utf8');
+        const sha = crypto.createHash('sha256').update(buf).digest('hex');
+        await new Promise((r) => setTimeout(r, 40));
+        return new Response(
+          JSON.stringify({
+            protocol: 'hidesign-brand-kit-feed/v1',
+            generatedAt: new Date().toISOString(),
+            feed: { slug: 'hq', name: 'HQ Rotating Kit', description: '', visibility: 'public' },
+            brandKit: {
+              name: 'HQ Rotating Kit',
+              slug: 'hq-rotating-kit',
+              description: `v${v}`,
+              resourceUris: ['res://component/ext-banner'],
+            },
+            resources: [
+              {
+                kind: 'component',
+                name: 'External Banner',
+                slug: 'ext-banner',
+                uri: 'res://component/ext-banner',
+                mimeType: 'text/html',
+                byteSize: buf.length,
+                sha256: sha,
+                metaJson: { kind: 'component', slots: ['title'], consumedTokens: [], hasScript: false },
+                licenseType: 'enterprise-licensed',
+                blobUrl: `https://brand.example.com/blob/${v}/${sha}`,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      const blobMatch = url.match(/\/blob\/(\d+)\/([0-9a-f]{64})$/);
+      if (blobMatch) {
+        const ver = Number(blobMatch[1]);
+        // Out-of-order network latency: v2 blob takes 180ms while v3 blob takes 15ms
+        await new Promise((r) => setTimeout(r, ver === 2 ? 180 : 15));
+        return new Response(htmlForVer(ver), {
+          status: 200,
+          headers: { 'Content-Type': 'text/html; charset=utf-8' },
+        });
+      }
+      return new Response('Not Found', { status: 404 });
+    };
+
+    const guard = { allowPrivateNetwork: true, baseFetch: mockFetch };
+
+    // 1. Simultaneous initial subscribe from two admins for the same feed URL
+    await Promise.all([
+      subscribeAndSyncBrandKitFeed({
+        workspaceId: 'ws-mutex-team',
+        url: 'https://brand.example.com/feed/hq',
+        guard,
+      }),
+      subscribeAndSyncBrandKitFeed({
+        workspaceId: 'ws-mutex-team',
+        url: 'https://brand.example.com/feed/hq',
+        guard,
+      }),
+    ]);
+
+    const subsAfterInit = await listWorkspaceResourceSubscriptions('ws-mutex-team');
+    const resAfterInit = await listWorkspaceResources({ workspaceId: 'ws-mutex-team' });
+    const kitsAfterInit = await listWorkspaceBrandKits('ws-mutex-team');
+    assert.equal(subsAfterInit.length, 1, 'Concurrent initial subscribe must create strictly 1 subscription');
+    assert.equal(resAfterInit.length, 1, 'Concurrent initial subscribe must not create duplicate ext-banner-2 clones');
+    assert.equal(kitsAfterInit.length, 1, 'Concurrent initial subscribe must create strictly 1 Brand Kit');
+
+    // 2. Out-of-order upstream rotation: trigger v2 sync (slow 180ms blob), rotate upstream to v3, trigger v3 sync (fast 15ms blob)
+    const subId = subsAfterInit[0]!.id;
+    upstreamVer = 2;
+    const slowV2Sync = subscribeAndSyncBrandKitFeed({
+      workspaceId: 'ws-mutex-team',
+      subscriptionId: subId,
+      guard,
+    });
+    await new Promise((r) => setTimeout(r, 60));
+    upstreamVer = 3;
+    const fastV3Sync = subscribeAndSyncBrandKitFeed({
+      workspaceId: 'ws-mutex-team',
+      subscriptionId: subId,
+      guard,
+    });
+    await Promise.all([slowV2Sync, fastV3Sync]);
+
+    const resAfterRotation = await listWorkspaceResources({ workspaceId: 'ws-mutex-team' });
+    assert.equal(resAfterRotation.length, 1);
+    const blobAfterRotation = await getCasBlobBuffer(resAfterRotation[0]!.sha256);
+    assert.ok(blobAfterRotation);
+    assert.match(
+      blobAfterRotation.buffer.toString('utf8'),
+      /rotating-feed-v3/,
+      'Per-workspace feed sync serialization must finish on v3 instead of rolling back to slow v2'
+    );
+  } finally {
+    if (prevDataDir === undefined) delete process.env.HIDESIGN_DATA_DIR;
+    else process.env.HIDESIGN_DATA_DIR = prevDataDir;
+    if (prevAuthMode === undefined) delete process.env.HIDESIGN_AUTH_MODE;
+    else process.env.HIDESIGN_AUTH_MODE = prevAuthMode;
     await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
   }
 });

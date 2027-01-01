@@ -28,6 +28,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  dehydrateSandboxRuntimeDomHtml,
   extractInsertableDsComponents,
   extractSemanticCssTokens,
   tokenizeHtmlColorsAgainstTokensCss,
@@ -548,10 +549,6 @@ export const ManualEditPanel: React.FC<ManualEditPanelProps> = React.memo(({
   const [copiedFigmaSvg, setCopiedFigmaSvg] = useState(false);
   const [savingToLibrary, setSavingToLibrary] = useState(false);
   const [insertPos, setInsertPos] = useState<'after' | 'inside' | 'before'>('after');
-  const figmaVectorLookup = useMemo(
-    () => buildFigmaResourceVectorLookup(workspaceResources),
-    [workspaceResources]
-  );
   const semanticTokens = useMemo(() => extractSemanticCssTokens(tokensCss), [tokensCss]);
   const figmaTokenValues = useMemo(() => {
     const map: Record<string, string> = {};
@@ -1497,11 +1494,30 @@ export const ManualEditPanel: React.FC<ManualEditPanelProps> = React.memo(({
             type="button"
             data-manual-edit-copy-figma-svg="true"
             onClick={() => {
+              const rawBgToken = (figmaTokenValues['--bg'] || '').trim();
+              const bgHexM = /^#([0-9a-f]{3}|[0-9a-f]{6})\b/i.exec(rawBgToken);
+              let preferDarkVariant = false;
+              if (bgHexM) {
+                const h =
+                  bgHexM[1]!.length === 3
+                    ? bgHexM[1]!
+                        .split('')
+                        .map((c) => c + c)
+                        .join('')
+                    : bgHexM[1]!;
+                const r = parseInt(h.slice(0, 2), 16);
+                const g = parseInt(h.slice(2, 4), 16);
+                const b = parseInt(h.slice(4, 6), 16);
+                preferDarkVariant = 0.2126 * r + 0.7152 * g + 0.0722 * b < 128;
+              }
+              const liveLookup = buildFigmaResourceVectorLookup(workspaceResources, {
+                preferDarkVariant,
+              });
               const svgMarkup = buildFigmaPasteableSvgFromTarget(
                 target,
                 styles,
                 figmaTokenValues,
-                figmaVectorLookup
+                liveLookup
               );
               void copyTextToClipboard(svgMarkup);
               setCopiedFigmaSvg(true);
@@ -1527,8 +1543,9 @@ export const ManualEditPanel: React.FC<ManualEditPanelProps> = React.memo(({
                 flushPendingDraft();
                 const isSvgNode = target.tagName.toLowerCase() === 'svg';
                 const kind: 'vector' | 'component' = isSvgNode ? 'vector' : 'component';
+                const cleanOuterHtml = dehydrateSandboxRuntimeDomHtml(target.outerHtml);
                 const tokenized = tokenizeHtmlColorsAgainstTokensCss(
-                  target.outerHtml,
+                  cleanOuterHtml,
                   tokensCss || ''
                 );
                 const inferredName =
@@ -1540,7 +1557,7 @@ export const ManualEditPanel: React.FC<ManualEditPanelProps> = React.memo(({
                 void onSaveElementToResourceLibrary({
                   kind,
                   name: inferredName,
-                  textContent: tokenized.tokenizedHtml || target.outerHtml,
+                  textContent: tokenized.tokenizedHtml || cleanOuterHtml,
                 })
                   .then(() => {
                     onNotify?.(

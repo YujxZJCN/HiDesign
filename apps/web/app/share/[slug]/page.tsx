@@ -41,6 +41,7 @@ import {
   buildExplicitTweaksCss,
   buildExplicitTweaksVars,
   formatCollaboratorDisplayName,
+  formatCommentElementLabel,
   getTweaksThemePolarity,
   isPrototypeDesignSystemOverridden,
   normalizeProjectScreens,
@@ -1691,7 +1692,7 @@ export default function PublicSharePage() {
                   </button>
                 </div>
                 <div className="mt-0.5 truncate font-mono text-[10px] text-[#8a8880]">
-                  <RawText>{activeSharePinEntry.cmt.elementLabel}</RawText>
+                  <RawText>{formatCommentElementLabel(activeSharePinEntry.cmt.elementLabel, locale)}</RawText>
                 </div>
                 <p className="mt-1.5 rounded-[6px] bg-[#faf9f6] p-2 text-[#181715]">
                   <RawText>{activeSharePinEntry.cmt.body}</RawText>
@@ -1864,7 +1865,7 @@ export default function PublicSharePage() {
                             </span>
                           </div>
                           <div className="mt-0.5 truncate font-mono text-[10px] text-[#8e8c84]">
-                            <RawText>{c.elementLabel}</RawText>
+                            <RawText>{formatCommentElementLabel(c.elementLabel, locale)}</RawText>
                           </div>
                           <p className="mt-1 text-[#3d3c37]"><RawText>{c.body}</RawText></p>
                         </div>
@@ -1902,7 +1903,7 @@ export default function PublicSharePage() {
                             </span>
                           </div>
                           <div className="mt-0.5 truncate font-mono text-[10px] text-[#8e8c84]">
-                            <RawText>{c.elementLabel}</RawText>
+                            <RawText>{formatCommentElementLabel(c.elementLabel, locale)}</RawText>
                           </div>
                           <p className="mt-1 text-[#3d3c37]"><RawText>{c.body}</RawText></p>
                         </div>
