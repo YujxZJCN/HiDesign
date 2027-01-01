@@ -1441,7 +1441,7 @@ export const AccountWorkspacePanel: React.FC<AccountWorkspacePanelProps> = ({
                       <div className="mt-2.5 flex items-center justify-between gap-2 rounded-[7px] border border-amber-200 bg-amber-50/75 px-2.5 py-2 text-[11px] text-amber-950">
                         <span>
                           {isEn ? (
-                            <>Leave &ldquo;<RawText>{ws.name}</RawText>&rdquo;? You will lose access to its projects.</>
+                            <>Leave &ldquo;<RawText>{formatSystemWorkspaceDisplayName(ws.name, 'en')}</RawText>&rdquo;? You will lose access to its projects.</>
                           ) : (
                             <>确认退出「<RawText>{ws.name}</RawText>」？退出后将无法访问该空间项目。</>
                           )}

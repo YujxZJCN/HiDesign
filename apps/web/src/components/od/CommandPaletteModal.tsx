@@ -29,6 +29,7 @@ import {
   User,
 } from 'lucide-react';
 import {
+  formatSystemWorkspaceDisplayName,
   getWorkspaceRoleLabel,
   sortProjects,
   type AuthMode,
@@ -355,7 +356,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                       hint: getWorkspaceRoleLabel(ws.role, { isWorkspaceOwner: ws.isOwner }, locale),
                       rawHint: true,
                       hintSuffix: `${ws.projectCount} 项目`,
-                      searchText: `workspace space switch 空间 切换 ${ws.name}`,
+                      searchText: `workspace space switch 空间 切换 ${ws.name} ${formatSystemWorkspaceDisplayName(ws.name, 'en')}`,
                       icon: <ArrowRightLeft className="h-3.5 w-3.5" />,
                       run: () => onSwitchWorkspace(ws.id),
                     }))

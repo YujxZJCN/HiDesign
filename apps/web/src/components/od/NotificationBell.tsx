@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import {
   formatLocalizedNotification,
+  formatSystemWorkspaceDisplayName,
   type NotificationRecord,
   type UiLocale,
 } from '@hidesign/shared';
@@ -128,6 +129,7 @@ export const NotificationBell: React.NamedExoticComponent<NotificationBellProps>
 
     return subscribeSharedNotificationStream({
       userId,
+      workspaceId: currentWorkspaceId,
       onMessage: (rawData) => {
         try {
           const msg = JSON.parse(rawData) as {
@@ -195,7 +197,7 @@ export const NotificationBell: React.NamedExoticComponent<NotificationBellProps>
         }
       },
     });
-  }, [enabled, userId, fetchNotifications]);
+  }, [enabled, userId, currentWorkspaceId, fetchNotifications]);
 
   // Merge notifications pushed over active project WebSocket room too (deduped by id)
   useEffect(() => {
@@ -489,7 +491,7 @@ export const NotificationBell: React.NamedExoticComponent<NotificationBellProps>
                           <>
                             <span>·</span>
                             <span className={isOtherWs ? 'font-medium text-[#57554e]' : ''}>
-                              <RawText>{ntf.workspaceName}</RawText>
+                              <RawText>{formatSystemWorkspaceDisplayName(ntf.workspaceName, locale)}</RawText>
                               {isOtherWs ? (isEn ? ' (switch workspace)' : '（将切换）') : ''}
                             </span>
                           </>

@@ -2849,7 +2849,7 @@ export const OpenDesignApp: React.FC<{
   ]);
 
   const skipInitialMountSubRefreshRef = useRef(true);
-  // Keep Design System subscriptions fresh when navigating into /design-systems or ?modal=subscriptions
+  // Keep Design System subscriptions and Workspace Resources fresh when navigating into /design-systems or /resources
   useEffect(() => {
     if (skipInitialMountSubRefreshRef.current) {
       skipInitialMountSubRefreshRef.current = false;
@@ -2862,11 +2862,15 @@ export const OpenDesignApp: React.FC<{
     ) {
       void refreshDesignSystemSubscriptions();
     }
+    if (activeView === 'home' && homeSection === 'resources') {
+      void refreshWorkspaceResources(activeProjectIdRef.current);
+    }
   }, [
     activeView,
     authRequired,
     homeSection,
     refreshDesignSystemSubscriptions,
+    refreshWorkspaceResources,
     subscriptionsModalOpen,
     user,
   ]);

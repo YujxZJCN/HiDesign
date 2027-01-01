@@ -859,3 +859,35 @@ test('LanguageSwitcher SSR bilingual parity & Headless Chromium 2x-Retina comput
     await fsp.rm(profileDir, { recursive: true, force: true }).catch(() => {});
   }
 });
+
+test('ManualEditPanel Quick Actions row buttons share equal h-7 height and shrink-0 flex-basis without min-w-0 label crushing', () => {
+  const src = fs.readFileSync(
+    path.resolve(process.cwd(), 'apps/web/src/components/od/ManualEditPanel.tsx'),
+    'utf8'
+  );
+  const quickActionsMatch = src.match(/\{\/\*\s*Quick Actions\s*\*\/\}[\s\S]*?(?=\{\/\*\s*Flex\/Grid Flow Sibling Reorder)/);
+  assert.ok(quickActionsMatch, 'Expected to locate Quick Actions section in ManualEditPanel.tsx');
+  const quickButtons = parseJsxTree(quickActionsMatch[0]).filter((n) => n.name === 'button');
+  assert.equal(
+    quickButtons.length,
+    5,
+    `Expected 5 buttons in ManualEditPanel Quick Actions (Quote, Duplicate, SVG, Save to Resources, Delete), got ${quickButtons.length}`
+  );
+  for (const btn of quickButtons) {
+    assert.match(
+      btn.openTag,
+      /\bh-7\b/,
+      `Quick Actions button at line ${btn.line} must carry fixed h-7 height parity: ${btn.openTag}`
+    );
+    assert.match(
+      btn.openTag,
+      /\bshrink-0\b/,
+      `Quick Actions button at line ${btn.line} must carry shrink-0 so flex-wrap wraps cleanly instead of crushing labels: ${btn.openTag}`
+    );
+    assert.doesNotMatch(
+      btn.openTag,
+      /\bmin-w-0\b/,
+      `Quick Actions button at line ${btn.line} must not use min-w-0 which crushes "引用到对话" / "Quote in Chat" inside the 300px panel: ${btn.openTag}`
+    );
+  }
+});
