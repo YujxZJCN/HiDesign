@@ -33,6 +33,7 @@ export interface NotificationEventSourceLike {
 
 export interface NotificationStreamCoordinatorOptions {
   userId: string;
+  workspaceId?: string;
   onMessage: (rawData: string) => void;
   /** Injectable factories & timings for deterministic unit testing */
   createChannel?: (name: string) => NotificationStreamChannelLike | null;
@@ -88,12 +89,18 @@ export function subscribeSharedNotificationStream(
   const heartbeatIntervalMs = opts.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
   const leaderTimeoutMs = opts.leaderTimeoutMs ?? DEFAULT_LEADER_TIMEOUT_MS;
 
-  const channelName = `hidesign:notif-stream:v1:${userId}`;
+  const workspaceId = (opts.workspaceId || '').trim();
+  const channelName = workspaceId
+    ? `hidesign:notif-stream:v1:${userId}:${workspaceId}`
+    : `hidesign:notif-stream:v1:${userId}`;
+  const streamUrl = workspaceId
+    ? `/api/notifications/stream?ws=${encodeURIComponent(workspaceId)}`
+    : '/api/notifications/stream';
   const channel = createCh(channelName);
 
   // Fallback when BroadcastChannel is unsupported (e.g. older embedded WebViews): direct EventSource
   if (!channel) {
-    const directEs = createEs('/api/notifications/stream');
+    const directEs = createEs(streamUrl);
     if (!directEs) return () => {};
     directEs.onmessage = (ev) => {
       opts.onMessage(ev.data);
@@ -159,7 +166,7 @@ export function subscribeSharedNotificationStream(
     activeLeaderId = tabId;
     lastLeaderBeatAt = Date.now();
 
-    const nextEs = createEs('/api/notifications/stream');
+    const nextEs = createEs(streamUrl);
     es = nextEs;
     if (nextEs) {
       nextEs.onmessage = (ev) => {

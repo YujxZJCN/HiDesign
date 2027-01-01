@@ -1470,7 +1470,7 @@ export const ManualEditPanel: React.FC<ManualEditPanelProps> = React.memo(({
           <button
             type="button"
             onClick={() => onQuoteToChat(target)}
-            className="flex min-w-0 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-[6px] border border-black/[0.1] bg-white px-2.5 py-1.5 text-[11px] font-medium text-[#181715] transition hover:border-black/[0.25]"
+            className="inline-flex h-7 shrink-0 grow items-center justify-center gap-1.5 whitespace-nowrap rounded-[6px] border border-black/[0.1] bg-white px-2.5 text-[11px] font-medium text-[#181715] transition hover:border-black/[0.25]"
           >
             <MessageSquareQuote className="h-3.5 w-3.5 shrink-0 text-[#57554e]" />
             <span>引用到对话</span>

@@ -13,6 +13,7 @@ import {
   mergeSketchSceneJsonCrdtWithMeta,
   pickWinningSketchElement,
   stripHistoricalVersionContent,
+  translateUiText,
   type ApplyProjectPatchMergeSummary,
   type CollabPresencePeer,
   type ProjectRecord,
@@ -1406,4 +1407,162 @@ test('Review regressions: ghost selection clear, Stage 1 productGraphMerged, Wea
     assert.match(coordSrc, /pageshow/);
     assert.doesNotMatch(coordSrc, /addEventListener\('beforeunload'/);
   }
+});
+
+test('Workspace-scoped SSE stream re-subscription on workspace switch & English system workspace name localization', async () => {
+  const hubs = new Map<string, Set<MockWsChannel>>();
+  class MockWsChannel implements NotificationStreamChannelLike {
+    readonly name: string;
+    onmessage: ((ev: { data: unknown }) => void) | null = null;
+    closed = false;
+    constructor(name: string) {
+      this.name = name;
+      let set = hubs.get(name);
+      if (!set) {
+        set = new Set();
+        hubs.set(name, set);
+      }
+      set.add(this);
+    }
+    postMessage(message: unknown) {
+      if (this.closed) return;
+      const peers = hubs.get(this.name);
+      if (!peers) return;
+      for (const p of peers) {
+        if (p === this || p.closed) continue;
+        queueMicrotask(() => {
+          if (!p.closed) p.onmessage?.({ data: message });
+        });
+      }
+    }
+    close() {
+      this.closed = true;
+      hubs.get(this.name)?.delete(this);
+    }
+  }
+
+  const activeSources = new Set<MockWsEs>();
+  class MockWsEs implements NotificationEventSourceLike {
+    readonly url: string;
+    onmessage: ((ev: { data: string }) => void) | null = null;
+    onerror: ((ev: unknown) => void) | null = null;
+    readyState = 1;
+    closed = false;
+    constructor(url: string) {
+      this.url = url;
+      activeSources.add(this);
+    }
+    emit(rawData: string) {
+      if (!this.closed) this.onmessage?.({ data: rawData });
+    }
+    close() {
+      this.closed = true;
+      this.readyState = 2;
+      activeSources.delete(this);
+    }
+  }
+
+  const personalEvents: string[] = [];
+  const teamEventsTab1: string[] = [];
+  const teamEventsTab2: string[] = [];
+
+  // 1. User opens tab in personal workspace -> connects to ?ws=ws-personal
+  const unsubPersonal = subscribeSharedNotificationStream({
+    userId: 'user-switch',
+    workspaceId: 'ws-personal',
+    tabId: 'tab-0',
+    electionWaitMs: 20,
+    heartbeatIntervalMs: 120,
+    leaderTimeoutMs: 400,
+    randomFn: () => 0,
+    createChannel: (name) => new MockWsChannel(name),
+    createEventSource: (url) => new MockWsEs(url),
+    onMessage: (raw) => personalEvents.push(raw),
+  });
+
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(activeSources.size, 1);
+  assert.equal(Array.from(activeSources)[0]!.url, '/api/notifications/stream?ws=ws-personal');
+
+  // 2. Switching workspace tears down ws-personal stream and immediately opens ?ws=ws-team
+  unsubPersonal();
+  assert.equal(activeSources.size, 0, 'switching workspace must immediately close old workspace SSE stream');
+
+  const unsubTeam1 = subscribeSharedNotificationStream({
+    userId: 'user-switch',
+    workspaceId: 'ws-team',
+    tabId: 'tab-0',
+    electionWaitMs: 20,
+    heartbeatIntervalMs: 120,
+    leaderTimeoutMs: 400,
+    randomFn: () => 0,
+    createChannel: (name) => new MockWsChannel(name),
+    createEventSource: (url) => new MockWsEs(url),
+    onMessage: (raw) => teamEventsTab1.push(raw),
+  });
+  const unsubTeam2 = subscribeSharedNotificationStream({
+    userId: 'user-switch',
+    workspaceId: 'ws-team',
+    tabId: 'tab-1',
+    electionWaitMs: 20,
+    heartbeatIntervalMs: 120,
+    leaderTimeoutMs: 400,
+    randomFn: () => 0.1,
+    createChannel: (name) => new MockWsChannel(name),
+    createEventSource: (url) => new MockWsEs(url),
+    onMessage: (raw) => teamEventsTab2.push(raw),
+  });
+
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(activeSources.size, 1, 'two tabs on the same switched workspace must share 1 EventSource');
+  const teamLeader = Array.from(activeSources)[0]!;
+  assert.equal(teamLeader.url, '/api/notifications/stream?ws=ws-team');
+
+  teamLeader.emit('{"type":"workspace_resources_updated","workspaceId":"ws-team"}');
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(teamEventsTab1.length, 1);
+  assert.equal(teamEventsTab2.length, 1);
+
+  unsubTeam1();
+  unsubTeam2();
+
+  // 3. Verify NotificationBell, stream route, and OpenDesignApp wiring
+  const root = process.cwd();
+  const [bellSrc, streamRouteSrc, appSrc] = await Promise.all([
+    fs.readFile(path.join(root, 'apps/web/src/components/od/NotificationBell.tsx'), 'utf8'),
+    fs.readFile(path.join(root, 'apps/web/app/api/notifications/stream/route.ts'), 'utf8'),
+    fs.readFile(path.join(root, 'apps/web/src/components/od/OpenDesignApp.tsx'), 'utf8'),
+  ]);
+  assert.match(bellSrc, /workspaceId:\s*currentWorkspaceId/);
+  assert.match(bellSrc, /\[enabled,\s*userId,\s*currentWorkspaceId,\s*fetchNotifications\]/);
+  assert.match(bellSrc, /formatSystemWorkspaceDisplayName\(ntf\.workspaceName,\s*locale\)/);
+  assert.match(streamRouteSrc, /listUserWorkspaces\(user\)/);
+  assert.match(appSrc, /homeSection === 'resources'[\s\S]{0,120}refreshWorkspaceResources/);
+
+  // 4. Verify English localization of system-generated `<Name> 的空间` across workspace notices
+  assert.equal(
+    translateUiText('已登录「Alex Tester 的空间」', 'en'),
+    'Signed in as "Alex Tester\'s Workspace"'
+  );
+  assert.equal(
+    translateUiText('已切换至空间「Alex Tester 的空间」', 'en'),
+    'Switched to workspace "Alex Tester\'s Workspace"'
+  );
+  assert.equal(
+    translateUiText('已加入并切换至空间「Alex Tester 的空间」', 'en'),
+    'Joined "Alex Tester\'s Workspace"'
+  );
+  assert.equal(
+    translateUiText('已退出空间「Alex Tester 的空间」', 'en'),
+    'Left workspace "Alex Tester\'s Workspace"'
+  );
+  assert.equal(
+    translateUiText('已永久删除空间「Alex Tester 的空间」', 'en'),
+    'Deleted workspace "Alex Tester\'s Workspace"'
+  );
+  assert.equal(
+    translateUiText('已切换至空间「砚山设计组」', 'en'),
+    'Switched to workspace "砚山设计组"',
+    'user-named workspaces must remain verbatim'
+  );
 });

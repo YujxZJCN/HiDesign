@@ -1,4 +1,4 @@
-import { getAuthMode, resolveRequestUser } from '@hidesign/db';
+import { getAuthMode, listUserWorkspaces, resolveRequestUser } from '@hidesign/db';
 import { subscribeUserNotificationStream } from '../../../../src/lib/collabHub';
 
 export const dynamic = 'force-dynamic';
@@ -17,6 +17,16 @@ export async function GET(request: Request) {
       status: 403,
       headers: { 'Content-Type': 'application/json' },
     });
+  }
+
+  const reqUrl = new URL(request.url);
+  const requestedWs = (reqUrl.searchParams.get('ws') || '').trim();
+  let streamWorkspaceId = user.workspaceId;
+  if (requestedWs && requestedWs !== user.workspaceId) {
+    const memberWorkspaces = await listUserWorkspaces(user).catch(() => []);
+    if (memberWorkspaces.some((ws) => ws.id === requestedWs)) {
+      streamWorkspaceId = requestedWs;
+    }
   }
 
   const encoder = new TextEncoder();
@@ -53,8 +63,8 @@ export async function GET(request: Request) {
         }
       };
 
-      send({ type: 'ready', userId: user.id, ts: Date.now() });
-      unsubscribe = subscribeUserNotificationStream(user.id, send, cleanup, user.workspaceId);
+      send({ type: 'ready', userId: user.id, workspaceId: streamWorkspaceId, ts: Date.now() });
+      unsubscribe = subscribeUserNotificationStream(user.id, send, cleanup, streamWorkspaceId);
 
       heartbeat = setInterval(() => {
         if (closed) return;
