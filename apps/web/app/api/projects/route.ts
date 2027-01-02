@@ -5,14 +5,17 @@ import {
   listProjectSummariesPage,
   listProjectsPage,
   listWorkspaceBrandKits,
+  listWorkspaceResources,
   resolveRequestUser,
 } from '@hidesign/db';
 import {
   resolveRequestUiLocale,
+  resolveWorkspaceResourceByUri,
   stripHistoricalVersionContent,
   stripProjectForListSummary,
   toProjectSummaryDescriptor,
   type StageMode,
+  type WorkspaceBrandKitRecord,
 } from '@hidesign/shared';
 import { checkWorkspacePermission, localizeRequestError } from '../../../src/lib/authz';
 import {
@@ -88,26 +91,69 @@ export async function POST(request: Request) {
     const body = parsedBody.data;
     const rawBrief = typeof body.brief === 'string' ? body.brief.trim() : '';
     const rawName = typeof body.name === 'string' ? body.name.trim() : '';
-    const designSystemSlug =
+    let designSystemSlug =
       typeof body.designSystemSlug === 'string' ? body.designSystemSlug.trim() || undefined : undefined;
-    const designSystemLocked = body.designSystemLocked === true;
+    let designSystemLocked = body.designSystemLocked === true;
     const explicitUnbindBrandKit = body.brandKitId === null;
     const requestedBrandKitId =
       typeof body.brandKitId === 'string' ? body.brandKitId.trim() || undefined : undefined;
-    let verifiedBrandKitId: string | undefined = undefined;
+    const rawBoundUris = Array.isArray(body.boundResourceUris)
+      ? body.boundResourceUris.filter((u): u is string => typeof u === 'string' && Boolean(u.trim()))
+      : [];
+
+    let verifiedBrandKit: WorkspaceBrandKitRecord | undefined = undefined;
+    const [workspaceKits, workspaceResources] = await Promise.all([
+      explicitUnbindBrandKit
+        ? Promise.resolve([] as WorkspaceBrandKitRecord[])
+        : listWorkspaceBrandKits(user.workspaceId),
+      !explicitUnbindBrandKit || rawBoundUris.length > 0
+        ? listWorkspaceResources({ workspaceId: user.workspaceId })
+        : Promise.resolve([]),
+    ]);
+
     if (!explicitUnbindBrandKit) {
-      const workspaceKits = await listWorkspaceBrandKits(user.workspaceId);
       if (requestedBrandKitId) {
-        if (workspaceKits.some((k) => k.id === requestedBrandKitId && !k.deprecated)) {
-          verifiedBrandKitId = requestedBrandKitId;
+        const hitKit = workspaceKits.find(
+          (k) =>
+            !k.deprecated &&
+            (k.id === requestedBrandKitId || k.slug === requestedBrandKitId)
+        );
+        if (hitKit) {
+          verifiedBrandKit = hitKit;
+          if (!designSystemLocked && hitKit.designSystemSlug) {
+            designSystemSlug = hitKit.designSystemSlug;
+            designSystemLocked = true;
+          }
         }
       } else {
         const defaultKit = workspaceKits.find((k) => k.isDefault && !k.deprecated);
         if (defaultKit) {
-          verifiedBrandKitId = defaultKit.id;
+          verifiedBrandKit = defaultKit;
         }
       }
     }
+
+    const sharedPool = workspaceResources.filter((r) => !r.projectId && !r.deprecated);
+    const verifiedBoundResourceUris: string[] = [];
+    const initialResourceLock: Record<string, string> = {};
+
+    for (const rawUri of rawBoundUris) {
+      const trimmed = rawUri.trim();
+      const byId = sharedPool.find((r) => r.id === trimmed || r.slug === trimmed);
+      const hit = byId ? { resource: byId } : resolveWorkspaceResourceByUri(trimmed, sharedPool);
+      if (hit && !verifiedBoundResourceUris.includes(hit.resource.uri)) {
+        verifiedBoundResourceUris.push(hit.resource.uri);
+        initialResourceLock[hit.resource.uri] = hit.resource.sha256;
+      }
+    }
+
+    for (const kitUri of verifiedBrandKit?.resourceUris || []) {
+      const hit = resolveWorkspaceResourceByUri(kitUri, sharedPool);
+      if (hit) {
+        initialResourceLock[hit.resource.uri] = hit.resource.sha256;
+      }
+    }
+
     const stage = parseStage(body.stage);
 
     const reqLocale = resolveRequestUiLocale(request.headers, body.locale);
@@ -120,7 +166,13 @@ export async function POST(request: Request) {
       workspaceId: user.workspaceId,
       designSystemSlug,
       designSystemLocked,
-      brandKitId: verifiedBrandKitId,
+      brandKitId: verifiedBrandKit?.id,
+      ...(verifiedBoundResourceUris.length > 0
+        ? { boundResourceUris: verifiedBoundResourceUris }
+        : {}),
+      ...(Object.keys(initialResourceLock).length > 0
+        ? { resourceLock: initialResourceLock }
+        : {}),
       stage,
     });
     return NextResponse.json({ project }, { status: 201 });

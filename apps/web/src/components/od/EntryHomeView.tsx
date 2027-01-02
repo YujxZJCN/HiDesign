@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUp,
+  AtSign,
   Check,
   ChevronDown,
   Copy,
@@ -13,6 +14,8 @@ import {
   Globe,
   Home,
   ImagePlus,
+  Layers,
+  Lock,
   Package,
   Pencil,
   Plus,
@@ -34,6 +37,7 @@ import {
   getDesignSystemSourceBadgeLabel,
   getDesignSystemSourceType,
   getProjectLifecycleStatusLabel,
+  getResourceKindLabel,
   isPrototypeDesignSystemOverridden,
   localizeDesignSystemDescription,
   normalizeProjectLifecycleStatus,
@@ -41,7 +45,9 @@ import {
   pluralEn,
   PROJECT_LIFECYCLE_STATUSES,
   sortProjects,
+  summarizeResourceTechSpecs,
   type AssetCatalog,
+  type ContextChipRef,
   type DesignSystemCatalogItem,
   type DesignSystemSubscriptionRecord,
   type ProjectLifecycleStatus,
@@ -75,6 +81,7 @@ import {
   extractSourceDisplayHost,
   findDesignSystemBySlug,
   formatDesignSystemCompactLabel,
+  formatDesignSystemDocLabel,
   formatDesignSystemFullName,
   groupDesignSystemsForSelect,
   matchesDesignSystemCatalogSearch,
@@ -151,6 +158,7 @@ interface EntryHomeViewProps {
     designSystemSlug: string;
     designSystemLocked?: boolean;
     referenceImages?: ReferenceImageAttachment[];
+    contextRefs?: ContextChipRef[];
   }) => Promise<void>;
   onPreviewDesignSystem: (item: DesignSystemCatalogItem) => void;
   onEditDesignSystem?: (item: DesignSystemCatalogItem) => void;
@@ -1025,6 +1033,11 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
     [onSelectDesignSystemSlug]
   );
   const [heroAttachments, setHeroAttachments] = useState<ReferenceImageAttachment[]>([]);
+  const [heroContextRefs, setHeroContextRefs] = useState<ContextChipRef[]>([]);
+  const [heroAtOpen, setHeroAtOpen] = useState(false);
+  const [heroAtSearch, setHeroAtSearch] = useState('');
+  const heroInlineAtTriggeredRef = useRef(false);
+  const heroComposerWrapRef = useRef<HTMLDivElement>(null);
   const [heroImageError, setHeroImageError] = useState<string | null>(null);
   const placeholderIdxRef = useRef(0);
   const heroTextareaRef = useRef<HTMLTextAreaElement>(null);
@@ -1198,9 +1211,29 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
     if (!canWriteProject) {
       setRenamingId(null);
       setHeroAttachments([]);
+      setHeroContextRefs([]);
+      setHeroAtOpen(false);
+      setHeroAtSearch('');
       setHeroImageError(null);
     }
   }, [canWriteProject]);
+
+  useEffect(() => {
+    if (!heroAtOpen || typeof document === 'undefined') return;
+    const handlePointerDown = (ev: MouseEvent) => {
+      if (
+        heroComposerWrapRef.current &&
+        ev.target instanceof Node &&
+        !heroComposerWrapRef.current.contains(ev.target)
+      ) {
+        heroInlineAtTriggeredRef.current = false;
+        setHeroAtOpen(false);
+        setHeroAtSearch('');
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    return () => document.removeEventListener('mousedown', handlePointerDown);
+  }, [heroAtOpen]);
 
   useEffect(() => {
     if (!canDeleteProject) {
@@ -1428,25 +1461,67 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
     });
   };
 
+  const addHeroContextRef = useCallback(
+    (ref: Omit<ContextChipRef, 'id'>) => {
+      setHeroContextRefs((prev) => {
+        if (prev.some((c) => c.kind === ref.kind && c.value === ref.value)) return prev;
+        return [
+          ...prev,
+          { ...ref, id: `hctx-${Date.now()}-${Math.random().toString(36).slice(2, 5)}` },
+        ];
+      });
+      if (ref.kind === 'brand-kit' && !effectiveDsLocked) {
+        const matchedKit = brandKits.find(
+          (k) => !k.deprecated && (k.id === ref.value || k.slug === ref.value)
+        );
+        if (matchedKit?.designSystemSlug) {
+          setSelectedDs(matchedKit.designSystemSlug);
+        }
+      } else if (ref.kind === 'design-system' && !effectiveDsLocked) {
+        setSelectedDs(ref.value);
+      }
+      if (heroInlineAtTriggeredRef.current) {
+        setPrompt((prev) =>
+          prev
+            .replace(/@([^\s@]{0,36})$/, '')
+            .replace(/\s+$/, (m) => (m.length > 0 ? ' ' : ''))
+        );
+      }
+      heroInlineAtTriggeredRef.current = false;
+      setHeroAtSearch('');
+      setHeroAtOpen(false);
+      heroTextareaRef.current?.focus();
+    },
+    [brandKits, effectiveDsLocked, setSelectedDs]
+  );
+
   const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
     if (!canWriteProject) return;
     const trimmed = prompt.trim();
-    if ((!trimmed && heroAttachments.length === 0) || creating) return;
+    if ((!trimmed && heroAttachments.length === 0 && heroContextRefs.length === 0) || creating) return;
     const finalPrompt =
       trimmed ||
-      (isEn
-        ? 'Reference my uploaded screenshot(s) and draft a matching layout, color palette, and visual hierarchy'
-        : '请参考我上传的截图，按相近版式、色彩与视觉层次起稿');
+      (heroAttachments.length > 0
+        ? isEn
+          ? 'Reference my uploaded screenshot(s) and draft a matching layout, color palette, and visual hierarchy'
+          : '请参考我上传的截图，按相近版式、色彩与视觉层次起稿'
+        : isEn
+          ? 'Draft a clean product experience grounded in the referenced workspace resources'
+          : '请基于我引用的品牌套装与空间设计资源规划并起稿');
     await onCreateFromHero({
       prompt: finalPrompt,
       stage: startStage,
       designSystemSlug: selectedDs,
       designSystemLocked: effectiveDsLocked,
       referenceImages: heroAttachments.length > 0 ? heroAttachments : undefined,
+      contextRefs: heroContextRefs.length > 0 ? [...heroContextRefs] : undefined,
     });
     setPrompt('');
     setHeroAttachments([]);
+    setHeroContextRefs([]);
+    setHeroAtOpen(false);
+    setHeroAtSearch('');
     setHeroImageError(null);
   };
 
@@ -1775,6 +1850,7 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
                 )}
               </div>
 
+              <div ref={heroComposerWrapRef} className="relative w-full">
               <form
                 onSubmit={handleSubmit}
                 className="w-full rounded-[8px] border border-black/[0.12] bg-white p-3.5 shadow-[0_1px_2px_rgba(24,23,21,0.04)] transition focus-within:border-black/[0.32] focus-within:shadow-[0_6px_20px_-8px_rgba(24,23,21,0.10)]"
@@ -1792,8 +1868,8 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
                   </div>
                 )}
 
-                {heroAttachments.length > 0 && (
-                  <div className="mb-2 flex flex-wrap gap-2">
+                {(heroAttachments.length > 0 || heroContextRefs.length > 0) && (
+                  <div className="mb-2 flex flex-wrap items-center gap-2">
                     {heroAttachments.map((img) => (
                       <div
                         key={img.id}
@@ -1819,6 +1895,36 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
                         </button>
                       </div>
                     ))}
+                    {heroContextRefs.map((ref) => (
+                      <span
+                        key={ref.id}
+                        data-hero-context-chip={`${ref.kind}:${ref.value}`}
+                        className="inline-flex items-center gap-1 rounded-[5px] bg-[#f1f1ef] px-1.5 py-0.5 font-mono text-[10.5px] text-[#141413]"
+                      >
+                        @
+                        {ref.kind === 'design-system' ? (
+                          <RawText>
+                            {formatDesignSystemDocLabel(
+                              ref.value,
+                              designSystems,
+                              'DESIGN.md',
+                              '/',
+                              locale
+                            )}
+                          </RawText>
+                        ) : (
+                          <RawText>{t(ref.label)}</RawText>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setHeroContextRefs((prev) => prev.filter((c) => c.id !== ref.id))
+                          }
+                        >
+                          <X className="h-2.5 w-2.5" />
+                        </button>
+                      </span>
+                    ))}
                   </div>
                 )}
 
@@ -1833,7 +1939,20 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
                     rows={3}
                     disabled={!canWriteProject}
                     value={prompt}
-                  onChange={(e) => setPrompt(e.target.value)}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setPrompt(val);
+                    const atMatch = val.match(/(?:^|[\s，。！？、；：（(])@([^\s@]{0,36})$/);
+                    if (atMatch) {
+                      heroInlineAtTriggeredRef.current = true;
+                      setHeroAtSearch(atMatch[1] || '');
+                      setHeroAtOpen(true);
+                    } else if (heroInlineAtTriggeredRef.current) {
+                      heroInlineAtTriggeredRef.current = false;
+                      setHeroAtSearch('');
+                      setHeroAtOpen(false);
+                    }
+                  }}
                   onPaste={(e) => {
                     if (!canWriteProject) return;
                     const items = e.clipboardData?.items;
@@ -1851,6 +1970,13 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
                     }
                   }}
                   onKeyDown={(e) => {
+                    if (e.key === 'Escape' && heroAtOpen) {
+                      e.preventDefault();
+                      heroInlineAtTriggeredRef.current = false;
+                      setHeroAtSearch('');
+                      setHeroAtOpen(false);
+                      return;
+                    }
                     if (e.key === 'Enter' && !e.shiftKey) {
                       e.preventDefault();
                       void handleSubmit();
@@ -1895,6 +2021,33 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
                     >
                       <ImagePlus className="h-3.5 w-3.5 shrink-0" />
                       <span>参考图</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={!canWriteProject}
+                      data-hidesign-hero-at-trigger="true"
+                      onClick={() => {
+                        if (!canWriteProject) return;
+                        heroInlineAtTriggeredRef.current = false;
+                        setHeroAtOpen((prev) => {
+                          if (prev) setHeroAtSearch('');
+                          return !prev;
+                        });
+                      }}
+                      className={`inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-[6px] px-2 text-[12px] transition disabled:cursor-not-allowed disabled:opacity-45 ${
+                        heroAtOpen
+                          ? 'bg-[#141413] text-white'
+                          : 'text-[#666560] hover:bg-black/[0.04] hover:text-[#141413]'
+                      }`}
+                      title={
+                        canWriteProject
+                          ? '引用品牌套装、设计规范或空间资源 (@)'
+                          : '只读角色不可引用设计资源'
+                      }
+                    >
+                      <AtSign className="h-3.5 w-3.5 shrink-0" />
+                      <span>引用资源</span>
                     </button>
 
                     <span className="h-3.5 w-px bg-black/[0.08]" />
@@ -2046,7 +2199,13 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
 
                   <button
                     type="submit"
-                    disabled={!canWriteProject || (!prompt.trim() && heroAttachments.length === 0) || creating}
+                    disabled={
+                      !canWriteProject ||
+                      (!prompt.trim() &&
+                        heroAttachments.length === 0 &&
+                        heroContextRefs.length === 0) ||
+                      creating
+                    }
                     className="od-send-btn ml-auto grid h-7 w-7 shrink-0 place-items-center rounded-[7px]"
                     title={canWriteProject ? '创建并进入工作区' : '只读角色无权创建项目'}
                   >
@@ -2058,6 +2217,202 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
                   </button>
                 </div>
               </form>
+
+              {canWriteProject && heroAtOpen && (
+                <div
+                  data-hero-at-popover="true"
+                  className="thin-scroll absolute top-full left-0 z-40 mt-1.5 max-h-[290px] w-84 max-w-full overflow-y-auto rounded-[11px] border border-black/[0.1] bg-white p-1.5 text-[12px] shadow-[0_12px_32px_rgba(20,20,19,0.12)]"
+                >
+                  <div className="flex items-center justify-between px-2 py-1 text-[10.5px] font-medium text-[#8e8d87]">
+                    <span>引用上下文与设计资源</span>
+                  </div>
+                  <div className="px-1.5 pb-1.5">
+                    <div className="relative">
+                      <Search className="pointer-events-none absolute top-1/2 left-2 h-3 w-3 -translate-y-1/2 text-[#9b9991]" />
+                      <input
+                        type="text"
+                        data-hero-at-search="true"
+                        value={heroAtSearch}
+                        onChange={(e) => setHeroAtSearch(e.target.value)}
+                        placeholder="搜索品牌套装、字体、Logo、图标包、数据集或设计规范..."
+                        className="h-7 w-full rounded-[5px] border border-black/[0.1] bg-[#fafaf9] pr-6 pl-6.5 text-[11.5px] text-[#141413] outline-none placeholder:text-[#9b9991] focus:border-[#141413] focus:bg-white"
+                      />
+                      {heroAtSearch && (
+                        <button
+                          type="button"
+                          onClick={() => setHeroAtSearch('')}
+                          aria-label="清空引用搜索"
+                          className="absolute top-1/2 right-1.5 grid h-4 w-4 -translate-y-1/2 place-items-center rounded text-[#8e8d87] hover:text-[#141413]"
+                        >
+                          <X className="h-2.5 w-2.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  {(() => {
+                    const q = heroAtSearch.trim().toLowerCase();
+                    const matchesQ = (haystack: string) =>
+                      !q || haystack.toLowerCase().includes(q);
+                    const matchedKits = brandKits
+                      .filter(
+                        (kit) =>
+                          !kit.deprecated &&
+                          matchesQ(
+                            `${kit.name} ${kit.slug} ${kit.description || ''} ${kit.designSystemSlug || ''} brand kit 品牌套装`
+                          )
+                      )
+                      .slice(0, 6);
+                    const matchedResources = workspaceResources
+                      .filter(
+                        (res) =>
+                          !res.deprecated &&
+                          !res.projectId &&
+                          matchesQ(
+                            `${res.name} ${res.slug} ${res.uri} ${res.kind} ${getResourceKindLabel(res.kind, locale)} ${summarizeResourceTechSpecs(res, locale)}`
+                          )
+                      )
+                      .slice(0, q ? 16 : 10);
+                    const matchedDsList = q
+                      ? designSystems
+                          .filter(
+                            (ds) => !ds.deprecated && matchesDesignSystemCatalogSearch(ds, q)
+                          )
+                          .slice(0, 4)
+                      : [];
+                    const totalCount =
+                      matchedKits.length + matchedResources.length + matchedDsList.length;
+
+                    if (totalCount === 0) {
+                      return (
+                        <div className="px-2 py-4 text-center text-[11.5px] text-[#8e8d87]">
+                          未找到匹配的品牌套装或设计资源
+                        </div>
+                      );
+                    }
+
+                    return (
+                      <>
+                        {matchedKits.length > 0 && (
+                          <div>
+                            <div className="px-2 py-0.5 text-[10px] font-medium text-[#8e8d87]">
+                              品牌套装
+                            </div>
+                            {matchedKits.map((kit) => (
+                              <button
+                                key={kit.id}
+                                type="button"
+                                data-hero-at-brand-kit={kit.id}
+                                onClick={() =>
+                                  addHeroContextRef({
+                                    kind: 'brand-kit',
+                                    label: kit.name,
+                                    value: kit.id,
+                                  })
+                                }
+                                className="flex w-full items-center gap-2 rounded-[5px] px-2 py-1.5 text-left text-[#141413] hover:bg-[#f4f4f2]"
+                              >
+                                <Layers className="h-3.5 w-3.5 shrink-0 text-[#666560]" />
+                                <span className="truncate text-[11.5px] font-medium">
+                                  <RawText>{kit.name}</RawText>
+                                </span>
+                                {kit.officialLocked && (
+                                  <Lock className="h-2.5 w-2.5 shrink-0 text-[#68665f]" />
+                                )}
+                                <span className="ml-auto shrink-0 whitespace-nowrap rounded bg-[#141413]/[0.07] px-1 py-0.5 text-[9.5px] font-medium text-[#3d3d3a]">
+                                  品牌套装
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+
+                        {matchedResources.length > 0 && (
+                          <div className={matchedKits.length > 0 ? 'mt-1 border-t border-black/[0.06] pt-1' : ''}>
+                            <div className="px-2 py-0.5 text-[10px] font-medium text-[#8e8d87]">
+                              设计资源
+                            </div>
+                            {matchedResources.map((res) => (
+                              <button
+                                key={res.id}
+                                type="button"
+                                data-hero-at-resource={res.uri}
+                                onClick={() =>
+                                  addHeroContextRef({
+                                    kind: 'resource',
+                                    label: res.name,
+                                    value: res.uri,
+                                    resourceKind: res.kind,
+                                  })
+                                }
+                                className="flex w-full items-center gap-2 rounded-[5px] px-2 py-1.5 text-left text-[#141413] hover:bg-[#f4f4f2]"
+                              >
+                                <Package className="h-3.5 w-3.5 shrink-0 text-[#666560]" />
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-1">
+                                    <span className="truncate text-[11.5px] font-medium">
+                                      <RawText>{res.name}</RawText>
+                                    </span>
+                                    {res.officialLocked && (
+                                      <Lock className="h-2.5 w-2.5 shrink-0 text-[#68665f]" />
+                                    )}
+                                  </div>
+                                  <div className="truncate font-mono text-[10px] text-[#8e8d87]">
+                                    <RawText>{res.uri}</RawText>
+                                  </div>
+                                </div>
+                                <span className="ml-auto shrink-0 whitespace-nowrap rounded bg-black/[0.05] px-1 py-0.5 text-[9.5px] text-[#575652]">
+                                  {getResourceKindLabel(res.kind, locale)}
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+
+                        {matchedDsList.length > 0 && (
+                          <div
+                            className={
+                              matchedKits.length > 0 || matchedResources.length > 0
+                                ? 'mt-1 border-t border-black/[0.06] pt-1'
+                                : ''
+                            }
+                          >
+                            {matchedDsList.map((ds) => (
+                              <button
+                                key={`ds-${ds.slug}`}
+                                type="button"
+                                data-hero-at-ds={ds.slug}
+                                onClick={() =>
+                                  addHeroContextRef({
+                                    kind: 'design-system',
+                                    label: formatDesignSystemDocLabel(
+                                      ds.slug,
+                                      [ds],
+                                      'DESIGN.md',
+                                      '/',
+                                      locale
+                                    ),
+                                    value: ds.slug,
+                                  })
+                                }
+                                className="flex w-full items-center gap-2 rounded-[5px] px-2 py-1.5 text-left text-[#141413] hover:bg-[#f4f4f2]"
+                              >
+                                <SwatchBook className="h-3.5 w-3.5 shrink-0 text-[#666560]" />
+                                <span className="truncate text-[11.5px] font-medium">
+                                  <RawText>{formatDesignSystemFullName(ds.slug, [ds], locale)}</RawText>
+                                </span>
+                                <span className="ml-auto shrink-0 whitespace-nowrap rounded bg-black/[0.04] px-1 py-0.5 text-[9.5px] text-[#8e8d87]">
+                                  设计规范
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </>
+                    );
+                  })()}
+                </div>
+              )}
+              </div>
 
               {!isLiveModel && (
                 <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 px-0.5 text-[11.5px] text-[#68665f]">

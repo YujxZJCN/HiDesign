@@ -1652,17 +1652,128 @@ export function parseGlossaryResource(rawText: string): {
       }
       const bullet = line.replace(/^[-*•]\s+|\d+\.\s+/, '').trim();
       if (!bullet) continue;
-      const arrowMatch = /^(?:❌|禁用[：:]?\s*)?([^→=>:：]+)\s*(?:->|→|=>|替换为|改为)\s*(.+)$/.exec(
-        bullet
-      );
-      if (section === 'forbidden' || arrowMatch || bullet.startsWith('❌')) {
-        if (arrowMatch) {
+
+      const splitTrailingReason = (text: string): { core: string; reason?: string } => {
+        const m = /^(.*?)[\s]*(?:（([^（）]+)）|\(([^()]+)\))\s*$/.exec(text);
+        if (m && m[1]?.trim()) {
+          return { core: m[1].trim(), reason: (m[2] || m[3] || '').trim() || undefined };
+        }
+        return { core: text.trim() };
+      };
+
+      const inferReplacementFromReason = (reason?: string): string | undefined => {
+        if (!reason) return undefined;
+        const m =
+          /(?:统一称呼为|统一使用|替换为|改用|改为|请用|replace\s+with|use)\s*[「"']?([^」"'，。,;；)]+)[」"']?/i.exec(
+            reason
+          );
+        return m?.[1]?.trim() || undefined;
+      };
+
+      const upsertForbidden = (entry: GlossaryForbiddenEntry) => {
+        const cleanForbidden = (entry.forbidden || '').trim();
+        if (!cleanForbidden) return;
+        const existingIdx = forbiddenTerms.findIndex(
+          (f) => f.forbidden.toLowerCase() === cleanForbidden.toLowerCase()
+        );
+        if (existingIdx >= 0) {
+          const prev = forbiddenTerms[existingIdx]!;
+          forbiddenTerms[existingIdx] = {
+            forbidden: prev.forbidden,
+            ...(entry.replacement || prev.replacement
+              ? { replacement: (entry.replacement || prev.replacement)!.trim() }
+              : {}),
+            ...(entry.reason || prev.reason
+              ? { reason: (entry.reason || prev.reason)!.trim() }
+              : {}),
+          };
+        } else {
           forbiddenTerms.push({
-            forbidden: arrowMatch[1]!.trim(),
-            replacement: arrowMatch[2]!.trim(),
+            forbidden: cleanForbidden,
+            ...(entry.replacement ? { replacement: entry.replacement.trim() } : {}),
+            ...(entry.reason ? { reason: entry.reason.trim() } : {}),
+          });
+        }
+      };
+
+      const inlineForbiddenMatch =
+        /^(?:❌\s*|(?:禁用词|禁用|忌用词|忌用|避免|禁止|forbidden(?:\s+term)?|avoid|don'?t\s+use)\s*[:：]\s*)(.+)$/i.exec(
+          bullet
+        );
+      if (inlineForbiddenMatch) {
+        const { core, reason } = splitTrailingReason(inlineForbiddenMatch[1]!);
+        const arrowInForbidden = /^([^→=>]+?)\s*(?:->|→|=>|替换为|改为)\s*(.+)$/.exec(core);
+        if (arrowInForbidden) {
+          upsertForbidden({
+            forbidden: arrowInForbidden[1]!,
+            replacement: arrowInForbidden[2]!,
+            reason,
           });
         } else {
-          forbiddenTerms.push({ forbidden: bullet.replace(/^❌\s*/, '') });
+          upsertForbidden({
+            forbidden: core,
+            replacement: inferReplacementFromReason(reason),
+            reason,
+          });
+        }
+        continue;
+      }
+
+      const inlinePreferredMatch =
+        /^(?:✅\s*|(?:推荐词|推荐|规范词|标准词|preferred(?:\s+term)?)\s*[:：]\s*)(.+)$/i.exec(
+          bullet
+        );
+      if (inlinePreferredMatch) {
+        const prefBody = inlinePreferredMatch[1]!.trim();
+        const replacesMatch =
+          /^([^→=>]+?)\s*(?:->|→|=>)\s*(?:替代|替换|replaces?)\s*[:：]?\s*(.+)$/i.exec(prefBody);
+        if (replacesMatch) {
+          const prefTerm = replacesMatch[1]!.trim();
+          const { core: oldForbidden, reason } = splitTrailingReason(replacesMatch[2]!);
+          if (prefTerm) {
+            preferredTerms.push({
+              term: prefTerm,
+              definition: `替代：${oldForbidden}`,
+            });
+            if (oldForbidden) {
+              upsertForbidden({
+                forbidden: oldForbidden,
+                replacement: prefTerm,
+                reason,
+              });
+            }
+          }
+        } else {
+          const kv = /^([^:：—-]+)\s*[:：—-]\s*(.+)$/.exec(prefBody);
+          if (kv) {
+            preferredTerms.push({ term: kv[1]!.trim(), definition: kv[2]!.trim() });
+          } else {
+            const { core, reason } = splitTrailingReason(prefBody);
+            preferredTerms.push({
+              term: core,
+              ...(reason ? { definition: reason } : {}),
+            });
+          }
+        }
+        continue;
+      }
+
+      const arrowMatch = /^([^→=>:：]+)\s*(?:->|→|=>|替换为|改为)\s*(.+)$/.exec(bullet);
+      if (section === 'forbidden' || arrowMatch) {
+        if (arrowMatch) {
+          const { core: repCore, reason } = splitTrailingReason(arrowMatch[2]!);
+          upsertForbidden({
+            forbidden: arrowMatch[1]!,
+            replacement: repCore,
+            reason,
+          });
+        } else {
+          const { core, reason } = splitTrailingReason(bullet);
+          upsertForbidden({
+            forbidden: core,
+            replacement: inferReplacementFromReason(reason),
+            reason,
+          });
         }
       } else if (section === 'tone') {
         toneGuidelines.push(bullet);

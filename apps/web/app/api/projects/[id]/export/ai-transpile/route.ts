@@ -288,9 +288,30 @@ export async function POST(
     const closureAssetLines = Object.entries(engPlan.uriToPublicPath).map(
       ([uri, pubPath]) => `- ${pubPath} (compiled from ${uri})`
     );
+    const datasetSchemaLines = resolvedClosure.closureResources
+      .filter((r) => r.kind === 'dataset' && r.metaJson.kind === 'dataset')
+      .map((r) => {
+        const meta = r.metaJson;
+        if (meta.kind !== 'dataset') return '';
+        const pubPath = engPlan.uriToPublicPath[r.uri] || `/assets/data/${r.slug}.json`;
+        const cols = meta.columns
+          .slice(0, 12)
+          .map((c) => `${c.name}: ${c.type === 'res-uri' ? 'string' : c.type}`)
+          .join('; ');
+        const sample = rewriteEngineeringResourceUris(
+          JSON.stringify(meta.sampleRows.slice(0, 2)),
+          engPlan.uriToPublicPath
+        ).slice(0, 420);
+        return `- Dataset ${pubPath} (also emitted at src/data/${r.slug}.json, ${meta.rowCount} rows) | TypeScript shape: { ${cols} } | sampleRows: ${sample}`;
+      })
+      .filter(Boolean);
     const closurePromptSummary =
-      closureAssetLines.length > 0
-        ? `Compiled Project Engineering Assets (use these exact /assets/... paths; never emit res:// URIs):\n${closureAssetLines.join('\n')}`
+      closureAssetLines.length > 0 || datasetSchemaLines.length > 0
+        ? [
+            'Compiled Project Engineering Assets (use these exact /assets/... paths; never emit res:// URIs or window.HiDesignAssets calls):',
+            ...closureAssetLines,
+            ...datasetSchemaLines,
+          ].join('\n')
         : '';
     const legacyBrandPromptSummary =
       referencedLegacyBrandAssets.length > 0

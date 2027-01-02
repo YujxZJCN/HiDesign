@@ -33,6 +33,8 @@ import {
 } from './prototypeScreens';
 import { sanitizeExcalidrawSceneJson } from './sketchSanitizer';
 import {
+  extractExpandedComponentStamps,
+  extractReferencedResourceUris,
   extractResourceLockCandidateUris,
 } from './resourceLibrary';
 import {
@@ -537,6 +539,7 @@ export interface ExtractedPrototypeScreenSummary {
   interactiveControls: string[];
   navTargets: string[];
   landmarks: string[];
+  resourceUris: string[];
 }
 
 /**
@@ -652,6 +655,10 @@ export function extractPrototypeStructureDigest(
       }
     }
 
+    const compUris = extractExpandedComponentStamps(html).map((s) => s.uri);
+    const refUris = extractReferencedResourceUris(html);
+    const resourceUris = Array.from(new Set([...compUris, ...refUris])).slice(0, 16);
+
     const isEntry = entryFilePath ? fp === entryFilePath : summaries.length === 0;
     summaries.push({
       filePath: fp,
@@ -661,6 +668,7 @@ export function extractPrototypeStructureDigest(
       interactiveControls,
       navTargets,
       landmarks,
+      resourceUris,
     });
   }
 
@@ -680,6 +688,9 @@ export function extractPrototypeStructureDigest(
     }
     if (s.navTargets.length > 0) {
       lines.push(`   - Flow Links To: ${s.navTargets.join(', ')}`);
+    }
+    if (s.resourceUris.length > 0) {
+      lines.push(`   - Consumed Workspace Resources: ${s.resourceUris.join(', ')}`);
     }
   });
 

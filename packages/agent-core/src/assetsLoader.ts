@@ -348,31 +348,74 @@ export async function createCustomDesignSystem(
         : sourceBundle.tokensCss;
 
     const sourceVars = parseTokensCssVars(tokensCss);
-    const bg = sanitizeCssColor(sourceVars['--bg'], sourceItem?.swatch.bg || '#ffffff');
+    const sourceBg = sanitizeCssColor(sourceVars['--bg'], sourceItem?.swatch.bg || '#ffffff');
+    const bg = sanitizeCssColor(input.bgColor, sourceBg);
     const isDark = isDarkHexColor(bg);
-    const surface = sanitizeCssColor(
+    const sourceSurface = sanitizeCssColor(
       sourceVars['--surface'],
       isDark ? '#1c1c20' : bg.toLowerCase() === '#ffffff' || bg.toLowerCase() === '#fff' ? '#fafafa' : '#ffffff'
     );
-    const fg = sanitizeCssColor(
+    const surface = sanitizeCssColor(input.surfaceColor, sourceSurface);
+    const sourceFg = sanitizeCssColor(
       sourceVars['--fg'] || sourceVars['--ink'],
       sourceItem?.swatch.ink || (isDark ? '#f4f4f5' : '#171717')
     );
-    const muted = sanitizeCssColor(sourceVars['--muted'] || sourceVars['--fg-2'], isDark ? '#a1a1aa' : '#5c5c5c');
-    const border = sanitizeCssColor(
+    const fg = sanitizeCssColor(input.inkColor, sourceFg);
+    const sourceMuted = sanitizeCssColor(
+      sourceVars['--muted'] || sourceVars['--fg-2'],
+      isDark ? '#a1a1aa' : '#5c5c5c'
+    );
+    const muted = sanitizeCssColor(input.mutedColor, sourceMuted);
+    const sourceBorder = sanitizeCssColor(
       sourceVars['--border'],
       isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(0, 0, 0, 0.09)'
     );
-    const accent = sanitizeCssColor(
+    const border = sanitizeCssColor(input.borderColor, sourceBorder);
+    const sourceAccent = sanitizeCssColor(
       sourceVars['--accent'],
       sourceItem?.swatch.accent || (isDark ? '#e4e4e7' : '#141413')
     );
-    const accentOn = sanitizeCssColor(sourceVars['--accent-on'], computeContrastOnColor(accent));
+    const accent = sanitizeCssColor(input.accentColor, sourceAccent);
+    const accentChanged = accent.toLowerCase() !== sourceAccent.toLowerCase();
+    const accentOn = input.accentOnColor
+      ? sanitizeCssColor(input.accentOnColor, computeContrastOnColor(accent))
+      : accentChanged
+        ? computeContrastOnColor(accent)
+        : sanitizeCssColor(sourceVars['--accent-on'], computeContrastOnColor(accent));
     const radiusMatch = (sourceVars['--radius-md'] || sourceVars['--radius'] || '').match(/(\d+(?:\.\d+)?)/);
-    const radius = radiusMatch ? normalizeRadiusPx(Number(radiusMatch[1]), undefined) : 10;
+    const radius =
+      typeof input.radiusPx === 'number'
+        ? normalizeRadiusPx(input.radiusPx, input.styleMood)
+        : radiusMatch
+          ? normalizeRadiusPx(Number(radiusMatch[1]), undefined)
+          : 10;
     const defaultFonts = getDefaultFontsForMood(isDark ? 'dark' : 'minimal');
-    const fontDisplay = sanitizeCssFontStack(sourceVars['--font-display'], defaultFonts.fontDisplay);
-    const fontBody = sanitizeCssFontStack(sourceVars['--font-body'], defaultFonts.fontBody);
+    const fontDisplay = sanitizeCssFontStack(
+      input.fontDisplay,
+      sourceVars['--font-display'] || defaultFonts.fontDisplay
+    );
+    const fontBody = sanitizeCssFontStack(
+      input.fontBody,
+      sourceVars['--font-body'] || defaultFonts.fontBody
+    );
+    const fontMono = input.fontMono
+      ? sanitizeCssFontStack(input.fontMono, 'ui-monospace, "SFMono-Regular", Menlo, monospace')
+      : undefined;
+
+    const hasCloneTokenOverrides = Boolean(
+      typeof input.tokensCss !== 'string' &&
+        (input.bgColor ||
+          input.surfaceColor ||
+          input.inkColor ||
+          input.mutedColor ||
+          input.borderColor ||
+          input.accentColor ||
+          input.accentOnColor ||
+          typeof input.radiusPx === 'number' ||
+          input.fontDisplay ||
+          input.fontBody ||
+          input.fontMono)
+    );
 
     if (!tokensCss.trim()) {
       tokensCss = buildCustomDesignTokensCss({
@@ -387,6 +430,24 @@ export async function createCustomDesignSystem(
         accentOn,
         fontDisplay,
         fontBody,
+        fontMono,
+        radius,
+        isDark,
+      });
+    } else if (hasCloneTokenOverrides) {
+      tokensCss = patchTokensCssPreservingExtras(tokensCss, {
+        name: cleanName,
+        slug,
+        bg,
+        surface,
+        fg,
+        muted,
+        border,
+        accent,
+        accentOn,
+        fontDisplay,
+        fontBody,
+        fontMono,
         radius,
         isDark,
       });
@@ -509,6 +570,9 @@ export async function createCustomDesignSystem(
   const defaultFonts = getDefaultFontsForMood(rawMood);
   const fontDisplay = sanitizeCssFontStack(input.fontDisplay, defaultFonts.fontDisplay);
   const fontBody = sanitizeCssFontStack(input.fontBody, defaultFonts.fontBody);
+  const fontMono = input.fontMono
+    ? sanitizeCssFontStack(input.fontMono, 'ui-monospace, "SFMono-Regular", Menlo, monospace')
+    : undefined;
 
   let designMd = typeof input.designMd === 'string' ? input.designMd.trim() : '';
 
@@ -655,6 +719,7 @@ export async function createCustomDesignSystem(
           accentOn,
           fontDisplay,
           fontBody,
+          fontMono,
           radius,
           isDark,
         });
@@ -850,7 +915,8 @@ export async function updateCustomDesignSystem(
       typeof input.radiusPx === 'number' ||
       input.styleMood ||
       input.fontDisplay ||
-      input.fontBody
+      input.fontBody ||
+      input.fontMono
   );
 
   let nextTokensCss = existing.tokensCss;
@@ -968,6 +1034,9 @@ export async function updateCustomDesignSystem(
       input.fontBody,
       moodFonts?.fontBody || vars['--font-body'] || getDefaultFontsForMood('minimal').fontBody
     );
+    const fontMono = input.fontMono
+      ? sanitizeCssFontStack(input.fontMono, 'ui-monospace, "SFMono-Regular", Menlo, monospace')
+      : undefined;
 
     nextTokensCss = patchTokensCssPreservingExtras(existing.tokensCss, {
       name: nextName,
@@ -981,6 +1050,7 @@ export async function updateCustomDesignSystem(
       accentOn,
       fontDisplay,
       fontBody,
+      fontMono,
       radius,
       isDark,
     });

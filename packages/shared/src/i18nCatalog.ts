@@ -3639,4 +3639,10 @@ export const ZH_TO_EN_EXACT: Readonly<Record<string, string>> = {
   '默认预览态': 'Default preview fallback',
   '当前为只读权限，可查看已订阅的品牌套装源（仅编辑者及以上角色可新增或同步订阅）。':
     'Read-only access — you can view subscribed Brand Kit feeds (only Editors and above can subscribe or sync).',
+  '引用资源': 'Resources',
+  '引用品牌套装、设计规范或空间资源 (@)': 'Reference Brand Kit, Design System, or workspace resource (@)',
+  '只读角色不可引用设计资源': 'Read-only viewers cannot reference design resources',
+  '搜索品牌套装、字体、Logo、图标包、数据集或设计规范...':
+    'Search Brand Kits, fonts, logos, icon packs, datasets, or design systems...',
+  '未找到匹配的品牌套装或设计资源': 'No matching Brand Kits or design resources found',
 };

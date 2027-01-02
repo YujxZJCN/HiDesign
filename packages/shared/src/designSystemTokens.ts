@@ -15,6 +15,7 @@ export interface CustomDesignTokenSet {
   accentOn: string;
   fontDisplay: string;
   fontBody: string;
+  fontMono?: string;
   radius: number;
   isDark: boolean;
 }
@@ -715,7 +716,7 @@ export function buildCustomDesignTokensCss(t: CustomDesignTokenSet): string {
   --accent-hover: color-mix(in srgb, ${t.accent}, ${t.isDark ? 'white 12%' : 'black 10%'});
   --font-display: ${t.fontDisplay};
   --font-body: ${t.fontBody};
-  --font-mono: ui-monospace, "SFMono-Regular", Menlo, monospace;
+  --font-mono: ${t.fontMono || 'ui-monospace, "SFMono-Regular", Menlo, monospace'};
   --radius: ${t.radius}px;
   --radius-sm: ${Math.max(2, t.radius - 2)}px;
   --radius-md: ${t.radius}px;
@@ -751,6 +752,7 @@ function buildManagedTokenEntries(t: CustomDesignTokenSet): Array<[string, strin
     ['--accent-hover', `color-mix(in srgb, ${t.accent}, ${t.isDark ? 'white 12%' : 'black 10%'})`],
     ['--font-display', t.fontDisplay],
     ['--font-body', t.fontBody],
+    ...(t.fontMono ? ([['--font-mono', t.fontMono]] as Array<[string, string]>) : []),
     ['--radius', `${t.radius}px`],
     ['--radius-sm', `${Math.max(2, t.radius - 2)}px`],
     ['--radius-md', `${t.radius}px`],

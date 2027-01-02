@@ -464,6 +464,7 @@ const ZH_TO_EN_PATTERNS: readonly PatternRule[] = [
   [/^新建视觉设计规范「(.+?)」$/, (_m, n) => `Created design system "${n}"`],
   [/^更新并应用自定义视觉规范「(.+?)」$/, (_m, n) => `Updated & applied custom design system "${n}"`],
   [/^更新自定义视觉规范「(.+?)」$/, (_m, n) => `Updated custom design system "${n}"`],
+  [/^从网址\s+(.+?)\s+提炼并挂载品牌套装与设计规范「(.+?)」$/, (_m, host, n) => `Extracted & mounted Brand Kit and design system "${n}" from ${host}`],
   [/^从网址\s+(.+?)\s+提炼并应用设计规范「(.+?)」$/, (_m, host, n) => `Extracted & applied design system "${n}" from ${host}`],
   [/^从网址\s+(.+?)\s+提炼设计规范「(.+?)」（已加入第 04 步可选列表）$/, (_m, host, n) => `Extracted design system "${n}" from ${host} (added to Step 04)`],
   [/^从网址提炼设计规范[（(](.+?)[）)]$/, (_m, u) => `Extracting design system (${u})`],
