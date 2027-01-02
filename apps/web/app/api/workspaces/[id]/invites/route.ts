@@ -6,7 +6,7 @@ import {
   revokeWorkspaceInvite,
 } from '@hidesign/db';
 import type { WorkspaceRole } from '@hidesign/shared';
-import { handleAuthRouteError } from '../../../../../src/lib/authz';
+import { handleAuthRouteError, localizeRequestError } from '../../../../../src/lib/authz';
 import {
   API_BODY_LIMIT_AUTH_BYTES,
   readJsonBodyWithLimit,
@@ -71,11 +71,17 @@ export async function DELETE(
     const url = new URL(request.url);
     const inviteId = url.searchParams.get('inviteId')?.trim() || '';
     if (!inviteId) {
-      return NextResponse.json({ error: '缺少 inviteId 参数' }, { status: 400 });
+      return NextResponse.json(
+        { error: localizeRequestError(request, '缺少 inviteId 参数') },
+        { status: 400 }
+      );
     }
     const ok = await revokeWorkspaceInvite(user, id, inviteId);
     if (!ok) {
-      return NextResponse.json({ error: '未找到对应邀请码' }, { status: 404 });
+      return NextResponse.json(
+        { error: localizeRequestError(request, '未找到对应邀请码') },
+        { status: 404 }
+      );
     }
     const invites = await listWorkspaceInvites(user, id);
     return NextResponse.json(

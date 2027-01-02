@@ -1703,6 +1703,7 @@ export async function createNewProject(
     workspaceId?: string;
     designSystemSlug?: string;
     designSystemLocked?: boolean;
+    brandKitId?: string;
     stage?: 'idea' | 'sketch' | 'prototype';
   }
 ): Promise<ProjectRecord> {
@@ -1743,6 +1744,9 @@ export async function createNewProject(
       activeTensionId: '',
       designSystemSlug,
       ...(designSystemLocked ? { designSystemLocked: true } : {}),
+      ...(typeof options?.brandKitId === 'string' && options.brandKitId.trim()
+        ? { brandKitId: options.brandKitId.trim() }
+        : {}),
       wireframeTemplateSlug: 'wireframe-sketch',
       prototypeTemplateSlug: 'web-prototype',
       tweaks: {

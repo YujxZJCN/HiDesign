@@ -7,7 +7,7 @@ import {
   verifyPasswordResetToken,
 } from '@hidesign/db';
 import { resolveRequestUiLocale } from '@hidesign/shared';
-import { handleAuthRouteError, isHttpsRequest } from '../../../../src/lib/authz';
+import { handleAuthRouteError, isHttpsRequest, localizeRequestError } from '../../../../src/lib/authz';
 import { revokeCollabUser } from '../../../../src/lib/collabHub';
 import {
   API_BODY_LIMIT_AUTH_BYTES,
@@ -20,7 +20,11 @@ export const dynamic = 'force-dynamic';
 export async function GET(request: Request) {
   if (getAuthMode() !== 'accounts') {
     return NextResponse.json(
-      { valid: false, error: '当前鉴权模式未开启多账号体系', code: 'ACCOUNTS_MODE_DISABLED' },
+      {
+        valid: false,
+        error: localizeRequestError(request, '当前鉴权模式未开启多账号体系'),
+        code: 'ACCOUNTS_MODE_DISABLED',
+      },
       { status: 403 }
     );
   }
@@ -34,7 +38,10 @@ export async function POST(request: Request) {
   try {
     if (getAuthMode() !== 'accounts') {
       return NextResponse.json(
-        { error: '当前鉴权模式未开启多账号体系', code: 'ACCOUNTS_MODE_DISABLED' },
+        {
+          error: localizeRequestError(request, '当前鉴权模式未开启多账号体系'),
+          code: 'ACCOUNTS_MODE_DISABLED',
+        },
         { status: 403 }
       );
     }
@@ -44,7 +51,7 @@ export async function POST(request: Request) {
     if (!rl.allowed) {
       const retryAfter = Math.max(1, rl.resetAtEpochSec - Math.floor(Date.now() / 1000));
       return NextResponse.json(
-        { error: '尝试过于频繁，请稍后再试' },
+        { error: localizeRequestError(request, '尝试过于频繁，请稍后再试') },
         { status: 429, headers: { 'Retry-After': String(retryAfter) } }
       );
     }
@@ -73,7 +80,7 @@ export async function POST(request: Request) {
     const res = NextResponse.json({
       ok: true,
       revokedSessions: result.revokedSessions,
-      message: '密码已成功重置，请使用新密码登录。',
+      message: localizeRequestError(request, '密码已成功重置，请使用新密码登录。'),
     });
     res.cookies.set(SESSION_COOKIE_NAME, '', {
       httpOnly: true,

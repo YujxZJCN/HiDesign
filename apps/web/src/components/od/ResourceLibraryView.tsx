@@ -59,6 +59,7 @@ import {
 import { copyTextToClipboard } from '../../lib/clipboard';
 import { formatDesignSystemCompactLabel } from '../../lib/designSystemDisplay';
 import { RawText, useI18n } from '../../lib/i18n';
+import { InfoTip } from './InfoTip';
 import { StudioSelect } from './StudioSelect';
 
 export interface CreateOrUpdateResourcePayload {
@@ -466,15 +467,20 @@ export const ResourceUpsertModal: React.FC<{
         className="flex max-h-[88vh] w-full max-w-xl flex-col overflow-hidden rounded-[12px] border border-black/[0.08] bg-white shadow-xl"
       >
         <div className="flex items-center justify-between border-b border-black/[0.07] px-5 py-3.5">
-          <div>
+          <div className="flex items-center gap-1.5">
             <h3 className="text-[14px] font-semibold text-[#181715]">
               {editingResource ? '更新设计资源' : projectId ? '添加项目临时素材' : '添加空间设计资源'}
             </h3>
-            <p className="mt-0.5 text-[11.5px] text-[#68665f]">
-              {projectId
-                ? '仅当前项目可见，验证成熟后可一键收入空间共享库'
-                : '内容寻址去重存储，支持中文字体 (≤25MB)、双极性 Logo、组件、数据集与草图模具'}
-            </p>
+            <InfoTip
+              size="xs"
+              align="start"
+              label="设计资源入库说明"
+              content={
+                projectId
+                  ? '仅当前项目可见，可随时转入空间共享库。'
+                  : '自动按内容去重，支持中文字体 (≤25 MB)、亮/暗色 Logo、组件、数据集与线框模具。'
+              }
+            />
           </div>
           <button
             type="button"
@@ -568,7 +574,7 @@ export const ResourceUpsertModal: React.FC<{
                 <div>
                   <div className="text-[11.5px] font-medium text-[#181715]">深色背景配对版（可选）</div>
                   <div className="text-[11px] text-[#68665f]">
-                    原型切换至暗色主题时自动无缝切换为浅色反白 Logo
+                    深色主题下自动切换为浅色反白 Logo
                   </div>
                 </div>
                 <input
@@ -959,14 +965,21 @@ const BrandKitUpsertModal: React.FC<{
    Interactive Specimen Cards (All 9 Categories)
    ---------------------------------------------------------------------------- */
 
+const FONT_SPECIMEN_DEFAULT_EN = 'Crafted typography shapes brand voice · 0123456789';
+const FONT_SPECIMEN_DEFAULT_ZH = '春江潮水连海平，海上明月共潮生 · Aa 0123';
+
 const FontSpecimenBody: React.FC<{ res: WorkspaceResourceRecord }> = ({ res }) => {
   const { isEn, localizeNode, t } = useI18n();
   const meta = res.metaJson.kind === 'font' ? res.metaJson : null;
   const [sampleText, setSampleText] = useState(
-    isEn
-      ? 'Crafted typography shapes brand voice · 0123456789'
-      : '春江潮水连海平，海上明月共潮生 · Aa 0123'
+    isEn ? FONT_SPECIMEN_DEFAULT_EN : FONT_SPECIMEN_DEFAULT_ZH
   );
+  const sampleCustomizedRef = useRef(false);
+  useEffect(() => {
+    if (!sampleCustomizedRef.current) {
+      setSampleText(isEn ? FONT_SPECIMEN_DEFAULT_EN : FONT_SPECIMEN_DEFAULT_ZH);
+    }
+  }, [isEn]);
   const [fontSize, setFontSize] = useState(22);
   const [weightVal, setWeightVal] = useState(400);
   const family = meta?.fontFamily || res.name;
@@ -975,7 +988,10 @@ const FontSpecimenBody: React.FC<{ res: WorkspaceResourceRecord }> = ({ res }) =
     <div className="flex flex-col gap-2 border-b border-black/[0.06] bg-[#faf9f6] p-3">
       <input
         value={sampleText}
-        onChange={(e) => setSampleText(e.target.value)}
+        onChange={(e) => {
+          sampleCustomizedRef.current = true;
+          setSampleText(e.target.value);
+        }}
         aria-label={t('字体试排样张文字')}
         data-i18n-raw="true"
         style={{
@@ -1508,7 +1524,7 @@ const StructuredMetaSpecimenBody: React.FC<{ res: WorkspaceResourceRecord }> = (
           ))}
         </div>
         <div className="mt-2 font-mono text-[10.5px] text-[#68665f]">
-          {m.rowCount} 条真实业务记录 · {m.sourceFormat.toUpperCase()}
+          {m.rowCount} 条记录 · {m.sourceFormat.toUpperCase()}
         </div>
       </div>
     );
@@ -1551,7 +1567,7 @@ const StructuredMetaSpecimenBody: React.FC<{ res: WorkspaceResourceRecord }> = (
         <div className="text-[11.5px] font-medium text-[#181715]">
           {m.kind === 'stencil'
             ? `${m.itemCount} 组 Excalidraw 线框模具`
-            : `${m.screenCount} 屏高保真页面模板`}
+            : `${m.screenCount} 屏页面模板`}
         </div>
       </div>
     );
@@ -1699,12 +1715,17 @@ export const ResourceLibraryView: React.FC<ResourceLibraryViewProps> = ({
       {fontSpecimenCss && <style dangerouslySetInnerHTML={{ __html: fontSpecimenCss }} />}
 
       {/* Page Header */}
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="studio-title text-[20px] text-[#181715]">统一设计资源库</h1>
-          <p className="mt-1 text-[12.5px] text-[#68665f]">
-            集中管理品牌套装、中文字体、双极性 Logo、图标包、交互组件、音效序列帧、业务数据集与草图模具
-          </p>
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-black/[0.06] pb-5">
+        <div className="flex items-center gap-2">
+          <h1 className="studio-title text-[22px] text-[#181715]">统一设计资源库</h1>
+          <span className="font-mono text-[12px] text-[#8e8c84]">
+            {workspaceSharedResources.length}
+          </span>
+          <InfoTip
+            align="start"
+            label="设计资源库说明"
+            content="管理品牌套装、中文字体、亮/暗色 Logo、SVG 图标集、交互组件、音视频序列帧、数据集与线框模具。"
+          />
         </div>
 
         {(Boolean(onOpenDesignSystems) || canWriteResources) && (
@@ -1944,7 +1965,7 @@ export const ResourceLibraryView: React.FC<ResourceLibraryViewProps> = ({
             {search || activeTab !== 'all' ? '未找到匹配的设计资源' : '空间资源库尚无条目'}
           </div>
           <p className="mt-1 text-[12px] text-[#68665f]">
-            上传品牌中文字体、浅/深双版 Logo、SVG 图标集、可换肤交互组件、业务数据集或草图线框模具，全阶段 AI 与画布直改将自动感知复用
+            上传字体、亮/暗色 Logo、SVG 图标集、交互组件、数据集或线框模具，供项目生成与画布编辑直接调用。
           </p>
           {canWriteResources && (
             <button
@@ -2267,7 +2288,7 @@ const BrandKitFeedsAndSubscriptionsModal: React.FC<{
       await onChanged();
       onNotify?.(
         isEn
-          ? `Subscribed Brand Kit "${json.brandKit?.name || 'Brand Kit'}"`
+          ? `Subscribed to Brand Kit "${json.brandKit?.name || 'Brand Kit'}"`
           : `已订阅品牌套装「${json.brandKit?.name || '品牌套装'}」`
       );
     } catch (err) {
@@ -2445,7 +2466,7 @@ const BrandKitFeedsAndSubscriptionsModal: React.FC<{
             <>
               <form onSubmit={handleSubscribe} className="space-y-2.5 rounded-[8px] border border-black/[0.08] bg-[#faf9f6] p-3.5">
                 <div className="text-[11.5px] font-medium text-[#181715]">
-                  新增品牌套装订阅（支持同实例零拷贝 hidesign://feed/ 与跨实例 https://）
+                  新增品牌套装订阅（支持同实例 hidesign://feed/ 与远程 https://）
                 </div>
                 <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_160px_auto]">
                   <input
@@ -2491,7 +2512,7 @@ const BrandKitFeedsAndSubscriptionsModal: React.FC<{
                               <RawText>{sub.name}</RawText>
                             </span>
                             <span className="rounded bg-[#f4f3ef] px-1.5 py-0.5 text-[10px] text-[#575652]">
-                              {isInternal ? '内部零拷贝' : '远程增量同步'}
+                              {isInternal ? '同实例直连' : '远程同步'}
                             </span>
                             <span className="font-mono text-[10.5px] text-[#8a8880]">
                               {sub.itemCount} 项资产

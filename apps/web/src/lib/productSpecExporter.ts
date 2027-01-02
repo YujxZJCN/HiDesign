@@ -415,10 +415,10 @@ export function buildStructuredPrdMarkdown(
   lines.push('');
 
   if (activeTension) {
-    lines.push(isEn ? '### Selected Product & Visual Direction' : '### 已选产品与体验主张');
+    lines.push(isEn ? '### Selected Product & Visual Direction' : '### 已选产品方向');
     lines.push(`- **${activeTension.title}** — ${activeTension.tagline}`);
     lines.push(`- **${isEn ? 'Target Persona' : '目标人群'}**: ${activeTension.persona}`);
-    lines.push(`- **${isEn ? 'Core Differentiator' : '核心差异化'}**: ${activeTension.differentiator}`);
+    lines.push(`- **${isEn ? 'Core Differentiator' : '核心差异'}**: ${activeTension.differentiator}`);
     lines.push('');
   }
 
@@ -434,9 +434,9 @@ export function buildStructuredPrdMarkdown(
     lines.push('');
   }
 
-  // Section 2: Screen Inventory & Navigation Matrix
+  // Section 2: Screen Inventory & Navigation
   lines.push(
-    isEn ? '## 2. Screen Inventory & Navigation Matrix' : '## 2. 页面架构与交互流转矩阵'
+    isEn ? '## 2. Screen Inventory & Navigation' : '## 2. 页面清单与跳转关系'
   );
   lines.push('');
   if (project.productGraph.screens.length === 0) {
@@ -446,7 +446,7 @@ export function buildStructuredPrdMarkdown(
     lines.push(
       isEn
         ? '| # | Screen Title | File | Route | Purpose | Outgoing Links | Incoming Links |'
-        : '| 编号 | 页面名称 | 文件路径 | 路由 | 核心职责 | 跳出目标 | 来源入口 |'
+        : '| 编号 | 页面名称 | 文件路径 | 路由 | 页面职责 | 跳出目标 | 来源入口 |'
     );
     lines.push('| :--- | :--- | :--- | :--- | :--- | :--- | :--- |');
     for (const scr of project.productGraph.screens) {
@@ -456,7 +456,7 @@ export function buildStructuredPrdMarkdown(
       const purpose =
         scr.purpose?.trim() ||
         extractHtmlTitle(project.files[scr.filePath]) ||
-        (isEntry ? (isEn ? 'Primary entry screen' : '核心主入口页面') : '-');
+        (isEntry ? (isEn ? 'Primary entry screen' : '主入口页面') : '-');
       lines.push(
         `| ${escapeMdTableCell(scr.code)} | **${escapeMdTableCell(scr.title)}**${isEntry ? (isEn ? ' _(Entry)_' : ' _（入口）_') : ''} | \`${escapeMdTableCell(scr.filePath)}\` | \`${escapeMdTableCell(scr.route)}\` | ${escapeMdTableCell(purpose)} | ${
           outgoing.length > 0 ? outgoing.map((f) => `\`${escapeMdTableCell(f)}\``).join(', ') : '-'
@@ -468,7 +468,7 @@ export function buildStructuredPrdMarkdown(
     lines.push('');
     if (linkScan.brokenLinks.length > 0) {
       lines.push(
-        `> ⚠️ **${isEn ? 'Broken Navigation Targets Detected' : '检测到未闭环跳转断链'} (${linkScan.brokenLinks.length})**: ${linkScan.brokenLinks
+        `> **${isEn ? 'Broken Navigation Targets Detected' : '检测到无效跳转链接'} (${linkScan.brokenLinks.length})**: ${linkScan.brokenLinks
           .map((b) => `\`${b.fromFilePath}\` → \`${b.targetFilePath}\` (${b.source})`)
           .join('; ')}`
       );
@@ -480,7 +480,7 @@ export function buildStructuredPrdMarkdown(
   lines.push(isEn ? '## 3. Wireframe Structure Overview' : '## 3. 线框图结构概览');
   lines.push('');
   if (sketchSummary.elementCount === 0) {
-    lines.push(isEn ? '_No Stage 2 wireframe elements drawn._' : '_当前项目暂无 Stage 2 线框草图元素。_');
+    lines.push(isEn ? '_No wireframe elements drawn._' : '_当前项目暂无线框草图元素。_');
   } else {
     lines.push(
       isEn
@@ -794,7 +794,7 @@ export function buildMergedProductSpecDocument(
     { href: '#sec-brief', label: isEn ? '1. Product Brief & Scope' : '1. 产品简报与功能范围' },
     {
       href: '#sec-wireframe',
-      label: isEn ? '2. Wireframe & Navigation Flow' : '2. 线框全图与跳转矩阵',
+      label: isEn ? '2. Wireframe & Navigation Flow' : '2. 线框全图与跳转关系',
     },
     ...project.productGraph.screens.map((scr, idx) => ({
       href: `#sec-screen-${idx + 1}`,
@@ -856,7 +856,7 @@ export function buildMergedProductSpecDocument(
       const outgoing = linkScan.outgoingByFile[scr.filePath] || [];
       return `
       <section class="spec-page-break" id="sec-screen-${idx + 1}">
-        <div class="sec-kicker">${isEn ? 'STAGE 3 PROTOTYPE SCREEN' : 'STAGE 3 原型页面双主题视口'} · ${escapeHtml(scr.code)}</div>
+        <div class="sec-kicker">${isEn ? 'PROTOTYPE SCREEN' : '原型页面双主题视口'} · ${escapeHtml(scr.code)}</div>
         <h2>3.${idx + 1} ${escapeHtml(scr.title)} <span class="mono-pill">${escapeHtml(scr.filePath)}</span>${
           scr.filePath === entryScreen
             ? ` <span class="status-pill">${isEn ? 'Entry' : '主入口'}</span>`
@@ -865,13 +865,13 @@ export function buildMergedProductSpecDocument(
         ${scr.purpose ? `<p class="lead-p">${escapeHtml(scr.purpose)}</p>` : ''}
         <div class="dual-viewport-grid">
           <div class="viewport-card">
-            <div class="viewport-bar"><span>☀️ ${isEn ? 'Light Polarity' : '浅色主题视口 (Light)'}</span><span>${specVirtualW} × ${specVirtualH}</span></div>
+            <div class="viewport-bar"><span>${isEn ? 'Light Theme' : '浅色主题视口 (Light)'}</span><span>${specVirtualW} × ${specVirtualH}</span></div>
             <div class="viewport-frame-scale${naturalViewport.device === 'mobile' ? ' viewport-frame-mobile' : ''}" style="height:${specFrameHeightPx}px">
               <iframe sandbox="allow-scripts" onload="this.dataset.hdLoaded='1'" title="${escapeHtml(scr.title)}-light" srcdoc="${lightSrcDoc}" style="width:${specVirtualW}px;height:${specVirtualH}px;transform:translateX(-50%) scale(${specScale})"></iframe>
             </div>
           </div>
           <div class="viewport-card viewport-card-dark">
-            <div class="viewport-bar viewport-bar-dark"><span>🌙 ${isEn ? 'Dark Polarity' : '深色主题视口 (Dark)'}</span><span>${specVirtualW} × ${specVirtualH}</span></div>
+            <div class="viewport-bar viewport-bar-dark"><span>${isEn ? 'Dark Theme' : '深色主题视口 (Dark)'}</span><span>${specVirtualW} × ${specVirtualH}</span></div>
             <div class="viewport-frame-scale${naturalViewport.device === 'mobile' ? ' viewport-frame-mobile' : ''}" style="height:${specFrameHeightPx}px">
               <iframe sandbox="allow-scripts" onload="this.dataset.hdLoaded='1'" title="${escapeHtml(scr.title)}-dark" srcdoc="${darkSrcDoc}" style="width:${specVirtualW}px;height:${specVirtualH}px;transform:translateX(-50%) scale(${specScale})"></iframe>
             </div>
@@ -1252,13 +1252,13 @@ export function buildMergedProductSpecDocument(
   </section>
 
   <section class="spec-page-break" id="sec-wireframe">
-    <div class="sec-kicker">${isEn ? 'STAGE 2 WIREFRAME & FLOW' : 'STAGE 2 线框全图与流转矩阵'}</div>
-    <h2>${isEn ? '2. Wireframe Overview & Screen Matrix' : '2. 线框全图与页面跳转矩阵'}</h2>
+    <div class="sec-kicker">${isEn ? 'WIREFRAME & NAVIGATION FLOW' : '线框结构与跳转关系'}</div>
+    <h2>${isEn ? '2. Wireframe Overview & Screen Navigation' : '2. 线框全图与页面跳转关系'}</h2>
     ${
       sketchSvg
         ? `<div class="wireframe-svg-wrap">${sketchSvg.svgMarkup}</div>`
         : `<p class="muted-note">${
-            isEn ? 'No wireframe canvas shapes recorded.' : '当前项目暂无 Stage 2 线框图元。'
+            isEn ? 'No wireframe canvas shapes recorded.' : '当前项目暂无线框图元。'
           }</p>`
     }
     ${

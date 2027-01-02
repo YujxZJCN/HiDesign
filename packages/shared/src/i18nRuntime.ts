@@ -987,17 +987,17 @@ const ZH_TO_EN_PATTERNS: readonly PatternRule[] = [
   [/^复制\s+(res:\/\/.+)$/, (_m, u) => `Copy ${u}`],
   [/^已复制资源路径\s+(.+)$/, (_m, u) => `Copied ${u}`],
   [/^已复制\s+(res:\/\/.+)$/, (_m, u) => `Copied ${u}`],
-  [/^(\d+)\s*条真实业务记录\s*·\s*(.+)$/, (_m, n, fmt) => `${pluralEn(n, 'business record')} · ${fmt}`],
+  [/^(\d+)\s*条(?:真实业务)?记录\s*·\s*(.+)$/, (_m, n, fmt) => `${pluralEn(n, 'record')} · ${fmt}`],
   [
     /^标准词\s*(\d+)\s*·\s*禁用替换\s*(\d+)$/,
     (_m, p, f) => `${p} preferred · ${f} forbidden`,
   ],
   [/^(\d+)\s*组 Excalidraw 线框模具$/, (_m, n) => pluralEn(n, 'Excalidraw wireframe stencil')],
-  [/^(\d+)\s*屏高保真页面模板$/, (_m, n) => `${n}-screen prototype template`],
+  [/^(\d+)\s*屏(?:高保真)?页面模板$/, (_m, n) => `${n}-screen page template`],
   [/^生效阶段：(.+)$/, (_m, s) => `Effective stages: ${s}`],
   [/^(\d+)\s*条走查规则$/, (_m, n) => pluralEn(n, 'checklist rule')],
   [/^已入库设计资源「(.+?)」$/, (_m, n) => `Added resource "${n}"`],
-  [/^已将「(.+?)」晋升收入空间共享库$/, (_m, n) => `Promoted "${n}" to shared Workspace Library`],
+  [/^已将「(.+?)」(?:转入|晋升收入)空间共享库$/, (_m, n) => `Moved "${n}" to shared Workspace Library`],
   [/^已更新设计资源「(.+?)」$/, (_m, n) => `Updated resource "${n}"`],
   [/^已保存品牌套装「(.+?)」$/, (_m, n) => `Saved Brand Kit "${n}"`],
   [/^已选用品牌套装「(.+?)」$/, (_m, n) => `Selected Brand Kit "${n}"`],
@@ -1040,6 +1040,7 @@ const ZH_TO_EN_PATTERNS: readonly PatternRule[] = [
 
 const KEY_VALUE_PREFIXES: ReadonlyArray<[string, string]> = [
   ['规范：', 'System: '],
+  ['套装：', 'Kit: '],
   ['当前模型：', 'Active model: '],
   ['主题：', 'Theme: '],
   ['适合：', 'Best for: '],

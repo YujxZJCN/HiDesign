@@ -1552,7 +1552,7 @@ export const ManualEditPanel: React.FC<ManualEditPanelProps> = React.memo(({
                   (target.text || target.fields?.alt || target.label || target.tagName)
                     .replace(/\s+/g, ' ')
                     .trim()
-                    .slice(0, 36) || (isSvgNode ? '沉淀矢量图标' : '沉淀交互组件');
+                    .slice(0, 36) || (isSvgNode ? '矢量图标' : '交互组件');
                 setSavingToLibrary(true);
                 void onSaveElementToResourceLibrary({
                   kind,

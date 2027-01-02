@@ -9,7 +9,7 @@ import {
   resolveRequestUser,
   SESSION_COOKIE_NAME,
 } from '@hidesign/db';
-import { handleAuthRouteError, isHttpsRequest } from '../../../../src/lib/authz';
+import { handleAuthRouteError, isHttpsRequest, localizeRequestError } from '../../../../src/lib/authz';
 import { revokeCollabUser, revokeCollabWorkspace } from '../../../../src/lib/collabHub';
 import {
   API_BODY_LIMIT_AUTH_BYTES,
@@ -27,7 +27,7 @@ export async function DELETE(request: Request) {
     if (!rl.allowed) {
       const retryAfter = Math.max(1, rl.resetAtEpochSec - Math.floor(Date.now() / 1000));
       return NextResponse.json(
-        { error: '请求过于频繁，请稍后再试' },
+        { error: localizeRequestError(request, '请求过于频繁，请稍后再试') },
         { status: 429, headers: { 'Retry-After': String(retryAfter) } }
       );
     }

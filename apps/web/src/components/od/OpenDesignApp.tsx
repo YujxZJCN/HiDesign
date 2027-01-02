@@ -541,6 +541,36 @@ function buildByokFromVault(vault: ByokVaultStatus | null | undefined): ByokProv
   return DEFAULT_BYOK;
 }
 
+function hasStage3ExclusiveRouteQuery(query?: ProjectRouteQuery | null): boolean {
+  if (!query) return false;
+  return Boolean(
+    query.view === 'flow' ||
+      query.view === 'deck' ||
+      query.view === 'code' ||
+      query.screen ||
+      query.viewport ||
+      query.state ||
+      query.panel === 'tweaks'
+  );
+}
+
+export function resolveProjectRouteQueryStage(
+  query: ProjectRouteQuery | undefined,
+  project?: Pick<ProjectRecord, 'files' | 'screenCount'> | null,
+  options?: { assumePrototypeWhileUnloaded?: boolean }
+): StageMode | undefined {
+  if (!query) return undefined;
+  if (query.stage) return query.stage;
+  if (!hasStage3ExclusiveRouteQuery(query)) return undefined;
+  if (!project) {
+    return options?.assumePrototypeWhileUnloaded ? 'prototype' : undefined;
+  }
+  const hasProtoScreens =
+    (typeof project.screenCount === 'number' && project.screenCount > 0) ||
+    Object.keys(project.files || {}).length > 0;
+  return hasProtoScreens ? 'prototype' : undefined;
+}
+
 export const OpenDesignApp: React.FC<{
   initialProjectId?: string;
   initialHomeSection?: HomeSection;
@@ -564,7 +594,7 @@ export const OpenDesignApp: React.FC<{
     : null;
   const bootstrappedProject = (() => {
     if (!rawBootstrappedProject || !initialProjectQuery) return rawBootstrappedProject;
-    const nextStage = initialProjectQuery.stage;
+    const nextStage = resolveProjectRouteQueryStage(initialProjectQuery, rawBootstrappedProject);
     const nextScreen =
       initialProjectQuery.screen && initialProjectQuery.screen in rawBootstrappedProject.files
         ? initialProjectQuery.screen
@@ -594,7 +624,9 @@ export const OpenDesignApp: React.FC<{
     initialProjectId &&
       !bootstrappedMissingProject &&
       initialProjectQuery &&
-      (initialProjectQuery.stage || initialProjectQuery.screen) &&
+      (initialProjectQuery.stage ||
+        initialProjectQuery.screen ||
+        hasStage3ExclusiveRouteQuery(initialProjectQuery)) &&
       !bootstrappedProject
       ? { projectId: initialProjectId, query: initialProjectQuery }
       : null
@@ -1657,7 +1689,11 @@ export const OpenDesignApp: React.FC<{
           ? pendingUrlPanelRef.current?.shareTab ?? shareModalTabRef.current
           : null;
       const currentStage: StageMode =
-        pendingProjQ?.stage ?? proj?.activeStage ?? 'idea';
+        resolveProjectRouteQueryStage(pendingProjQ, proj, {
+          assumePrototypeWhileUnloaded: true,
+        }) ??
+        proj?.activeStage ??
+        'idea';
       const currentScreen =
         pendingProjQ?.screen ?? proj?.activeScreenFilePath ?? 'index.html';
       const entryScreen = proj ? resolveEntryScreenFilePath(proj) : 'index.html';
@@ -1876,6 +1912,11 @@ export const OpenDesignApp: React.FC<{
       setDsSubscriptionsHydrated(false);
       setSyncingSubscriptions(false);
       setBrandAssets([]);
+      setWorkspaceResources([]);
+      setBrandKits([]);
+      setResourceFeeds([]);
+      setResourceSubscriptions([]);
+      setHeroSelectedBrandKitId(null);
       setBrandAssetsModalState({ open: false });
       autoSyncedWorkspacesRef.current.clear();
       syncUrlPath('/', true);
@@ -2530,7 +2571,7 @@ export const OpenDesignApp: React.FC<{
             if (pendingProjQ && validIds.has(pendingProjQ.projectId)) {
               const target = projectsWithNotices.find((p) => p.id === pendingProjQ.projectId);
               if (target) {
-                const nextStage = pendingProjQ.query.stage;
+                const nextStage = resolveProjectRouteQueryStage(pendingProjQ.query, target);
                 const nextScreen = !target.listSummaryOnly
                   ? pendingProjQ.query.screen && pendingProjQ.query.screen in (target.files || {})
                     ? pendingProjQ.query.screen
@@ -3091,7 +3132,7 @@ export const OpenDesignApp: React.FC<{
         const existing = projectsRef.current.find((p) => p.id === pid);
         if (existing && !existing.listSummaryOnly) {
           pendingUrlProjectQueryRef.current = null;
-          const nextStage = pq.stage;
+          const nextStage = resolveProjectRouteQueryStage(pq, existing);
           const nextScreen =
             pq.screen && pq.screen in (existing.files || {}) ? pq.screen : undefined;
           if (
@@ -3111,7 +3152,7 @@ export const OpenDesignApp: React.FC<{
             );
           }
         } else {
-          if (pq.stage || pq.screen) {
+          if (pq.stage || pq.screen || hasStage3ExclusiveRouteQuery(pq)) {
             pendingUrlProjectQueryRef.current = { projectId: pid, query: pq };
           }
           void hydrateSummaryProjectRef.current?.(pid);
@@ -3232,10 +3273,14 @@ export const OpenDesignApp: React.FC<{
     return () => window.removeEventListener('popstate', onPopState);
   }, [applyParsedStudioLocation, buildCurrentBrowserUrlFromRefs, syncUrlPath]);
 
-  // Replay any pre-hydration Cmd/Ctrl+K or Home rail section click captured while chunks streamed
+  // Replay any pre-hydration Cmd/Ctrl+K, Home rail section click, or unhydrated button click captured while chunks streamed
   useEffect(() => {
     const win = window as Window & {
-      __odEarlyQueue?: { cmdK?: boolean; section?: string | null };
+      __odEarlyQueue?: {
+        cmdK?: boolean;
+        section?: string | null;
+        btn?: HTMLButtonElement | null;
+      };
       __odDisposeEarlyQueue?: () => void;
     };
     const queued = win.__odEarlyQueue;
@@ -3246,11 +3291,19 @@ export const OpenDesignApp: React.FC<{
       queued.section === 'home' ||
       queued.section === 'projects' ||
       queued.section === 'design-systems' ||
+      queued.section === 'resources' ||
       queued.section === 'trash'
     ) {
       homeSectionRef.current = queued.section;
       setHomeSection(queued.section);
       syncUrlPath(getHomeSectionPath(queued.section));
+    } else if (queued.btn && queued.btn.isConnected && !queued.btn.disabled) {
+      const btnToReplay = queued.btn;
+      queueMicrotask(() => {
+        if (btnToReplay.isConnected && !btnToReplay.disabled) {
+          btnToReplay.click();
+        }
+      });
     }
     if (queued.cmdK && !(authRequired && !user)) {
       setCmdOpen(true);
@@ -3601,7 +3654,7 @@ export const OpenDesignApp: React.FC<{
           updateProjectsState((prev) =>
             prev.map((p) => {
               if (p.id !== projectId) return p;
-              const pendingStage = pendingProjQ?.stage;
+              const pendingStage = resolveProjectRouteQueryStage(pendingProjQ, hydrated);
               const pendingScreen =
                 pendingProjQ?.screen && pendingProjQ.screen in (hydrated.files || {})
                   ? pendingProjQ.screen
@@ -3940,6 +3993,12 @@ export const OpenDesignApp: React.FC<{
         setDsSubscriptions([]);
         setDsSubscriptionsHydrated(false);
         setSyncingSubscriptions(false);
+        setBrandAssets([]);
+        setWorkspaceResources([]);
+        setBrandKits([]);
+        setResourceFeeds([]);
+        setResourceSubscriptions([]);
+        setHeroSelectedBrandKitId(null);
         syncUrlPath(getHomeSectionPath(homeSectionRef.current), true);
       }
       if (payload.user) {
@@ -6140,6 +6199,12 @@ export const OpenDesignApp: React.FC<{
     }) => {
       setCreating(true);
       try {
+        const explicitHeroKit = heroSelectedBrandKitId
+          ? brandKits.find((k) => k.id === heroSelectedBrandKitId && !k.deprecated)
+          : undefined;
+        const defaultKit = brandKits.find((k) => k.isDefault && !k.deprecated);
+        const kitToBind = explicitHeroKit?.id || defaultKit?.id;
+
         const res = await fetch('/api/projects', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -6148,6 +6213,7 @@ export const OpenDesignApp: React.FC<{
             brief: input.prompt,
             designSystemSlug: input.designSystemSlug,
             designSystemLocked: input.designSystemLocked === true,
+            ...(kitToBind ? { brandKitId: kitToBind } : {}),
             stage: input.stage,
           }),
         });
@@ -6160,22 +6226,8 @@ export const OpenDesignApp: React.FC<{
           error?: string;
         };
         if (res.ok && json.project) {
-          let createdProj = json.project;
-          const defaultKit = brandKits.find((k) => k.isDefault && !k.deprecated);
-          const kitToBind = heroSelectedBrandKitId || defaultKit?.id;
-          if (kitToBind) {
-            createdProj = {
-              ...createdProj,
-              productGraph: {
-                ...createdProj.productGraph,
-                brandKitId: kitToBind,
-              },
-            };
-            void fetch(`/api/projects/${encodeURIComponent(createdProj.id)}?compact=1`, {
-              method: 'PUT',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ productGraph: createdProj.productGraph }),
-            }).catch(() => undefined);
+          const createdProj = json.project;
+          if (heroSelectedBrandKitId) {
             setHeroSelectedBrandKitId(null);
           }
           const structSeq = ++projectListStructureSeqRef.current;
@@ -6199,7 +6251,15 @@ export const OpenDesignApp: React.FC<{
         setCreating(false);
       }
     },
-    [handleUnauthorized, notify, openProjectTab, runAgentStream, updateProjectsState]
+    [
+      brandKits,
+      handleUnauthorized,
+      heroSelectedBrandKitId,
+      notify,
+      openProjectTab,
+      runAgentStream,
+      updateProjectsState,
+    ]
   );
 
   const handleCreateShowcase = useCallback(
@@ -9084,7 +9144,7 @@ export const OpenDesignApp: React.FC<{
         )
       );
       if (patch.promoteToWorkspace) {
-        notify(`已将「${json.resource.name}」晋升收入空间共享库`);
+        notify(`已将「${json.resource.name}」转入空间共享库`);
       } else {
         notify(`已更新设计资源「${json.resource.name}」`);
       }
@@ -9517,7 +9577,7 @@ export const OpenDesignApp: React.FC<{
       prompt: string;
       quotedContext?: string;
       contextRefs?: ContextChipRef[];
-      images?: ReferenceImageAttachment[];
+      referenceImages?: ReferenceImageAttachment[];
     }) => {
       const proj = activeProjectRef.current;
       if (!proj) return;
@@ -10736,6 +10796,8 @@ export const OpenDesignApp: React.FC<{
               resourceInlineMap={resourceInlineMap}
               workspaceResources={workspaceResources}
               brandKits={brandKits}
+              selectedBrandKitId={heroSelectedBrandKitId}
+              onClearSelectedBrandKit={() => setHeroSelectedBrandKitId(null)}
               resourceFeeds={resourceFeeds}
               resourceSubscriptions={resourceSubscriptions}
               canManageOfficialLock={canManageOfficialLock}
@@ -11713,8 +11775,8 @@ export const OpenDesignApp: React.FC<{
                               ? 'Run Stage 1 requirement & scope completeness review'
                               : '执行「1 想法」需求与功能边界走查',
                             prompt: isEnNow
-                              ? 'Run a thorough requirement & scope completeness review of Stage 1 (Idea): check target persona & scenario sharpness, direction differentiation & trade-offs, missing P0/P1 functional closed-loop capabilities (onboarding/auth/empty/error/permission boundaries), and visual system fit. Submit actionable findings via run_design_review.'
-                              : '请对当前「1 想法」执行全面的需求完备性与功能边界走查：检查目标人群与核心场景清晰度、三个产品方向的差异化取舍、产品功能清单的闭环完整度（是否遗漏关键异常/空态/权限或主流程缺口）以及视觉设计规范契合度，并使用 run_design_review 工具提交结构化可执行建议。',
+                              ? 'Run a thorough requirement & scope completeness review of Stage 1 (Idea): check target persona & scenario sharpness, direction differentiation & trade-offs, missing P0/P1 functional capabilities (onboarding/auth/empty/error/permission boundaries), and visual system fit. Submit actionable findings via run_design_review.'
+                              : '请对当前「1 想法」执行全面的需求完备性与功能边界走查：检查目标人群与核心场景清晰度、三个产品方向的差异化取舍、产品功能清单的完整度（是否遗漏关键异常/空态/权限或主流程缺口）以及视觉设计规范契合度，并使用 run_design_review 工具提交结构化可执行建议。',
                           }
                         : targetStage === 'sketch'
                           ? {
@@ -12709,7 +12771,7 @@ const ProjectPrepaintScripts = React.memo(function ProjectPrepaintScripts() {
 });
 
 const EARLY_INTERACTION_CAPTURE_HTML = {
-  __html: `(function(){try{if(window.__odEarlyHydrated)return;var s={cmdK:false,section:null};window.__odEarlyQueue=s;function onKey(e){if((e.metaKey||e.ctrlKey)&&String(e.key||'').toLowerCase()==='k'){e.preventDefault();s.cmdK=!s.cmdK;}}function onClick(e){var t=e&&e.target&&e.target.closest?e.target.closest('[data-home-nav-section]'):null;if(t){var sec=t.getAttribute('data-home-nav-section');if(sec)s.section=sec;}}window.addEventListener('keydown',onKey);document.addEventListener('click',onClick,true);window.__odDisposeEarlyQueue=function(){window.__odEarlyHydrated=true;window.removeEventListener('keydown',onKey);document.removeEventListener('click',onClick,true);};}catch(_){}})();`,
+  __html: `(function(){try{if(window.__odEarlyHydrated)return;var s={cmdK:false,section:null,btn:null};window.__odEarlyQueue=s;function onKey(e){if((e.metaKey||e.ctrlKey)&&String(e.key||'').toLowerCase()==='k'){e.preventDefault();s.cmdK=!s.cmdK;}}function onClick(e){var t=e&&e.target&&e.target.closest?e.target.closest('[data-home-nav-section]'):null;if(t){var sec=t.getAttribute('data-home-nav-section');if(sec){s.section=sec;s.btn=null;return;}}var b=e&&e.target&&e.target.closest?e.target.closest('button'):null;if(b&&!b.disabled&&b.getAttribute('type')!=='submit'&&!Object.keys(b).some(function(k){return k.indexOf('__reactProps')===0;})){s.btn=b;}}window.addEventListener('keydown',onKey);document.addEventListener('click',onClick,true);window.__odDisposeEarlyQueue=function(){window.__odEarlyHydrated=true;window.removeEventListener('keydown',onKey);document.removeEventListener('click',onClick,true);};}catch(_){}})();`,
 };
 
 const EarlyInteractionCaptureScript = React.memo(function EarlyInteractionCaptureScript() {

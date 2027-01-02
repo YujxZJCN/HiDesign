@@ -19,6 +19,7 @@ import {
 } from '@hidesign/shared';
 import { copyTextToClipboard } from '../../lib/clipboard';
 import { RawText, useI18n } from '../../lib/i18n';
+import { InfoTip } from './InfoTip';
 import { StudioSelect } from './StudioSelect';
 
 export interface BrandAssetsModalProps {
@@ -162,11 +163,14 @@ export const BrandAssetsModal: React.FC<BrandAssetsModalProps> = ({
         className="od-modal-max-h flex max-h-[84vh] w-full max-w-3xl flex-col overflow-hidden rounded-[10px] border border-black/[0.12] bg-white shadow-[0_18px_48px_rgba(24,23,21,0.16)]"
       >
         <div className="flex items-center justify-between border-b border-black/[0.06] px-4 py-3 sm:px-5">
-          <div>
+          <div className="flex items-center gap-1.5">
             <h2 className="text-[14.5px] font-medium text-[#181715]">空间品牌资产库</h2>
-            <p className="mt-0.5 text-[11.5px] text-[#68665f]">
-              统一管理空间级品牌 Logo、高清配图与 .woff2 自定义字体，可在直改面板一键应用到原型
-            </p>
+            <InfoTip
+              size="xs"
+              align="start"
+              label="品牌资产说明"
+              content="管理空间级品牌 Logo、配图与 .woff2 自定义字体，可在直改面板直接选用。"
+            />
           </div>
           <button
             type="button"

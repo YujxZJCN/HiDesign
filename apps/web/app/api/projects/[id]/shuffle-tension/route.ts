@@ -38,6 +38,7 @@ import {
 import {
   checkRequestByokPermission,
   checkWorkspacePermission,
+  localizeRequestError,
 } from '../../../../../src/lib/authz';
 import { publishCollabProjectUpdate } from '../../../../../src/lib/collabHub';
 import {
@@ -99,7 +100,10 @@ export async function GET(
     }
     if (waited.job.status === 'error') {
       return NextResponse.json(
-        { error: waited.job.error || '重新生成方向失败', job: waited.job },
+        {
+          error: localizeRequestError(request, waited.job.error || '重新生成方向失败'),
+          job: waited.job,
+        },
         { status: 500, headers: { 'Cache-Control': 'no-store' } }
       );
     }
@@ -172,7 +176,10 @@ export async function POST(
       const runningJob = activeJobs[0];
       if (runningJob.tensionId !== tensionId) {
         return NextResponse.json(
-          { error: '当前项目已有方向正在重新生成中', job: runningJob },
+          {
+            error: localizeRequestError(request, '当前项目已有方向正在重新生成中'),
+            job: runningJob,
+          },
           { status: 409, headers: { 'Cache-Control': 'no-store' } }
         );
       }
@@ -191,7 +198,10 @@ export async function POST(
       acknowledgeTensionShuffleJob(runningJob.jobId, user.workspaceId);
       if (joined.job.status === 'error') {
         return NextResponse.json(
-          { error: joined.job.error || '重新生成方向失败', job: joined.job },
+          {
+            error: localizeRequestError(request, joined.job.error || '重新生成方向失败'),
+            job: joined.job,
+          },
           { status: 500, headers: { 'Cache-Control': 'no-store' } }
         );
       }
@@ -212,7 +222,7 @@ export async function POST(
     if (!rate.allowed) {
       const retryAfter = Math.max(1, rate.resetAtEpochSec - Math.floor(Date.now() / 1000));
       return NextResponse.json(
-        { error: `请求过于频繁，请 ${retryAfter} 秒后再试` },
+        { error: localizeRequestError(request, `请求过于频繁，请 ${retryAfter} 秒后再试`) },
         {
           status: 429,
           headers: {
@@ -227,7 +237,12 @@ export async function POST(
     const currentUsage = await getPersistentWorkspaceUsage(user.workspaceId);
     if (isDailyRunQuotaExceeded(currentUsage)) {
       return NextResponse.json(
-        { error: `已达到今日额度上限 (${currentUsage.dailyRunLimit} 次)` },
+        {
+          error: localizeRequestError(
+            request,
+            `已达到今日额度上限 (${currentUsage.dailyRunLimit} 次)`
+          ),
+        },
         { status: 429 }
       );
     }
@@ -298,7 +313,10 @@ export async function POST(
         return NextResponse.json(
           {
             code: 'MODEL_ERROR',
-            error: policy.reason || '当前环境已禁用本地 CLI 接入',
+            error: localizeRequestError(
+              request,
+              policy.reason || '当前环境已禁用本地 CLI 接入'
+            ),
           },
           { status: 403 }
         );
@@ -309,7 +327,10 @@ export async function POST(
         return NextResponse.json(
           {
             code: 'MODEL_ERROR',
-            error: modelErr instanceof Error ? modelErr.message : '无效的本地 CLI 模型名称',
+            error: localizeRequestError(
+              request,
+              modelErr instanceof Error ? modelErr.message : '无效的本地 CLI 模型名称'
+            ),
           },
           { status: 400 }
         );
@@ -323,7 +344,7 @@ export async function POST(
       return NextResponse.json(
         {
           code: 'MODEL_NOT_CONFIGURED',
-          error: MODEL_NOT_CONFIGURED_MESSAGE,
+          error: localizeRequestError(request, MODEL_NOT_CONFIGURED_MESSAGE),
         },
         { status: 428 }
       );
@@ -332,7 +353,12 @@ export async function POST(
     const quotaReservation = await reservePersistentWorkspaceRunQuota(user.workspaceId);
     if (!quotaReservation.allowed) {
       return NextResponse.json(
-        { error: `已达到今日额度上限 (${quotaReservation.usage.dailyRunLimit} 次)` },
+        {
+          error: localizeRequestError(
+            request,
+            `已达到今日额度上限 (${quotaReservation.usage.dailyRunLimit} 次)`
+          ),
+        },
         { status: 429 }
       );
     }
@@ -371,7 +397,7 @@ export async function POST(
       await releaseReservedWorkspaceRunQuota(user.workspaceId).catch(() => undefined);
       if (job.tensionId !== tensionId) {
         return NextResponse.json(
-          { error: '当前项目已有方向正在重新生成中', job },
+          { error: localizeRequestError(request, '当前项目已有方向正在重新生成中'), job },
           { status: 409, headers: { 'Cache-Control': 'no-store' } }
         );
       }
@@ -394,7 +420,10 @@ export async function POST(
     acknowledgeTensionShuffleJob(job.jobId, user.workspaceId);
     if (waited.job.status === 'error') {
       return NextResponse.json(
-        { error: waited.job.error || '重新生成方向失败', job: waited.job },
+        {
+          error: localizeRequestError(request, waited.job.error || '重新生成方向失败'),
+          job: waited.job,
+        },
         { status: 500, headers: { 'Cache-Control': 'no-store' } }
       );
     }
@@ -410,7 +439,10 @@ export async function POST(
     );
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return NextResponse.json({ error: message || '重新生成方向失败' }, { status: 500 });
+    return NextResponse.json(
+      { error: localizeRequestError(request, message || '重新生成方向失败') },
+      { status: 500 }
+    );
   }
 }
 

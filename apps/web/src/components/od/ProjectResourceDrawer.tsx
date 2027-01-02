@@ -210,7 +210,7 @@ export const ProjectResourceDrawer: React.FC<ProjectResourceDrawerProps> = ({
           >
             <option value="">未绑定（仅按需选用单件资源）</option>
             {brandKits.map((kit) => (
-              <option key={kit.id} value={kit.id}>
+              <option key={kit.id} value={kit.id} data-i18n-raw="true">
                 {kit.name} ({kit.resourceUris.length})
               </option>
             ))}
@@ -503,7 +503,7 @@ export const ProjectResourceDrawer: React.FC<ProjectResourceDrawerProps> = ({
                       type="button"
                       data-promote-resource={res.id}
                       onClick={() => void onPromoteResource(res.id)}
-                      title="晋升收入空间共享资源库"
+                      title="转入空间共享资源库"
                       className="inline-flex h-6 shrink-0 items-center rounded-[5px] border border-black/[0.12] bg-white px-1.5 text-[10px] font-medium text-[#181715] hover:border-black/[0.28]"
                     >
                       收入空间库

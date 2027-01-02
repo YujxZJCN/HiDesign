@@ -7,7 +7,11 @@ import {
   listUserWorkspaces,
   resolveRequestUser,
 } from '@hidesign/db';
-import { getRequestSessionToken, handleAuthRouteError } from '../../../src/lib/authz';
+import {
+  getRequestSessionToken,
+  handleAuthRouteError,
+  localizeRequestError,
+} from '../../../src/lib/authz';
 import {
   API_BODY_LIMIT_AUTH_BYTES,
   readJsonBodyWithLimit,
@@ -36,7 +40,7 @@ export async function POST(request: Request) {
     if (!rl.allowed) {
       const retryAfter = Math.max(1, rl.resetAtEpochSec - Math.floor(Date.now() / 1000));
       return NextResponse.json(
-        { error: '创建空间过于频繁，请稍后再试' },
+        { error: localizeRequestError(request, '创建空间过于频繁，请稍后再试') },
         { status: 429, headers: { 'Retry-After': String(retryAfter) } }
       );
     }

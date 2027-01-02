@@ -1938,7 +1938,9 @@ export const AccountWorkspacePanel: React.FC<AccountWorkspacePanelProps> = ({
                                 ? `Used ${inv.usesCount}${inv.maxUses ? ` / ${inv.maxUses}` : ''} · ${
                                     inv.expiresAt ? `Expires ${formatShortDate(inv.expiresAt, 'en')}` : 'Never expires'
                                   }`
-                                : `已用 ${inv.usesCount}${inv.maxUses ? ` / ${inv.maxUses}` : ''} 次 · 截止 ${formatShortDate(inv.expiresAt)}`}
+                                : `已用 ${inv.usesCount}${inv.maxUses ? ` / ${inv.maxUses}` : ''} 次 · ${
+                                    inv.expiresAt ? `截止 ${formatShortDate(inv.expiresAt)}` : '永久有效'
+                                  }`}
                             </div>
                           </div>
                           <div className="flex shrink-0 items-center gap-1">

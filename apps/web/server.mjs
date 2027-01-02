@@ -627,7 +627,12 @@ async function main() {
       try {
         parsed = JSON.parse(rawText);
       } catch {
-        ws.sendJson({ type: 'error', code: 'INVALID_JSON', message: '无效的消息格式' });
+        const isEn = resolveServerRequestLocale(req.headers) === 'en';
+        ws.sendJson({
+          type: 'error',
+          code: 'INVALID_JSON',
+          message: isEn ? 'Invalid message format' : '无效的消息格式',
+        });
         return;
       }
       runtime.handleClientMessage(
