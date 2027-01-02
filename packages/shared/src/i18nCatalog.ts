@@ -3578,4 +3578,34 @@ export const ZH_TO_EN_EXACT: Readonly<Record<string, string>> = {
     'Only workspace owners or admins can remove cross-workspace Brand Kit feeds',
   '播放动效': 'Play motion',
   '暂停动效': 'Pause motion',
+  '清除已选品牌套装': 'Clear selected Brand Kit',
+  '设计资源库说明': 'Resource library guide',
+  '管理品牌套装、中文字体、亮/暗色 Logo、SVG 图标集、交互组件、音视频序列帧、数据集与线框模具。':
+    'Manage Brand Kits, CJK fonts, light/dark logos, SVG icon packs, interactive components, audio/spritesheets, datasets, and wireframe stencils.',
+  '设计资源入库说明': 'Resource upload guide',
+  '仅当前项目可见，可随时转入空间共享库。':
+    'Visible only in this project — move to the shared Workspace Library anytime.',
+  '自动按内容去重，支持中文字体 (≤25 MB)、亮/暗色 Logo、组件、数据集与线框模具。':
+    'Automatically deduplicated by content; supports CJK fonts (≤25 MB), light/dark logos, components, datasets, and wireframe stencils.',
+  '深色主题下自动切换为浅色反白 Logo':
+    'Automatically switches to the light variant in dark theme',
+  '上传字体、亮/暗色 Logo、SVG 图标集、交互组件、数据集或线框模具，供项目生成与画布编辑直接调用。':
+    'Upload fonts, light/dark logos, SVG icon packs, interactive components, datasets, or wireframe stencils for direct use across generation and canvas editing.',
+  '转入空间共享资源库': 'Move to shared Workspace Library',
+  '新增品牌套装订阅（支持同实例 hidesign://feed/ 与远程 https://）':
+    'Subscribe to Brand Kit Feed (supports same-instance hidesign://feed/ & remote https://)',
+  '同实例直连': 'Same-Instance',
+  '远程同步': 'Remote Sync',
+  '品牌资产说明': 'Brand assets guide',
+  '管理空间级品牌 Logo、配图与 .woff2 自定义字体，可在直改面板直接选用。':
+    'Manage workspace brand logos, imagery, and .woff2 custom fonts for direct use in Direct Edit.',
+  '矢量图标': 'Vector Icon',
+  'AI 组件化拆分': 'AI Componentize',
+  '多页流程画布（展示跨页跳转连线与无效链接）':
+    'Multi-screen flow canvas with navigation links and broken-link indicators',
+  '结构化 Markdown 需求与交互规格（含页面跳转关系与批注清单），可直接粘贴至飞书文档或 Notion':
+    'Structured Markdown PRD with screen navigation & review checklist, ready to paste into Feishu Docs or Notion',
+  '汇总产品简报、已选方向、线框图概览、页面跳转关系、双主题视口与团队批注清单':
+    'Summarizes Product Brief, selected direction, wireframe overview, screen navigation, dual-theme viewports & comment checklist',
+  '无效的消息格式': 'Invalid message format',
 };

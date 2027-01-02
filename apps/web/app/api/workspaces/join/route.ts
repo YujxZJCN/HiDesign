@@ -7,7 +7,11 @@ import {
   listUserWorkspaces,
   resolveRequestUser,
 } from '@hidesign/db';
-import { getRequestSessionToken, handleAuthRouteError } from '../../../../src/lib/authz';
+import {
+  getRequestSessionToken,
+  handleAuthRouteError,
+  localizeRequestError,
+} from '../../../../src/lib/authz';
 import { extractClientIp } from '../../../../src/lib/requestClientIp';
 import {
   API_BODY_LIMIT_AUTH_BYTES,
@@ -31,7 +35,7 @@ export async function POST(request: Request) {
       const blocked = !userRl.allowed ? userRl : ipRl;
       const retryAfter = Math.max(1, blocked.resetAtEpochSec - Math.floor(Date.now() / 1000));
       return NextResponse.json(
-        { error: '尝试加入空间过于频繁，请稍后再试' },
+        { error: localizeRequestError(request, '尝试加入空间过于频繁，请稍后再试') },
         { status: 429, headers: { 'Retry-After': String(retryAfter) } }
       );
     }

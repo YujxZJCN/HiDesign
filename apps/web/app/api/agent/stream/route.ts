@@ -33,6 +33,7 @@ import {
   buildServerVersionActor,
   checkRequestByokPermission,
   checkWorkspacePermission,
+  localizeRequestError,
 } from '../../../../src/lib/authz';
 import { publishCollabProjectUpdate } from '../../../../src/lib/collabHub';
 import {
@@ -58,7 +59,7 @@ export async function POST(request: Request) {
   if (!rl.allowed) {
     const retryAfter = Math.max(1, rl.resetAtEpochSec - Math.floor(Date.now() / 1000));
     return new Response(
-      JSON.stringify({ error: '请求过于频繁，请稍后再试' }),
+      JSON.stringify({ error: localizeRequestError(request, '请求过于频繁，请稍后再试') }),
       {
         status: 429,
         headers: {
@@ -76,7 +77,12 @@ export async function POST(request: Request) {
   const currentUsage = await getPersistentWorkspaceUsage(user.workspaceId);
   if (isDailyRunQuotaExceeded(currentUsage)) {
     return new Response(
-      JSON.stringify({ error: `已达到今日额度上限 (${currentUsage.dailyRunLimit} 次)` }),
+      JSON.stringify({
+        error: localizeRequestError(
+          request,
+          `已达到今日额度上限 (${currentUsage.dailyRunLimit} 次)`
+        ),
+      }),
       { status: 429, headers: { 'Content-Type': 'application/json' } }
     );
   }
@@ -140,7 +146,10 @@ export async function POST(request: Request) {
       return new Response(
         JSON.stringify({
           code: 'MODEL_ERROR',
-          error: `${policy.reason || '当前环境已禁用本地 CLI 接入'}｜请打开右上角「模型配置」切换至云端 API。`,
+          error: localizeRequestError(
+            request,
+            `${policy.reason || '当前环境已禁用本地 CLI 接入'}｜请打开右上角「模型配置」切换至云端 API。`
+          ),
         }),
         {
           status: 403,
@@ -154,7 +163,10 @@ export async function POST(request: Request) {
       return new Response(
         JSON.stringify({
           code: 'MODEL_ERROR',
-          error: modelErr instanceof Error ? modelErr.message : '无效的本地 CLI 模型名称',
+          error: localizeRequestError(
+            request,
+            modelErr instanceof Error ? modelErr.message : '无效的本地 CLI 模型名称'
+          ),
         }),
         {
           status: 400,
@@ -180,8 +192,11 @@ export async function POST(request: Request) {
       return new Response(
         JSON.stringify({
           code: 'MODEL_ERROR',
-          error: diag.hint ? `${diag.error}｜${diag.hint}` : diag.error,
-          hint: diag.hint,
+          error: localizeRequestError(
+            request,
+            diag.hint ? `${diag.error}｜${diag.hint}` : diag.error
+          ),
+          hint: diag.hint ? localizeRequestError(request, diag.hint) : undefined,
         }),
         {
           status: 400,
@@ -196,7 +211,7 @@ export async function POST(request: Request) {
     return new Response(
       JSON.stringify({
         code: 'MODEL_NOT_CONFIGURED',
-        error: MODEL_NOT_CONFIGURED_MESSAGE,
+        error: localizeRequestError(request, MODEL_NOT_CONFIGURED_MESSAGE),
       }),
       {
         status: 428,
@@ -210,7 +225,12 @@ export async function POST(request: Request) {
   const reservation = await reservePersistentWorkspaceRunQuota(user.workspaceId);
   if (!reservation.allowed) {
     return new Response(
-      JSON.stringify({ error: `已达到今日额度上限 (${reservation.usage.dailyRunLimit} 次)` }),
+      JSON.stringify({
+        error: localizeRequestError(
+          request,
+          `已达到今日额度上限 (${reservation.usage.dailyRunLimit} 次)`
+        ),
+      }),
       { status: 429, headers: { 'Content-Type': 'application/json' } }
     );
   }
@@ -301,7 +321,7 @@ export async function POST(request: Request) {
     await releaseReservedWorkspaceRunQuota(user.workspaceId).catch(() => undefined);
     return new Response(
       JSON.stringify({
-        error: '该项目已有任务正在运行',
+        error: localizeRequestError(request, '该项目已有任务正在运行'),
         runId: run.runId,
         run,
       }),

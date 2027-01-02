@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { checkRateLimit } from '@hidesign/agent-core';
 import { getAuthMode, requestPasswordReset } from '@hidesign/db';
 import { resolveRequestUiLocale } from '@hidesign/shared';
-import { handleAuthRouteError } from '../../../../src/lib/authz';
+import { handleAuthRouteError, localizeRequestError } from '../../../../src/lib/authz';
 import {
   API_BODY_LIMIT_AUTH_BYTES,
   readJsonBodyWithLimit,
@@ -21,7 +21,10 @@ export async function POST(request: Request) {
   try {
     if (getAuthMode() !== 'accounts') {
       return NextResponse.json(
-        { error: '当前鉴权模式未开启多账号找回密码功能', code: 'ACCOUNTS_MODE_DISABLED' },
+        {
+          error: localizeRequestError(request, '当前鉴权模式未开启多账号找回密码功能'),
+          code: 'ACCOUNTS_MODE_DISABLED',
+        },
         { status: 403 }
       );
     }
@@ -32,7 +35,7 @@ export async function POST(request: Request) {
     if (!ipRl.allowed) {
       const retryAfter = Math.max(1, ipRl.resetAtEpochSec - Math.floor(Date.now() / 1000));
       return NextResponse.json(
-        { error: '请求过于频繁，请稍后再试' },
+        { error: localizeRequestError(request, '请求过于频繁，请稍后再试') },
         { status: 429, headers: { 'Retry-After': String(retryAfter) } }
       );
     }
@@ -52,7 +55,7 @@ export async function POST(request: Request) {
       if (!emailRl.allowed) {
         const retryAfter = Math.max(1, emailRl.resetAtEpochSec - Math.floor(Date.now() / 1000));
         return NextResponse.json(
-          { error: '该邮箱请求重置过于频繁，请稍后再试' },
+          { error: localizeRequestError(request, '该邮箱请求重置过于频繁，请稍后再试') },
           { status: 429, headers: { 'Retry-After': String(retryAfter) } }
         );
       }

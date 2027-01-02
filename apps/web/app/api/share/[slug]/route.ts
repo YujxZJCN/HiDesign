@@ -100,7 +100,7 @@ export async function GET(
   const project = await getProjectByShareSlug(slug, { requireExplicitOptIn: true });
   if (!project) {
     return NextResponse.json(
-      { error: 'Share link not found or disabled' },
+      { error: translateUiText('公开分享链接已关闭或失效', reqLocale) },
       { status: 404, headers: { 'Cache-Control': 'no-store' } }
     );
   }
@@ -197,7 +197,10 @@ export async function POST(
 
       const project = await getProjectByShareSlug(slug, { requireExplicitOptIn: true });
       if (!project) {
-        return NextResponse.json({ error: 'Share link not found or disabled' }, { status: 404 });
+        return NextResponse.json(
+          { error: translateUiText('公开分享链接已关闭或失效', reqLocale) },
+          { status: 404 }
+        );
       }
       if (isPublicShareExpired(project)) {
         return NextResponse.json(
@@ -273,7 +276,10 @@ export async function POST(
 
     const rawProject = await getProjectByShareSlug(slug, { requireExplicitOptIn: true });
     if (!rawProject) {
-      return NextResponse.json({ error: 'Share link not found or disabled' }, { status: 404 });
+      return NextResponse.json(
+        { error: translateUiText('公开分享链接已关闭或失效', reqLocale) },
+        { status: 404 }
+      );
     }
     if (isPublicShareExpired(rawProject)) {
       return NextResponse.json(
@@ -313,7 +319,10 @@ export async function POST(
 
     const text = body.text?.trim();
     if (!text) {
-      return NextResponse.json({ error: 'Comment text is required' }, { status: 400 });
+      return NextResponse.json(
+        { error: translateUiText('评论内容不能为空', reqLocale) },
+        { status: 400 }
+      );
     }
     if (text.length > MAX_COMMENT_LENGTH) {
       return NextResponse.json(
@@ -413,6 +422,8 @@ export async function POST(
       { status: 201 }
     );
   } catch (err) {
-    return NextResponse.json({ error: String(err) }, { status: 500 });
+    const reqLocale = resolveRequestUiLocale(request.headers);
+    const rawMsg = err instanceof Error ? err.message : '操作失败';
+    return NextResponse.json({ error: translateUiText(rawMsg, reqLocale) }, { status: 500 });
   }
 }

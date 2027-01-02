@@ -278,7 +278,10 @@ export async function PATCH(
     const denied = checkWorkspacePermission(user, 'comment:manage', request);
     if (denied) return denied;
   } else {
-    return NextResponse.json({ error: '缺少有效的批注操作参数' }, { status: 400 });
+    return NextResponse.json(
+      { error: localizeRequestError(request, '缺少有效的批注操作参数') },
+      { status: 400 }
+    );
   }
 
   let deleteForbidden = false;
@@ -322,7 +325,7 @@ export async function PATCH(
   }
   if (deleteForbidden) {
     return NextResponse.json(
-      { error: '当前角色仅可删除本人发表的批注', code: 'FORBIDDEN' },
+      { error: localizeRequestError(request, '当前角色仅可删除本人发表的批注'), code: 'FORBIDDEN' },
       { status: 403 }
     );
   }

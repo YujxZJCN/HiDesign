@@ -11,6 +11,7 @@ import {
   getRequestSessionToken,
   handleAuthRouteError,
   isHttpsRequest,
+  localizeRequestError,
 } from '../../../../src/lib/authz';
 import { revokeCollabUser } from '../../../../src/lib/collabHub';
 
@@ -54,13 +55,19 @@ export async function DELETE(request: Request) {
     }
 
     if (!sessionId) {
-      return NextResponse.json({ error: '缺少 sessionId 或 scope=others 参数' }, { status: 400 });
+      return NextResponse.json(
+        { error: localizeRequestError(request, '缺少 sessionId 或 scope=others 参数') },
+        { status: 400 }
+      );
     }
 
     const revokingCurrent = isCurrentOpaqueSessionId(sessionId, token);
     const removed = await revokeUserSessionById(user, sessionId);
     if (!removed) {
-      return NextResponse.json({ error: '未找到对应的登录会话' }, { status: 404 });
+      return NextResponse.json(
+        { error: localizeRequestError(request, '未找到对应的登录会话') },
+        { status: 404 }
+      );
     }
     revokeCollabUser(user.id, {
       disconnectRooms: true,

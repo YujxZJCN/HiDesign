@@ -8,6 +8,7 @@ import {
   markNotificationRead,
   resolveRequestUser,
 } from '@hidesign/db';
+import { localizeRequestError } from '../../../src/lib/authz';
 import { publishRealtimeUserNotificationsSync } from '../../../src/lib/collabHub';
 import {
   API_BODY_LIMIT_AUTH_BYTES,
@@ -63,10 +64,16 @@ export async function PATCH(request: Request) {
       body.read !== false
     );
     if (!ok) {
-      return NextResponse.json({ error: '通知不存在' }, { status: 404 });
+      return NextResponse.json(
+        { error: localizeRequestError(request, '通知不存在') },
+        { status: 404 }
+      );
     }
   } else {
-    return NextResponse.json({ error: '缺少通知操作参数' }, { status: 400 });
+    return NextResponse.json(
+      { error: localizeRequestError(request, '缺少通知操作参数') },
+      { status: 400 }
+    );
   }
 
   const data = await listUserNotifications(user.id);
@@ -90,10 +97,16 @@ export async function DELETE(request: Request) {
   } else if (notificationId) {
     const ok = await deleteUserNotification(user.id, notificationId);
     if (!ok) {
-      return NextResponse.json({ error: '通知不存在' }, { status: 404 });
+      return NextResponse.json(
+        { error: localizeRequestError(request, '通知不存在') },
+        { status: 404 }
+      );
     }
   } else {
-    return NextResponse.json({ error: '缺少 notificationId 或 scope=read 参数' }, { status: 400 });
+    return NextResponse.json(
+      { error: localizeRequestError(request, '缺少 notificationId 或 scope=read 参数') },
+      { status: 400 }
+    );
   }
 
   const data = await listUserNotifications(user.id);

@@ -184,7 +184,7 @@ export async function GET(request: Request) {
       : msg.startsWith('Invalid ') || msg.includes('Path traversal')
         ? 400
         : 500;
-    return NextResponse.json({ error: msg }, { status });
+    return NextResponse.json({ error: localizeRequestError(request, msg) }, { status });
   }
 }
 
@@ -322,7 +322,7 @@ export async function POST(request: Request) {
         : msg.startsWith('Invalid ')
           ? 400
           : 500;
-    return NextResponse.json({ error: msg }, { status });
+    return NextResponse.json({ error: localizeRequestError(request, msg) }, { status });
   }
 }
 
@@ -358,7 +358,7 @@ export async function PUT(request: Request) {
         : msg.startsWith('Invalid ')
           ? 400
           : 500;
-    return NextResponse.json({ error: msg }, { status });
+    return NextResponse.json({ error: localizeRequestError(request, msg) }, { status });
   }
 }
 
@@ -382,6 +382,6 @@ export async function DELETE(request: Request) {
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     const status = msg.startsWith('Forbidden') ? 403 : msg.startsWith('Invalid ') ? 400 : 500;
-    return NextResponse.json({ error: msg }, { status });
+    return NextResponse.json({ error: localizeRequestError(request, msg) }, { status });
   }
 }

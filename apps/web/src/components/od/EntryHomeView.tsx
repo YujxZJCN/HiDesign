@@ -166,6 +166,8 @@ interface EntryHomeViewProps {
   resourceInlineMap?: Readonly<Record<string, PreInlinedResourceEntry>>;
   workspaceResources?: WorkspaceResourceRecord[];
   brandKits?: WorkspaceBrandKitRecord[];
+  selectedBrandKitId?: string | null;
+  onClearSelectedBrandKit?: () => void;
   resourceFeeds?: WorkspaceResourceFeedRecord[];
   resourceSubscriptions?: WorkspaceResourceSubscriptionRecord[];
   canManageOfficialLock?: boolean;
@@ -972,6 +974,8 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
   resourceInlineMap,
   workspaceResources = [],
   brandKits = [],
+  selectedBrandKitId = null,
+  onClearSelectedBrandKit,
   resourceFeeds = [],
   resourceSubscriptions = [],
   canManageOfficialLock = false,
@@ -2005,6 +2009,39 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
                         );
                       })()}
                     </div>
+
+                    {selectedBrandKitId && (() => {
+                      const activeHeroKit = brandKits.find(
+                        (k) => k.id === selectedBrandKitId && !k.deprecated
+                      );
+                      if (!activeHeroKit) return null;
+                      return (
+                        <>
+                          <span className="h-3.5 w-px bg-black/[0.08]" />
+                          <span
+                            data-hidesign-hero-brand-kit={activeHeroKit.slug}
+                            className="inline-flex h-7 max-w-[180px] items-center gap-1 rounded-[6px] bg-[#f4f3ef] px-2 text-[12px] text-[#3d3c37]"
+                            title={`${tx('套装：', 'Kit: ')}${activeHeroKit.name}`}
+                          >
+                            <span className="truncate">
+                              {tx('套装：', 'Kit: ')}
+                              <RawText>{activeHeroKit.name}</RawText>
+                            </span>
+                            {onClearSelectedBrandKit && (
+                              <button
+                                type="button"
+                                onClick={onClearSelectedBrandKit}
+                                aria-label="清除已选品牌套装"
+                                title="清除已选品牌套装"
+                                className="ml-0.5 grid h-4 w-4 shrink-0 place-items-center rounded-[3px] text-[#68665f] transition hover:bg-black/[0.06] hover:text-[#141413]"
+                              >
+                                <X className="h-3 w-3" />
+                              </button>
+                            )}
+                          </span>
+                        </>
+                      );
+                    })()}
                   </div>
 
                   <button

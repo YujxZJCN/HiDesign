@@ -4,6 +4,7 @@ import {
   createNewProject,
   listProjectSummariesPage,
   listProjectsPage,
+  listWorkspaceBrandKits,
   resolveRequestUser,
 } from '@hidesign/db';
 import {
@@ -89,6 +90,15 @@ export async function POST(request: Request) {
     const designSystemSlug =
       typeof body.designSystemSlug === 'string' ? body.designSystemSlug.trim() || undefined : undefined;
     const designSystemLocked = body.designSystemLocked === true;
+    const requestedBrandKitId =
+      typeof body.brandKitId === 'string' ? body.brandKitId.trim() || undefined : undefined;
+    let verifiedBrandKitId: string | undefined = undefined;
+    if (requestedBrandKitId) {
+      const workspaceKits = await listWorkspaceBrandKits(user.workspaceId);
+      if (workspaceKits.some((k) => k.id === requestedBrandKitId && !k.deprecated)) {
+        verifiedBrandKitId = requestedBrandKitId;
+      }
+    }
     const stage = parseStage(body.stage);
 
     const reqLocale = resolveRequestUiLocale(request.headers, body.locale);
@@ -101,6 +111,7 @@ export async function POST(request: Request) {
       workspaceId: user.workspaceId,
       designSystemSlug,
       designSystemLocked,
+      brandKitId: verifiedBrandKitId,
       stage,
     });
     return NextResponse.json({ project }, { status: 201 });

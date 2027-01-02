@@ -777,8 +777,8 @@ function buildRoasteryIndexHtml(opts: { variant: 'v1' | 'current' | 'compact'; i
         : '本周微批次鲜烘豆单（初稿）'
       : variant === 'compact'
         ? isEn
-          ? 'Barista Quick-Dial Bean Matrix'
-          : '吧台速览 · 当季鲜烘豆单矩阵'
+          ? 'Barista Quick-Dial Bean Roster'
+          : '吧台速览 · 当季鲜烘豆单'
         : isEn
           ? 'Wednesday Small-Lot Roast Roster'
           : '周三微批次 · 当季鲜烘豆单';
@@ -1382,10 +1382,10 @@ export function buildShowcaseProjectRecord(options: {
       },
       {
         id: 'dir-compact-barista',
-        title: isEn ? 'Compact Barista Matrix' : '高密度吧台 · 极速复购矩阵',
+        title: isEn ? 'Compact Barista Reorder Desk' : '高密度吧台 · 快捷复购台',
         tagline: isEn
           ? 'Dense tabular lot parameters for 10-second repeat locking and grind toggling.'
-          : '面向高频复购老客的单屏参数化矩阵，10 秒完成换豆、改磨粉与顺延。',
+          : '面向高频复购常客的单屏订购视图，10 秒完成换豆、改磨粉与顺延批次。',
         persona: isEn ? 'Office coffee corners & espresso enthusiasts' : '工作室咖啡角与家用半自动意式玩家',
         differentiator: isEn
           ? 'Zero-scroll comparison of altitude, processing, and remaining drum bags.'
@@ -1402,7 +1402,7 @@ export function buildShowcaseProjectRecord(options: {
         persona: isEn ? 'Curious flavor explorers & gift buyers' : '喜欢尝试不同产区风味的进阶玩家',
         differentiator: isEn
           ? 'Pairs digital subscription cadence with offline bar community events.'
-          : '打通线上小袋尝鲜订阅与线下门店杯测席位预留。',
+          : '串联线上小袋尝鲜订阅与线下门店杯测席位预留。',
         accentHint: '#7c4a2d',
         recommendedDesignSystem: 'claude',
       },
@@ -1415,7 +1415,7 @@ export function buildShowcaseProjectRecord(options: {
         title: isEn ? 'Product Feature Scope (P0 / P1)' : '核心功能范围（P0 / P1）',
         description: isEn
           ? 'Validated capabilities spanning roster filtering, grind customization, and pickup verification.'
-          : '覆盖豆单风味筛选、代磨周期试算与养豆自提核验的完整闭环。',
+          : '覆盖豆单风味筛选、代磨周期试算与养豆自提核验的完整流程。',
         options: [
           {
             id: 'feat-roast-filter',
@@ -1519,7 +1519,7 @@ export function buildShowcaseProjectRecord(options: {
   const v5Id = `ver-${options.id}-ord-v1`;
   const v6Id = `ver-${options.id}-idx-compact`;
   const multiGroupId = `grp-${options.id}-flow`;
-  const multiGroupLabel = isEn ? '3-Page Roastery Flow v1.0' : '三页面烘焙订阅闭环 v1.0';
+  const multiGroupLabel = isEn ? '3-Page Roastery Flow v1.0' : '三页面烘焙订阅流程 v1.0';
 
   const versions: ArtifactVersionRecord[] = [
     {

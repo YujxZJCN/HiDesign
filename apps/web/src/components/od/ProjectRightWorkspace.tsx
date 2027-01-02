@@ -3714,9 +3714,9 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
     const sess = pendingAuditSessionRef.current;
     if (!sess || sess.settled) return;
     if (reqId === sess.baseRequestId) {
-      sess.primary = telemetry;
+      if (!sess.primary) sess.primary = telemetry;
     } else if (reqId === `${sess.baseRequestId}:mobile390`) {
-      sess.mobile390 = telemetry;
+      if (!sess.mobile390) sess.mobile390 = telemetry;
     } else {
       return;
     }
@@ -3791,10 +3791,37 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
       }
     };
 
-    // Kick live active iframe at ~200ms (initial settle) and retry at ~680ms if slow font links delayed bridge attach
+    const postMobileProbeAuditRequest = () => {
+      if (session.settled || session.skipMobile390 || session.mobile390) return;
+      const probeWin = mobileProbeIframeRef.current?.contentWindow;
+      if (probeWin) {
+        try {
+          probeWin.postMessage(
+            {
+              type: 'HIDESIGN_RUN_FIRST_FRAME_AUDIT',
+              requestId: `${reqId}:mobile390`,
+              checkDualTheme: false,
+              checkOverflow: true,
+            },
+            '*'
+          );
+        } catch {
+          // fallback handled by session timeout
+        }
+      }
+    };
+
+    // Kick live active iframe & offscreen 390px mobile probe at ~200-240ms (initial settle) and retry at ~680-720ms
+    // so slow/unreachable external Google Fonts <link> stylesheets blocking iframe.onLoad never stall mobile overflow self-healing
     session.kickTimers.push(
       setTimeout(postPrimaryAuditRequest, 200),
-      setTimeout(postPrimaryAuditRequest, 680)
+      setTimeout(postPrimaryAuditRequest, 680),
+      ...(runMobileProbe
+        ? [
+            setTimeout(postMobileProbeAuditRequest, 240),
+            setTimeout(postMobileProbeAuditRequest, 720),
+          ]
+        : [])
     );
 
     session.timer = setTimeout(() => {
@@ -9320,7 +9347,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                   setInspectMetaFile(null);
                   setFlowCanvasMode((v) => (returningFromMetaInspect ? true : !v));
                 }}
-                title="多页无限缩放全景交互流画布（自动绘制跨页跳转连线与断链高亮）"
+                title="多页流程画布（展示跨页跳转连线与无效链接）"
                 className={`inline-flex h-6 items-center gap-1 rounded-[5px] px-2 text-[11.5px] transition disabled:opacity-35 ${
                   flowCanvasMode && !inspectMetaFile
                     ? 'bg-[#141413] font-medium text-white'

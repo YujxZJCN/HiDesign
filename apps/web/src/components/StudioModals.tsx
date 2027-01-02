@@ -4475,7 +4475,7 @@ export const ShareHandoffModal: React.FC<{
                   <FileText className="h-4 w-4 text-[#181715]" />
                   <h3 className="mt-3 text-[13px] font-medium text-[#181715]">飞书 / Notion PRD</h3>
                   <p className="mt-1 text-[11.5px] leading-relaxed text-[#68665f]">
-                    结构化 Markdown 需求与交互规格（含页面跳转矩阵与批注待办清单），一键粘贴至飞书文档或 Notion
+                    结构化 Markdown 需求与交互规格（含页面跳转关系与批注清单），可直接粘贴至飞书文档或 Notion
                   </p>
                 </div>
                 <div className="mt-4 flex items-center gap-1.5">
@@ -4577,7 +4577,7 @@ export const ShareHandoffModal: React.FC<{
                       全阶段合并产品规格 PDF 与飞书 / Notion 结构化 PRD
                     </div>
                     <p className="mt-0.5 text-[11.5px] text-[#68665f]">
-                      自动汇总产品简报、已选方向、线框图概览、页面跳转矩阵、双主题视口与团队批注待办清单
+                      汇总产品简报、已选方向、线框图概览、页面跳转关系、双主题视口与团队批注清单
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -4654,7 +4654,7 @@ export const ShareHandoffModal: React.FC<{
                       ) : (
                         <Wand2 className="h-3 w-3" />
                       )}
-                      <span>{aiTranspiling ? 'AI 组件化中...' : 'AI 深度组件化重构'}</span>
+                      <span>{aiTranspiling ? 'AI 组件化中...' : 'AI 组件化拆分'}</span>
                     </button>
                     <a
                       href={nextJsZipUrl}
@@ -4764,7 +4764,7 @@ export const ShareHandoffModal: React.FC<{
                       ) : (
                         <Wand2 className="h-3 w-3" />
                       )}
-                      <span>{aiTranspiling ? 'AI 组件化中...' : 'AI 深度组件化重构'}</span>
+                      <span>{aiTranspiling ? 'AI 组件化中...' : 'AI 组件化拆分'}</span>
                     </button>
                     <a
                       href={vue3ZipUrl}
