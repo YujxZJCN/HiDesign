@@ -113,6 +113,7 @@ export function buildServerVersionActor(
     userId: user.id,
     userName: (user.name || user.email || '成员').trim().slice(0, 80) || '成员',
     role: effectiveRole,
+    ...(user.isWorkspaceOwner ? { isWorkspaceOwner: true } : {}),
   };
 }
 

@@ -137,8 +137,10 @@ export async function POST(request: Request) {
       // Drop any failover candidate that fails request-time DNS/SSRF or CLI validation
     }
   }
+  const actor = buildServerVersionActor(user, getAuthMode());
   const effectiveRequest: AgentRunRequest = {
     ...body,
+    actor,
     byok: vaultByok,
     locale: resolveRequestUiLocale(request.headers, body.locale),
   };
@@ -254,13 +256,20 @@ export async function POST(request: Request) {
     return next.then(() => undefined);
   };
 
-  const actor = buildServerVersionActor(user, getAuthMode());
   const { run, alreadyRunning } = startAgentRun({
     project,
     request: effectiveRequest,
     workspaceId: user.workspaceId,
     fallbackByokConfigs,
     actor,
+    onResourcesMutated: (ev) => {
+      publishWorkspaceResourcesUpdated(user.workspaceId, {
+        action: ev.action,
+        ...(ev.resource ? { resourceId: ev.resource.id } : {}),
+        ...(ev.brandKit ? { brandKitId: ev.brandKit.id } : {}),
+        senderUserId: user.id,
+      });
+    },
     persistProject: async (projectBeforeRun, result) => {
       // Atomic stage-scoped diff merge preserves any mid-stream stage switches, renames, comments,
       // or concurrent edits. If the project/workspace was deleted mid-flight, updateProjectAtomic

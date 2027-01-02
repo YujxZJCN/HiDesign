@@ -784,20 +784,36 @@ const MCP_TOOLS = [
   {
     name: 'push_workspace_component',
     description:
-      'Push a production HTML/CSS/JS UI component (auto-tokenized to CSS variables), sanitized SVG logo, or SVG icon-pack sprite from your codebase back into the HiDesign Workspace Resource Library (requires PAT "write" scope).',
+      'Push a production HTML/CSS/JS UI component (auto-tokenized to CSS variables), sanitized SVG logo (with optional darkVariantSvg), SVG icon-pack sprite, or structured text design resource (dataset JSON/CSV, glossary, skill, checklist, motion Canvas/Lottie, template, or stencil) from your codebase into the HiDesign Workspace Resource Library (requires PAT "write" scope).',
     inputSchema: {
       type: 'object',
       properties: {
-        name: { type: 'string', description: 'Human-readable component or asset name' },
-        slugHint: { type: 'string', description: 'Optional canonical kebab-case slug (updates existing workspace resource of same kind+slug if present)' },
+        name: { type: 'string', description: 'Human-readable component or design resource name' },
+        slugHint: { type: 'string', description: 'Optional canonical kebab-case slug (updates existing resource of same kind+slug+scope if present)' },
         kind: {
           type: 'string',
-          enum: ['component', 'vector', 'icon-pack'],
+          enum: [
+            'component',
+            'vector',
+            'icon-pack',
+            'dataset',
+            'glossary',
+            'skill',
+            'checklist',
+            'motion',
+            'template',
+            'stencil',
+          ],
           description: 'Resource kind to publish (defaults to "component")',
         },
         content: {
           type: 'string',
-          description: 'Component HTML/CSS/JS snippet or SVG markup',
+          description: 'Component HTML/CSS/JS, SVG markup, JSON/CSV dataset, Markdown glossary/skill/checklist, Lottie/Canvas motion, or template/stencil payload',
+        },
+        format: {
+          type: 'string',
+          enum: ['json', 'csv', 'markdown', 'svg', 'html', 'javascript'],
+          description: 'Optional format hint (e.g. "csv" vs "json" for dataset)',
         },
         darkVariantSvg: {
           type: 'string',
@@ -810,6 +826,23 @@ const MCP_TOOLS = [
         autoTokenizeColors: {
           type: 'boolean',
           description: 'Automatically map matching hex colors to var(--bg/--surface/--fg/--accent) tokens (default true)',
+        },
+        scope: {
+          type: 'string',
+          enum: ['workspace', 'project'],
+          description: 'Resource scope: "workspace" (default L2 shared) or "project" (L1 project-scoped when projectId is set)',
+        },
+        projectId: {
+          type: 'string',
+          description: 'Optional project ID when scope="project" or when bindToProject=true',
+        },
+        bindToProject: {
+          type: 'boolean',
+          description: 'When true and projectId is provided, binds the pushed resource onto that project and pins its SHA-256 in resourceLock',
+        },
+        officialLocked: {
+          type: 'boolean',
+          description: 'Optional official brand lock flag (workspace owner/admin only)',
         },
         licenseType: {
           type: 'string',
@@ -1992,8 +2025,26 @@ async function handleMcpRpcRequest(
             : '当前个人访问令牌需要具备写入（write）权限方可回推生产组件。'
         );
       }
+
+      const scope: 'workspace' | 'project' =
+        args.scope === 'project' ? 'project' : 'workspace';
+      const targetProjectId =
+        typeof args.projectId === 'string' && args.projectId.trim()
+          ? args.projectId.trim()
+          : undefined;
+      if (scope === 'project' && !targetProjectId) {
+        return rpcError(id, -32602, 'projectId is required when scope is "project"');
+      }
+      if (targetProjectId) {
+        const targetProj = await getProjectById(targetProjectId, auth.user.workspaceId);
+        if (!targetProj || isProjectTrashed(targetProj)) {
+          return rpcError(id, -32004, `Project "${targetProjectId}" not found in workspace`);
+        }
+      }
+
+      const requiredPerm = scope === 'project' ? 'project:write' : 'design_system:write';
       if (
-        !hasWorkspacePermission(auth.user.role, 'design_system:write', {
+        !hasWorkspacePermission(auth.user.role, requiredPerm, {
           isWorkspaceOwner: auth.user.isWorkspaceOwner,
         })
       ) {
@@ -2012,8 +2063,40 @@ async function handleMcpRpcRequest(
         return rpcError(id, -32602, 'name and non-empty content are required');
       }
 
-      const kind: 'component' | 'vector' | 'icon-pack' =
-        args.kind === 'vector' || args.kind === 'icon-pack' ? args.kind : 'component';
+      const allowedMcpPushKinds = new Set([
+        'component',
+        'vector',
+        'icon-pack',
+        'dataset',
+        'glossary',
+        'skill',
+        'checklist',
+        'motion',
+        'template',
+        'stencil',
+      ] as const);
+      type McpPushKind =
+        | 'component'
+        | 'vector'
+        | 'icon-pack'
+        | 'dataset'
+        | 'glossary'
+        | 'skill'
+        | 'checklist'
+        | 'motion'
+        | 'template'
+        | 'stencil';
+      const rawKindArg =
+        typeof args.kind === 'string' && args.kind.trim() ? args.kind.trim() : 'component';
+      if (!allowedMcpPushKinds.has(rawKindArg as McpPushKind)) {
+        return rpcError(
+          id,
+          -32602,
+          `Unsupported kind "${rawKindArg}". Allowed kinds: ${Array.from(allowedMcpPushKinds).join(', ')}`
+        );
+      }
+      const kind = rawKindArg as McpPushKind;
+
       const slugHint =
         typeof args.slugHint === 'string' && args.slugHint.trim()
           ? args.slugHint.trim()
@@ -2044,15 +2127,19 @@ async function handleMcpRpcRequest(
       }
 
       try {
+        const scopedProjectId = scope === 'project' ? targetProjectId || null : null;
         const existingResources = await listWorkspaceResources({
           workspaceId: auth.user.workspaceId,
+          projectId: scopedProjectId,
           kind,
         });
         const cleanSlugLookup = slugHint
           ? slugHint.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '')
           : '';
         const existingMatch = cleanSlugLookup
-          ? existingResources.find((r) => !r.projectId && r.slug === cleanSlugLookup)
+          ? existingResources.find(
+              (r) => (r.projectId || null) === scopedProjectId && r.slug === cleanSlugLookup
+            )
           : undefined;
 
         const actor = {
@@ -2062,33 +2149,99 @@ async function handleMcpRpcRequest(
           isWorkspaceOwner: auth.user.isWorkspaceOwner,
         };
 
-        const mimeTypeHint = kind === 'component' ? 'text/html' : 'image/svg+xml';
+        const formatArg = typeof args.format === 'string' ? args.format.trim().toLowerCase() : '';
+        const mimeTypeHint =
+          formatArg === 'csv'
+            ? 'text/csv'
+            : formatArg === 'json'
+              ? 'application/json'
+              : formatArg === 'markdown'
+                ? 'text/markdown'
+                : formatArg === 'svg'
+                  ? 'image/svg+xml'
+                  : formatArg === 'html'
+                    ? 'text/html'
+                    : formatArg === 'javascript'
+                      ? 'application/javascript'
+                      : kind === 'component'
+                        ? 'text/html'
+                        : kind === 'vector'
+                          ? 'image/svg+xml'
+                          : undefined;
+        const officialLockedArg =
+          typeof args.officialLocked === 'boolean' ? args.officialLocked : undefined;
+
         const savedRes = existingMatch
           ? await updateWorkspaceResource({
               id: existingMatch.id,
               workspaceId: auth.user.workspaceId,
               name,
               textContent: finalContent,
-              mimeTypeHint,
+              ...(mimeTypeHint ? { mimeTypeHint } : {}),
               ...(darkVariantSvg
                 ? { darkVariantBuffer: Buffer.from(darkVariantSvg, 'utf8') }
                 : {}),
+              ...(officialLockedArg !== undefined ? { officialLocked: officialLockedArg } : {}),
               licenseType,
               actor,
             })
           : await createWorkspaceResource({
               workspaceId: auth.user.workspaceId,
+              projectId: scopedProjectId,
               kind,
               name,
               slugHint,
               textContent: finalContent,
-              mimeTypeHint,
+              ...(mimeTypeHint ? { mimeTypeHint } : {}),
               ...(darkVariantSvg
                 ? { darkVariantBuffer: Buffer.from(darkVariantSvg, 'utf8') }
                 : {}),
+              ...(officialLockedArg !== undefined ? { officialLocked: officialLockedArg } : {}),
               licenseType,
               actor,
             });
+
+        let boundToProjectId: string | undefined;
+        if (args.bindToProject === true && targetProjectId) {
+          if (
+            hasWorkspacePermission(auth.user.role, 'project:write', {
+              isWorkspaceOwner: auth.user.isWorkspaceOwner,
+            })
+          ) {
+            const updatedProj = await updateProjectAtomic(
+              targetProjectId,
+              auth.user.workspaceId,
+              (latest) => {
+                const bound = new Set<string>(latest.productGraph.boundResourceUris || []);
+                bound.add(savedRes.uri);
+                return {
+                  ...latest,
+                  productGraph: {
+                    ...latest.productGraph,
+                    boundResourceUris: Array.from(bound),
+                  },
+                  resourceLock: {
+                    ...(latest.resourceLock || {}),
+                    [savedRes.uri]: savedRes.sha256,
+                  },
+                  updatedAt: new Date().toISOString(),
+                };
+              }
+            );
+            if (updatedProj) {
+              boundToProjectId = updatedProj.id;
+              publishCollabProjectUpdate({
+                workspaceId: auth.user.workspaceId,
+                projectId: updatedProj.id,
+                senderUserId: auth.user.id,
+                senderUserName: auth.user.name,
+                updatedAt: updatedProj.updatedAt,
+                changedKeys: ['productGraph', 'resourceLock'],
+                project: updatedProj,
+              });
+            }
+          }
+        }
 
         publishWorkspaceResourcesUpdated(auth.user.workspaceId, {
           action: existingMatch ? 'mcp_resource_updated' : 'mcp_resource_created',
@@ -2105,11 +2258,14 @@ async function handleMcpRpcRequest(
             name: savedRes.name,
             slug: savedRes.slug,
             uri: savedRes.uri,
+            scope: savedRes.projectId ? 'project' : 'workspace',
             version: savedRes.version,
             sha256: savedRes.sha256,
+            officialLocked: Boolean(savedRes.officialLocked),
             licenseType: savedRes.licenseType,
             metaJson: savedRes.metaJson,
           },
+          ...(boundToProjectId ? { boundToProjectId } : {}),
           ...(tokenizedTokens.length > 0 ? { autoTokenizedCssVars: tokenizedTokens } : {}),
         });
       } catch (err) {

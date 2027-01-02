@@ -99,6 +99,8 @@ import {
   CROSS_STAGE_RESOURCE_TOOLS,
   executeBindProjectResourcesTool,
   executeInspectResourceTool,
+  executeSaveBrandKitTool,
+  executeSaveWorkspaceResourceTool,
   executeSearchResourcesTool,
   formatMentionedResourceContextNote,
   lintGlossaryForbiddenTerms,
@@ -106,6 +108,8 @@ import {
   pruneStaleProjectResourceLocks,
   resolveActiveProjectResourceBundle,
   resolveAndSyncDesignSystemLinkedResources,
+  SAVE_BRAND_KIT_PARAMETERS,
+  SAVE_WORKSPACE_RESOURCE_PARAMETERS,
 } from './resourceAgentContext';
 export { countSketchScreenFrames, sanitizeSketchLabel };
 import {
@@ -4799,6 +4803,10 @@ export function getStreamingToolStartLabel(
       return isEn ? 'Inspecting design resource details...' : '正在读取设计资源详情...';
     case 'bind_project_resources':
       return isEn ? 'Binding project Brand Kit & resources...' : '正在挂载项目品牌套装与资源...';
+    case 'save_workspace_resource':
+      return isEn ? 'Saving resource to Workspace Library...' : '正在沉淀并保存设计资源...';
+    case 'save_brand_kit':
+      return isEn ? 'Saving Workspace Brand Kit...' : '正在组装并保存品牌套装...';
     default:
       return isEn ? 'Running design tool...' : '正在执行设计工具...';
   }
@@ -4894,11 +4902,16 @@ export async function streamCloudDesignAgent(
   };
   const finalVersionIdByScreen = new Map<string, string>();
   const primaryIntentLabelByScreen = new Map<string, string>();
-  const versionActorFields = actor
+  const effectiveActor = actor ?? request.actor;
+  const versionActorFields = effectiveActor
     ? {
-        ...(actor.userId?.trim() ? { createdByUserId: actor.userId.trim() } : {}),
-        ...(actor.userName?.trim() ? { createdByName: actor.userName.trim().slice(0, 80) } : {}),
-        ...(actor.role ? { createdByRole: actor.role } : {}),
+        ...(effectiveActor.userId?.trim()
+          ? { createdByUserId: effectiveActor.userId.trim() }
+          : {}),
+        ...(effectiveActor.userName?.trim()
+          ? { createdByName: effectiveActor.userName.trim().slice(0, 80) }
+          : {}),
+        ...(effectiveActor.role ? { createdByRole: effectiveActor.role } : {}),
       }
     : {};
   let switchStage: StageMode | undefined;
@@ -5417,6 +5430,12 @@ export async function streamCloudDesignAgent(
       stage === 'prototype'
         ? `- RESPONSIVE SPLIT-PANE LAYOUT CRAFT: Prototypes are previewed inside split-pane canvases (760px–960px wide) as well as desktop & mobile viewports. Always style header/nav links and buttons with \`white-space: nowrap; flex-shrink: 0;\`, keep top navigation concise (3–5 items), and use \`flex-wrap: wrap\` or compact secondary bars on narrow widths so Chinese/CJK navigation text NEVER wraps into vertical single-character columns.`
         : '',
+      [
+        `UNIFIED RESOURCE LIBRARY AUTHORING, PRECIPITATION & BRAND KIT ASSEMBLY (AVAILABLE IN ALL STAGES):`,
+        `- When the user asks to author, save, or precipitate an asset into the Workspace Resource Library, call \`save_workspace_resource\` directly: supports \`glossary\` (Markdown/JSON preferred & forbidden brand terms), \`checklist\` (Markdown design review gates), \`skill\` (Markdown craft rules), \`dataset\` (realistic JSON array or CSV with header), \`vector\` (SVG logo/mark + optional \`darkVariantSvg\` for dual-polarity light/dark logos), \`icon-pack\` (monoline \`currentColor\` SVG sprite or icon map), \`component\` (reusable HTML/CSS/JS UI component auto-tokenized to CSS variables — authored fresh in \`content\` or precipitated from a screen/template via \`sourceScreenFilePath\` / \`sourceOdId\`), \`motion\` (Canvas 2D JS/HTML or Lottie JSON), \`template\` (Stage 2/3 template or \`precipitateFromProject: true\` to package live screens/wireframe), and \`stencil\` (Stage 2 Excalidraw wireframe module or \`precipitateFromProject: true\`).`,
+        `- \`save_workspace_resource\` binds the saved asset to the project by default (\`bindToProject: true\`) and returns its canonical \`res://...\` URI (plus \`expandedHtml\` for \`component\` and \`iconUris\` for \`icon-pack\`), so you can immediately reference that \`res://...\` URI in \`write_html\`, \`patch_html\`, \`create_design_system\`, or \`save_brand_kit\` within the SAME turn.`,
+        `- When the user asks to assemble, package, or update a Workspace Brand Kit combining a Design System and workspace resources, call \`save_brand_kit\` (\`name\`, \`description\`, \`designSystemSlug\`, \`resourceUris\`, \`isDefault\`, \`bindToProject\`).`,
+      ].join('\n'),
       crossStageHandoffRules,
     ]
       .filter(Boolean)
@@ -7853,6 +7872,193 @@ export async function streamCloudDesignAgent(
                 },
                 args.brandKitId || undefined
               ),
+          }),
+          save_workspace_resource: tool({
+            description:
+              'Author, precipitate, or update a reusable resource in the Workspace Design Resource Library (`glossary`, `checklist`, `skill`, `dataset` JSON/CSV, `vector` SVG logo with optional paired `darkVariantSvg`, `icon-pack`, `component` auto-tokenized to CSS variables, `motion` Canvas/Lottie, `template`, or `stencil`), bind it to the active project by default, and return its canonical `res://...` URI for immediate same-turn consumption.',
+            parameters: SAVE_WORKSPACE_RESOURCE_PARAMETERS,
+            execute: async (args) => {
+              const displayName =
+                (args.name || '').trim().slice(0, 36) ||
+                (runLocale === 'en' ? 'Design Resource' : '设计资源');
+              return runToolStep(
+                'save_workspace_resource',
+                `保存设计资源「${displayName}」（${args.kind}）`,
+                async () => {
+                  const res = await executeSaveWorkspaceResourceTool({
+                    args,
+                    project: next,
+                    resources: workspaceResources,
+                    brandKits: workspaceBrandKits,
+                    stage,
+                    activeFilePath,
+                    selectedSketchElementIds: request.selectedSketchElementIds,
+                    brandAssets: workspaceBrandAssets,
+                    actor: effectiveActor,
+                    resolveActiveDesignSystem: resolveCurrentActiveDesignSystemItem,
+                    resolveTokensCss: async (targetDsSlug) => {
+                      const slugToLoad =
+                        (targetDsSlug || '').trim() || next.productGraph.designSystemSlug;
+                      if (slugToLoad === dsBundle.slug && dsBundle.tokensCss) {
+                        return dsBundle.tokensCss;
+                      }
+                      const loaded = await loadDesignSystemBundle(
+                        slugToLoad,
+                        next.workspaceId
+                      ).catch(() => null);
+                      return loaded?.tokensCss;
+                    },
+                    onResourceSaved: (saved, isUpdate) => {
+                      resourcesMutatedThisRun = true;
+                      if (!isUpdate) {
+                        createdResourceCountThisRun += 1;
+                      }
+                      workspaceResources = [
+                        saved,
+                        ...workspaceResources.filter((r) => r.id !== saved.id),
+                      ];
+                      emit({
+                        type: 'resources_update',
+                        action: isUpdate ? 'resource_updated' : 'resource_created',
+                        resource: saved,
+                      });
+                    },
+                  });
+                  if (res.ok) {
+                    actionsTaken.push(
+                      res.boundToProject
+                        ? res.action === 'updated'
+                          ? `更新并挂载设计资源「${res.resource.name}」（${res.uri}）`
+                          : `入库并挂载设计资源「${res.resource.name}」（${res.uri}）`
+                        : res.action === 'updated'
+                          ? `已更新设计资源「${res.resource.name}」（${res.uri}）`
+                          : `已入库设计资源「${res.resource.name}」（${res.uri}）`
+                    );
+                    if (res.boundToProject) {
+                      emit({ type: 'project_update', project: next });
+                    }
+                  }
+                  return res;
+                },
+                args.slugHint || args.kind,
+                (res) =>
+                  res.ok
+                    ? res.action === 'updated'
+                      ? `已更新设计资源「${res.resource.name}」（${res.uri}）`
+                      : `已入库设计资源「${res.resource.name}」（${res.uri}）`
+                    : undefined
+              );
+            },
+          }),
+          save_brand_kit: tool({
+            description:
+              'Assemble, save, or update a Workspace Brand Kit combining a Design System (`designSystemSlug`) and workspace resources (`resourceUris`), optionally marking it as workspace default (`isDefault`) and mounting it onto the active project (`bindToProject`, default true).',
+            parameters: SAVE_BRAND_KIT_PARAMETERS,
+            execute: async (args) => {
+              const displayName =
+                (args.name || '').trim().slice(0, 36) ||
+                (runLocale === 'en' ? 'Brand Kit' : '品牌套装');
+              return runToolStep(
+                'save_brand_kit',
+                `保存品牌套装「${displayName}」`,
+                async () => {
+                  const prevDsSlug = next.productGraph.designSystemSlug;
+                  const activeCatalog = latestCatalogForResponse || assetCatalog;
+                  const res = await executeSaveBrandKitTool({
+                    args,
+                    project: next,
+                    resources: workspaceResources,
+                    brandKits: workspaceBrandKits,
+                    stage,
+                    actor: effectiveActor,
+                    availableDesignSystems: activeCatalog?.designSystems,
+                    resolveActiveDesignSystem: resolveCurrentActiveDesignSystemItem,
+                    onSwitchDesignSystemSlug: (nextDsSlug) => {
+                      if (next.productGraph.designSystemSlug !== nextDsSlug) {
+                        next.stageSync = prepareStageSyncBeforeDesignSystemMutation(
+                          next,
+                          nextDsSlug
+                        );
+                        next.productGraph.designSystemSlug = nextDsSlug;
+                        next.productGraph.designSystemLocked = true;
+                        next.productGraph.tweaks = {
+                          densityScale: next.productGraph.tweaks.densityScale,
+                          fontMood: 'design-system',
+                          darkMode: false,
+                          themePolarity: 'auto',
+                        };
+                      }
+                    },
+                    onBrandKitSaved: (savedKit, isUpdate, promotedResources) => {
+                      resourcesMutatedThisRun = true;
+                      createdBrandKitIdThisRun = savedKit.id;
+                      if (promotedResources.length > 0) {
+                        const promotedById = new Map(
+                          promotedResources.map((r) => [r.id, r])
+                        );
+                        workspaceResources = workspaceResources.map(
+                          (r) => promotedById.get(r.id) || r
+                        );
+                        for (const pr of promotedResources) {
+                          if (!workspaceResources.some((r) => r.id === pr.id)) {
+                            workspaceResources.unshift(pr);
+                          }
+                        }
+                      }
+                      workspaceBrandKits = [
+                        savedKit,
+                        ...workspaceBrandKits
+                          .filter((k) => k.id !== savedKit.id)
+                          .map((k) => (savedKit.isDefault ? { ...k, isDefault: false } : k)),
+                      ];
+                      emit({
+                        type: 'resources_update',
+                        action: isUpdate ? 'brand_kit_updated' : 'brand_kit_created',
+                        brandKit: savedKit,
+                      });
+                    },
+                  });
+                  if (res.ok) {
+                    let appliedDesignSystemTokensCss: string | undefined;
+                    if (prevDsSlug !== next.productGraph.designSystemSlug) {
+                      const switchedBundle = await loadDesignSystemBundle(
+                        next.productGraph.designSystemSlug,
+                        next.workspaceId
+                      ).catch(() => null);
+                      if (switchedBundle?.tokensCss) {
+                        appliedDesignSystemTokensCss = distillTokensCssForPrompt(
+                          switchedBundle.tokensCss,
+                          2400
+                        );
+                      }
+                    }
+                    actionsTaken.push(
+                      res.boundToProject
+                        ? res.action === 'updated'
+                          ? `更新并挂载品牌套装「${res.brandKit.name}」`
+                          : `创建并挂载品牌套装「${res.brandKit.name}」`
+                        : res.action === 'updated'
+                          ? `已更新品牌套装「${res.brandKit.name}」`
+                          : `已保存品牌套装「${res.brandKit.name}」`
+                    );
+                    if (res.boundToProject) {
+                      emit({ type: 'project_update', project: next });
+                    }
+                    return appliedDesignSystemTokensCss
+                      ? { ...res, appliedDesignSystemTokensCss }
+                      : res;
+                  }
+                  return res;
+                },
+                args.designSystemSlug || undefined,
+                (res) =>
+                  res.ok
+                    ? res.action === 'updated'
+                      ? `已更新品牌套装「${res.brandKit.name}」`
+                      : `已保存品牌套装「${res.brandKit.name}」`
+                    : undefined
+              );
+            },
           }),
       };
 
