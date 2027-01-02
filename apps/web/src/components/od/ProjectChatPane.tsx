@@ -553,6 +553,8 @@ const CommittedChatMessages: React.FC<{
                           <RawText>
                             {formatDesignSystemDocLabel(ref.value, designSystems, 'DESIGN.md', '/', locale)}
                           </RawText>
+                        ) : ref.kind === 'brand-kit' || ref.kind === 'resource' ? (
+                          <RawText>{ref.label}</RawText>
                         ) : (
                           <RawText>{t(ref.label)}</RawText>
                         )}
@@ -997,6 +999,8 @@ const LiveStreamingTurn: React.FC<{
                               locale
                             )}
                           </RawText>
+                        ) : ref.kind === 'brand-kit' || ref.kind === 'resource' ? (
+                          <RawText>{ref.label}</RawText>
                         ) : (
                           <RawText>{t(ref.label)}</RawText>
                         )}
@@ -3091,6 +3095,8 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
                     <RawText>
                       {formatDesignSystemDocLabel(ref.value, designSystems, 'DESIGN.md', '/', locale)}
                     </RawText>
+                  ) : ref.kind === 'brand-kit' || ref.kind === 'resource' ? (
+                    <RawText>{ref.label}</RawText>
                   ) : (
                     <RawText>{t(ref.label)}</RawText>
                   )}
@@ -3135,6 +3141,7 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
             }}
             onPaste={handlePaste}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === 'Escape' && atOpen) {
                 e.preventDefault();
                 inlineAtTriggeredRef.current = false;

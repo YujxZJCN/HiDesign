@@ -1025,9 +1025,11 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
   const effectiveDsLocked =
     selectedDesignSystemLocked !== undefined ? selectedDesignSystemLocked : localDsLocked;
   const setSelectedDs = useCallback(
-    (nextSlug: string) => {
+    (nextSlug: string, opts?: { lockSelection?: boolean }) => {
       setLocalSelectedDs(nextSlug);
-      setLocalDsLocked(true);
+      if (opts?.lockSelection !== false) {
+        setLocalDsLocked(true);
+      }
       onSelectDesignSystemSlug?.(nextSlug);
     },
     [onSelectDesignSystemSlug]
@@ -1475,10 +1477,10 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
           (k) => !k.deprecated && (k.id === ref.value || k.slug === ref.value)
         );
         if (matchedKit?.designSystemSlug) {
-          setSelectedDs(matchedKit.designSystemSlug);
+          setSelectedDs(matchedKit.designSystemSlug, { lockSelection: false });
         }
       } else if (ref.kind === 'design-system' && !effectiveDsLocked) {
-        setSelectedDs(ref.value);
+        setSelectedDs(ref.value, { lockSelection: false });
       }
       if (heroInlineAtTriggeredRef.current) {
         setPrompt((prev) =>
@@ -1912,6 +1914,8 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
                               locale
                             )}
                           </RawText>
+                        ) : ref.kind === 'brand-kit' || ref.kind === 'resource' ? (
+                          <RawText>{ref.label}</RawText>
                         ) : (
                           <RawText>{t(ref.label)}</RawText>
                         )}
@@ -1970,6 +1974,7 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
                     }
                   }}
                   onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                     if (e.key === 'Escape' && heroAtOpen) {
                       e.preventDefault();
                       heroInlineAtTriggeredRef.current = false;
@@ -1978,6 +1983,65 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
                       return;
                     }
                     if (e.key === 'Enter' && !e.shiftKey) {
+                      if (heroAtOpen && (heroInlineAtTriggeredRef.current || heroAtSearch.trim())) {
+                        const q = heroAtSearch.trim().toLowerCase();
+                        const matchesQ = (haystack: string) =>
+                          !q || haystack.toLowerCase().includes(q);
+                        const topKit = brandKits.find(
+                          (kit) =>
+                            !kit.deprecated &&
+                            matchesQ(
+                              `${kit.name} ${kit.slug} ${kit.description || ''} ${kit.designSystemSlug || ''} brand kit 品牌套装`
+                            )
+                        );
+                        if (topKit) {
+                          e.preventDefault();
+                          addHeroContextRef({
+                            kind: 'brand-kit',
+                            label: topKit.name,
+                            value: topKit.id,
+                          });
+                          return;
+                        }
+                        const topRes = workspaceResources.find(
+                          (res) =>
+                            !res.deprecated &&
+                            !res.projectId &&
+                            matchesQ(
+                              `${res.name} ${res.slug} ${res.uri} ${res.kind} ${getResourceKindLabel(res.kind, locale)} ${summarizeResourceTechSpecs(res, locale)}`
+                            )
+                        );
+                        if (topRes) {
+                          e.preventDefault();
+                          addHeroContextRef({
+                            kind: 'resource',
+                            label: topRes.name,
+                            value: topRes.uri,
+                            resourceKind: topRes.kind,
+                          });
+                          return;
+                        }
+                        const topDs = q
+                          ? designSystems.find(
+                              (ds) => !ds.deprecated && matchesDesignSystemCatalogSearch(ds, q)
+                            )
+                          : undefined;
+                        if (topDs) {
+                          e.preventDefault();
+                          addHeroContextRef({
+                            kind: 'design-system',
+                            label: formatDesignSystemDocLabel(
+                              topDs.slug,
+                              [topDs],
+                              'DESIGN.md',
+                              '/',
+                              locale
+                            ),
+                            value: topDs.slug,
+                          });
+                          return;
+                        }
+                      }
                       e.preventDefault();
                       void handleSubmit();
                     }

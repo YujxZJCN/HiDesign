@@ -1054,6 +1054,8 @@ export interface WebsiteDetectedWebFontAsset {
   family: string;
   url?: string;
   format?: string;
+  weight?: string;
+  style?: 'normal' | 'italic';
 }
 
 export interface WebsiteDetectedBrandAssets {

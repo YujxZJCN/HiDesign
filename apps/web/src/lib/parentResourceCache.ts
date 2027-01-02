@@ -184,7 +184,10 @@ export function buildSynchronousResourceInlineMap(
       }
     }
 
-    if (res.inlinePreviewText && (res.kind === 'vector' || res.kind === 'image')) {
+    if (
+      res.inlinePreviewText &&
+      (res.kind === 'vector' || res.kind === 'image' || res.kind === 'motion')
+    ) {
       const b64 = encodeUtf8ToBase64(res.inlinePreviewText);
       const darkB64 = res.darkInlinePreviewText
         ? encodeUtf8ToBase64(res.darkInlinePreviewText)
@@ -202,6 +205,7 @@ export function buildSynchronousResourceInlineMap(
                 darkMimeType: res.darkVariantMimeType || 'image/svg+xml',
               }
             : {}),
+          meta: res.metaJson as unknown as Record<string, unknown>,
         };
       }
       continue;
@@ -447,7 +451,7 @@ export function attachParentResourceFetchResponder(
       const copyPrimary = primary.buffer.slice(0);
       const copyDark = dark ? dark.buffer.slice(0) : undefined;
       const isTextMime =
-        /^(?:application\/json|text\/|image\/svg\+xml)/i.test(primary.mimeType);
+        /^(?:application\/(?:json|javascript)|text\/|image\/svg\+xml)/i.test(primary.mimeType);
       const textDecoded = isTextMime ? new TextDecoder().decode(primary.buffer) : undefined;
 
       replySource.postMessage(

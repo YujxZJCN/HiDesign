@@ -23,6 +23,7 @@ import {
   checkWorkspacePermission,
   localizeRequestError,
 } from '../../../../src/lib/authz';
+import { publishWorkspaceResourcesUpdated } from '../../../../src/lib/collabHub';
 import {
   API_BODY_LIMIT_IMPORT_BYTES,
   readJsonBodyWithLimit,
@@ -139,6 +140,17 @@ export async function POST(request: Request) {
 
     if (llmUsageTokens > 0) {
       await recordPersistentWorkspaceUsage(user.workspaceId, llmUsageTokens).catch(() => undefined);
+    }
+
+    if (
+      !body.previewOnly &&
+      (result.createdBrandKit || (result.createdResources && result.createdResources.length > 0))
+    ) {
+      publishWorkspaceResourcesUpdated(user.workspaceId, {
+        action: 'url_extract_brand_kit_created',
+        ...(result.createdBrandKit ? { brandKitId: result.createdBrandKit.id } : {}),
+        senderUserId: user.id,
+      });
     }
 
     return NextResponse.json(result, { status: body.previewOnly ? 200 : 201 });

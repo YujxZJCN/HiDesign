@@ -154,7 +154,9 @@ export function buildInlineExportResourceBundle(
     const darkBlob = darkSha ? resolved.blobsBySha.get(darkSha) : undefined;
 
     if (!blob) continue;
-    const isText = /^(?:application\/json|text\/|image\/svg\+xml)/i.test(blob.mimeType);
+    const isText = /^(?:application\/(?:json|javascript)|text\/|image\/svg\+xml)/i.test(
+      blob.mimeType
+    );
 
     resourceInlineMap[res.uri] = {
       uri: res.uri,

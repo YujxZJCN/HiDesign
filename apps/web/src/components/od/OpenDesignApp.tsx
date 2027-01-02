@@ -6259,9 +6259,14 @@ export const OpenDesignApp: React.FC<{
         const explicitHeroKit = heroSelectedBrandKitId
           ? brandKits.find((k) => k.id === heroSelectedBrandKitId && !k.deprecated)
           : undefined;
-        const defaultKit = brandKits.find((k) => k.isDefault && !k.deprecated);
+        const defaultOrOfficialKit =
+          brandKits.find((k) => k.isDefault && k.officialLocked && !k.deprecated) ||
+          brandKits.find((k) => k.isDefault && !k.deprecated) ||
+          (!input.designSystemLocked
+            ? brandKits.find((k) => k.officialLocked && !k.deprecated)
+            : undefined);
         const kitToBind =
-          explicitHeroKit?.id || mentionedBrandKit?.id || defaultKit?.id;
+          explicitHeroKit?.id || mentionedBrandKit?.id || defaultOrOfficialKit?.id;
 
         const mentionedResourceUris = Array.from(
           new Set(
@@ -11850,6 +11855,9 @@ export const OpenDesignApp: React.FC<{
                       return;
                     }
                     const isEnNow = localeRef.current === 'en';
+                    const isMultiPageProtoReview =
+                      targetStage === 'prototype' &&
+                      Object.keys(targetProj.files || {}).length >= 2;
                     const reviewPayload =
                       targetStage === 'idea'
                         ? {
@@ -11857,8 +11865,8 @@ export const OpenDesignApp: React.FC<{
                               ? 'Run Stage 1 requirement & scope completeness review'
                               : '执行「1 想法」需求与功能边界走查',
                             prompt: isEnNow
-                              ? 'Run a thorough requirement & scope completeness review of Stage 1 (Idea): check target persona & scenario sharpness, direction differentiation & trade-offs, missing P0/P1 functional capabilities (onboarding/auth/empty/error/permission boundaries), and visual system fit. Submit actionable findings via run_design_review.'
-                              : '请对当前「1 想法」执行全面的需求完备性与功能边界走查：检查目标人群与核心场景清晰度、三个产品方向的差异化取舍、产品功能清单的完整度（是否遗漏关键异常/空态/权限或主流程缺口）以及视觉设计规范契合度，并使用 run_design_review 工具提交结构化可执行建议。',
+                              ? 'Run a thorough requirement & scope completeness review of Stage 1 (Idea): check target persona & scenario sharpness, direction differentiation & trade-offs, missing P0/P1 functional capabilities (onboarding/auth/empty/error/permission boundaries), mounted Brand Glossary & team checklist compliance, and visual system fit. Submit actionable findings via run_design_review.'
+                              : '请对当前「1 想法」执行全面的需求完备性与功能边界走查：检查目标人群与核心场景清晰度、三个产品方向的差异化取舍、产品功能清单的完整度（是否遗漏关键异常/空态/权限或主流程缺口）、已挂载品牌术语表与走查清单合规度以及视觉设计规范契合度，并使用 run_design_review 工具提交结构化可执行建议。',
                           }
                         : targetStage === 'sketch'
                           ? {
@@ -11866,21 +11874,33 @@ export const OpenDesignApp: React.FC<{
                                 ? 'Run Stage 2 wireframe flow & state coverage review'
                                 : '执行「2 草图」交互流转与状态覆盖走查',
                               prompt: isEnNow
-                                ? 'Run a thorough wireframe architecture & UX flow critique of Stage 2 (Sketch): check for navigation dead-ends (screens missing back/exit/next transitions), missing empty/loading/error states, unclear primary CTA hierarchy, and missing P0 scope coverage from Stage 1. Submit actionable findings via run_design_review.'
-                                : '请对当前「2 草图」线框执行全面的信息架构与交互流转走查：重点排查交互死胡同（无返回/退出或断链节点）、缺失的空状态/加载/错误反馈、主次行动点层级模糊以及与「1 想法」核心功能的漏项，并使用 run_design_review 工具提交结构化可执行建议。',
+                                ? 'Run a thorough wireframe architecture & UX flow critique of Stage 2 (Sketch): check for navigation dead-ends (screens missing back/exit/next transitions), missing empty/loading/error states, unclear primary CTA hierarchy, mounted Brand Glossary & dataset column alignment, and missing P0 scope coverage from Stage 1. Submit actionable findings via run_design_review.'
+                                : '请对当前「2 草图」线框执行全面的信息架构与交互流转走查：重点排查交互死胡同（无返回/退出或断链节点）、缺失的空状态/加载/错误反馈、主次行动点层级模糊、品牌术语表与业务字段对齐度以及与「1 想法」核心功能的漏项，并使用 run_design_review 工具提交结构化可执行建议。',
                             }
                           : {
                               displayContent: isEnNow
                                 ? 'Run design system & craft critique'
                                 : '执行设计规范与质感走查',
                               prompt: isEnNow
-                                ? 'Run a thorough design system compliance, visual hierarchy, craft/anti-slop, accessibility, and usability critique across the prototype screens (include filePath per screen when multi-page, and submit findings via run_design_review).'
-                                : '请对当前原型项目执行全面的设计规范、信息层级、视觉质感、无障碍对比度、反模板化与可用性走查（如涉及多页请标注对应 filePath，并使用 run_design_review 工具提交审查项）。',
+                                ? 'Run a thorough design system compliance, team checklist & Brand Glossary audit, workspace res:// asset integrity, visual hierarchy, craft/anti-slop, accessibility, and usability critique across the prototype screens (include filePath per screen when multi-page, and submit findings via run_design_review).'
+                                : '请对当前原型项目执行全面的设计规范、团队走查清单与品牌术语表合规度、空间 res:// 资源引用完整性、信息层级、视觉质感、无障碍对比度、反模板化与可用性走查（如涉及多页请标注对应 filePath，并使用 run_design_review 工具提交审查项）。',
                             };
                     void runAgentStream(targetProj, {
                       stageOverride: targetStage,
                       displayContent: reviewPayload.displayContent,
                       prompt: reviewPayload.prompt,
+                      ...(isMultiPageProtoReview
+                        ? {
+                            contextRefs: [
+                              {
+                                id: `review-all-${Date.now()}`,
+                                kind: 'file',
+                                label: isEnNow ? 'All Screens' : '全部页面',
+                                value: '*',
+                              },
+                            ],
+                          }
+                        : {}),
                     });
                   })();
                 }}
