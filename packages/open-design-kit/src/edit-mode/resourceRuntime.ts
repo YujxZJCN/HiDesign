@@ -1133,19 +1133,23 @@ export function buildHiDesignAssetsRuntimeJs(
             if (!cJs.hasAttribute('height')) cJs.height = 360;
           }
           var ctxJs = cJs.getContext('2d');
+          var mountOpts = { autoplay: autoplay && !IS_STATIC, loop: shouldLoop, isStatic: IS_STATIC };
+          var runnableJs = trimmed.replace(/^\s*export\s+default\s+/, 'return ');
           var ret = (new Function(
             'canvas',
             'ctx',
             'container',
             'options',
-            'return (function(){\\n' + trimmed + '\\n})();'
-          ))(
-            cJs,
-            ctxJs,
-            box,
-            { autoplay: autoplay && !IS_STATIC, loop: shouldLoop, isStatic: IS_STATIC }
-          );
-          if (typeof ret === 'function') customCleanup = ret;
+            'return (function(){\\n' + runnableJs + '\\n})();'
+          ))(cJs, ctxJs, box, mountOpts);
+          if (typeof ret === 'function') {
+            if (ret.length >= 1) {
+              var innerRet = ret(cJs, ctxJs, box, mountOpts);
+              if (typeof innerRet === 'function') customCleanup = innerRet;
+            } else {
+              customCleanup = ret;
+            }
+          }
         } catch (e) {}
       });
       return function() {

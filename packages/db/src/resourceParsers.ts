@@ -1402,7 +1402,11 @@ export function parseMotionResource(rawText: string): {
     };
   }
 
-  if (/<canvas\b|requestAnimationFrame|getContext\(\s*['"]2d['"]\s*\)/i.test(trimmed)) {
+  if (
+    /<canvas\b|requestAnimationFrame|\bctx\s*\.\s*(?:clearRect|fillRect|strokeRect|beginPath|arc|ellipse|rect|moveTo|lineTo|bezierCurveTo|quadraticCurveTo|drawImage|fillText|strokeText|save|restore)\b|getContext\(\s*['"](?:2d|webgl2?)['"]\s*\)/i.test(
+      trimmed
+    )
+  ) {
     return {
       normalizedText: trimmed,
       mimeType: trimmed.startsWith('<') ? 'text/html' : 'application/javascript',

@@ -1040,9 +1040,11 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
   const [heroAtSearch, setHeroAtSearch] = useState('');
   const [heroAtActiveIndex, setHeroAtActiveIndex] = useState(0);
   const heroInlineAtTriggeredRef = useRef(false);
+  const heroInlineAtRangeRef = useRef<{ start: number; end: number } | null>(null);
   const heroComposerWrapRef = useRef<HTMLDivElement>(null);
   const heroAtPopoverRef = useRef<HTMLDivElement>(null);
   const heroAtTriggerRef = useRef<HTMLButtonElement>(null);
+  const heroAtSearchInputRef = useRef<HTMLInputElement>(null);
   const [heroImageError, setHeroImageError] = useState<string | null>(null);
   const placeholderIdxRef = useRef(0);
   const heroTextareaRef = useRef<HTMLTextAreaElement>(null);
@@ -1225,10 +1227,23 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
 
   const closeHeroAtPopover = useCallback(() => {
     heroInlineAtTriggeredRef.current = false;
+    heroInlineAtRangeRef.current = null;
     setHeroAtOpen(false);
     setHeroAtSearch('');
     setHeroAtActiveIndex(0);
   }, []);
+
+  useEffect(() => {
+    if (!heroAtOpen || heroInlineAtTriggeredRef.current) return;
+    if (typeof requestAnimationFrame !== 'function') {
+      heroAtSearchInputRef.current?.focus();
+      return;
+    }
+    const rafId = requestAnimationFrame(() => {
+      heroAtSearchInputRef.current?.focus();
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [heroAtOpen]);
 
   useEffect(() => {
     if (!heroAtOpen || typeof document === 'undefined') return;
@@ -1486,6 +1501,27 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
     });
   };
 
+  const detectHeroInlineAtToken = useCallback(
+    (value: string, selectionStart: number | null | undefined) => {
+      const caret =
+        typeof selectionStart === 'number' &&
+        selectionStart >= 0 &&
+        selectionStart <= value.length
+          ? selectionStart
+          : value.length;
+      const afterChar = value[caret];
+      if (afterChar && !/[\s，。！？、；：）),.;!?]/.test(afterChar)) {
+        return null;
+      }
+      const beforeCaret = value.slice(0, caret);
+      const m = beforeCaret.match(/(?:^|[\s，。！？、；：（(])@([^\s@]{0,36})$/);
+      if (!m) return null;
+      const query = m[1] || '';
+      return { query, start: caret - 1 - query.length, end: caret };
+    },
+    []
+  );
+
   const addHeroContextRef = useCallback(
     (ref: Omit<ContextChipRef, 'id'>) => {
       setHeroContextRefs((prev) => {
@@ -1505,18 +1541,59 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
       } else if (ref.kind === 'design-system' && !effectiveDsLocked) {
         setSelectedDs(ref.value, { lockSelection: false });
       }
+      let restoreCaret: number | null = null;
       if (heroInlineAtTriggeredRef.current) {
-        setPrompt((prev) =>
-          prev
+        const trackedRange = heroInlineAtRangeRef.current;
+        setPrompt((prev) => {
+          if (
+            trackedRange &&
+            trackedRange.start >= 0 &&
+            trackedRange.end >= trackedRange.start &&
+            trackedRange.end <= prev.length &&
+            prev[trackedRange.start] === '@'
+          ) {
+            let before = prev.slice(0, trackedRange.start);
+            let after = prev.slice(trackedRange.end);
+            if ((before === '' || /\s$/.test(before)) && /^\s/.test(after)) {
+              after = after.replace(/^\s+/, '');
+            } else if (/\s$/.test(before) && /^[，。！？、；：,.;!?]/.test(after)) {
+              before = before.replace(/\s+$/, '');
+            }
+            const combined = `${before}${after}`;
+            if (!after) {
+              const cleanedEnd = combined.replace(/\s+$/, (m) => (m.length > 0 ? ' ' : ''));
+              restoreCaret = cleanedEnd.length;
+              return cleanedEnd;
+            }
+            restoreCaret = before.length;
+            return combined;
+          }
+          const fallback = prev
             .replace(/@([^\s@]{0,36})$/, '')
-            .replace(/\s+$/, (m) => (m.length > 0 ? ' ' : ''))
-        );
+            .replace(/\s+$/, (m) => (m.length > 0 ? ' ' : ''));
+          restoreCaret = fallback.length;
+          return fallback;
+        });
       }
       heroInlineAtTriggeredRef.current = false;
+      heroInlineAtRangeRef.current = null;
       setHeroAtSearch('');
       setHeroAtOpen(false);
       setHeroAtActiveIndex(0);
-      heroTextareaRef.current?.focus();
+      const ta = heroTextareaRef.current;
+      if (ta) {
+        ta.focus();
+        if (restoreCaret !== null && typeof requestAnimationFrame === 'function') {
+          const targetPos = restoreCaret;
+          requestAnimationFrame(() => {
+            try {
+              ta.setSelectionRange(targetPos, targetPos);
+            } catch {
+              // ignore
+            }
+          });
+        }
+      }
     },
     [brandKits, effectiveDsLocked, setSelectedDs]
   );
@@ -2102,15 +2179,45 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
                     value={prompt}
                   onChange={(e) => {
                     const val = e.target.value;
+                    const token = detectHeroInlineAtToken(val, e.target.selectionStart);
                     setPrompt(val);
-                    const atMatch = val.match(/(?:^|[\s，。！？、；：（(])@([^\s@]{0,36})$/);
-                    if (atMatch) {
+                    if (token) {
                       heroInlineAtTriggeredRef.current = true;
-                      setHeroAtSearch(atMatch[1] || '');
+                      heroInlineAtRangeRef.current = { start: token.start, end: token.end };
+                      setHeroAtSearch(token.query);
                       setHeroAtActiveIndex(0);
                       setHeroAtOpen(true);
                     } else if (heroInlineAtTriggeredRef.current) {
                       closeHeroAtPopover();
+                    }
+                  }}
+                  onClick={(e) => {
+                    if (!heroInlineAtTriggeredRef.current) return;
+                    const ta = e.currentTarget;
+                    const token = detectHeroInlineAtToken(ta.value, ta.selectionStart);
+                    if (token) {
+                      heroInlineAtRangeRef.current = { start: token.start, end: token.end };
+                      setHeroAtSearch(token.query);
+                    } else {
+                      closeHeroAtPopover();
+                    }
+                  }}
+                  onKeyUp={(e) => {
+                    if (!heroInlineAtTriggeredRef.current) return;
+                    if (
+                      e.key === 'ArrowLeft' ||
+                      e.key === 'ArrowRight' ||
+                      e.key === 'Home' ||
+                      e.key === 'End'
+                    ) {
+                      const ta = e.currentTarget;
+                      const token = detectHeroInlineAtToken(ta.value, ta.selectionStart);
+                      if (token) {
+                        heroInlineAtRangeRef.current = { start: token.start, end: token.end };
+                        setHeroAtSearch(token.query);
+                      } else {
+                        closeHeroAtPopover();
+                      }
                     }
                   }}
                   onPaste={(e) => {
@@ -2186,6 +2293,7 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
                       onClick={() => {
                         if (!canWriteProject) return;
                         heroInlineAtTriggeredRef.current = false;
+                        heroInlineAtRangeRef.current = null;
                         setHeroAtActiveIndex(0);
                         setHeroAtOpen((prev) => {
                           if (prev) setHeroAtSearch('');
@@ -2389,6 +2497,7 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
                     <div className="relative">
                       <Search className="pointer-events-none absolute top-1/2 left-2 h-3 w-3 -translate-y-1/2 text-[#9b9991]" />
                       <input
+                        ref={heroAtSearchInputRef}
                         type="text"
                         data-hero-at-search="true"
                         value={heroAtSearch}

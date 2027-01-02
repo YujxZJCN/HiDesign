@@ -14,6 +14,7 @@ import {
   computeProjectResourceClosure,
   dehydrateBrandAssetDataUrlsForPrompt,
   dehydrateSandboxRuntimeDomHtml,
+  ensureEnglishExactCatalogLoaded,
   expandComponentResourceForCanvas,
   extractResourceLockCandidateUris,
   hasWorkspacePermission,
@@ -24,6 +25,7 @@ import {
   suggestClosestResourceUris,
   summarizeResourceTechSpecs,
   tokenizeHtmlColorsAgainstTokensCss,
+  translateUiText,
   WORKSPACE_RESOURCE_KINDS,
   WORKSPACE_ROLE_RANK,
   type ContextChipRef,
@@ -2083,14 +2085,73 @@ function toResourceActorContext(
   };
 }
 
-function normalizeSlugLookup(raw: string): string {
+function stripUriSchemeFromSlugHint(raw: string): string {
   return raw
     .trim()
+    .replace(/^res:\/\/[a-z0-9-]+\//i, '')
+    .replace(/^kit:\/\//i, '')
+    .trim();
+}
+
+function normalizeSlugLookup(raw: string): string {
+  return stripUriSchemeFromSlugHint(raw)
     .toLowerCase()
     .replace(/\.[a-z0-9]{2,14}$/i, '')
-    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 40);
+}
+
+async function localizeToolThrownError(err: unknown, locale?: UiLocale): Promise<string> {
+  const raw = err instanceof Error ? err.message : String(err);
+  if (locale === 'en') {
+    await ensureEnglishExactCatalogLoaded().catch(() => undefined);
+    return translateUiText(raw, 'en');
+  }
+  return raw;
+}
+
+function migratePromotedResourceUriInProject(
+  project: ProjectRecord,
+  oldUri: string,
+  newUri: string,
+  newSha256: string
+): void {
+  if (!oldUri || !newUri || oldUri === newUri) return;
+
+  if (Array.isArray(project.productGraph.boundResourceUris)) {
+    const nextBound = Array.from(
+      new Set(
+        project.productGraph.boundResourceUris.map((u) => (u === oldUri ? newUri : u))
+      )
+    );
+    project.productGraph.boundResourceUris = nextBound;
+  }
+
+  if (project.productGraph.tweaks.customFontDisplayUri === oldUri) {
+    project.productGraph.tweaks.customFontDisplayUri = newUri;
+  }
+  if (project.productGraph.tweaks.customFontBodyUri === oldUri) {
+    project.productGraph.tweaks.customFontBodyUri = newUri;
+  }
+
+  if (project.resourceLock && oldUri in project.resourceLock) {
+    const nextLock = { ...project.resourceLock };
+    delete nextLock[oldUri];
+    nextLock[newUri] = newSha256;
+    project.resourceLock = nextLock;
+  }
+
+  if (project.files) {
+    for (const [fp, html] of Object.entries(project.files)) {
+      if (typeof html === 'string' && html.includes(oldUri)) {
+        project.files[fp] = html.split(oldUri).join(newUri);
+      }
+    }
+  }
+  if (typeof project.sketchSceneJson === 'string' && project.sketchSceneJson.includes(oldUri)) {
+    project.sketchSceneJson = project.sketchSceneJson.split(oldUri).join(newUri);
+  }
 }
 
 function formatHintToMimeType(
@@ -2134,11 +2195,75 @@ const PRECIPITATE_VOID_TAGS = new Set([
   'wbr',
 ]);
 
+const HTML5_P_IMPLICIT_CLOSE_TAGS = new Set([
+  'address',
+  'article',
+  'aside',
+  'blockquote',
+  'details',
+  'div',
+  'dl',
+  'fieldset',
+  'figcaption',
+  'figure',
+  'footer',
+  'form',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'header',
+  'hgroup',
+  'hr',
+  'main',
+  'menu',
+  'nav',
+  'ol',
+  'p',
+  'pre',
+  'search',
+  'section',
+  'table',
+  'ul',
+]);
+
+const HTML5_TABLE_SECTION_TAGS = new Set(['thead', 'tbody', 'tfoot']);
+
+function shouldHtml5ImplicitlyCloseTopTag(topTag: string, nextOpenTag: string): boolean {
+  if (topTag === 'li' && nextOpenTag === 'li') return true;
+  if ((topTag === 'dt' || topTag === 'dd') && (nextOpenTag === 'dt' || nextOpenTag === 'dd')) {
+    return true;
+  }
+  if (topTag === 'p' && HTML5_P_IMPLICIT_CLOSE_TAGS.has(nextOpenTag)) return true;
+  if (topTag === 'option' && (nextOpenTag === 'option' || nextOpenTag === 'optgroup')) {
+    return true;
+  }
+  if (topTag === 'optgroup' && nextOpenTag === 'optgroup') return true;
+  if (
+    (topTag === 'td' || topTag === 'th') &&
+    (nextOpenTag === 'td' ||
+      nextOpenTag === 'th' ||
+      nextOpenTag === 'tr' ||
+      HTML5_TABLE_SECTION_TAGS.has(nextOpenTag))
+  ) {
+    return true;
+  }
+  if (topTag === 'tr' && (nextOpenTag === 'tr' || HTML5_TABLE_SECTION_TAGS.has(nextOpenTag))) {
+    return true;
+  }
+  if (HTML5_TABLE_SECTION_TAGS.has(topTag) && HTML5_TABLE_SECTION_TAGS.has(nextOpenTag)) {
+    return true;
+  }
+  return false;
+}
+
 function stripStampedOdIdsFromComponent(html: string): string {
   return html.replace(/\s+data-od-id\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
 }
 
-function extractHtmlSubtreeByOdIdOrElementId(
+export function extractHtmlSubtreeByOdIdOrElementId(
   rawHtml: string,
   rawTargetId: string
 ): string | null {
@@ -2156,58 +2281,122 @@ function extractHtmlSubtreeByOdIdOrElementId(
     return null;
   };
 
-  const openRe =
-    /<!--[\s\S]*?-->|<script\b(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?<\/script\s*>|<style\b(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?<\/style\s*>|<([a-zA-Z][a-zA-Z0-9:-]*)(\s(?:[^>"']|"[^"]*"|'[^']*')*)?\s*(\/?)>/gi;
+  const tokenRe =
+    /<!--[\s\S]*?-->|<script\b(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?<\/script\s*>|<style\b(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?<\/style\s*>|<(\/?)([a-zA-Z][a-zA-Z0-9:-]*)(\s(?:[^>"']|"[^"]*"|'[^']*')*)?\s*(\/?)>/gi;
+
+  const ancestorStack: string[] = [];
   let found: {
     tagLower: string;
     openStart: number;
     openEnd: number;
     isVoid: boolean;
   } | null = null;
+
   let m: RegExpExecArray | null;
-  while ((m = openRe.exec(rawHtml)) !== null) {
-    const tag = m[1];
+  while ((m = tokenRe.exec(rawHtml)) !== null) {
+    const tag = m[2];
     if (!tag) continue;
-    const attrs = m[2] || '';
+    const isClose = m[1] === '/';
+    const tagLower = tag.toLowerCase();
+    const selfClose = m[4] === '/' || PRECIPITATE_VOID_TAGS.has(tagLower);
+
+    if (isClose) {
+      if (!PRECIPITATE_VOID_TAGS.has(tagLower)) {
+        const idx = ancestorStack.lastIndexOf(tagLower);
+        if (idx >= 0) ancestorStack.length = idx;
+      }
+      continue;
+    }
+
+    while (
+      ancestorStack.length > 0 &&
+      shouldHtml5ImplicitlyCloseTopTag(ancestorStack[ancestorStack.length - 1]!, tagLower)
+    ) {
+      ancestorStack.pop();
+    }
+
+    const attrs = m[3] || '';
     const odId = readAttr(attrs, 'data-od-id');
     const htmlId = readAttr(attrs, 'id');
     if (odId === target || htmlId === target) {
-      const tagLower = tag.toLowerCase();
       found = {
         tagLower,
         openStart: m.index,
         openEnd: m.index + m[0].length,
-        isVoid: m[3] === '/' || PRECIPITATE_VOID_TAGS.has(tagLower),
+        isVoid: selfClose,
       };
       break;
     }
+
+    if (!selfClose) {
+      ancestorStack.push(tagLower);
+    }
   }
+
   if (!found) return null;
   if (found.isVoid) {
     return rawHtml.slice(found.openStart, found.openEnd);
   }
 
-  const scanRe =
-    /<!--[\s\S]*?-->|<script\b(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?<\/script\s*>|<style\b(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?<\/style\s*>|<(\/?)([a-zA-Z][a-zA-Z0-9:-]*)(\s(?:[^>"']|"[^"]*"|'[^']*')*)?\s*(\/?)>/gi;
-  scanRe.lastIndex = found.openEnd;
-  let depth = 1;
+  const stack: string[] = [found.tagLower];
   let sm: RegExpExecArray | null;
-  while ((sm = scanRe.exec(rawHtml)) !== null) {
+  while ((sm = tokenRe.exec(rawHtml)) !== null) {
     const tag = sm[2];
     if (!tag) continue;
     const isClose = sm[1] === '/';
-    const selfClose = sm[4] === '/' || PRECIPITATE_VOID_TAGS.has(tag.toLowerCase());
-    if (tag.toLowerCase() !== found.tagLower) continue;
-    if (!isClose && !selfClose) {
-      depth += 1;
-    } else if (isClose) {
-      depth -= 1;
-      if (depth === 0) {
+    const tagLower = tag.toLowerCase();
+    const selfClose = sm[4] === '/' || PRECIPITATE_VOID_TAGS.has(tagLower);
+
+    if (!isClose) {
+      while (
+        stack.length > 0 &&
+        shouldHtml5ImplicitlyCloseTopTag(stack[stack.length - 1]!, tagLower)
+      ) {
+        stack.pop();
+      }
+      if (stack.length === 0) {
+        return `${rawHtml.slice(found.openStart, sm.index).trimEnd()}</${found.tagLower}>`;
+      }
+      if (!selfClose) {
+        stack.push(tagLower);
+      }
+      continue;
+    }
+
+    if (PRECIPITATE_VOID_TAGS.has(tagLower)) continue;
+    const matchIdx = stack.lastIndexOf(tagLower);
+    if (matchIdx === 0) {
+      if (stack.length === 1) {
         return rawHtml.slice(found.openStart, sm.index + sm[0].length);
       }
+      const unclosedTail = stack
+        .slice(1)
+        .reverse()
+        .map((t) => `</${t}>`)
+        .join('');
+      return `${rawHtml.slice(found.openStart, sm.index)}${unclosedTail}${sm[0]}`;
+    }
+    if (matchIdx > 0) {
+      stack.length = matchIdx;
+      continue;
+    }
+    // Closing tag matches an outer ancestor enclosing the target element -> close remaining open tags cleanly
+    if (ancestorStack.includes(tagLower)) {
+      const closingTail = stack
+        .slice()
+        .reverse()
+        .map((t) => `</${t}>`)
+        .join('');
+      return `${rawHtml.slice(found.openStart, sm.index).trimEnd()}${closingTail}`;
     }
   }
-  return rawHtml.slice(found.openStart);
+
+  const eofTail = stack
+    .slice()
+    .reverse()
+    .map((t) => `</${t}>`)
+    .join('');
+  return `${rawHtml.slice(found.openStart).trimEnd()}${eofTail}`;
 }
 
 function extractPrimaryBodyMarkupForComponent(rawHtml: string): string {
@@ -2284,6 +2473,7 @@ export async function executeSaveWorkspaceResourceTool(opts: {
   selectedSketchElementIds?: readonly string[];
   brandAssets?: readonly WorkspaceBrandAssetRecord[];
   actor?: ResourceActorContext | VersionActorInfo;
+  locale?: UiLocale;
   resolveActiveDesignSystem?: () => DesignSystemCatalogItem | null | undefined;
   resolveTokensCss?: (designSystemSlug?: string) => Promise<string | undefined> | string | undefined;
   onResourceSaved?: (saved: WorkspaceResourceRecord, isUpdate: boolean) => void;
@@ -2297,6 +2487,7 @@ export async function executeSaveWorkspaceResourceTool(opts: {
     selectedSketchElementIds,
     brandAssets = [],
     actor,
+    locale,
     resolveActiveDesignSystem,
     resolveTokensCss,
     onResourceSaved,
@@ -2589,6 +2780,13 @@ export async function executeSaveWorkspaceResourceTool(opts: {
         error: `Target resource "${existingMatch.uri}" has kind "${existingMatch.kind}" and cannot be overwritten as kind "${kind}".`,
       };
     }
+    if (args.scope === 'project' && !existingMatch.projectId) {
+      return {
+        ok: false,
+        code: 'SCOPE_MISMATCH',
+        error: `Target resource "${existingMatch.uri}" is a shared workspace-scoped resource and cannot be overwritten under scope="project". Omit updateExistingUriOrId to save a project-scoped variant, or set scope="workspace" to update the shared resource.`,
+      };
+    }
   } else if (args.overwriteBySlug && args.slugHint?.trim()) {
     const cleanSlug = normalizeSlugLookup(args.slugHint);
     if (cleanSlug) {
@@ -2628,10 +2826,14 @@ export async function executeSaveWorkspaceResourceTool(opts: {
     kind === 'vector' && typeof args.darkVariantSvg === 'string' && args.darkVariantSvg.trim()
       ? Buffer.from(args.darkVariantSvg.trim(), 'utf8')
       : undefined;
+  const cleanSlugHintArg = args.slugHint?.trim()
+    ? stripUriSchemeFromSlugHint(args.slugHint)
+    : undefined;
 
   // 5. Persist into Content-Addressed Storage + DB
   let savedResource: WorkspaceResourceRecord;
   const isUpdate = Boolean(existingMatch);
+  const prevExistingUri = existingMatch?.uri;
   try {
     if (existingMatch) {
       savedResource = await updateWorkspaceResource({
@@ -2657,7 +2859,7 @@ export async function executeSaveWorkspaceResourceTool(opts: {
         projectId: targetProjectId,
         kind,
         name: cleanName,
-        ...(args.slugHint?.trim() ? { slugHint: args.slugHint.trim() } : {}),
+        ...(cleanSlugHintArg ? { slugHint: cleanSlugHintArg } : {}),
         ...(textContent !== undefined ? { textContent } : {}),
         ...(dataUrl !== undefined ? { dataUrl } : {}),
         ...(mimeTypeHint ? { mimeTypeHint } : {}),
@@ -2668,13 +2870,23 @@ export async function executeSaveWorkspaceResourceTool(opts: {
       });
     }
   } catch (err) {
+    const localizedMsg = await localizeToolThrownError(err, locale);
     if (err instanceof ResourceActionError) {
-      return { ok: false, code: err.code, error: err.message };
+      return { ok: false, code: err.code, error: localizedMsg };
     }
     return {
       ok: false,
-      error: err instanceof Error ? err.message : String(err),
+      error: localizedMsg,
     };
+  }
+
+  if (prevExistingUri && prevExistingUri !== savedResource.uri) {
+    migratePromotedResourceUriInProject(
+      project,
+      prevExistingUri,
+      savedResource.uri,
+      savedResource.sha256
+    );
   }
 
   // 6. Synchronously update caller in-memory workspaceResources & optionally bind to active project
@@ -2718,7 +2930,11 @@ export async function executeSaveWorkspaceResourceTool(opts: {
 
   let expandedHtml: string | undefined;
   if (savedResource.kind === 'component') {
-    const compHtml = textContent || savedResource.inlinePreviewText || '';
+    let compHtml = savedResource.inlinePreviewText || '';
+    if (!compHtml) {
+      const casBlob = await getCasBlobBuffer(savedResource.sha256).catch(() => null);
+      compHtml = casBlob ? casBlob.buffer.toString('utf8') : textContent || '';
+    }
     if (compHtml) {
       expandedHtml = expandComponentResourceForCanvas(savedResource, compHtml);
     }
@@ -2783,6 +2999,7 @@ export async function executeSaveBrandKitTool(opts: {
   brandKits: readonly WorkspaceBrandKitRecord[];
   stage?: StageMode;
   actor?: ResourceActorContext | VersionActorInfo;
+  locale?: UiLocale;
   availableDesignSystems?: readonly DesignSystemCatalogItem[];
   resolveActiveDesignSystem?: () => DesignSystemCatalogItem | null | undefined;
   onSwitchDesignSystemSlug?: (nextDsSlug: string) => void;
@@ -2797,6 +3014,7 @@ export async function executeSaveBrandKitTool(opts: {
     project,
     stage = 'prototype',
     actor,
+    locale,
     availableDesignSystems,
     resolveActiveDesignSystem,
     onSwitchDesignSystemSlug,
@@ -2976,6 +3194,7 @@ export async function executeSaveBrandKitTool(opts: {
 
       // Promote L1 project-temp resources to L2 workspace shared so the Brand Kit works across all workspace projects
       if (targetRes.projectId) {
+        const oldUri = targetRes.uri;
         try {
           const promoted = await updateWorkspaceResource({
             id: targetRes.id,
@@ -2983,10 +3202,22 @@ export async function executeSaveBrandKitTool(opts: {
             promoteToWorkspace: true,
             actor: actorCtx,
           });
+          if (promoted.uri !== oldUri) {
+            migratePromotedResourceUriInProject(
+              project,
+              oldUri,
+              promoted.uri,
+              promoted.sha256
+            );
+          }
           targetRes = promoted;
           promotedResources.push(promoted);
-        } catch {
-          // Keep as-is if promotion fails
+        } catch (promErr) {
+          const reason = await localizeToolThrownError(promErr, locale);
+          warnings.push(
+            `Project-scoped resource "${targetRes.uri}" ("${targetRes.name}") could not be promoted to workspace scope (${reason}) and was omitted from the shared Workspace Brand Kit.`
+          );
+          continue;
         }
       }
       resolvedUris.push(targetRes.uri);
@@ -2998,13 +3229,16 @@ export async function executeSaveBrandKitTool(opts: {
 
   // 5. Persist Workspace Brand Kit
   const isUpdate = Boolean(existingKit);
+  const cleanKitSlugHint = args.slugHint?.trim()
+    ? stripUriSchemeFromSlugHint(args.slugHint)
+    : undefined;
   let savedKit: WorkspaceBrandKitRecord;
   try {
     savedKit = await upsertWorkspaceBrandKit({
       ...(existingKit ? { id: existingKit.id } : {}),
       workspaceId,
       name: cleanName,
-      ...(args.slugHint?.trim() ? { slugHint: args.slugHint.trim() } : {}),
+      ...(cleanKitSlugHint ? { slugHint: cleanKitSlugHint } : {}),
       ...(args.description !== undefined ? { description: args.description } : {}),
       ...(resolvedDsSlug !== undefined ? { designSystemSlug: resolvedDsSlug } : {}),
       resourceUris: resolvedUris,
@@ -3016,12 +3250,13 @@ export async function executeSaveBrandKitTool(opts: {
       actor: actorCtx,
     });
   } catch (err) {
+    const localizedMsg = await localizeToolThrownError(err, locale);
     if (err instanceof ResourceActionError) {
-      return { ok: false, code: err.code, error: err.message };
+      return { ok: false, code: err.code, error: localizedMsg };
     }
     return {
       ok: false,
-      error: err instanceof Error ? err.message : String(err),
+      error: localizedMsg,
     };
   }
 

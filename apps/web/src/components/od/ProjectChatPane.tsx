@@ -1166,6 +1166,7 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
   const [atSearch, setAtSearch] = useState('');
   const [atActiveIndex, setAtActiveIndex] = useState(0);
   const inlineAtTriggeredRef = useRef(false);
+  const inlineAtRangeRef = useRef<{ start: number; end: number } | null>(null);
   const [modelOpen, setModelOpen] = useState(false);
   const [stageFilter, setStageFilter] = useState<'all' | 'current'>('all');
   const [attachments, setAttachments] = useState<ReferenceImageAttachment[]>([]);
@@ -1199,6 +1200,7 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
   const composerRef = useRef<HTMLDivElement>(null);
   const atPopoverRef = useRef<HTMLDivElement>(null);
   const atTriggerRef = useRef<HTMLButtonElement>(null);
+  const atSearchInputRef = useRef<HTMLInputElement>(null);
   const composerTextareaRef = useRef<HTMLTextAreaElement>(null);
   const headerRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -1614,10 +1616,24 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
 
   const closeAtPopover = useCallback(() => {
     inlineAtTriggeredRef.current = false;
+    inlineAtRangeRef.current = null;
     setAtSearch('');
     setAtOpen(false);
     setAtActiveIndex(0);
   }, []);
+
+  // When @ popover is opened via the toolbar @ button (not inline typing in textarea), focus its search input immediately so ArrowDown/Enter/Tab/typing work without an extra click
+  useEffect(() => {
+    if (!atOpen || inlineAtTriggeredRef.current) return;
+    if (typeof requestAnimationFrame !== 'function') {
+      atSearchInputRef.current?.focus();
+      return;
+    }
+    const rafId = requestAnimationFrame(() => {
+      atSearchInputRef.current?.focus();
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [atOpen]);
 
   // Dismiss inline popovers on Escape, outside pointer/mouse click, or iframe focus transfer
   useEffect(() => {
@@ -1839,19 +1855,85 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
     }
   };
 
+  const detectInlineAtToken = useCallback(
+    (value: string, selectionStart: number | null | undefined) => {
+      const caret =
+        typeof selectionStart === 'number' &&
+        selectionStart >= 0 &&
+        selectionStart <= value.length
+          ? selectionStart
+          : value.length;
+      const afterChar = value[caret];
+      if (afterChar && !/[\s，。！？、；：）),.;!?]/.test(afterChar)) {
+        return null;
+      }
+      const beforeCaret = value.slice(0, caret);
+      const m = beforeCaret.match(/(?:^|[\s，。！？、；：（(])@([^\s@]{0,36})$/);
+      if (!m) return null;
+      const query = m[1] || '';
+      return { query, start: caret - 1 - query.length, end: caret };
+    },
+    []
+  );
+
   const addContextRef = useCallback((ref: Omit<ContextChipRef, 'id'>) => {
     setContextRefs((prev) => {
       if (prev.some((c) => c.kind === ref.kind && c.value === ref.value)) return prev;
       return [...prev, { ...ref, id: `ctx-${Date.now()}-${Math.random().toString(36).slice(2, 5)}` }];
     });
+    let restoreCaret: number | null = null;
     if (inlineAtTriggeredRef.current) {
-      setInput((prev) => prev.replace(/@([^\s@]{0,36})$/, '').replace(/\s+$/, (m) => (m.length > 0 ? ' ' : '')));
+      const trackedRange = inlineAtRangeRef.current;
+      setInput((prev) => {
+        if (
+          trackedRange &&
+          trackedRange.start >= 0 &&
+          trackedRange.end >= trackedRange.start &&
+          trackedRange.end <= prev.length &&
+          prev[trackedRange.start] === '@'
+        ) {
+          let before = prev.slice(0, trackedRange.start);
+          let after = prev.slice(trackedRange.end);
+          if ((before === '' || /\s$/.test(before)) && /^\s/.test(after)) {
+            after = after.replace(/^\s+/, '');
+          } else if (/\s$/.test(before) && /^[，。！？、；：,.;!?]/.test(after)) {
+            before = before.replace(/\s+$/, '');
+          }
+          const combined = `${before}${after}`;
+          if (!after) {
+            const cleanedEnd = combined.replace(/\s+$/, (m) => (m.length > 0 ? ' ' : ''));
+            restoreCaret = cleanedEnd.length;
+            return cleanedEnd;
+          }
+          restoreCaret = before.length;
+          return combined;
+        }
+        const fallback = prev
+          .replace(/@([^\s@]{0,36})$/, '')
+          .replace(/\s+$/, (m) => (m.length > 0 ? ' ' : ''));
+        restoreCaret = fallback.length;
+        return fallback;
+      });
     }
     inlineAtTriggeredRef.current = false;
+    inlineAtRangeRef.current = null;
     setAtSearch('');
     setAtOpen(false);
     setAtActiveIndex(0);
-    composerTextareaRef.current?.focus();
+    const ta = composerTextareaRef.current;
+    if (ta) {
+      ta.focus();
+      if (restoreCaret !== null && typeof requestAnimationFrame === 'function') {
+        const targetPos = restoreCaret;
+        requestAnimationFrame(() => {
+          try {
+            ta.setSelectionRange(targetPos, targetPos);
+          } catch {
+            // ignore
+          }
+        });
+      }
+    }
   }, []);
 
   const atPopoverModel = useMemo(() => {
@@ -2836,6 +2918,7 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
               <div className="relative">
                 <Search className="pointer-events-none absolute top-1/2 left-2 h-3 w-3 -translate-y-1/2 text-[#9b9991]" />
                 <input
+                  ref={atSearchInputRef}
                   type="text"
                   data-chat-at-search="true"
                   value={atSearch}
@@ -3430,16 +3513,46 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
             value={input}
             onChange={(e) => {
               const val = e.target.value;
+              const token = detectInlineAtToken(val, e.target.selectionStart);
               setInput(val);
-              const atMatch = val.match(/(?:^|[\s，。！？、；：（(])@([^\s@]{0,36})$/);
-              if (atMatch) {
+              if (token) {
                 inlineAtTriggeredRef.current = true;
+                inlineAtRangeRef.current = { start: token.start, end: token.end };
                 setModelOpen(false);
-                setAtSearch(atMatch[1] || '');
+                setAtSearch(token.query);
                 setAtActiveIndex(0);
                 setAtOpen(true);
               } else if (inlineAtTriggeredRef.current) {
                 closeAtPopover();
+              }
+            }}
+            onClick={(e) => {
+              if (!inlineAtTriggeredRef.current) return;
+              const ta = e.currentTarget;
+              const token = detectInlineAtToken(ta.value, ta.selectionStart);
+              if (token) {
+                inlineAtRangeRef.current = { start: token.start, end: token.end };
+                setAtSearch(token.query);
+              } else {
+                closeAtPopover();
+              }
+            }}
+            onKeyUp={(e) => {
+              if (!inlineAtTriggeredRef.current) return;
+              if (
+                e.key === 'ArrowLeft' ||
+                e.key === 'ArrowRight' ||
+                e.key === 'Home' ||
+                e.key === 'End'
+              ) {
+                const ta = e.currentTarget;
+                const token = detectInlineAtToken(ta.value, ta.selectionStart);
+                if (token) {
+                  inlineAtRangeRef.current = { start: token.start, end: token.end };
+                  setAtSearch(token.query);
+                } else {
+                  closeAtPopover();
+                }
               }
             }}
             onPaste={handlePaste}
@@ -3509,6 +3622,7 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
                 onClick={() => {
                   setModelOpen(false);
                   inlineAtTriggeredRef.current = false;
+                  inlineAtRangeRef.current = null;
                   setAtActiveIndex(0);
                   setAtOpen((v) => {
                     if (v) setAtSearch('');

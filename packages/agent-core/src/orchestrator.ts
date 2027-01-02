@@ -7895,18 +7895,22 @@ export async function streamCloudDesignAgent(
                     selectedSketchElementIds: request.selectedSketchElementIds,
                     brandAssets: workspaceBrandAssets,
                     actor: effectiveActor,
+                    locale: runLocale,
                     resolveActiveDesignSystem: resolveCurrentActiveDesignSystemItem,
                     resolveTokensCss: async (targetDsSlug) => {
                       const slugToLoad =
                         (targetDsSlug || '').trim() || next.productGraph.designSystemSlug;
-                      if (slugToLoad === dsBundle.slug && dsBundle.tokensCss) {
-                        return dsBundle.tokensCss;
-                      }
                       const loaded = await loadDesignSystemBundle(
                         slugToLoad,
                         next.workspaceId
                       ).catch(() => null);
-                      return loaded?.tokensCss;
+                      if (loaded?.tokensCss) {
+                        return loaded.tokensCss;
+                      }
+                      if (slugToLoad === dsBundle.slug && dsBundle.tokensCss) {
+                        return dsBundle.tokensCss;
+                      }
+                      return undefined;
                     },
                     onResourceSaved: (saved, isUpdate) => {
                       resourcesMutatedThisRun = true;
@@ -7971,6 +7975,7 @@ export async function streamCloudDesignAgent(
                     brandKits: workspaceBrandKits,
                     stage,
                     actor: effectiveActor,
+                    locale: runLocale,
                     availableDesignSystems: activeCatalog?.designSystems,
                     resolveActiveDesignSystem: resolveCurrentActiveDesignSystemItem,
                     onSwitchDesignSystemSlug: (nextDsSlug) => {
@@ -8003,6 +8008,11 @@ export async function streamCloudDesignAgent(
                           if (!workspaceResources.some((r) => r.id === pr.id)) {
                             workspaceResources.unshift(pr);
                           }
+                          emit({
+                            type: 'resources_update',
+                            action: 'resource_updated',
+                            resource: pr,
+                          });
                         }
                       }
                       workspaceBrandKits = [

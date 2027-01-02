@@ -32,6 +32,7 @@ import {
   executeInspectResourceTool,
   executeSaveBrandKitTool,
   executeSaveWorkspaceResourceTool,
+  extractHtmlSubtreeByOdIdOrElementId,
   findHeadlessBrowserBinary,
   getAllowedToolsForStage,
   getStreamingToolStartLabel,
@@ -168,6 +169,15 @@ test('Flat Codex-rmcp Zod Schemas, Cross-Stage Tool Gating, Model Routing & Loca
     isPureConversationalQaPrompt('Could you save this glossary and assemble a Brand Kit?'),
     false
   );
+  assert.equal(
+    isPureConversationalQaPrompt('Can you author a brand glossary for our tea brand?'),
+    false
+  );
+  assert.equal(
+    isPureConversationalQaPrompt('Can we bundle these assets into a Brand Kit?'),
+    false
+  );
+  assert.equal(isPureConversationalQaPrompt('能不能编写一份茶饮品牌术语表？'), false);
   // Genuine read-only conceptual Q&A still routes to fast Q&A
   assert.equal(isPureConversationalQaPrompt('为什么移动端正文行高需要比标题更大？'), true);
 
@@ -663,6 +673,95 @@ test('Authoring & Precipitating All Resource Kinds (Glossary, Checklist, Skill, 
       availableDesignSystems: [customDs],
     });
     assert.equal(unknownDsKitErr.ok, false);
+
+    // 9. HTML5 stack-aware sourceOdId subtree extraction (unclosed optional sibling <li>/<p> & unclosed inner <div> bounded by ancestor </section>)
+    assert.equal(
+      extractHtmlSubtreeByOdIdOrElementId(
+        '<ul><li data-od-id="item-1">Tea 1<li data-od-id="item-2">Tea 2</ul><footer>Footer</footer>',
+        'item-1'
+      ),
+      '<li data-od-id="item-1">Tea 1</li>',
+      'HTML5 optional-closing sibling <li> must close cleanly without swallowing sibling or footer'
+    );
+    assert.equal(
+      extractHtmlSubtreeByOdIdOrElementId(
+        '<article><p data-od-id="intro">Brewed fresh<div>Next block</div></article>',
+        'intro'
+      ),
+      '<p data-od-id="intro">Brewed fresh</p>',
+      'HTML5 <p> implicitly closed by <div> must close cleanly'
+    );
+    assert.equal(
+      extractHtmlSubtreeByOdIdOrElementId(
+        '<section><div data-od-id="card"><div class="inner">Title</section><footer>Footer</footer>',
+        'card'
+      ),
+      '<div data-od-id="card"><div class="inner">Title</div></div>',
+      'Unclosed inner <div> bounded by ancestor </section> must auto-close without leaking <footer>'
+    );
+
+    // 10. Direct ctx.* Canvas 2D motion (without explicit getContext("2d") or requestAnimationFrame) + L1->L2 promotion URI collision migration!
+    const ctxOnlyMotion = await callSaveRes({
+      kind: 'motion',
+      name: 'Direct Ctx Tea Badge Motion',
+      slugHint: 'tea-ctx-badge',
+      format: 'javascript',
+      content: `export default function(canvas, ctx) { if (ctx) { ctx.clearRect(0, 0, 24, 24); ctx.fillRect(2, 2, 20, 20); } }`,
+    });
+    assert.equal(ctxOnlyMotion.ok, true);
+
+    // Create an L1 project-scoped vector colliding with shared L2 res://vector/tea-seal-logo, bind & reference it in index.html, then promote via Brand Kit!
+    const collidingL1Logo = await callSaveRes({
+      kind: 'vector',
+      name: '项目定制印章变体',
+      slugHint: 'tea-seal-logo',
+      scope: 'project',
+      content:
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 24"><rect width="64" height="24" fill="#2B5B44"/></svg>',
+    });
+    assert.equal(collidingL1Logo.ok, true);
+    if (collidingL1Logo.ok) {
+      assert.equal(collidingL1Logo.uri, 'res://vector/tea-seal-logo');
+      assert.equal(collidingL1Logo.resource.scope, 'project');
+      project.files['orders.html'] =
+        '<!doctype html><html><body><img src="res://vector/tea-seal-logo" alt="seal"></body></html>';
+
+      const collisionKit = await executeSaveBrandKitTool({
+        args: {
+          name: '碰撞迁移验证套装',
+          slugHint: 'tea-collision-kit',
+          designSystemSlug: customDs.slug,
+          resourceUris: [collidingL1Logo.resource.id],
+          bindToProject: true,
+        },
+        project,
+        resources,
+        brandKits,
+        availableDesignSystems: [customDs],
+      });
+      assert.equal(collisionKit.ok, true);
+      if (collisionKit.ok) {
+        const promotedUri = collisionKit.brandKit.resourceUris[0]!;
+        assert.notEqual(
+          promotedUri,
+          'res://vector/tea-seal-logo',
+          'Promoted L1 resource colliding with L2 URI must receive a distinct suffixed L2 URI'
+        );
+        assert.ok(
+          project.productGraph.boundResourceUris?.includes(promotedUri),
+          'Project boundResourceUris must migrate to the promoted collision-safe URI'
+        );
+        assert.ok(
+          project.resourceLock?.[promotedUri],
+          'Project resourceLock must migrate to the promoted collision-safe URI'
+        );
+        assert.match(
+          project.files['orders.html'] || '',
+          new RegExp(promotedUri.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')),
+          'Project HTML screen referencing promoted L1 resource must migrate to new L2 URI'
+        );
+      }
+    }
   });
 });
 
@@ -953,14 +1052,76 @@ test('Strict RBAC & Official-Lock Governance (Viewer Forbidden, Editor Blocked f
         mcpDatasetPayload.resource.sha256
       );
 
-      // Editor PAT attempting to overwrite HQ Official Locked Glossary via /api/mcp must fail!
+      // Editor PAT attempting to overwrite HQ Official Locked Glossary via /api/mcp (even using underscore slugHint!) must fail with zero-CJK localized English error!
       const mcpTamperOfficial = await callMcpPush(editorPat.token, {
         kind: 'glossary',
         name: 'Tampered via MCP',
-        slugHint: 'hq-official-glossary',
+        slugHint: 'hq_official_glossary',
         content: `- bad: term`,
       });
       assert.equal(mcpTamperOfficial.result.isError, true);
+      assertZeroCjk(
+        'MCP officialLocked error (en)',
+        String(mcpTamperOfficial.result.content?.[0]?.text || '')
+      );
+
+      // Editor attempting overwriteBySlug with underscore slugHint ("hq_official_glossary") in chat tool MUST ALSO hit OFFICIAL_LOCKED (never bypass slug lookup)!
+      const editorUnderscoreBypassAttempt = await executeSaveWorkspaceResourceTool({
+        args: {
+          kind: 'glossary',
+          name: 'Underscore Bypass Attempt',
+          slugHint: 'hq_official_glossary',
+          overwriteBySlug: true,
+          content: '- tampered: bad',
+        },
+        project,
+        resources,
+        brandKits,
+        locale: 'en',
+        actor: { userId: editor.user.id, userName: editor.user.name, role: 'editor' },
+      });
+      assert.equal(editorUnderscoreBypassAttempt.ok, false);
+      if (!editorUnderscoreBypassAttempt.ok) {
+        assert.equal(editorUnderscoreBypassAttempt.code, 'OFFICIAL_LOCKED');
+        assertZeroCjk(
+          'editorUnderscoreBypassAttempt.error',
+          editorUnderscoreBypassAttempt.error.replace(/总部官方术语表/g, 'HQ Glossary')
+        );
+      }
+
+      // Cross-scope protection: passing scope="project" with updateExistingUriOrId pointing to a shared workspace L2 resource must reject with SCOPE_MISMATCH!
+      const crossScopeAttempt = await executeSaveWorkspaceResourceTool({
+        args: {
+          kind: 'checklist',
+          name: 'Cross Scope Overwrite Attempt',
+          scope: 'project',
+          updateExistingUriOrId: 'res://checklist/editor-checklist',
+          content: '- [ ] Should not mutate shared workspace checklist',
+        },
+        project,
+        resources,
+        brandKits,
+        locale: 'en',
+        actor: { userId: editor.user.id, userName: editor.user.name, role: 'editor' },
+      });
+      assert.equal(crossScopeAttempt.ok, false);
+      if (!crossScopeAttempt.ok) {
+        assert.equal(crossScopeAttempt.code, 'SCOPE_MISMATCH');
+      }
+
+      // Idempotent /api/mcp update when slugHint contains underscores & file extension ("ide_tea_menu.csv") must update v2 in-place!
+      const mcpDatasetUpdateV2 = await callMcpPush(editorPat.token, {
+        kind: 'dataset',
+        format: 'csv',
+        name: 'IDE Pushed Tea Menu v2',
+        slugHint: 'ide_tea_menu.csv',
+        content: `id,drink,price\n1,Longjing Milk Tea,19\n2,Dahongpao Cold Brew,21\n3,Osmanthus Oolong,20`,
+      });
+      const mcpDatasetV2Payload = JSON.parse(mcpDatasetUpdateV2.result.content[0].text);
+      assert.equal(mcpDatasetV2Payload.ok, true);
+      assert.equal(mcpDatasetV2Payload.action, 'updated');
+      assert.equal(mcpDatasetV2Payload.resource.uri, 'res://dataset/ide-tea-menu');
+      assert.equal(mcpDatasetV2Payload.resource.version, 2);
 
       // Owner PAT CAN update HQ Official Locked Glossary to v2 via /api/mcp!
       const mcpOwnerUpdate = await callMcpPush(ownerPat.token, {
@@ -1343,6 +1504,133 @@ test('Same-Turn Multi-Step Cloud Agent Continuity (Author Vector + Dataset + Glo
         assertZeroCjk(`${ev.type}(${ev.step.name}).label`, ev.step.label);
       }
     }
+
+    // 5. Same-turn Stage 1 update_design_system -> save_workspace_resource(kind="component") MUST tokenize against freshly updated tokens.css!
+    const customIdeaDs = await createCustomDesignSystem(
+      {
+        name: 'TeaHouse Dynamic Tokens',
+        slugHint: 'teahouse-dyn-ds',
+        bgColor: '#FAF9F6',
+        surfaceColor: '#FFFFFF',
+        inkColor: '#181715',
+        accentColor: '#114433',
+        radiusPx: 8,
+      },
+      wsId
+    );
+    const ideaProj = await createNewProject('TeaHouse DS Turn', 'Dynamic token test', {
+      workspaceId: wsId,
+      designSystemSlug: customIdeaDs.slug,
+    });
+    let ideaStep = 0;
+    let savedCompToolRes: Record<string, any> | undefined;
+    const ideaMockModel = new MockLanguageModelV1({
+      doStream: async (callOpts) => {
+        ideaStep += 1;
+        for (const msg of callOpts.prompt) {
+          if (msg.role === 'tool') {
+            for (const part of msg.content) {
+              if (
+                part.type === 'tool-result' &&
+                part.result &&
+                typeof part.result === 'object' &&
+                (part.result as any).uri === 'res://component/dyn-accent-cta'
+              ) {
+                savedCompToolRes = part.result as Record<string, any>;
+              }
+            }
+          }
+        }
+        if (ideaStep === 1) {
+          return {
+            stream: simulateReadableStream({
+              chunks: [
+                {
+                  type: 'tool-call',
+                  toolCallType: 'function',
+                  toolCallId: 'tc-upd-ds',
+                  toolName: 'update_design_system',
+                  args: JSON.stringify({
+                    slug: customIdeaDs.slug,
+                    accentColor: '#8A3B12',
+                  }),
+                },
+                {
+                  type: 'finish',
+                  finishReason: 'tool-calls',
+                  usage: { promptTokens: 40, completionTokens: 20 },
+                },
+              ],
+            }),
+            rawCall: { rawPrompt: null, rawSettings: {} },
+          };
+        }
+        if (ideaStep === 2) {
+          return {
+            stream: simulateReadableStream({
+              chunks: [
+                {
+                  type: 'tool-call',
+                  toolCallType: 'function',
+                  toolCallId: 'tc-save-dyn-comp',
+                  toolName: 'save_workspace_resource',
+                  args: JSON.stringify({
+                    kind: 'component',
+                    name: 'Dynamic Accent CTA',
+                    slugHint: 'dyn-accent-cta',
+                    content:
+                      '<button class="tea-cta" style="background:#8A3B12;color:#FFFFFF;padding:10px 16px">Order Now</button>',
+                  }),
+                },
+                {
+                  type: 'finish',
+                  finishReason: 'tool-calls',
+                  usage: { promptTokens: 50, completionTokens: 30 },
+                },
+              ],
+            }),
+            rawCall: { rawPrompt: null, rawSettings: {} },
+          };
+        }
+        return {
+          stream: simulateReadableStream({
+            chunks: [
+              { type: 'text-delta', textDelta: 'Updated DS and tokenized CTA.' },
+              {
+                type: 'finish',
+                finishReason: 'stop',
+                usage: { promptTokens: 60, completionTokens: 10 },
+              },
+            ],
+          }),
+          rawCall: { rawPrompt: null, rawSettings: {} },
+        };
+      },
+    });
+    await streamCloudDesignAgent(
+      ideaProj,
+      {
+        projectId: ideaProj.id,
+        stage: 'idea',
+        prompt: 'Update accent color to #8A3B12 and save a matching CTA component.',
+        locale: 'en',
+      },
+      () => {},
+      undefined,
+      {
+        model: ideaMockModel,
+        provider: 'openai',
+        modelId: 'gpt-4.1',
+        visionSupported: false,
+      }
+    );
+    assert.ok(savedCompToolRes, 'Expected save_workspace_resource component tool result');
+    assert.equal(savedCompToolRes?.ok, true);
+    assert.ok(
+      savedCompToolRes?.autoTokenizedCssVars?.includes('--accent'),
+      `Same-turn update_design_system -> save_workspace_resource(component) must tokenize new #8A3B12 against refreshed tokens.css (got ${JSON.stringify(savedCompToolRes?.autoTokenizedCssVars)})`
+    );
+    assert.match(savedCompToolRes?.expandedHtml || '', /var\(--accent\)/);
   });
 });
 
@@ -1961,12 +2249,16 @@ window.addEventListener("message", function(ev) {
         movedToIdx1: boolean;
         selectedChipAttr: string;
         promptCleaned: string;
+        toolbarAutoFocusedSearch: boolean;
         outsideDismissed: boolean;
       }>(`(async () => {
         const ta = document.querySelector('form textarea');
         const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')?.set;
         ta.focus();
-        setter.call(ta, '@seed-tea');
+        // Mid-sentence inline @ mention ("为 @seed-tea 定制点单台", caret right after "@seed-tea" at index 11)!
+        const midSentence = '为 @seed-tea 定制点单台';
+        setter.call(ta, midSentence);
+        ta.setSelectionRange(11, 11);
         ta.dispatchEvent(new Event('input', { bubbles: true }));
         await new Promise((r) => setTimeout(r, 80));
 
@@ -1985,10 +2277,12 @@ window.addEventListener("message", function(ev) {
         const selectedChipAttr = chip ? (chip.getAttribute('data-hero-context-chip') || '') : '';
         const promptCleaned = ta.value;
 
-        // Re-open via @ button and dismiss by clicking outside (on main heading / document.body)
+        // Re-open via @ button -> verify search input is auto-focused immediately, then dismiss by clicking outside
         const atBtn = document.querySelector('[data-hidesign-hero-at-trigger="true"]');
         atBtn.click();
-        await new Promise((r) => setTimeout(r, 60));
+        await new Promise((r) => setTimeout(r, 80));
+        const heroSearchInput = document.querySelector('[data-hero-at-search="true"]');
+        const toolbarAutoFocusedSearch = Boolean(heroSearchInput && document.activeElement === heroSearchInput);
         document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
         await new Promise((r) => setTimeout(r, 60));
         const outsideDismissed = !document.querySelector('[data-hero-at-popover="true"]');
@@ -2004,16 +2298,25 @@ window.addEventListener("message", function(ev) {
         await new Promise((r) => setTimeout(r, 40));
         document.querySelector('form button[type="submit"]').click();
 
-        return { openedOnAt, movedToIdx1, selectedChipAttr, promptCleaned, outsideDismissed };
+        return { openedOnAt, movedToIdx1, selectedChipAttr, promptCleaned, toolbarAutoFocusedSearch, outsideDismissed };
       })()`);
 
-      assert.equal(heroKeyboardTest.openedOnAt, true);
+      assert.equal(heroKeyboardTest.openedOnAt, true, 'Mid-sentence Hero @mention must open @ popover');
       assert.equal(heroKeyboardTest.movedToIdx1, true, 'Hero @ ArrowDown must highlight option index 1');
       assert.ok(
         heroKeyboardTest.selectedChipAttr.startsWith('resource:res://'),
         `Hero @ Tab must attach selected resource chip (got ${heroKeyboardTest.selectedChipAttr})`
       );
-      assert.equal(heroKeyboardTest.promptCleaned, '', 'Hero @ Tab selection must strip "@seed-tea" query');
+      assert.equal(
+        heroKeyboardTest.promptCleaned,
+        '为 定制点单台',
+        'Mid-sentence Hero @ Tab selection must splice out "@seed-tea" cleanly while preserving surrounding copy'
+      );
+      assert.equal(
+        heroKeyboardTest.toolbarAutoFocusedSearch,
+        true,
+        'Clicking Hero @ toolbar button must auto-focus [data-hero-at-search="true"]'
+      );
       assert.equal(heroKeyboardTest.outsideDismissed, true, 'Hero @ outside click must dismiss popover');
 
       // 2. Wait for Turn 1 multi-step same-turn AI authoring + write_html to finish & hydrate inside live Stage 3 sandbox iframe!
@@ -2310,10 +2613,33 @@ window.addEventListener("message", function(ev) {
 
       const enChatParity = await evalJs<{
         popoverHeaderEn: string;
+        toolbarAutoFocusedSearch: boolean;
+        midSentenceOpenedAndSpliced: boolean;
         chipAttachedFromSearchEnter: boolean;
         chipOnlySubmitted: boolean;
       }>(`(async () => {
         const dock = document.querySelector('[data-hidesign-bottom-dock="chat-composer"]');
+        const ta = dock.querySelector('textarea');
+        const taSetter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')?.set;
+
+        // First test mid-sentence cursor @ insertion in ProjectChatPane ("Refine @seed-tea-alpha header", caret at 22)
+        ta.focus();
+        taSetter.call(ta, 'Refine @seed-tea-alpha header');
+        ta.setSelectionRange(22, 22);
+        ta.dispatchEvent(new Event('input', { bubbles: true }));
+        await new Promise((r) => setTimeout(r, 80));
+        const midPopOpen = Boolean(document.querySelector('[data-chat-at-popover="true"]'));
+        ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        await new Promise((r) => setTimeout(r, 70));
+        const midSplicedCleanly = ta.value === 'Refine header';
+        // Clear textarea & that test chip so we can test pure chip-only submission below
+        taSetter.call(ta, '');
+        ta.dispatchEvent(new Event('input', { bubbles: true }));
+        dock.querySelectorAll('[data-chat-context-chip] button').forEach((b) => b.click());
+        await new Promise((r) => setTimeout(r, 40));
+        const midSentenceOpenedAndSpliced = midPopOpen && midSplicedCleanly;
+
+        // Now click toolbar @ button WITHOUT manual searchInput.focus() — search input MUST auto-focus!
         const atTrigger = dock.querySelector('[data-hidesign-chat-at-trigger="true"]');
         atTrigger.click();
         await new Promise((r) => setTimeout(r, 80));
@@ -2321,14 +2647,14 @@ window.addEventListener("message", function(ev) {
         const pop = document.querySelector('[data-chat-at-popover="true"]');
         const popoverHeaderEn = pop ? (pop.firstElementChild?.textContent || '') : '';
         const searchInput = document.querySelector('[data-chat-at-search="true"]');
+        const toolbarAutoFocusedSearch = Boolean(searchInput && document.activeElement === searchInput);
         const inputSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
-        searchInput.focus();
         inputSetter.call(searchInput, '${seededBeta.uri}');
         searchInput.dispatchEvent(new Event('input', { bubbles: true }));
         await new Promise((r) => setTimeout(r, 60));
 
-        // Press Enter directly inside the @ popover search input!
-        searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        // Press Enter directly on document.activeElement (auto-focused search input)!
+        document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
         await new Promise((r) => setTimeout(r, 80));
 
         const chip = dock.querySelector('[data-chat-context-chip="resource:${seededBeta.uri}"]');
@@ -2338,14 +2664,30 @@ window.addEventListener("message", function(ev) {
         const chipOnlySubmitted = Boolean(submitBtn && !submitBtn.disabled);
         if (chipOnlySubmitted) submitBtn.click();
 
-        return { popoverHeaderEn, chipAttachedFromSearchEnter, chipOnlySubmitted };
+        return {
+          popoverHeaderEn,
+          toolbarAutoFocusedSearch,
+          midSentenceOpenedAndSpliced,
+          chipAttachedFromSearchEnter,
+          chipOnlySubmitted,
+        };
       })()`);
 
       assertZeroCjk('English @ popover header', enChatParity.popoverHeaderEn);
       assert.equal(
+        enChatParity.toolbarAutoFocusedSearch,
+        true,
+        'Clicking ProjectChatPane @ toolbar button must auto-focus [data-chat-at-search="true"] so keyboard navigation works immediately'
+      );
+      assert.equal(
+        enChatParity.midSentenceOpenedAndSpliced,
+        true,
+        'Mid-sentence @mention in ProjectChatPane must open popover at cursor and splice cleanly on Enter'
+      );
+      assert.equal(
         enChatParity.chipAttachedFromSearchEnter,
         true,
-        'Pressing Enter inside ProjectChatPane @ search input must attach the active @Resource chip'
+        'Pressing Enter on auto-focused ProjectChatPane @ search input must attach the active @Resource chip'
       );
       assert.equal(enChatParity.chipOnlySubmitted, true);
 
