@@ -2011,11 +2011,14 @@ export const OpenDesignApp: React.FC<{
   } | null>(null);
 
   const refreshWorkspaceResources = useCallback(
-    async (projectIdHint?: string | null): Promise<WorkspaceResourceRecord[]> => {
+    async (
+      projectIdHint?: string | null,
+      opts?: { force?: boolean }
+    ): Promise<WorkspaceResourceRecord[]> => {
       const loadEpoch = workspaceLoadEpochRef.current;
       const wsScope = userRef.current?.workspaceId || 'default';
       const cacheKey = `${loadEpoch}:${wsScope}:${projectIdHint ? `p:${projectIdHint}` : '__ws__'}`;
-      if (inflightResourcesFetchRef.current?.key === cacheKey) {
+      if (!opts?.force && inflightResourcesFetchRef.current?.key === cacheKey) {
         return inflightResourcesFetchRef.current.promise;
       }
       const reqId = (inflightResourcesSeqRef.current += 1);
@@ -5451,17 +5454,25 @@ export const OpenDesignApp: React.FC<{
               void fetchDesignSystemBundle(updatedDs.slug);
             }
             if (ev.resourcesMutated) {
-              void refreshWorkspaceResources(activeProjectIdRef.current || ctx.projectId);
+              void refreshWorkspaceResources(activeProjectIdRef.current || ctx.projectId, {
+                force: true,
+              });
             }
           } else if (ev.type === 'resources_update') {
             if (ev.resource) {
               const savedRes = ev.resource;
               const currentPid = activeProjectIdRef.current || ctx.projectId;
               if (!savedRes.projectId || savedRes.projectId === currentPid) {
+                const nextList = [
+                  savedRes,
+                  ...workspaceResourcesRef.current.filter((r) => r.id !== savedRes.id),
+                ];
+                workspaceResourcesRef.current = nextList;
                 setWorkspaceResources((prev) => [
                   savedRes,
                   ...prev.filter((r) => r.id !== savedRes.id),
                 ]);
+                notifyMountedSandboxFramesResourceHostReady();
               }
             }
             if (ev.brandKit) {
@@ -5473,7 +5484,9 @@ export const OpenDesignApp: React.FC<{
                   .map((k) => (savedKit.isDefault ? { ...k, isDefault: false } : k)),
               ]);
             }
-            void refreshWorkspaceResources(activeProjectIdRef.current || ctx.projectId);
+            void refreshWorkspaceResources(activeProjectIdRef.current || ctx.projectId, {
+              force: true,
+            });
           } else if (ev.type === 'project_update') {
             setStreamingHtmlPreview((curr) =>
               curr?.projectId === ev.project.id ? null : curr
@@ -5504,7 +5517,8 @@ export const OpenDesignApp: React.FC<{
             }
             if (ev.response.resourcesMutated) {
               void refreshWorkspaceResources(
-                activeProjectIdRef.current || ev.response.project.id
+                activeProjectIdRef.current || ev.response.project.id,
+                { force: true }
               );
             }
             lastPersistedSketchByProjectRef.current.set(
@@ -8664,7 +8678,7 @@ export const OpenDesignApp: React.FC<{
     },
     onWorkspaceResourcesUpdated: (payload) => {
       if (user?.workspaceId && payload.workspaceId !== user.workspaceId) return;
-      void refreshWorkspaceResources(activeProjectIdRef.current);
+      void refreshWorkspaceResources(activeProjectIdRef.current, { force: true });
       void refreshCatalog();
     },
     onReconnected: (projectId) => {
@@ -8743,7 +8757,7 @@ export const OpenDesignApp: React.FC<{
         evt.resourcesUpdatedWorkspaceId &&
         (!user?.workspaceId || evt.resourcesUpdatedWorkspaceId === user.workspaceId)
       ) {
-        void refreshWorkspaceResources(activeProjectIdRef.current);
+        void refreshWorkspaceResources(activeProjectIdRef.current, { force: true });
         void refreshCatalog();
       }
     },

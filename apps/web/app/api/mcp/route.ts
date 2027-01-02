@@ -28,6 +28,7 @@ import {
   buildSnapshotResourceLock,
   buildW3cDtcgTokensDocument,
   detectLicenseGuardWarnings,
+  ensureEnglishExactCatalogLoaded,
   ensureSnapshotBeforeOverwrite,
   getArtifactVersionKey,
   hasWorkspacePermission,
@@ -43,6 +44,7 @@ import {
   resolveWorkspaceResourceByUri,
   summarizeResourceTechSpecs,
   tokenizeHtmlColorsAgainstTokensCss,
+  translateUiText,
   WORKSPACE_RESOURCE_KINDS,
   type ArtifactVersionRecord,
   type DesignSystemLinkedResources,
@@ -2021,8 +2023,8 @@ async function handleMcpRpcRequest(
           id,
           -32003,
           locale === 'en'
-            ? 'PAT requires "write" scope to push workspace components.'
-            : '当前个人访问令牌需要具备写入（write）权限方可回推生产组件。'
+            ? 'PAT requires "write" scope to push workspace design resources.'
+            : '当前个人访问令牌需要具备写入（write）权限方可推送设计资源。'
         );
       }
 
@@ -2133,8 +2135,19 @@ async function handleMcpRpcRequest(
           projectId: scopedProjectId,
           kind,
         });
-        const cleanSlugLookup = slugHint
-          ? slugHint.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '')
+        const cleanSlugHint = slugHint
+          ? slugHint
+              .trim()
+              .replace(/^res:\/\/[a-z0-9-]+\//i, '')
+              .trim()
+          : undefined;
+        const cleanSlugLookup = cleanSlugHint
+          ? cleanSlugHint
+              .toLowerCase()
+              .replace(/\.[a-z0-9]{2,14}$/i, '')
+              .replace(/[^a-z0-9]+/g, '-')
+              .replace(/^-+|-+$/g, '')
+              .slice(0, 40)
           : '';
         const existingMatch = cleanSlugLookup
           ? existingResources.find(
@@ -2190,7 +2203,7 @@ async function handleMcpRpcRequest(
               projectId: scopedProjectId,
               kind,
               name,
-              slugHint,
+              slugHint: cleanSlugHint,
               textContent: finalContent,
               ...(mimeTypeHint ? { mimeTypeHint } : {}),
               ...(darkVariantSvg
@@ -2269,10 +2282,17 @@ async function handleMcpRpcRequest(
           ...(tokenizedTokens.length > 0 ? { autoTokenizedCssVars: tokenizedTokens } : {}),
         });
       } catch (err) {
-        if (err instanceof ResourceActionError) {
-          return toolReply(err.message, true);
+        const rawErrMsg =
+          err instanceof ResourceActionError
+            ? err.message
+            : err instanceof Error
+              ? err.message
+              : String(err);
+        if (locale === 'en') {
+          await ensureEnglishExactCatalogLoaded().catch(() => undefined);
+          return toolReply(translateUiText(rawErrMsg, 'en'), true);
         }
-        return toolReply(err instanceof Error ? err.message : String(err), true);
+        return toolReply(rawErrMsg, true);
       }
     }
 
