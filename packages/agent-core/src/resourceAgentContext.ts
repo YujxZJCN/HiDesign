@@ -503,7 +503,7 @@ export function formatMentionedResourceContextNote(
       (k) => k.id === ref.value || k.slug === ref.value || k.name === ref.value
     );
     if (!kit) return `- [brand-kit] ${ref.label}: ${ref.value}`;
-    return `- Referenced Brand Kit "${kit.name}" (id=${kit.id}, designSystem=${kit.designSystemSlug || 'none'}, resources=[${(kit.resourceUris || []).join(', ')}])`;
+    return `- Referenced Brand Kit "${kit.name}" (id=${kit.id}, designSystem=${kit.designSystemSlug || 'none'}, resources=[${(kit.resourceUris || []).join(', ')}]) — if applying this Brand Kit to the project, call \`bind_project_resources({ brandKitId: "${kit.id}" })\` so its Design System and resources persist across future turns.`;
   }
   if (ref.kind === 'resource') {
     const byId = resources.find((r) => r.id === ref.value);
@@ -566,6 +566,34 @@ export function executeSearchResourcesTool(opts: {
           res.metaJson.kind === 'vector' &&
           Boolean(res.metaJson.hasDarkVariant || res.darkVariantSha256);
         if (!isDual) return false;
+      } else if (args.polarity === 'dark') {
+        if (res.metaJson.kind === 'vector') {
+          const fitsDark = Boolean(
+            res.metaJson.hasDarkVariant ||
+              res.darkVariantSha256 ||
+              res.metaJson.polarityHint === 'dark-bg' ||
+              res.metaJson.polarityHint === 'adaptive'
+          );
+          if (!fitsDark) return false;
+        } else if (res.metaJson.kind === 'icon-pack') {
+          if (!res.metaJson.usesCurrentColor) return false;
+        } else if (!kindFilter) {
+          return false;
+        }
+      } else if (args.polarity === 'light') {
+        if (res.metaJson.kind === 'vector') {
+          const fitsLight = Boolean(
+            res.metaJson.hasDarkVariant ||
+              res.darkVariantSha256 ||
+              res.metaJson.polarityHint === 'light-bg' ||
+              res.metaJson.polarityHint === 'adaptive'
+          );
+          if (!fitsLight) return false;
+        } else if (res.metaJson.kind === 'icon-pack') {
+          if (!res.metaJson.usesCurrentColor) return false;
+        } else if (!kindFilter) {
+          return false;
+        }
       }
       if (!q) return true;
       const specSummary = summarizeResourceTechSpecs(res, locale);
@@ -703,10 +731,14 @@ export async function executeInspectResourceTool(opts: {
   }
 
   const casEntry = await getCasBlobBuffer(res.sha256).catch(() => null);
+  const textByteCap =
+    meta.kind === 'dataset' || meta.kind === 'template' ? 2 * 1024 * 1024 : 512 * 1024;
   const utf8Text =
-    casEntry && casEntry.buffer.byteLength <= 512 * 1024
+    casEntry && casEntry.buffer.byteLength <= textByteCap
       ? casEntry.buffer.toString('utf8')
-      : res.inlinePreviewText || '';
+      : casEntry && meta.kind === 'dataset' && meta.sourceFormat === 'csv'
+        ? casEntry.buffer.subarray(0, 128 * 1024).toString('utf8')
+        : res.inlinePreviewText || '';
 
   if (meta.kind === 'component') {
     const expandedHtml = expandComponentResourceForCanvas(res, utf8Text);
@@ -846,6 +878,82 @@ export async function executeInspectResourceTool(opts: {
     };
   }
 
+  if (meta.kind === 'template') {
+    const trimmedTpl = utf8Text.trim();
+    if (trimmedTpl.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(trimmedTpl) as {
+          stage?: 'sketch' | 'prototype';
+          deviceTarget?: string;
+          files?: Record<string, string>;
+          screens?: Array<{ filePath: string; title?: string; route?: string; html?: string }>;
+          sketchSceneJson?: string;
+        };
+        const screenSummaries = meta.screens || [];
+        const perScreenCap = Math.max(
+          4_000,
+          Math.floor(36_000 / Math.max(1, screenSummaries.length || 1))
+        );
+        const screens = screenSummaries.map((s) => {
+          const explicitScreen = Array.isArray(parsed.screens)
+            ? parsed.screens.find((ps) => ps?.filePath === s.filePath)
+            : undefined;
+          const rawScreenHtml = String(
+            explicitScreen?.html ?? parsed.files?.[s.filePath] ?? ''
+          );
+          return {
+            filePath: s.filePath,
+            title: s.title,
+            ...(s.route ? { route: s.route } : {}),
+            linksTo: s.linksTo,
+            htmlPreview: rawScreenHtml.slice(0, perScreenCap),
+            truncated: rawScreenHtml.length > perScreenCap,
+          };
+        });
+        return {
+          ok: true,
+          type: 'resource' as const,
+          id: res.id,
+          kind: res.kind,
+          name: res.name,
+          uri: res.uri,
+          sha256: res.sha256,
+          templateStage: parsed.stage || meta.stage,
+          deviceTarget: parsed.deviceTarget || meta.deviceTarget,
+          metaJson: meta,
+          screens,
+          ...(parsed.sketchSceneJson
+            ? { sketchScenePreview: parsed.sketchSceneJson.slice(0, 16_000) }
+            : {}),
+        };
+      } catch {
+        // fall through to raw text preview if malformed JSON
+      }
+    }
+    return {
+      ok: true,
+      type: 'resource' as const,
+      id: res.id,
+      kind: res.kind,
+      name: res.name,
+      uri: res.uri,
+      sha256: res.sha256,
+      templateStage: meta.stage,
+      deviceTarget: meta.deviceTarget,
+      metaJson: meta,
+      screens: [
+        {
+          filePath: meta.screens[0]?.filePath || 'index.html',
+          title: meta.screens[0]?.title || res.name,
+          linksTo: meta.screens[0]?.linksTo || [],
+          htmlPreview: utf8Text.slice(0, 24_000),
+          truncated: utf8Text.length > 24_000,
+        },
+      ],
+      contentPreview: utf8Text.slice(0, 24_000),
+    };
+  }
+
   return {
     ok: true,
     type: 'resource' as const,
@@ -858,7 +966,13 @@ export async function executeInspectResourceTool(opts: {
     byteSize: res.byteSize,
     licenseType: res.licenseType,
     metaJson: meta,
-    ...(meta.kind === 'vector' || meta.kind === 'template' || meta.kind === 'motion'
+    ...(meta.kind === 'vector' && Boolean(meta.hasDarkVariant || res.darkVariantSha256)
+      ? {
+          hasDarkVariant: true,
+          usageNote: `Dual-polarity vector: reference via <img src="${res.uri}" alt="${res.name}"> so light/dark variants switch automatically on theme toggle.`,
+        }
+      : {}),
+    ...(meta.kind === 'vector' || meta.kind === 'motion'
       ? { contentPreview: utf8Text.slice(0, 12_000) }
       : {}),
   };
@@ -907,6 +1021,8 @@ export function executeBindProjectResourcesTool(opts: {
     onSwitchDesignSystemSlug,
   } = opts;
   const accessible = resources.filter((r) => !r.projectId || r.projectId === project.id);
+  const activeResourcesPool = accessible.filter((r) => !r.deprecated);
+  const activeBrandKitsPool = brandKits.filter((k) => !k.deprecated);
   const warnings: string[] = [];
   let appliedKit: WorkspaceBrandKitRecord | null = null;
   const prevKitId = project.productGraph.brandKitId;
@@ -928,7 +1044,15 @@ export function executeBindProjectResourcesTool(opts: {
         return {
           ok: false,
           error: `Brand Kit "${kitQ}" not found. Available Brand Kits: ${
-            brandKits.map((k) => `${k.name} (id=${k.id})`).join(', ') || 'none'
+            activeBrandKitsPool.map((k) => `${k.name} (id=${k.id})`).join(', ') || 'none'
+          }`,
+        };
+      }
+      if (foundKit.deprecated && prevKitId !== foundKit.id) {
+        return {
+          ok: false,
+          error: `Brand Kit "${foundKit.name}" (${foundKit.id}) is marked deprecated and cannot be newly mounted. Available active Brand Kits: ${
+            activeBrandKitsPool.map((k) => `${k.name} (id=${k.id})`).join(', ') || 'none'
           }`,
         };
       }
@@ -957,10 +1081,19 @@ export function executeBindProjectResourcesTool(opts: {
     const byId = accessible.find((r) => r.id === trimmed || r.slug === trimmed);
     const hit = byId ? { resource: byId } : resolveWorkspaceResourceByUri(trimmed, accessible);
     if (!hit) {
-      const suggestions = suggestClosestResourceUris(trimmed, accessible);
+      const suggestions = suggestClosestResourceUris(trimmed, activeResourcesPool);
       warnings.push(
         `Resource URI "${trimmed}" not found.${
           suggestions.length > 0 ? ` Did you mean: ${suggestions.join(', ')}?` : ''
+        }`
+      );
+      continue;
+    }
+    if (hit.resource.deprecated && !prevBoundUris.includes(hit.resource.uri)) {
+      const suggestions = suggestClosestResourceUris(hit.resource.uri, activeResourcesPool);
+      warnings.push(
+        `Resource "${hit.resource.uri}" ("${hit.resource.name}") is deprecated and skipped for new binding.${
+          suggestions.length > 0 ? ` Active alternatives: ${suggestions.join(', ')}.` : ''
         }`
       );
       continue;
@@ -1378,19 +1511,26 @@ export function resolveAndSyncDesignSystemLinkedResources(opts: {
 
   if (linkedResources.brandKitId && linkedResources.brandKitId.trim()) {
     const kitQ = linkedResources.brandKitId.trim();
+    const activeKits = brandKits.filter((k) => !k.deprecated);
     const foundKit = brandKits.find(
       (k) => k.id === kitQ || k.slug === kitQ || k.name.toLowerCase() === kitQ.toLowerCase()
     );
-    if (foundKit) {
+    if (foundKit && !foundKit.deprecated) {
       normalized.brandKitId = foundKit.id;
       for (const kitUri of foundKit.resourceUris || []) {
         const hit = resolveWorkspaceResourceByUri(kitUri, accessible);
-        if (hit) pushResolved(hit.resource);
+        if (hit && !hit.resource.deprecated) pushResolved(hit.resource);
       }
+    } else if (foundKit?.deprecated) {
+      warnings.push(
+        `linkedResources.brandKitId ("${kitQ}") is marked deprecated and was skipped. Available active Brand Kits: ${
+          activeKits.map((k) => `${k.name} (id=${k.id})`).join(', ') || 'none'
+        }.`
+      );
     } else {
       warnings.push(
         `linkedResources.brandKitId ("${kitQ}") was not found. Available Brand Kits: ${
-          brandKits.map((k) => `${k.name} (id=${k.id})`).join(', ') || 'none'
+          activeKits.map((k) => `${k.name} (id=${k.id})`).join(', ') || 'none'
         }.`
       );
     }
@@ -1415,23 +1555,193 @@ export interface GlossaryViolationHit {
   reason?: string;
 }
 
+const DOM_TECHNICAL_CALL_PREFIX_RE =
+  /(?:querySelector(?:All)?|getElementById|getElementsBy(?:ClassName|TagName|Name)|(?:get|set|has|remove)Attribute|classList\.\w+|addEventListener|removeEventListener|createElement|closest|matches)\s*\(\s*$/;
+
+const UI_RENDER_SINK_OR_COPY_PROP_PREFIX_RE =
+  /(?:(?:\.\s*(?:textContent|innerText|innerHTML|outerHTML|placeholder|title|ariaLabel|value)\s*\+?=\s*)|(?:\b(?:insertAdjacentHTML|insertAdjacentText|alert|confirm)\s*\(\s*(?:['"][a-z]+['"]\s*,\s*)?)|(?:(?:^|[{,])\s*['"]?(?:title|name|drinkName|productName|itemName|label|text|copy|desc|description|subtitle|tagline|heading|caption|badge|cta|buttonText|message|notice|toast|tip|placeholder|summary|emptyText|errorText)['"]?\s*:\s*))$/i;
+
+function isLikelyUserVisibleScriptLiteral(
+  rawLit: string,
+  prefixContext: string,
+  hadHtmlMarkupInTemplate = false
+): boolean {
+  const lit = rawLit.trim();
+  if (!lit) return false;
+  if (/^(?:res:|brand-asset:|https?:|data:|blob:|mailto:|tel:|javascript:)/i.test(lit)) {
+    return false;
+  }
+  if (DOM_TECHNICAL_CALL_PREFIX_RE.test(prefixContext)) {
+    return false;
+  }
+  const isUiSinkOrProp =
+    hadHtmlMarkupInTemplate || UI_RENDER_SINK_OR_COPY_PROP_PREFIX_RE.test(prefixContext);
+  if (!isUiSinkOrProp) {
+    return false;
+  }
+  if (/[\u4e00-\u9fff]/.test(lit)) {
+    return true;
+  }
+  if (/^[.#/\[@]/.test(lit)) {
+    return false;
+  }
+  // Skip single-token kebab-case, snake_case, slash/colon MIME or storage keys (e.g. "vip-card", "bot_icon", "text/html")
+  if (!/\s/.test(lit) && /[-_/:.]/.test(lit)) {
+    return false;
+  }
+  return true;
+}
+
+function extractScriptStringLiteralsForGlossaryLint(scriptCode: string): string[] {
+  const out: string[] = [];
+  const len = scriptCode.length;
+
+  const scanRange = (startIdx: number, stopAtClosingBrace: boolean): number => {
+    let i = startIdx;
+    let braceDepth = 0;
+    while (i < len) {
+      const ch = scriptCode[i]!;
+      const next = scriptCode[i + 1];
+
+      // Line comment
+      if (ch === '/' && next === '/') {
+        i += 2;
+        while (i < len && scriptCode[i] !== '\n' && scriptCode[i] !== '\r') i += 1;
+        continue;
+      }
+      // Block comment
+      if (ch === '/' && next === '*') {
+        i += 2;
+        while (i < len && !(scriptCode[i] === '*' && scriptCode[i + 1] === '/')) i += 1;
+        i += 2;
+        continue;
+      }
+      // Single or double quoted string
+      if (ch === "'" || ch === '"') {
+        const quote = ch;
+        const prefix = scriptCode.slice(Math.max(0, i - 40), i);
+        i += 1;
+        let buf = '';
+        while (i < len) {
+          const c = scriptCode[i]!;
+          if (c === '\\') {
+            buf += scriptCode[i + 1] ?? '';
+            i += 2;
+            continue;
+          }
+          if (c === quote || c === '\n' || c === '\r') {
+            i += 1;
+            break;
+          }
+          buf += c;
+          i += 1;
+        }
+        if (isLikelyUserVisibleScriptLiteral(buf, prefix)) {
+          out.push(buf.trim());
+        }
+        continue;
+      }
+      // Template literal (handles static copy segments + nested ${...} expressions)
+      if (ch === '`') {
+        const prefix = scriptCode.slice(Math.max(0, i - 40), i);
+        i += 1;
+        let chunk = '';
+        while (i < len) {
+          const c = scriptCode[i]!;
+          if (c === '\\') {
+            chunk += scriptCode[i + 1] ?? '';
+            i += 2;
+            continue;
+          }
+          if (c === '`') {
+            i += 1;
+            break;
+          }
+          if (c === '$' && scriptCode[i + 1] === '{') {
+            const hadTags = /<[a-zA-Z][\s\S]*?>/.test(chunk);
+            const cleanChunk = chunk.replace(/<[^>]+>/g, ' ').trim();
+            if (cleanChunk && isLikelyUserVisibleScriptLiteral(cleanChunk, prefix, hadTags)) {
+              out.push(cleanChunk);
+            }
+            chunk = '';
+            i = scanRange(i + 2, true);
+            continue;
+          }
+          chunk += c;
+          i += 1;
+        }
+        const hadTags = /<[a-zA-Z][\s\S]*?>/.test(chunk);
+        const cleanChunk = chunk.replace(/<[^>]+>/g, ' ').trim();
+        if (cleanChunk && isLikelyUserVisibleScriptLiteral(cleanChunk, prefix, hadTags)) {
+          out.push(cleanChunk);
+        }
+        continue;
+      }
+      if (stopAtClosingBrace) {
+        if (ch === '{') {
+          braceDepth += 1;
+        } else if (ch === '}') {
+          if (braceDepth === 0) {
+            return i + 1;
+          }
+          braceDepth -= 1;
+        }
+      }
+      i += 1;
+    }
+    return i;
+  };
+
+  scanRange(0, false);
+  return out;
+}
+
 function extractVisibleCopyForGlossaryLint(raw: string, isHtml: boolean): string {
   if (!raw) return '';
   if (!isHtml) return raw;
 
+  // 1. Strip HTML comments FIRST so commented-out attributes or copy never false-fire
+  const withoutComments = raw.replace(/<!--[\s\S]*?-->/g, ' ');
+
+  // 2. Extract user-facing JS string & template literal copy from inline <script> blocks
+  const scriptCopyChunks: string[] = [];
+  const scriptBlockRe = /<script\b[^>]*>([\s\S]*?)<\/script>/gi;
+  let sm: RegExpExecArray | null;
+  while ((sm = scriptBlockRe.exec(withoutComments)) !== null) {
+    const body = (sm[1] || '').trim();
+    if (body) {
+      scriptCopyChunks.push(...extractScriptStringLiteralsForGlossaryLint(body));
+    }
+  }
+
+  // 3. Remove <script> and <style> before scanning HTML attributes & visible DOM/SVG text
+  const markupWithoutScriptStyle = withoutComments
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ');
+
   const attrTexts: string[] = [];
-  const visibleAttrRe = /\b(?:placeholder|aria-label|title|alt)\s*=\s*(?:"([^"]+)"|'([^']+)')/gi;
+  const visibleAttrRe =
+    /\b(?:placeholder|aria-label|aria-description|title|alt|data-tooltip)\s*=\s*(?:"([^"]+)"|'([^']+)')/gi;
   let m: RegExpExecArray | null;
-  while ((m = visibleAttrRe.exec(raw)) !== null) {
+  while ((m = visibleAttrRe.exec(markupWithoutScriptStyle)) !== null) {
     const val = (m[1] || m[2] || '').trim();
     if (val) attrTexts.push(val);
   }
 
-  const stripped = raw
-    .replace(/<!--[\s\S]*?-->/g, ' ')
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, ' ')
+  const inputBtnTagRe = /<input\b([^>]*)>/gi;
+  let im: RegExpExecArray | null;
+  while ((im = inputBtnTagRe.exec(markupWithoutScriptStyle)) !== null) {
+    const attrs = im[1] || '';
+    if (!/\btype\s*=\s*(?:"(?:button|submit|reset)"|'(?:button|submit|reset)'|(?:button|submit|reset)\b)/i.test(attrs)) {
+      continue;
+    }
+    const valM = /\bvalue\s*=\s*(?:"([^"]+)"|'([^']+)')/i.exec(attrs);
+    const val = (valM?.[1] || valM?.[2] || '').trim();
+    if (val) attrTexts.push(val);
+  }
+
+  const stripped = markupWithoutScriptStyle
+    .replace(/<defs\b[^>]*>[\s\S]*?<\/defs>/gi, ' ')
     .replace(/<[^>]+>/g, ' ')
     .replace(/&nbsp;/gi, ' ')
     .replace(/&amp;/gi, '&')
@@ -1441,16 +1751,18 @@ function extractVisibleCopyForGlossaryLint(raw: string, isHtml: boolean): string
     .replace(/\s+/g, ' ')
     .trim();
 
-  return [stripped, ...attrTexts].filter(Boolean).join(' \n ');
+  return [stripped, ...attrTexts, ...scriptCopyChunks].filter(Boolean).join(' \n ');
 }
 
 function containsForbiddenGlossaryTerm(visibleText: string, forbiddenRaw: string): boolean {
   const term = (forbiddenRaw || '').trim();
   if (!term || !visibleText) return false;
-  // Pure ASCII alphanumeric phrases use ASCII word-boundary guards so "bot" never false-matches
-  // "bottom" or "robot", while still matching mixed CJK+English copy like "立即开通VIP会员".
+  // Pure ASCII alphanumeric phrases use word-boundary guards so "bot" / "VIP" never false-match
+  // "bottom", "robot", "SVIP", or kebab-case technical slugs like "vip-card" / "bot-avatar",
+  // while still matching mixed CJK+English copy like "立即开通VIP会员".
   if (/^[A-Za-z0-9][A-Za-z0-9 _-]*[A-Za-z0-9]$|^[A-Za-z0-9]$/.test(term)) {
-    const re = new RegExp(`(?<![A-Za-z0-9_])${escapeRegExp(term)}(?![A-Za-z0-9_])`, 'i');
+    const boundaryClass = term.includes('-') ? '[A-Za-z0-9_]' : '[A-Za-z0-9_-]';
+    const re = new RegExp(`(?<!${boundaryClass})${escapeRegExp(term)}(?!${boundaryClass})`, 'i');
     return re.test(visibleText);
   }
   return visibleText.toLowerCase().includes(term.toLowerCase());

@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import {
   checkRateLimit,
   executeSearchResourcesTool,
+  loadAssetCatalog,
   loadDesignSystemBundle,
   pruneStaleProjectResourceLocks,
 } from '@hidesign/agent-core';
@@ -10,7 +11,6 @@ import {
   createWorkspaceResource,
   extractPatFromRequestHeaders,
   getCasBlobBuffer,
-  getCustomDsRecord,
   getProjectById,
   isProjectTrashed,
   listProjects,
@@ -975,6 +975,21 @@ function buildScreenUpdateWithBackupState(opts: {
   return mergedProject;
 }
 
+function extractLinkedResourcesFromDsBundle(ds: {
+  isCustom?: boolean;
+  manifestJson?: string;
+}): DesignSystemLinkedResources | undefined {
+  if (!ds.isCustom || !ds.manifestJson) return undefined;
+  try {
+    const parsed = JSON.parse(ds.manifestJson) as {
+      linkedResources?: DesignSystemLinkedResources;
+    };
+    return parsed.linkedResources;
+  } catch {
+    return undefined;
+  }
+}
+
 async function persistScreenUpdateAtomic(opts: {
   projectId: string;
   filePath: string;
@@ -984,8 +999,7 @@ async function persistScreenUpdateAtomic(opts: {
   auth: AuthenticatedPatResult;
   locale: UiLocale;
 }): Promise<ProjectRecord | null> {
-  const existingProj = await getProjectById(opts.projectId, opts.auth.user.workspaceId);
-  const [workspaceResources, workspaceBrandKits, customDs] = await Promise.all([
+  const [workspaceResources, workspaceBrandKits, assetCatalog] = await Promise.all([
     listWorkspaceResources({
       workspaceId: opts.auth.user.workspaceId,
       projectId: opts.projectId,
@@ -993,12 +1007,7 @@ async function persistScreenUpdateAtomic(opts: {
     listWorkspaceBrandKits(opts.auth.user.workspaceId).catch(
       () => [] as WorkspaceBrandKitRecord[]
     ),
-    existingProj?.productGraph.designSystemSlug
-      ? getCustomDsRecord(
-          existingProj.productGraph.designSystemSlug,
-          opts.auth.user.workspaceId
-        ).catch(() => null)
-      : Promise.resolve(null),
+    loadAssetCatalog(opts.auth.user.workspaceId).catch(() => null),
   ]);
 
   let trashedRejected = false;
@@ -1010,6 +1019,9 @@ async function persistScreenUpdateAtomic(opts: {
         trashedRejected = true;
         return existing;
       }
+      const activeDsLinkedResources = assetCatalog?.designSystems.find(
+        (d) => d.slug === existing.productGraph.designSystemSlug
+      )?.linkedResources;
       return buildScreenUpdateWithBackupState({
         existing,
         filePath: opts.filePath,
@@ -1020,7 +1032,7 @@ async function persistScreenUpdateAtomic(opts: {
         locale: opts.locale,
         workspaceResources,
         workspaceBrandKits,
-        designSystemLinkedResources: customDs?.manifest.linkedResources,
+        designSystemLinkedResources: activeDsLinkedResources,
       });
     }
   );
@@ -1215,6 +1227,7 @@ async function handleMcpRpcRequest(
       const ds = await loadDesignSystemBundle(proj.productGraph.designSystemSlug, proj.workspaceId);
       const closure = await loadResolvedProjectResourceClosure(proj, {
         tokensCss: ds.tokensCss,
+        designSystemLinkedResources: extractLinkedResourcesFromDsBundle(ds),
       });
       const plan = buildEngineeringAssetExportPlan(proj.files, closure);
       return rpcOk(id, {
@@ -1417,17 +1430,7 @@ async function handleMcpRpcRequest(
         loadDesignSystemBundle(proj.productGraph.designSystemSlug, proj.workspaceId),
         listWorkspaceBrandAssets(proj.workspaceId).catch(() => []),
       ]);
-      let dsLinkedResources: DesignSystemLinkedResources | undefined;
-      if (ds.isCustom && ds.manifestJson) {
-        try {
-          const parsedManifest = JSON.parse(ds.manifestJson) as {
-            linkedResources?: DesignSystemLinkedResources;
-          };
-          dsLinkedResources = parsedManifest.linkedResources;
-        } catch {
-          // ignore malformed manifest
-        }
-      }
+      const dsLinkedResources = extractLinkedResourcesFromDsBundle(ds);
       const closure = await loadResolvedProjectResourceClosure(proj, {
         tokensCss: ds.tokensCss,
         designSystemLinkedResources: dsLinkedResources,
@@ -1575,8 +1578,7 @@ async function handleMcpRpcRequest(
           typeof args.insertHtml === 'object' &&
           typeof (args.insertHtml as any).html === 'string' &&
           String((args.insertHtml as any).html).includes('brand-asset://'));
-      const existingForPatch = await getProjectById(projectId, auth.user.workspaceId);
-      const [brandAssets, workspaceResources, workspaceBrandKits, customDsForPatch] =
+      const [brandAssets, workspaceResources, workspaceBrandKits, assetCatalogForPatch] =
         await Promise.all([
           needsBrandRehydrate
             ? listWorkspaceBrandAssets(auth.user.workspaceId).catch(() => [])
@@ -1588,12 +1590,7 @@ async function handleMcpRpcRequest(
           listWorkspaceBrandKits(auth.user.workspaceId).catch(
             () => [] as WorkspaceBrandKitRecord[]
           ),
-          existingForPatch?.productGraph.designSystemSlug
-            ? getCustomDsRecord(
-                existingForPatch.productGraph.designSystemSlug,
-                auth.user.workspaceId
-              ).catch(() => null)
-            : Promise.resolve(null),
+          loadAssetCatalog(auth.user.workspaceId).catch(() => null),
         ]);
 
       let trashedRejected = false;
@@ -1651,6 +1648,9 @@ async function handleMcpRpcRequest(
           const resolvedPatchedHtml = needsBrandRehydrate
             ? rehydrateBrandAssetUrisInHtml(patched.html, brandAssets)
             : patched.html;
+          const activeDsLinkedForPatch = assetCatalogForPatch?.designSystems.find(
+            (d) => d.slug === proj.productGraph.designSystemSlug
+          )?.linkedResources;
           return buildScreenUpdateWithBackupState({
             existing: proj,
             filePath: targetFp,
@@ -1660,7 +1660,7 @@ async function handleMcpRpcRequest(
             locale,
             workspaceResources,
             workspaceBrandKits,
-            designSystemLinkedResources: customDsForPatch?.manifest.linkedResources,
+            designSystemLinkedResources: activeDsLinkedForPatch,
           });
         }
       );
@@ -1825,6 +1825,7 @@ async function handleMcpRpcRequest(
       const ds = await loadDesignSystemBundle(proj.productGraph.designSystemSlug, proj.workspaceId);
       const closure = await loadResolvedProjectResourceClosure(proj, {
         tokensCss: ds.tokensCss,
+        designSystemLinkedResources: extractLinkedResourcesFromDsBundle(ds),
       });
       const plan = buildEngineeringAssetExportPlan(proj.files, closure);
       const warnings = detectLicenseGuardWarnings(closure.closureResources);
@@ -1961,7 +1962,7 @@ async function handleMcpRpcRequest(
             ? `src/data/${res.slug}${ext || '.json'}`
             : `public/assets/media/${res.slug}${suffix}${ext}`;
 
-      const isText = /^(?:image\/svg\+xml|application\/json|text\/)/i.test(mime);
+      const isText = /^(?:image\/svg\+xml|application\/(?:json|javascript)|text\/)/i.test(mime);
       return toolReply({
         ok: true,
         id: res.id,

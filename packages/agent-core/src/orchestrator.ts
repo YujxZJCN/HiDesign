@@ -78,6 +78,7 @@ import {
   dehydrateBrandAssetDataUrlsForPrompt,
   formatBrandAssetsForAgentPrompt,
   rehydrateBrandAssetUrisInHtml,
+  resolveWorkspaceResourceByUri,
   validateResourceUrisInPrototypeHtml,
   WORKSPACE_RESOURCE_KINDS,
   type DesignSystemLinkedResources,
@@ -4154,6 +4155,8 @@ export async function executeCreateDesignSystemTool(
       linkedResources?: DesignSystemLinkedResources;
       appliedToProject: boolean;
       activeDesignSystemSlug: string;
+      mountedResourceContracts?: string;
+      appliedDesignSystemTokensCss?: string;
       warnings?: string[];
     }
   | { ok: false; error: string }
@@ -4268,6 +4271,26 @@ export async function executeCreateDesignSystemTool(
     callbacks.emit({ type: 'project_update', project });
   }
 
+  let mountedResourceContracts: string | undefined;
+  let appliedDesignSystemTokensCss: string | undefined;
+  if (shouldApply) {
+    const builtContracts = buildProgressiveResourceAgentPrompt({
+      project,
+      stage: 'idea',
+      resources: poolResources,
+      brandKits: poolBrandKits,
+      activeDesignSystem: created,
+    });
+    const combinedContracts = [builtContracts.tier1Prompt, builtContracts.reviewChecklistPrompt]
+      .filter(Boolean)
+      .join('\n\n');
+    if (combinedContracts) mountedResourceContracts = combinedContracts;
+    const bundle = await loadDesignSystemBundle(created.slug, project.workspaceId).catch(() => null);
+    if (bundle?.tokensCss) {
+      appliedDesignSystemTokensCss = distillTokensCssForPrompt(bundle.tokensCss, 2400);
+    }
+  }
+
   return {
     ok: true,
     slug: created.slug,
@@ -4276,6 +4299,8 @@ export async function executeCreateDesignSystemTool(
     ...(created.linkedResources ? { linkedResources: created.linkedResources } : {}),
     appliedToProject: shouldApply,
     activeDesignSystemSlug: project.productGraph.designSystemSlug,
+    ...(mountedResourceContracts ? { mountedResourceContracts } : {}),
+    ...(appliedDesignSystemTokensCss ? { appliedDesignSystemTokensCss } : {}),
     ...(syncedLinks.warnings.length > 0 ? { warnings: syncedLinks.warnings } : {}),
   };
 }
@@ -4299,6 +4324,8 @@ export async function executeUpdateDesignSystemTool(
       linkedResources?: DesignSystemLinkedResources;
       appliedToProject: boolean;
       activeDesignSystemSlug: string;
+      mountedResourceContracts?: string;
+      appliedDesignSystemTokensCss?: string;
       warnings?: string[];
     }
   | { ok: false; error: string }
@@ -4318,6 +4345,12 @@ export async function executeUpdateDesignSystemTool(
         return {
           ok: false,
           error: `Design system "${matched.slug}" (${matched.name}) is built-in and read-only. Call create_design_system to create a new custom visual design system instead.`,
+        };
+      }
+      if (matched.officialLocked) {
+        return {
+          ok: false,
+          error: `Design system "${matched.slug}" (${matched.name}) is Official Locked and protected from in-place edits. Call create_design_system to create a new custom project variant instead.`,
         };
       }
       targetSlug = matched.slug;
@@ -4487,14 +4520,38 @@ export async function executeUpdateDesignSystemTool(
     callbacks.emit({ type: 'project_update', project });
   }
 
+  const isAppliedToActiveProject =
+    project.productGraph.designSystemSlug.trim().toLowerCase() === updated.slug.toLowerCase();
+  let mountedResourceContracts: string | undefined;
+  let appliedDesignSystemTokensCss: string | undefined;
+  if (isAppliedToActiveProject) {
+    const builtContracts = buildProgressiveResourceAgentPrompt({
+      project,
+      stage: 'idea',
+      resources: poolResources,
+      brandKits: poolBrandKits,
+      activeDesignSystem: updated,
+    });
+    const combinedContracts = [builtContracts.tier1Prompt, builtContracts.reviewChecklistPrompt]
+      .filter(Boolean)
+      .join('\n\n');
+    if (combinedContracts) mountedResourceContracts = combinedContracts;
+    const bundle = await loadDesignSystemBundle(updated.slug, project.workspaceId).catch(() => null);
+    if (bundle?.tokensCss) {
+      appliedDesignSystemTokensCss = distillTokensCssForPrompt(bundle.tokensCss, 2400);
+    }
+  }
+
   return {
     ok: true,
     slug: updated.slug,
     name: updated.name,
     swatch: updated.swatch,
     ...(updated.linkedResources ? { linkedResources: updated.linkedResources } : {}),
-    appliedToProject: project.productGraph.designSystemSlug === updated.slug,
+    appliedToProject: isAppliedToActiveProject,
     activeDesignSystemSlug: project.productGraph.designSystemSlug,
+    ...(mountedResourceContracts ? { mountedResourceContracts } : {}),
+    ...(appliedDesignSystemTokensCss ? { appliedDesignSystemTokensCss } : {}),
     ...(syncedLinks.warnings.length > 0 ? { warnings: syncedLinks.warnings } : {}),
   };
 }
@@ -4519,6 +4576,8 @@ export async function executeExtractDesignSystemFromUrlTool(
       resources: WorkspaceResourceRecord[];
       brandKit?: WorkspaceBrandKitRecord;
     }) => void;
+    workspaceResources?: readonly WorkspaceResourceRecord[];
+    workspaceBrandKits?: readonly WorkspaceBrandKitRecord[];
   }
 ): Promise<
   | {
@@ -4534,6 +4593,8 @@ export async function executeExtractDesignSystemFromUrlTool(
       activeDesignSystemSlug: string;
       createdBrandKitId?: string;
       createdResourceUris?: string[];
+      mountedResourceContracts?: string;
+      appliedDesignSystemTokensCss?: string;
     }
   | { ok: false; error: string }
 > {
@@ -4629,6 +4690,37 @@ export async function executeExtractDesignSystemFromUrlTool(
     callbacks.emit({ type: 'project_update', project });
   }
 
+  let mountedResourceContracts: string | undefined;
+  let appliedDesignSystemTokensCss: string | undefined;
+  if (shouldApply) {
+    const mergedPoolResources = [
+      ...createdResources,
+      ...(callbacks.workspaceResources || []).filter(
+        (r) => !createdResources.some((cr) => cr.id === r.id)
+      ),
+    ];
+    const mergedPoolKits = createdBrandKit
+      ? [
+          createdBrandKit,
+          ...(callbacks.workspaceBrandKits || []).filter((k) => k.id !== createdBrandKit.id),
+        ]
+      : [...(callbacks.workspaceBrandKits || [])];
+    const builtContracts = buildProgressiveResourceAgentPrompt({
+      project,
+      stage: 'idea',
+      resources: mergedPoolResources,
+      brandKits: mergedPoolKits,
+      activeDesignSystem: created,
+    });
+    const combinedContracts = [builtContracts.tier1Prompt, builtContracts.reviewChecklistPrompt]
+      .filter(Boolean)
+      .join('\n\n');
+    if (combinedContracts) mountedResourceContracts = combinedContracts;
+    if (extracted.draft?.tokensCss) {
+      appliedDesignSystemTokensCss = distillTokensCssForPrompt(extracted.draft.tokensCss, 2400);
+    }
+  }
+
   return {
     ok: true,
     slug: created.slug,
@@ -4644,6 +4736,8 @@ export async function executeExtractDesignSystemFromUrlTool(
     ...(createdResources.length > 0
       ? { createdResourceUris: createdResources.map((r) => r.uri) }
       : {}),
+    ...(mountedResourceContracts ? { mountedResourceContracts } : {}),
+    ...(appliedDesignSystemTokensCss ? { appliedDesignSystemTokensCss } : {}),
   };
 }
 
@@ -5551,6 +5645,7 @@ export async function streamCloudDesignAgent(
                     }
                   }
 
+                  const prevDsBeforeGraphUpdate = next.productGraph.designSystemSlug;
                   if (hasIdeaCoreMutation) {
                     next.stageSync = prepareStageSyncBeforeIdeaMutation(next);
                   }
@@ -5678,6 +5773,52 @@ export async function streamCloudDesignAgent(
                   ) {
                     next.stageSync = markReverseSyncedFromPrototype(next, 'idea');
                   }
+                  let switchedDsContracts: string | undefined;
+                  let switchedDsTokensCss: string | undefined;
+                  if (next.productGraph.designSystemSlug !== prevDsBeforeGraphUpdate) {
+                    const activeDsItemNow = resolveCurrentActiveDesignSystemItem();
+                    const dsLinks = activeDsItemNow?.linkedResources;
+                    if (dsLinks) {
+                      const candidateUris = [
+                        dsLinks.fontDisplayUri,
+                        dsLinks.fontBodyUri,
+                        dsLinks.fontMonoUri,
+                        dsLinks.logoUri,
+                        ...(dsLinks.iconPackUris || []),
+                      ].filter((u): u is string => Boolean(u));
+                      const resolvedToPin = candidateUris
+                        .map((u) => resolveWorkspaceResourceByUri(u, workspaceResources)?.resource)
+                        .filter((r): r is WorkspaceResourceRecord => Boolean(r));
+                      if (resolvedToPin.length > 0) {
+                        pinResourcesIntoProjectLock(next, resolvedToPin);
+                      }
+                    }
+                    const refreshedContracts = buildProgressiveResourceAgentPrompt({
+                      project: next,
+                      stage,
+                      resources: workspaceResources,
+                      brandKits: workspaceBrandKits,
+                      activeDesignSystem: activeDsItemNow,
+                    });
+                    const combined = [
+                      refreshedContracts.tier1Prompt,
+                      refreshedContracts.reviewChecklistPrompt,
+                    ]
+                      .filter(Boolean)
+                      .join('\n\n');
+                    if (combined) switchedDsContracts = combined;
+                    const switchedBundle = await loadDesignSystemBundle(
+                      next.productGraph.designSystemSlug,
+                      next.workspaceId
+                    ).catch(() => null);
+                    if (switchedBundle?.tokensCss) {
+                      switchedDsTokensCss = distillTokensCssForPrompt(
+                        switchedBundle.tokensCss,
+                        2400
+                      );
+                    }
+                  }
+
                   actionsTaken.push(
                     changedParts.length > 0
                       ? `更新${changedParts.join('、')}`
@@ -5704,6 +5845,10 @@ export async function streamCloudDesignAgent(
                     designSystemSlug: next.productGraph.designSystemSlug,
                     tensionCount: next.productGraph.tensionCards.length,
                     activeTensionId: next.productGraph.activeTensionId,
+                    ...(switchedDsContracts ? { mountedResourceContracts: switchedDsContracts } : {}),
+                    ...(switchedDsTokensCss
+                      ? { appliedDesignSystemTokensCss: switchedDsTokensCss }
+                      : {}),
                     ...(glossaryAudit.warnings.length > 0
                       ? {
                           warnings: glossaryAudit.warnings,
@@ -5849,6 +5994,8 @@ export async function streamCloudDesignAgent(
                       {
                         emit,
                         actionsTaken,
+                        workspaceResources,
+                        workspaceBrandKits,
                         onCatalogUpdated: (catalog, created) => {
                           latestCatalogForResponse = catalog;
                           createdDesignSystems.push(created);
@@ -7291,6 +7438,146 @@ export async function streamCloudDesignAgent(
                       resolved: false,
                     };
                   });
+
+                  // Deterministic Team Brand Glossary & Stage 3 Resource URI compliance backstop:
+                  // ensures mounted brand glossary forbidden terms and broken res:// references are
+                  // never missed during Design Review even if the LLM omitted them in `items`.
+                  const existingReviewText = stamped
+                    .map((c) => `${c.title} ${c.comment} ${c.fixPrompt}`.toLowerCase())
+                    .join('\n');
+                  const activeTier1ForReview = getActiveTier1Resources();
+                  const isEnReview = runLocale === 'en';
+                  const pushDeterministicCritique = (
+                    extra: Omit<CritiqueItemRecord, 'id' | 'stage' | 'resolved'>
+                  ) => {
+                    stamped.push({
+                      id: `crit-${Date.now()}-auto-${stamped.length}`,
+                      stage,
+                      ...extra,
+                      resolved: false,
+                    });
+                  };
+
+                  if (stage === 'idea') {
+                    const ideaCopy = [
+                      next.name,
+                      next.productGraph.brief,
+                      ...next.productGraph.tensionCards.map(
+                        (t) => `${t.title} ${t.tagline} ${t.persona} ${t.differentiator}`
+                      ),
+                      ...next.productGraph.genuiSurfaces
+                        .filter((s) => (s.stage || 'idea') === 'idea')
+                        .flatMap((s) => [
+                          s.title,
+                          s.description || '',
+                          ...s.options.map((o) => `${o.label} ${o.description || ''}`),
+                        ]),
+                    ]
+                      .filter(Boolean)
+                      .join('\n');
+                    const gl = lintGlossaryForbiddenTerms({
+                      content: ideaCopy,
+                      tier1Resources: activeTier1ForReview,
+                      locale: runLocale,
+                    });
+                    for (const hit of gl.hits) {
+                      if (existingReviewText.includes(hit.forbidden.toLowerCase())) continue;
+                      pushDeterministicCritique({
+                        personaName: isEnReview ? 'Brand Compliance Gate' : '品牌术语合规走查',
+                        personaRole: isEnReview ? 'Brand Glossary Audit' : '品牌词表红线核查',
+                        severity: 'warning',
+                        title: isEnReview
+                          ? `Replace forbidden brand term "${hit.forbidden}"`
+                          : `替换想法方案中的品牌禁用词「${hit.forbidden}」`,
+                        comment: isEnReview
+                          ? `Glossary "${hit.glossaryName}" (${hit.glossaryUri}) prohibits "${hit.forbidden}"${hit.reason ? ` (${hit.reason})` : ''}.`
+                          : `团队术语表「${hit.glossaryName}」（${hit.glossaryUri}）明确禁止使用「${hit.forbidden}」${hit.reason ? `（${hit.reason}）` : ''}。`,
+                        fixPrompt: isEnReview
+                          ? `Replace every occurrence of "${hit.forbidden}" in the Stage 1 brief, product directions, and feature modules with "${hit.replacement || 'preferred brand terminology'}".`
+                          : `请将「1 想法」简报、产品方向与功能模块中的所有「${hit.forbidden}」统一替换为规范词「${hit.replacement || '品牌推荐规范用语'}」。`,
+                      });
+                    }
+                  } else if (stage === 'sketch') {
+                    const sketchEls = extractLiveSketchElements(next.sketchSceneJson);
+                    const sketchLabels = sketchEls
+                      .map((el) => {
+                        const lbl = typeof el.label === 'string' ? el.label : el.label?.text;
+                        return `${lbl || ''} ${typeof el.text === 'string' ? el.text : ''}`.trim();
+                      })
+                      .filter(Boolean)
+                      .join('\n');
+                    const gl = lintGlossaryForbiddenTerms({
+                      content: sketchLabels,
+                      tier1Resources: activeTier1ForReview,
+                      locale: runLocale,
+                    });
+                    for (const hit of gl.hits) {
+                      if (existingReviewText.includes(hit.forbidden.toLowerCase())) continue;
+                      pushDeterministicCritique({
+                        personaName: isEnReview ? 'Brand Compliance Gate' : '品牌术语合规走查',
+                        personaRole: isEnReview ? 'Brand Glossary Audit' : '品牌词表红线核查',
+                        severity: 'warning',
+                        title: isEnReview
+                          ? `Replace forbidden wireframe label "${hit.forbidden}"`
+                          : `替换线框草图中的品牌禁用词「${hit.forbidden}」`,
+                        comment: isEnReview
+                          ? `Wireframe copy contains "${hit.forbidden}", prohibited by "${hit.glossaryName}".`
+                          : `草图节点文案中出现了团队词表「${hit.glossaryName}」禁止的用语「${hit.forbidden}」。`,
+                        fixPrompt: isEnReview
+                          ? `Use patch_sketch_elements to replace "${hit.forbidden}" with "${hit.replacement || 'preferred brand terminology'}".`
+                          : `请使用 patch_sketch_elements 将线框草图中的「${hit.forbidden}」替换为规范词「${hit.replacement || '品牌推荐规范用语'}」。`,
+                      });
+                    }
+                  } else {
+                    for (const [fp, screenHtml] of Object.entries(next.files || {})) {
+                      if (!screenHtml) continue;
+                      const gl = lintGlossaryForbiddenTerms({
+                        content: screenHtml,
+                        tier1Resources: activeTier1ForReview,
+                        isHtml: true,
+                        locale: runLocale,
+                      });
+                      for (const hit of gl.hits) {
+                        if (existingReviewText.includes(hit.forbidden.toLowerCase())) continue;
+                        pushDeterministicCritique({
+                          filePath: fp,
+                          personaName: isEnReview ? 'Brand Compliance Gate' : '品牌术语合规走查',
+                          personaRole: isEnReview ? 'Brand Glossary Audit' : '品牌词表红线核查',
+                          severity: 'warning',
+                          title: isEnReview
+                            ? `Replace forbidden term "${hit.forbidden}" on ${fp}`
+                            : `${fp} 包含品牌禁用词「${hit.forbidden}」`,
+                          comment: isEnReview
+                            ? `Screen ${fp} uses "${hit.forbidden}", prohibited by glossary "${hit.glossaryName}"${hit.reason ? ` (${hit.reason})` : ''}.`
+                            : `页面 ${fp} 使用了术语表「${hit.glossaryName}」禁止的词汇「${hit.forbidden}」${hit.reason ? `（${hit.reason}）` : ''}。`,
+                          fixPrompt: isEnReview
+                            ? `Patch ${fp} via patch_html to replace "${hit.forbidden}" with "${hit.replacement || 'preferred brand terminology'}".`
+                            : `请对 ${fp} 调用 patch_html，将「${hit.forbidden}」替换为规范词「${hit.replacement || '品牌推荐规范用语'}」。`,
+                        });
+                      }
+                      const resIssues = validateResourceUrisInPrototypeHtml(
+                        screenHtml,
+                        workspaceResources
+                      );
+                      for (const issue of resIssues.slice(0, 3)) {
+                        if (existingReviewText.includes(issue.uri.toLowerCase())) continue;
+                        pushDeterministicCritique({
+                          filePath: fp,
+                          personaName: isEnReview ? 'Resource Integrity Audit' : '资源引用完整性走查',
+                          personaRole: isEnReview ? 'Workspace Asset Check' : '空间资产路径核查',
+                          severity: 'warning',
+                          title: isEnReview
+                            ? `Fix invalid resource URI "${issue.uri}" on ${fp}`
+                            : `修复 ${fp} 中失效或误用的资源路径 ${issue.uri}`,
+                          comment: issue.message,
+                          fixPrompt: isEnReview
+                            ? `Call search_resources to check valid workspace resource URIs and patch "${issue.uri}" in ${fp}${issue.suggestions.length > 0 ? ` (closest: ${issue.suggestions.join(', ')})` : ''}.`
+                            : `请先调用 search_resources 核对有效的空间资源路径，并在 ${fp} 中修正「${issue.uri}」${issue.suggestions.length > 0 ? `（相近候选：${issue.suggestions.join('、')}）` : ''}。`,
+                        });
+                      }
+                    }
+                  }
+
                   const keptPrior = replaceOpen
                     ? next.critiques.filter(
                         (c) => c.resolved || (c.stage && c.stage !== stage)
@@ -8088,6 +8375,8 @@ export async function streamCloudDesignAgent(
                 next.productGraph.prototypeConfig?.allowExternalAssets
               ),
               workspaceResources,
+              tier1Resources: getActiveTier1Resources(),
+              locale: runLocale,
             }
           );
           if (!audit.syntaxError) {

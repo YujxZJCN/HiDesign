@@ -331,9 +331,12 @@ export function buildHiDesignAssetsRuntimeJs(
     return { bytes: new TextEncoder().encode(txt), mime: mime };
   }
 
+  var inlineMetaSeed = Object.create(null);
+
   function finalizeEntry(uri, raw) {
     if (!raw || raw.ok === false) return null;
-    var mime = raw.mimeType || 'application/octet-stream';
+    var seedMeta = inlineMetaSeed[uri] || null;
+    var mime = raw.mimeType || (seedMeta && seedMeta.mimeType) || 'application/octet-stream';
     var blobUrl = raw.dataUrl || null;
     var textVal = typeof raw.text === 'string' ? raw.text : null;
     var bytesVal = null;
@@ -366,17 +369,26 @@ export function buildHiDesignAssetsRuntimeJs(
       mimeType: mime,
       url: blobUrl,
       darkUrl: darkUrl,
-      posterDataUrl: raw.posterDataUrl || null,
+      posterDataUrl: raw.posterDataUrl || (seedMeta && seedMeta.posterDataUrl) || null,
       bytes: bytesVal,
       text: textVal,
-      meta: raw.meta || null
+      meta: raw.meta || (seedMeta && seedMeta.meta) || null
     };
     resolvedCache[uri] = entry;
     return entry;
   }
 
   Object.keys(INLINE_MAP).forEach(function(k) {
-    finalizeEntry(k, INLINE_MAP[k]);
+    var seed = INLINE_MAP[k];
+    if (!seed) return;
+    // Only pre-populate resolvedCache when actual payload bytes/dataUrl/text are present;
+    // metadata-only seeds (e.g. spritesheet dimensions or video poster covers before binary hydration)
+    // stay in inlineMetaSeed so loadEntry() still fetches the real binary from the parent host!
+    if (seed.dataUrl || seed.buffer instanceof ArrayBuffer || typeof seed.text === 'string') {
+      finalizeEntry(k, seed);
+    } else {
+      inlineMetaSeed[k] = seed;
+    }
   });
 
   function resendPendingRpcs() {
@@ -577,12 +589,18 @@ export function buildHiDesignAssetsRuntimeJs(
     var motionUri = el.getAttribute('data-hd-motion');
     if (motionUri && isResUri(motionUri) && window.HiDesignAssets) {
       var cleanMotionUri = motionUri.trim();
-      if (el.__hdMotionUri !== cleanMotionUri) {
+      var motionAuto = el.getAttribute('data-hd-motion-autoplay');
+      var motionLoop = el.getAttribute('data-hd-motion-loop');
+      var motionSig = cleanMotionUri + '|' + (motionAuto || '') + '|' + (motionLoop || '');
+      if (el.__hdMotionSig !== motionSig) {
         if (typeof el.__hdMotionStop === 'function') {
           try { el.__hdMotionStop(); } catch (e) {}
         }
-        el.__hdMotionUri = cleanMotionUri;
-        el.__hdMotionStop = window.HiDesignAssets.mountMotion(el, cleanMotionUri);
+        el.__hdMotionSig = motionSig;
+        el.__hdMotionStop = window.HiDesignAssets.mountMotion(el, cleanMotionUri, {
+          autoplay: motionAuto === 'false' ? false : true,
+          loop: motionLoop === 'false' ? false : true
+        });
       }
     }
 
@@ -592,7 +610,15 @@ export function buildHiDesignAssetsRuntimeJs(
       if (el.__hdDatasetUri !== cleanDsUri) {
         el.__hdDatasetUri = cleanDsUri;
         if (!el.__hdDatasetTpl && el.firstElementChild) {
-          el.__hdDatasetTpl = el.firstElementChild.cloneNode(true);
+          if (!el.hasAttribute('data-hd-runtime-tpl')) {
+            el.setAttribute('data-hd-runtime-tpl', el.innerHTML);
+          }
+          var firstEl = el.firstElementChild;
+          if ((firstEl.tagName || '').toLowerCase() === 'template' && firstEl.content && firstEl.content.firstElementChild) {
+            el.__hdDatasetTpl = firstEl.content.firstElementChild.cloneNode(true);
+          } else {
+            el.__hdDatasetTpl = firstEl.cloneNode(true);
+          }
         }
         el.setAttribute('data-hd-res-loading', '1');
         window.HiDesignAssets.getDataset(cleanDsUri).then(function(rows) {
@@ -614,13 +640,22 @@ export function buildHiDesignAssetsRuntimeJs(
             for (var b = 0; b < bindTargets.length; b++) {
               var bNode = bindTargets[b];
               var fKey = bNode.getAttribute('data-hd-field') || '';
-              if (!fKey || !(fKey in rowObj)) continue;
-              var fVal = rowObj[fKey];
+              var resolvedField = resolveDatasetFieldValue(rowObj, fKey);
+              if (!resolvedField.found) continue;
+              var fVal = resolvedField.value;
+              var targetAttr = bNode.getAttribute('data-hd-field-attr') || '';
               var bTag = (bNode.tagName || '').toLowerCase();
-              if (bTag === 'img' && typeof fVal === 'string') {
-                bNode.setAttribute('src', fVal);
+              if (targetAttr && fVal !== null && fVal !== undefined) {
+                bNode.setAttribute(targetAttr, String(fVal));
+              } else if (bTag === 'img' && typeof fVal === 'string') {
+                if (isResUri(fVal)) {
+                  bNode.setAttribute('data-hd-res', fVal.trim());
+                  bNode.setAttribute('src', '${TRANSPARENT_1X1_GIF_DATA_URI}');
+                } else {
+                  bNode.setAttribute('src', fVal);
+                }
               } else if (fVal !== null && fVal !== undefined) {
-                bNode.textContent = String(fVal);
+                bNode.textContent = typeof fVal === 'object' ? JSON.stringify(fVal) : String(fVal);
               }
             }
             el.appendChild(clone);
@@ -629,6 +664,104 @@ export function buildHiDesignAssetsRuntimeJs(
         });
       }
     }
+  }
+
+  function resolveDatasetFieldValue(rowObj, rawKey) {
+    var key = String(rawKey || '').trim();
+    if (!key || !rowObj || typeof rowObj !== 'object') return { found: false, value: undefined };
+    if (key in rowObj) return { found: true, value: rowObj[key] };
+    if (key.indexOf('.') === -1) return { found: false, value: undefined };
+    var parts = key.split('.');
+    var cur = rowObj;
+    for (var i = 0; i < parts.length; i++) {
+      if (cur === null || cur === undefined || typeof cur !== 'object') {
+        return { found: false, value: undefined };
+      }
+      var seg = parts[i];
+      if (!(seg in cur)) return { found: false, value: undefined };
+      cur = cur[seg];
+    }
+    return { found: true, value: cur };
+  }
+
+  function parseCsvRowsRuntime(csvText) {
+    var text = String(csvText || '').replace(/^\\uFEFF/, '');
+    if (!text.trim()) return null;
+    var rows = [];
+    var row = [];
+    var cell = '';
+    var inQuotes = false;
+    for (var i = 0; i < text.length; i++) {
+      var ch = text.charAt(i);
+      if (inQuotes) {
+        if (ch === '"') {
+          if (text.charAt(i + 1) === '"') {
+            cell += '"';
+            i++;
+          } else {
+            inQuotes = false;
+          }
+        } else {
+          cell += ch;
+        }
+        continue;
+      }
+      if (ch === '"') {
+        inQuotes = true;
+      } else if (ch === ',') {
+        row.push(cell.trim());
+        cell = '';
+      } else if (ch === '\\n' || ch === '\\r') {
+        if (ch === '\\r' && text.charAt(i + 1) === '\\n') i++;
+        row.push(cell.trim());
+        cell = '';
+        if (row.some(function(c) { return c.length > 0; })) rows.push(row);
+        row = [];
+      } else {
+        cell += ch;
+      }
+    }
+    if (cell.length > 0 || row.length > 0) {
+      row.push(cell.trim());
+      if (row.some(function(c) { return c.length > 0; })) rows.push(row);
+    }
+    if (rows.length < 2) return null;
+    var headers = rows[0].map(function(h, idx) { return h || ('col_' + (idx + 1)); });
+    var out = [];
+    for (var r = 1; r < rows.length; r++) {
+      var vals = rows[r];
+      var obj = {};
+      for (var c = 0; c < headers.length; c++) {
+        var rv = vals[c] !== undefined ? vals[c] : '';
+        if (rv === '') obj[headers[c]] = null;
+        else if (rv === 'true' || rv === 'false') obj[headers[c]] = (rv === 'true');
+        else if (/^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?$/.test(rv)) obj[headers[c]] = Number(rv);
+        else obj[headers[c]] = rv;
+      }
+      out.push(obj);
+    }
+    return out.length > 0 ? out : null;
+  }
+
+  function parseDatasetPayloadRuntime(txt) {
+    var trimmed = String(txt || '').replace(/^\\uFEFF/, '').trim();
+    if (!trimmed) return null;
+    var first = trimmed.charAt(0);
+    if (first === '[' || first === '{') {
+      try {
+        var parsed = JSON.parse(trimmed);
+        if (!parsed) return null;
+        if (Array.isArray(parsed)) return parsed;
+        if (typeof parsed === 'object') {
+          if (Array.isArray(parsed.data)) return parsed.data;
+          if (Array.isArray(parsed.items)) return parsed.items;
+          if (Array.isArray(parsed.rows)) return parsed.rows;
+          return [parsed];
+        }
+        return null;
+      } catch (e) {}
+    }
+    return parseCsvRowsRuntime(trimmed);
   }
 
   function hydrateStyleSheets(root) {
@@ -676,10 +809,24 @@ export function buildHiDesignAssetsRuntimeJs(
           var body = entry.bytes !== null
             ? entry.bytes
             : (entry.text !== null ? entry.text : '');
-          return new Response(body, {
+          var resp = new Response(body, {
             status: 200,
             headers: { 'Content-Type': entry.mimeType || 'application/octet-stream' }
           });
+          if (/^text\\/csv/i.test(entry.mimeType || '') || /^res:\\/\\/dataset\\//i.test(url)) {
+            var origJson = resp.json.bind(resp);
+            var rawTxt = entry.text !== null
+              ? entry.text
+              : (entry.bytes ? new TextDecoder().decode(entry.bytes) : '');
+            resp.json = function() {
+              return origJson().catch(function(err) {
+                var csvParsed = parseCsvRowsRuntime(rawTxt);
+                if (csvParsed) return csvParsed;
+                throw err;
+              });
+            };
+          }
+          return resp;
         });
       }
       return origFetch(input, init);
@@ -755,7 +902,7 @@ export function buildHiDesignAssetsRuntimeJs(
         childList: true,
         subtree: true,
         attributes: true,
-        attributeFilter: ['src', 'poster', 'data-hd-res', 'data-hd-sprite', 'data-hd-sprite-anim', 'data-hd-motion', 'data-hd-dataset', 'style', 'data-theme', 'data-mode', 'class']
+        attributeFilter: ['src', 'poster', 'data-hd-res', 'data-hd-sprite', 'data-hd-sprite-anim', 'data-hd-motion', 'data-hd-motion-autoplay', 'data-hd-motion-loop', 'data-hd-dataset', 'style', 'data-theme', 'data-mode', 'class']
       });
     }
   }
@@ -783,16 +930,8 @@ export function buildHiDesignAssetsRuntimeJs(
       });
     },
     getDataset: function(uri) {
-      return window.HiDesignAssets.loadJson(uri).then(function(parsed) {
-        if (!parsed) return null;
-        if (Array.isArray(parsed)) return parsed;
-        if (typeof parsed === 'object') {
-          if (Array.isArray(parsed.data)) return parsed.data;
-          if (Array.isArray(parsed.items)) return parsed.items;
-          if (Array.isArray(parsed.rows)) return parsed.rows;
-          return [parsed];
-        }
-        return null;
+      return window.HiDesignAssets.loadText(uri).then(function(txt) {
+        return parseDatasetPayloadRuntime(txt);
       }).catch(function() { return null; });
     },
     playAudio: function(uri, opts) {
@@ -831,6 +970,9 @@ export function buildHiDesignAssetsRuntimeJs(
           var animName = typeof animOrOpts === 'string' ? animOrOpts : (animOrOpts && animOrOpts.animation) || 'idle';
           var range = (meta.animations && meta.animations[animName]) || { from: 0, to: total - 1, loop: true };
           if ((canvas.tagName || '').toLowerCase() !== 'canvas') {
+            if (!canvas.hasAttribute('data-hd-runtime-tpl')) {
+              canvas.setAttribute('data-hd-runtime-tpl', canvas.innerHTML);
+            }
             var c = document.createElement('canvas');
             c.width = fw;
             c.height = fh;
@@ -841,8 +983,8 @@ export function buildHiDesignAssetsRuntimeJs(
             canvas.appendChild(c);
             canvas = c;
           } else {
-            if (!canvas.width) canvas.width = fw;
-            if (!canvas.height) canvas.height = fh;
+            if (!canvas.hasAttribute('width')) canvas.width = fw;
+            if (!canvas.hasAttribute('height')) canvas.height = fh;
           }
           var ctx = canvas.getContext('2d');
           if (!ctx) return;
@@ -881,72 +1023,129 @@ export function buildHiDesignAssetsRuntimeJs(
         if (rafId) cancelAnimationFrame(rafId);
       };
     },
-    mountMotion: function(target, uri) {
+    mountMotion: function(target, uri, opts) {
       var box = typeof target === 'string' ? document.querySelector(target) : target;
       if (!box) return function(){};
       var stopped = false;
       var rafId = 0;
+      var customCleanup = null;
+      var attrAuto = box.getAttribute ? box.getAttribute('data-hd-motion-autoplay') : null;
+      var attrLoop = box.getAttribute ? box.getAttribute('data-hd-motion-loop') : null;
+      var autoplay = opts && opts.autoplay !== undefined ? Boolean(opts.autoplay) : attrAuto !== 'false';
+      var shouldLoop = opts && opts.loop !== undefined ? Boolean(opts.loop) : attrLoop !== 'false';
       box.setAttribute('data-hd-res-loading', '1');
       window.HiDesignAssets.loadText(uri).then(function(txt) {
         box.removeAttribute('data-hd-res-loading');
         if (stopped) return;
-        if (!txt) {
+        var trimmed = String(txt || '').trim();
+        if (!trimmed) {
           box.setAttribute('data-hd-res-error', '1');
           return;
         }
         box.removeAttribute('data-hd-res-error');
-        try {
-          var lottie = JSON.parse(txt);
-          var w = lottie.w || 200;
-          var h = lottie.h || 200;
-          var fps = lottie.fr || 30;
-          var ip = lottie.ip || 0;
-          var op = lottie.op || (ip + fps * 2);
-          var c = document.createElement('canvas');
-          c.width = w;
-          c.height = h;
-          c.style.width = '100%';
-          c.style.height = '100%';
-          box.innerHTML = '';
-          box.appendChild(c);
-          var ctx = c.getContext('2d');
-          if (!ctx) return;
-          function renderProgress(p) {
-            ctx.clearRect(0, 0, w, h);
-            var layers = Array.isArray(lottie.layers) ? lottie.layers : [];
-            var cx = w / 2;
-            var cy = h / 2;
-            var baseR = Math.min(w, h) * 0.28;
-            for (var i = 0; i < Math.max(1, Math.min(layers.length, 6)); i++) {
-              var phase = (p + i * 0.16) % 1;
-              var rad = baseR * (0.45 + 0.55 * Math.sin(phase * Math.PI));
-              ctx.save();
-              ctx.globalAlpha = 0.25 + 0.65 * (1 - phase * 0.5);
-              ctx.strokeStyle = getComputedStyle(box).color || '#181715';
-              ctx.lineWidth = Math.max(2, Math.min(w, h) * 0.025);
-              ctx.beginPath();
-              ctx.arc(cx, cy, Math.max(2, rad), 0, Math.PI * 2);
-              ctx.stroke();
-              ctx.restore();
+        if (!box.hasAttribute('data-hd-runtime-tpl')) {
+          box.setAttribute('data-hd-runtime-tpl', box.innerHTML);
+        }
+        if (trimmed.charAt(0) === '{') {
+          try {
+            var lottie = JSON.parse(trimmed);
+            var w = lottie.w || 200;
+            var h = lottie.h || 200;
+            var fps = lottie.fr || 30;
+            var ip = lottie.ip || 0;
+            var op = lottie.op || (ip + fps * 2);
+            var c = document.createElement('canvas');
+            c.width = w;
+            c.height = h;
+            c.style.width = '100%';
+            c.style.height = '100%';
+            box.innerHTML = '';
+            box.appendChild(c);
+            var ctx = c.getContext('2d');
+            if (!ctx) return;
+            function renderProgress(p) {
+              ctx.clearRect(0, 0, w, h);
+              var layers = Array.isArray(lottie.layers) ? lottie.layers : [];
+              var cx = w / 2;
+              var cy = h / 2;
+              var baseR = Math.min(w, h) * 0.28;
+              for (var i = 0; i < Math.max(1, Math.min(layers.length, 6)); i++) {
+                var phase = (p + i * 0.16) % 1;
+                var rad = baseR * (0.45 + 0.55 * Math.sin(phase * Math.PI));
+                ctx.save();
+                ctx.globalAlpha = 0.25 + 0.65 * (1 - phase * 0.5);
+                ctx.strokeStyle = getComputedStyle(box).color || '#181715';
+                ctx.lineWidth = Math.max(2, Math.min(w, h) * 0.025);
+                ctx.beginPath();
+                ctx.arc(cx, cy, Math.max(2, rad), 0, Math.PI * 2);
+                ctx.stroke();
+                ctx.restore();
+              }
             }
-          }
-          renderProgress(0.35);
-          if (IS_STATIC) return;
-          var durMs = Math.max(200, ((op - ip) / Math.max(1, fps)) * 1000);
-          var t0 = 0;
-          function step(ts) {
-            if (stopped) return;
-            if (!t0) t0 = ts;
-            var p = ((ts - t0) % durMs) / durMs;
-            renderProgress(p);
+            renderProgress(0.35);
+            if (IS_STATIC || !autoplay) return;
+            var durMs = Math.max(200, ((op - ip) / Math.max(1, fps)) * 1000);
+            var t0 = 0;
+            function step(ts) {
+              if (stopped) return;
+              if (!t0) t0 = ts;
+              var elapsed = ts - t0;
+              if (!shouldLoop && elapsed >= durMs) {
+                renderProgress(1);
+                return;
+              }
+              var p = (elapsed % durMs) / durMs;
+              renderProgress(p);
+              rafId = requestAnimationFrame(step);
+            }
             rafId = requestAnimationFrame(step);
+            return;
+          } catch (e) {}
+        }
+        if (trimmed.charAt(0) === '<') {
+          try {
+            box.innerHTML = trimmed;
+            if (!IS_STATIC && autoplay) {
+              var scripts = box.querySelectorAll('script');
+              for (var s = 0; s < scripts.length; s++) {
+                var code = scripts[s].textContent || '';
+                if (code.trim()) {
+                  try { (new Function('container', code))(box); } catch (se) {}
+                }
+              }
+            }
+            return;
+          } catch (e) {}
+        }
+        try {
+          var cJs = (box.tagName || '').toLowerCase() === 'canvas' ? box : document.createElement('canvas');
+          if (cJs !== box) {
+            cJs.width = 640;
+            cJs.height = 360;
+            cJs.style.width = '100%';
+            cJs.style.height = '100%';
+            box.innerHTML = '';
+            box.appendChild(cJs);
+          } else {
+            if (!cJs.hasAttribute('width')) cJs.width = 640;
+            if (!cJs.hasAttribute('height')) cJs.height = 360;
           }
-          rafId = requestAnimationFrame(step);
+          var ctxJs = cJs.getContext('2d');
+          var ret = (new Function('canvas', 'ctx', 'container', 'options', trimmed))(
+            cJs,
+            ctxJs,
+            box,
+            { autoplay: autoplay && !IS_STATIC, loop: shouldLoop, isStatic: IS_STATIC }
+          );
+          if (typeof ret === 'function') customCleanup = ret;
         } catch (e) {}
       });
       return function() {
         stopped = true;
         if (rafId) cancelAnimationFrame(rafId);
+        if (typeof customCleanup === 'function') {
+          try { customCleanup(); } catch (e) {}
+        }
       };
     },
     hydrateDom: hydrateSubtree

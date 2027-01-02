@@ -2,6 +2,7 @@ import zlib from 'node:zlib';
 import {
   dehydrateSandboxRuntimeDomHtml,
   extractReferencedResourceUris,
+  normalizeCssFontWeightDescriptor,
   type AudioResourceMeta,
   type AudioTriggerTag,
   type ChecklistItemSpec,
@@ -554,9 +555,10 @@ export function parseAndNormalizeFontBuffer(
     .replace(/[^a-z0-9\u4e00-\u9fff]+/g, '-')
     .replace(/(^-|-$)/g, '') || fontFamily.toLowerCase();
 
-  const fontWeight = (opts.fontWeightOverride?.trim() || detectedWeight)
-    .replace(/[^0-9\s]/g, '')
-    .trim() || '400';
+  const fontWeight = normalizeCssFontWeightDescriptor(
+    opts.fontWeightOverride?.trim() || detectedWeight,
+    '400'
+  );
   const fontStyle: 'normal' | 'italic' =
     opts.fontStyleOverride || (isItalic || /italic|oblique/i.test(nameInfo.subfamily || '') ? 'italic' : 'normal');
 

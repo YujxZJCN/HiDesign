@@ -22,6 +22,7 @@ import {
   sanitizeCssColor,
   sanitizeCssFontStack,
   translateUiText,
+  normalizeCssFontWeightDescriptor,
   type DesignSystemCatalogItem,
   type DesignSystemLinkedResources,
   type DesignSystemStyleMood,
@@ -159,28 +160,47 @@ function classifyAndSanitizeDetectedSvgs(
 }
 
 function extractFontFaceWebFontsFromCss(
-  cssList: readonly string[],
-  baseUrl: string
+  cssList: ReadonlyArray<string | { css: string; baseUrl: string }>,
+  defaultBaseUrl: string
 ): WebsiteDetectedWebFontAsset[] {
-  const out: WebsiteDetectedWebFontAsset[] = [];
+  const candidates: Array<WebsiteDetectedWebFontAsset & { score: number; order: number }> = [];
   const seen = new Set<string>();
   const ffBlockRe = /@font-face\s*\{([^}]{10,2400})\}/gi;
-  for (const css of cssList) {
+  let order = 0;
+
+  for (const item of cssList) {
+    const css = typeof item === 'string' ? item : item.css;
+    const sheetBaseUrl = (typeof item === 'string' ? defaultBaseUrl : item.baseUrl) || defaultBaseUrl;
     if (!css || !css.includes('@font-face')) continue;
     ffBlockRe.lastIndex = 0;
     let m: RegExpExecArray | null;
-    while ((m = ffBlockRe.exec(css)) !== null && out.length < 6) {
+    while ((m = ffBlockRe.exec(css)) !== null && candidates.length < 36) {
       const body = m[1] || '';
       const famM = body.match(/font-family\s*:\s*["']?([^;"'}\r\n]+)["']?/i);
       const family = (famM?.[1] || '').replace(/["']/g, '').trim();
       if (!family) continue;
-      const urlM = body.match(
-        /url\(\s*["']?([^"')]+?\.(woff2|woff|ttf|otf)(?:\?[^"')]*)?)["']?\s*\)/i
-      );
-      if (!urlM?.[1]) continue;
+
+      const urlRe = /url\(\s*["']?([^"')]+?\.(woff2|woff|ttf|otf)(?:\?[^"')]*)?)["']?\s*\)/gi;
+      const matchedUrls: Array<{ rawUrl: string; fmt: string }> = [];
+      let um: RegExpExecArray | null;
+      while ((um = urlRe.exec(body)) !== null) {
+        if (um[1]) {
+          matchedUrls.push({
+            rawUrl: um[1].trim(),
+            fmt: (um[2] || 'woff2').toLowerCase(),
+          });
+        }
+      }
+      if (matchedUrls.length === 0) continue;
+      // Prefer woff2 over woff over ttf/otf when a single @font-face src lists multiple fallbacks
+      const bestUrl =
+        matchedUrls.find((u) => u.fmt === 'woff2') ||
+        matchedUrls.find((u) => u.fmt === 'woff') ||
+        matchedUrls[0]!;
+
       let resolvedUrl = '';
       try {
-        const u = new URL(urlM[1].trim(), baseUrl);
+        const u = new URL(bestUrl.rawUrl, sheetBaseUrl);
         if (u.protocol === 'http:' || u.protocol === 'https:') {
           resolvedUrl = u.toString();
         }
@@ -191,23 +211,61 @@ function extractFontFaceWebFontsFromCss(
       const key = `${family.toLowerCase()}::${resolvedUrl}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      out.push({
+
+      const rawWeight = body.match(/font-weight\s*:\s*([^;"'}\r\n]+)/i)?.[1]?.trim();
+      const normalizedWeight = rawWeight
+        ? normalizeCssFontWeightDescriptor(rawWeight, '400')
+        : undefined;
+      const rawStyle = body.match(/font-style\s*:\s*([^;"'}\r\n]+)/i)?.[1]?.trim().toLowerCase();
+      const style: 'normal' | 'italic' =
+        rawStyle && /italic|oblique/.test(rawStyle) ? 'italic' : 'normal';
+      const unicodeRange = body.match(/unicode-range\s*:\s*([^;"'}\r\n]+)/i)?.[1]?.trim() || '';
+
+      let score = 0;
+      if (normalizedWeight?.includes(' ')) score += 32; // Variable WOFF2 multi-weight axis
+      if (style === 'normal') score += 18;
+      if (bestUrl.fmt === 'woff2') score += 14;
+      else if (bestUrl.fmt === 'woff') score += 8;
+      if (!unicodeRange) {
+        score += 24;
+      } else if (/U\+0{0,3}[0-9A-F]{1,2}(?:-|,|\b)|U\+4E00|U\+3000/i.test(unicodeRange)) {
+        score += 22; // Basic Latin / ASCII or CJK range
+      } else {
+        score -= 24; // Narrow non-Latin/non-CJK subset (e.g. cyrillic-ext, greek, vietnamese)
+      }
+      if (!normalizedWeight || /\b(?:400|500|600|700)\b/.test(normalizedWeight)) {
+        score += 10;
+      } else if (normalizedWeight === '100' || normalizedWeight === '200') {
+        score -= 8;
+      }
+
+      candidates.push({
         family: family.slice(0, 64),
         url: resolvedUrl,
-        format: (urlM[2] || 'woff2').toLowerCase(),
+        format: bestUrl.fmt,
+        ...(normalizedWeight ? { weight: normalizedWeight } : {}),
+        style,
+        score,
+        order: order++,
       });
     }
   }
-  return out;
+
+  return candidates
+    .sort((a, b) => b.score - a.score || a.order - b.order)
+    .slice(0, 6)
+    .map(({ score: _score, order: _order, ...asset }) => asset);
 }
 
 export function extractWebsiteBrandAssetsFromHtmlAndCss(opts: {
   html: string;
   stylesheets: readonly string[];
+  stylesheetEntries?: ReadonlyArray<{ css: string; baseUrl: string }>;
   baseUrl: string;
   hostname: string;
 }): WebsiteDetectedBrandAssets {
-  const { html, stylesheets, baseUrl, hostname } = opts;
+  const { html, stylesheets, stylesheetEntries, baseUrl, hostname } = opts;
+  const effectiveHtmlBase = html ? resolveHtmlBaseUrl(html, baseUrl) : baseUrl;
   const headerRanges: Array<[number, number]> = [];
   const headerRe = /<(header|nav)\b[\s\S]*?<\/\1>/gi;
   let hm: RegExpExecArray | null;
@@ -230,15 +288,25 @@ export function extractWebsiteBrandAssetsFromHtmlAndCss(opts: {
     rawSvgs.push({ svg: fullSvg, inHeader, hint });
   }
 
-  const inlineStyles: string[] = [];
+  const inlineStyleEntries: Array<{ css: string; baseUrl: string }> = [];
   const styleRe = /<style\b[^>]*>([\s\S]*?)<\/style>/gi;
   let stm: RegExpExecArray | null;
-  while ((stm = styleRe.exec(html)) !== null && inlineStyles.length < 12) {
-    if (stm[1]?.includes('@font-face')) inlineStyles.push(stm[1]);
+  while ((stm = styleRe.exec(html)) !== null && inlineStyleEntries.length < 12) {
+    if (stm[1]?.includes('@font-face')) {
+      inlineStyleEntries.push({ css: stm[1], baseUrl: effectiveHtmlBase });
+    }
   }
 
+  const externalEntries: ReadonlyArray<{ css: string; baseUrl: string }> =
+    stylesheetEntries && stylesheetEntries.length > 0
+      ? stylesheetEntries
+      : stylesheets.map((css) => ({ css, baseUrl: effectiveHtmlBase }));
+
   const { logoSvg, icons } = classifyAndSanitizeDetectedSvgs(rawSvgs, hostname);
-  const webFonts = extractFontFaceWebFontsFromCss([...inlineStyles, ...stylesheets], baseUrl);
+  const webFonts = extractFontFaceWebFontsFromCss(
+    [...inlineStyleEntries, ...externalEntries],
+    effectiveHtmlBase
+  );
   return {
     ...(logoSvg ? { logoSvg } : {}),
     icons,
@@ -1242,6 +1310,7 @@ export function analyzeWebsiteDesignSignals(opts: {
   finalUrl: string;
   html: string;
   stylesheets: string[];
+  stylesheetEntries?: ReadonlyArray<{ css: string; baseUrl: string }>;
   nameOverride?: string;
   categoryOverride?: string;
   locale?: UiLocale;
@@ -1961,6 +2030,7 @@ export function analyzeWebsiteDesignSignals(opts: {
       detectedAssets: extractWebsiteBrandAssetsFromHtmlAndCss({
         html: opts.html,
         stylesheets: opts.stylesheets,
+        stylesheetEntries: opts.stylesheetEntries,
         baseUrl: finalUrl,
         hostname,
       }),
@@ -3058,6 +3128,9 @@ export async function extractDesignSystemFromWebsite(
     const htmlBaseUrl = isDirectCss ? finalUrl : resolveHtmlBaseUrl(html, finalUrl);
     const stylesheetUrls = isDirectCss ? [] : extractStylesheetUrlsFromHtml(html, finalUrl);
     const stylesheets: string[] = isDirectCss ? [html] : [];
+    const stylesheetEntries: Array<{ css: string; baseUrl: string }> = isDirectCss
+      ? [{ css: html, baseUrl: finalUrl }]
+      : [];
     let totalCssBytes = isDirectCss ? htmlRead.bytes : 0;
     const fetchedCssUrls = new Set<string>([finalUrl, ...stylesheetUrls]);
     const importQueue: string[] = [];
@@ -3103,6 +3176,7 @@ export async function extractDesignSystemFromWebsite(
         if (item.status === 'fulfilled' && item.value && item.value.text.trim()) {
           if (totalCssBytes + item.value.bytes > MAX_TOTAL_CSS_BYTES) continue;
           stylesheets.push(item.value.text);
+          stylesheetEntries.push({ css: item.value.text, baseUrl: item.value.finalUrl });
           totalCssBytes += item.value.bytes;
           if (item.value.text.includes('@import')) {
             enqueueImports(item.value.text, item.value.finalUrl);
@@ -3118,15 +3192,18 @@ export async function extractDesignSystemFromWebsite(
         importQueue.slice(0, remainingSlots).map(fetchStylesheetOne)
       );
       const importedTexts: string[] = [];
+      const importedEntries: Array<{ css: string; baseUrl: string }> = [];
       for (const item of importedSettled) {
         if (item.status === 'fulfilled' && item.value && item.value.text.trim()) {
           if (totalCssBytes + item.value.bytes > MAX_TOTAL_CSS_BYTES) continue;
           importedTexts.push(item.value.text);
+          importedEntries.push({ css: item.value.text, baseUrl: item.value.finalUrl });
           totalCssBytes += item.value.bytes;
         }
       }
       if (importedTexts.length > 0) {
         stylesheets.unshift(...importedTexts);
+        stylesheetEntries.unshift(...importedEntries);
       }
     }
 
@@ -3135,6 +3212,7 @@ export async function extractDesignSystemFromWebsite(
       finalUrl,
       html: isDirectCss ? '' : html,
       stylesheets,
+      stylesheetEntries,
       nameOverride: input.name,
       categoryOverride: input.category,
       locale: input.locale,
@@ -3375,8 +3453,8 @@ export async function extractDesignSystemFromWebsite(
     }
 
     if (detected?.webFonts && detected.webFonts.length > 0) {
-      const candidateFont = detected.webFonts[0]!;
-      if (candidateFont.url) {
+      for (const candidateFont of detected.webFonts.slice(0, 3)) {
+        if (!candidateFont.url || fontDisplayUri) continue;
         try {
           const { response: fontRes } = await safeFetchExternalUrl(candidateFont.url, {
             label: '网页字体文件',
@@ -3405,6 +3483,10 @@ export async function extractDesignSystemFromWebsite(
                 slugHint: `${draft.slugHint || 'web'}-font`,
                 mimeTypeHint: mime,
                 buffer: fontBuf,
+                ...(candidateFont.weight?.includes(' ')
+                  ? { fontWeight: candidateFont.weight }
+                  : {}),
+                ...(candidateFont.style ? { fontStyle: candidateFont.style } : {}),
                 licenseType: 'internal-demo',
                 licenseNote,
               });
@@ -3425,12 +3507,13 @@ export async function extractDesignSystemFromWebsite(
                   ),
                 };
               }
+              break;
             }
           } else {
             await fontRes.body?.cancel().catch(() => undefined);
           }
         } catch {
-          // non-fatal: keep CSS font stack fallback if remote font blocks download
+          // non-fatal: try next @font-face candidate or keep CSS font stack fallback
         }
       }
     }

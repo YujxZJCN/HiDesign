@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import {
   countTrashedProjects,
   createNewProject,
+  getCustomDsRecord,
   listProjectSummariesPage,
   listProjectsPage,
   listWorkspaceBrandKits,
@@ -93,6 +94,7 @@ export async function POST(request: Request) {
     const rawName = typeof body.name === 'string' ? body.name.trim() : '';
     let designSystemSlug =
       typeof body.designSystemSlug === 'string' ? body.designSystemSlug.trim() || undefined : undefined;
+    const hasExplicitDesignSystemSlug = Boolean(designSystemSlug);
     let designSystemLocked = body.designSystemLocked === true;
     const explicitUnbindBrandKit = body.brandKitId === null;
     const requestedBrandKitId =
@@ -106,7 +108,7 @@ export async function POST(request: Request) {
       explicitUnbindBrandKit
         ? Promise.resolve([] as WorkspaceBrandKitRecord[])
         : listWorkspaceBrandKits(user.workspaceId),
-      !explicitUnbindBrandKit || rawBoundUris.length > 0
+      !explicitUnbindBrandKit || rawBoundUris.length > 0 || Boolean(designSystemSlug)
         ? listWorkspaceResources({ workspaceId: user.workspaceId })
         : Promise.resolve([]),
     ]);
@@ -126,9 +128,17 @@ export async function POST(request: Request) {
           }
         }
       } else {
-        const defaultKit = workspaceKits.find((k) => k.isDefault && !k.deprecated);
-        if (defaultKit) {
-          verifiedBrandKit = defaultKit;
+        const defaultOrOfficialKit =
+          workspaceKits.find((k) => k.isDefault && k.officialLocked && !k.deprecated) ||
+          workspaceKits.find((k) => k.isDefault && !k.deprecated) ||
+          (!designSystemLocked
+            ? workspaceKits.find((k) => k.officialLocked && !k.deprecated)
+            : undefined);
+        if (defaultOrOfficialKit) {
+          verifiedBrandKit = defaultOrOfficialKit;
+          if (!hasExplicitDesignSystemSlug && !designSystemLocked && defaultOrOfficialKit.designSystemSlug) {
+            designSystemSlug = defaultOrOfficialKit.designSystemSlug;
+          }
         }
       }
     }
@@ -144,6 +154,36 @@ export async function POST(request: Request) {
       if (hit && !verifiedBoundResourceUris.includes(hit.resource.uri)) {
         verifiedBoundResourceUris.push(hit.resource.uri);
         initialResourceLock[hit.resource.uri] = hit.resource.sha256;
+      }
+    }
+
+    if (designSystemSlug) {
+      const customDs = await getCustomDsRecord(designSystemSlug, user.workspaceId).catch(() => null);
+      const dsLinks = customDs?.manifest.linkedResources;
+      if (dsLinks) {
+        if (!verifiedBrandKit && !explicitUnbindBrandKit && dsLinks.brandKitId) {
+          const dsKit = workspaceKits.find(
+            (k) =>
+              !k.deprecated &&
+              (k.id === dsLinks.brandKitId || k.slug === dsLinks.brandKitId)
+          );
+          if (dsKit) {
+            verifiedBrandKit = dsKit;
+          }
+        }
+        const dsUris = [
+          dsLinks.fontDisplayUri,
+          dsLinks.fontBodyUri,
+          dsLinks.fontMonoUri,
+          dsLinks.logoUri,
+          ...(dsLinks.iconPackUris || []),
+        ].filter((u): u is string => Boolean(u));
+        for (const dsUri of dsUris) {
+          const hit = resolveWorkspaceResourceByUri(dsUri, sharedPool);
+          if (hit) {
+            initialResourceLock[hit.resource.uri] = hit.resource.sha256;
+          }
+        }
       }
     }
 

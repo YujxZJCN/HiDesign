@@ -1292,6 +1292,41 @@ export function inferResourceFileExtension(mimeType: string, kind?: WorkspaceRes
 }
 
 /**
+ * Normalizes a font-weight descriptor (single weight, keyword, or CSS Fonts Level 4 variable range
+ * such as `"100..900"`, `"300-800"`, `"100 900"`, `"bold"`) into valid CSS `@font-face` syntax.
+ */
+export function normalizeCssFontWeightDescriptor(
+  raw: string | undefined | null,
+  fallback = '400'
+): string {
+  const trimmed = String(raw ?? '').trim().toLowerCase();
+  if (!trimmed) return fallback;
+  if (trimmed === 'normal' || trimmed === 'regular' || trimmed === 'book') return '400';
+  if (trimmed === 'bold') return '700';
+  if (trimmed === 'semibold' || trimmed === 'demibold') return '600';
+  if (trimmed === 'medium') return '500';
+  if (trimmed === 'light') return '300';
+  if (trimmed === 'extralight' || trimmed === 'ultralight') return '200';
+  if (trimmed === 'thin' || trimmed === 'hairline') return '100';
+  if (trimmed === 'extrabold' || trimmed === 'ultrabold') return '800';
+  if (trimmed === 'black' || trimmed === 'heavy') return '900';
+
+  const separated = trimmed.replace(/(?:\.\.+|[–—~,/]|-(?=\s*\d))/g, ' ');
+  const nums = (separated.match(/\d+/g) || [])
+    .map((n) => Number(n))
+    .filter((n) => Number.isFinite(n) && n >= 1 && n <= 1000);
+  if (nums.length >= 2) {
+    const lo = Math.min(nums[0]!, nums[1]!);
+    const hi = Math.max(nums[0]!, nums[1]!);
+    return lo === hi ? String(lo) : `${lo} ${hi}`;
+  }
+  if (nums.length === 1) {
+    return String(nums[0]!);
+  }
+  return fallback;
+}
+
+/**
  * Emits clean `@font-face` rules for a set of font resources using a caller-supplied URL resolver
  * (e.g. inline `data:font/woff2;base64,...` for standalone bundles/PDF, `/assets/fonts/<slug>.woff2`
  * for Next.js/Vue/static engineering ZIPs, or `/api/resources/blob/<sha256>` for live studio preview).
@@ -1310,7 +1345,7 @@ export function buildResourcesFontFaceCss(
       .replace(/["'\\;\r\n{}]/g, '')
       .trim();
     if (!family) continue;
-    const weight = (meta?.fontWeight || '400').replace(/[^0-9\s]/g, '').trim() || '400';
+    const weight = normalizeCssFontWeightDescriptor(meta?.fontWeight, '400');
     const style = meta?.fontStyle === 'italic' ? 'italic' : 'normal';
     const format = inferFontFormatFromMime(res.mimeType);
     const safeUrl = srcUrl.replace(/["'\\\r\n]/g, '');
@@ -1633,17 +1668,62 @@ function escapeDehydratedHtmlAttr(val: string): string {
     .replace(/>/g, '&gt;');
 }
 
+function decodeHtmlAttrEntitiesSimple(val: string): string {
+  return val
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&amp;/gi, '&');
+}
+
+function restoreHydratedRuntimeTemplateContainers(source: string): string {
+  if (!source.includes('data-hd-runtime-tpl')) return source;
+  const openRe =
+    /<!--[\s\S]*?(?:-->|$)|<script\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?(?:<\/script\s*>|$)|<style\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?(?:<\/style\s*>|$)|<([a-zA-Z][a-zA-Z0-9:-]*)(\s(?:"[^"]*"|'[^']*'|[^>"'])*)?\s*(\/?)>/gi;
+  const edits: Array<{ innerStart: number; innerEnd: number; origHtml: string }> = [];
+  let m: RegExpExecArray | null;
+  while ((m = openRe.exec(source)) !== null) {
+    if (!m[1] || !m[2] || !/data-hd-runtime-tpl/i.test(m[2])) continue;
+    const encodedTpl = readHtmlOpenTagAttr(m[2], 'data-hd-runtime-tpl');
+    if (encodedTpl === null) continue;
+    const range = findBalancedHtmlElementRange(
+      source,
+      m.index + m[0].length,
+      m[1].toLowerCase(),
+      m[3] === '/'
+    );
+    if (!range) continue;
+    edits.push({
+      innerStart: range.innerStart,
+      innerEnd: range.innerEnd,
+      origHtml: decodeHtmlAttrEntitiesSimple(encodedTpl),
+    });
+    // Advance past restored subtree so nested runtime children inside this container are skipped
+    openRe.lastIndex = range.elemEnd;
+  }
+  if (edits.length === 0) return source;
+  let out = source;
+  for (let i = edits.length - 1; i >= 0; i -= 1) {
+    const e = edits[i]!;
+    out = `${out.slice(0, e.innerStart)}${e.origHtml}${out.slice(e.innerEnd)}`;
+  }
+  return out;
+}
+
 /**
  * Reverses live Stage 3 sandbox runtime DOM mutations (`data-hd-res="res://..."` with hydrated
  * `blob:null/...` or pre-inlined `data:...` `src` + `data-hd-light-src` / `data-hd-dark-src`,
- * `data-hd-res-poster="res://..."`, and Direct Edit `data-od-*` markers) back into clean,
- * portable HTML referencing canonical `res://...` URIs.
+ * `data-hd-res-poster="res://..."`, runtime-hydrated `[data-hd-dataset]` / `[data-hd-motion]` /
+ * `[data-hd-sprite]` inner DOM via `data-hd-runtime-tpl`, and Direct Edit `data-od-*` markers)
+ * back into clean, portable HTML referencing canonical `res://...` URIs.
  */
 export function dehydrateSandboxRuntimeDomHtml(fragment: string): string {
   if (!fragment) return '';
+  const restored = restoreHydratedRuntimeTemplateContainers(fragment);
   const tokenRe =
     /<!--[\s\S]*?(?:-->|$)|<script\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?(?:<\/script\s*>|$)|<style\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?(?:<\/style\s*>|$)|<([a-zA-Z][a-zA-Z0-9:-]*)(\s(?:"[^"]*"|'[^']*'|[^>"'])*)?\s*(\/?)>/gi;
-  return fragment.replace(
+  return restored.replace(
     tokenRe,
     (full, tagName?: string, rawAttrs?: string, selfClose?: string) => {
       if (!tagName) return full;
@@ -1660,12 +1740,12 @@ export function dehydrateSandboxRuntimeDomHtml(fragment: string): string {
           attrs = ` src="${safeUri}"${attrs}`;
         }
         attrs = attrs.replace(
-          /\s+data-hd-(?:res|light-src|dark-src|res-static|res-muted|res-hydrated|res-loading|res-error)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>"']*)/gi,
+          /\s+data-hd-(?:res|light-src|dark-src|res-static|res-muted|res-hydrated|res-loading|res-error|runtime-tpl)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>"']*)/gi,
           ''
         );
       } else {
         attrs = attrs.replace(
-          /\s+data-hd-(?:res-loading|res-error)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>"']*)/gi,
+          /\s+data-hd-(?:res-loading|res-error|runtime-tpl)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>"']*)/gi,
           ''
         );
       }

@@ -29,16 +29,22 @@ import {
   createCustomDesignSystem,
   executeBindProjectResourcesTool,
   executeCreateDesignSystemTool,
+  executeInspectResourceTool,
+  executeSearchResourcesTool,
   executeUpdateDesignSystemTool,
   findHeadlessBrowserBinary,
+  isPureConversationalQaPrompt,
   lintGlossaryForbiddenTerms,
   resolveAndSyncDesignSystemLinkedResources,
   sanitizeTensionCardWithGlossary,
   streamCloudDesignAgent,
+  updateCustomDesignSystem,
 } from '../packages/agent-core/src/index.ts';
 import {
+  buildResourcesFontFaceCss,
   dehydrateSandboxRuntimeDomHtml,
   extractPrototypeStructureDigest,
+  normalizeCssFontWeightDescriptor,
   type AgentStreamEvent,
   type ProjectRecord,
   type TensionCard,
@@ -1216,6 +1222,662 @@ test('Gap 8, Gap 9 & Gap 10: /api/mcp search_workspace_resources + hidesign://re
   });
 });
 
+test('Audit Round 2A: JS String-Literal + <svg><text> + <input value> Glossary Linting, Zero Kebab/Comment False Positives & run_design_review Deterministic Backstop', async () => {
+  await withIsolatedDataDir('hd-ai-round2a-', async () => {
+    const wsId = 'ws-round2a';
+    const glossary = await createWorkspaceResource({
+      workspaceId: wsId,
+      kind: 'glossary',
+      name: '茶叙品牌合规词表',
+      slugHint: 'tea-compliance-glossary',
+      mimeTypeHint: 'text/markdown',
+      textContent: [
+        '# 品牌禁用与替换词表',
+        '- 禁用词：植脂末 -> 高山鲜牛乳（真奶承诺）',
+        '- Forbidden: VIP -> 茶友挚享（去等级化称呼）',
+        '- Forbidden: bot -> 茶席顾问（避免机器人感）',
+      ].join('\n'),
+    });
+    const validLogo = await createWorkspaceResource({
+      workspaceId: wsId,
+      kind: 'vector',
+      name: '茶叙标志',
+      slugHint: 'tea-mark',
+      mimeTypeHint: 'image/svg+xml',
+      textContent: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 24"><rect width="80" height="24" fill="#181715"/></svg>',
+    });
+
+    // 1. HTML containing forbidden terms ONLY inside <script> template/string literals, <svg><text>, and <input type="submit" value>,
+    //    plus technical false-positive traps: HTML comment, CSS class "vip-card", id "bot-avatar", "SVIP", "bottom", "robot", querySelector('#vip')
+    const jsAndSvgForbiddenHtml = `<!doctype html><html><body>
+      <!-- <img alt="植脂末" title="VIP bot"> -->
+      <div class="vip-card" id="bot-avatar" style="padding-bottom:16px">SVIP robot</div>
+      <svg viewBox="0 0 120 24"><text x="4" y="16">拒绝植脂末基底</text></svg>
+      <input type="submit" value="开通VIP茶席" />
+      <input type="hidden" value="bot" />
+      <script>
+        const el = document.querySelector('#vip');
+        el?.classList.add('bot');
+        const items = [{ code: 'vip-tier', desc: \`咨询您的专属 bot 助手\` }];
+      </script>
+    </body></html>`;
+
+    const detected = lintGlossaryForbiddenTerms({
+      content: jsAndSvgForbiddenHtml,
+      tier1Resources: [glossary],
+      isHtml: true,
+      locale: 'en',
+    });
+    assert.deepEqual(
+      detected.hits.map((h) => h.forbidden).sort(),
+      ['VIP', 'bot', '植脂末'].sort(),
+      'Must catch forbidden terms in <svg><text>, <input type="submit" value>, and <script> template literals'
+    );
+    for (const w of detected.warnings) {
+      assert.equal(w.includes('品牌术语词表违规'), false, 'EN warnings must not contain Chinese labels');
+    }
+
+    // 2. Clean HTML containing ONLY technical tokens & comments must produce ZERO false positives!
+    const technicalCleanHtml = `<!doctype html><html><body>
+      <!-- 植脂末 VIP bot -->
+      <section class="vip-card bot-widget" data-role="vip-member">
+        <p>Bottom shelf robot craft for SVIP guests</p>
+      </section>
+      <input type="hidden" value="植脂末" />
+      <script>
+        const vipNode = document.querySelector('.vip');
+        document.getElementById('bot');
+        vipNode?.classList.toggle('vip');
+        const endpoint = 'res://dataset/vip-bot';
+      </script>
+    </body></html>`;
+    const cleanAudit = lintGlossaryForbiddenTerms({
+      content: technicalCleanHtml,
+      tier1Resources: [glossary],
+      isHtml: true,
+    });
+    assert.equal(cleanAudit.hits.length, 0, 'Must have zero false positives on comments, kebab slugs, DOM selectors, or hidden inputs');
+
+    // 3. run_design_review deterministic backstop in Stage 3 (EN locale): catches missed glossary term + broken res:// URI!
+    const project = await createNewProject('Tea Order App', 'Fresh milk tea ordering', {
+      workspaceId: wsId,
+      boundResourceUris: [glossary.uri, validLogo.uri],
+      stage: 'prototype',
+    });
+    project.files['index.html'] = `<!doctype html><html><body>
+      <img src="res://vector/typo-missing-mark" alt="Brand">
+      <div id="hero-banner"></div>
+      <script>document.getElementById("hero-banner").textContent = "招牌植脂末轻乳茶";</script>
+    </body></html>`;
+
+    const reviewModel = new MockLanguageModelV1({
+      doStream: async () => ({
+        stream: simulateReadableStream({
+          chunks: [
+            {
+              type: 'tool-call',
+              toolCallType: 'function',
+              toolCallId: 'tc-rev-1',
+              toolName: 'run_design_review',
+              args: JSON.stringify({
+                replaceOpen: true,
+                items: [
+                  {
+                    filePath: 'index.html',
+                    personaName: 'Maya Lin',
+                    personaRole: 'Visual Hierarchy',
+                    severity: 'opportunity',
+                    title: 'Increase CTA contrast',
+                    comment: 'Primary checkout button needs stronger contrast.',
+                    fixPrompt: 'Strengthen primary CTA button styling on index.html.',
+                  },
+                ],
+              }),
+            },
+            {
+              type: 'finish',
+              finishReason: 'stop',
+              usage: { promptTokens: 100, completionTokens: 40 },
+            },
+          ],
+        }),
+        rawCall: { rawPrompt: null, rawSettings: {} },
+      }),
+    });
+
+    const revTurn = await streamCloudDesignAgent(
+      project,
+      {
+        projectId: project.id,
+        stage: 'prototype',
+        locale: 'en',
+        prompt: 'Run design review',
+      },
+      () => {},
+      undefined,
+      { model: reviewModel, provider: 'openai', modelId: 'gpt-4.1', visionSupported: true }
+    );
+    assert.equal(revTurn.project.critiques.length, 3, 'Must keep LLM critique + append missed glossary & broken res:// critiques');
+    assert.ok(revTurn.project.critiques.some((c) => c.title.includes('植脂末')));
+    assert.ok(revTurn.project.critiques.some((c) => c.title.includes('res://vector/typo-missing-mark')));
+    const autoBrokenCritique = revTurn.project.critiques.find((c) =>
+      c.title.includes('res://vector/typo-missing-mark')
+    )!;
+    assert.equal(CJK_RE.test(autoBrokenCritique.title), false, 'EN deterministic critique title must have zero CJK');
+    assert.equal(CJK_RE.test(autoBrokenCritique.fixPrompt), false, 'EN deterministic critique fixPrompt must have zero CJK');
+  });
+});
+
+test('Audit Round 2B: Website URL Brand Kit Extractor (<base href>, Stylesheet-Relative ../fonts, Variable WOFF2 Multi-@font-face Subsets, Multi-Step Contracts) + Official-Locked DS Guard', async () => {
+  await withIsolatedDataDir('hd-ai-round2b-', async () => {
+    const wsId = 'ws-round2b';
+    // Variable font weight descriptor normalization unit checks
+    assert.equal(normalizeCssFontWeightDescriptor('100..900'), '100 900');
+    assert.equal(normalizeCssFontWeightDescriptor('300-800'), '300 800');
+    assert.equal(normalizeCssFontWeightDescriptor('bold'), '700');
+
+    const varFontBytes = buildSfntFontBuffer('AtelierVariable', 400);
+    const pageHtml = `<!doctype html><html lang="en"><head>
+      <base href="https://cdn.atelier.example/v2/">
+      <title>Atelier Craft</title>
+      <link rel="stylesheet" href="styles/app.css">
+    </head><body>
+      <header><a href="/" aria-label="Atelier Logo"><svg class="logo" viewBox="0 0 100 28" xmlns="http://www.w3.org/2000/svg"><rect width="100" height="28" fill="#e11d48"/></svg></a></header>
+      <main><h1>Craft</h1></main>
+    </body></html>`;
+    const externalCss = [
+      // Block 1: narrow cyrillic-ext 100 italic (and returns 404 if fetched)
+      `@font-face { font-family: 'AtelierWeb'; font-style: italic; font-weight: 100; src: url('../fonts/Atelier-CyrillicThinItalic.ttf') format('truetype'); unicode-range: U+0460-052F; }`,
+      // Block 2: variable 100..900 basic Latin relative to /v2/styles/app.css -> https://cdn.atelier.example/v2/fonts/AtelierVar.ttf
+      `@font-face { font-family: 'AtelierWeb'; font-style: normal; font-weight: 100..900; src: url('../fonts/AtelierVar.ttf') format('truetype'); unicode-range: U+0000-00FF; }`,
+      `:root { --bg: #0f1115; --surface: #181b22; --fg: #f4f4f6; --accent: #e11d48; }`,
+      `body { background: #0f1115; color: #f4f4f6; font-family: 'AtelierWeb', sans-serif; }`,
+    ].join('\n');
+
+    const requestedUrls: string[] = [];
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const u = String(input);
+      if (u.includes('atelier.example')) {
+        requestedUrls.push(u);
+        if (u === 'https://atelier.example/products/overview') {
+          return new Response(pageHtml, {
+            status: 200,
+            headers: { 'content-type': 'text/html; charset=utf-8' },
+          });
+        }
+        if (u === 'https://cdn.atelier.example/v2/styles/app.css') {
+          return new Response(externalCss, {
+            status: 200,
+            headers: { 'content-type': 'text/css; charset=utf-8' },
+          });
+        }
+        if (u === 'https://cdn.atelier.example/v2/fonts/AtelierVar.ttf') {
+          return new Response(varFontBytes, {
+            status: 200,
+            headers: { 'content-type': 'font/ttf' },
+          });
+        }
+        return new Response('Not Found', { status: 404 });
+      }
+      return origFetch(input, init);
+    }) as typeof globalThis.fetch;
+
+    const prevAllowPrivate = process.env.HIDESIGN_ALLOW_PRIVATE_OUTBOUND_URL;
+    process.env.HIDESIGN_ALLOW_PRIVATE_OUTBOUND_URL = 'true';
+    try {
+      const project = await createNewProject('Atelier Studio', 'Editorial commerce', {
+        workspaceId: wsId,
+        stage: 'idea',
+      });
+
+      let step = 0;
+      let step2ToolResultSnapshot = '';
+      const urlMultiStepModel = new MockLanguageModelV1({
+        doStream: async ({ prompt }) => {
+          step += 1;
+          if (step === 1) {
+            return {
+              stream: simulateReadableStream({
+                chunks: [
+                  {
+                    type: 'tool-call',
+                    toolCallType: 'function',
+                    toolCallId: 'tc-url-kit',
+                    toolName: 'create_design_system',
+                    args: JSON.stringify({
+                      sourceUrl: 'https://atelier.example/products/overview',
+                      saveAsBrandKit: true,
+                      name: 'Atelier Crimson',
+                    }),
+                  },
+                  {
+                    type: 'finish',
+                    finishReason: 'tool-calls',
+                    usage: { promptTokens: 110, completionTokens: 35 },
+                  },
+                ],
+              }),
+              rawCall: { rawPrompt: null, rawSettings: {} },
+            };
+          }
+          step2ToolResultSnapshot = JSON.stringify(prompt);
+          return {
+            stream: simulateReadableStream({
+              chunks: [
+                { type: 'text-delta', textDelta: 'Extracted Atelier Brand Kit.' },
+                {
+                  type: 'finish',
+                  finishReason: 'stop',
+                  usage: { promptTokens: 160, completionTokens: 20 },
+                },
+              ],
+            }),
+            rawCall: { rawPrompt: null, rawSettings: {} },
+          };
+        },
+      });
+
+      const runRes = await streamCloudDesignAgent(
+        project,
+        {
+          projectId: project.id,
+          stage: 'idea',
+          locale: 'en',
+          prompt: 'Extract Brand Kit from https://atelier.example/products/overview',
+        },
+        () => {},
+        undefined,
+        { model: urlMultiStepModel, provider: 'openai', modelId: 'gpt-4.1', visionSupported: true }
+      );
+
+      assert.ok(
+        requestedUrls.includes('https://cdn.atelier.example/v2/fonts/AtelierVar.ttf'),
+        `Stylesheet-relative ../fonts/ URL behind <base href> must resolve against stylesheet URL (got ${requestedUrls.join(', ')})`
+      );
+      assert.match(step2ToolResultSnapshot, /mountedResourceContracts/, 'create_design_system({ sourceUrl }) must return mountedResourceContracts in multi-step turns');
+      assert.match(step2ToolResultSnapshot, /AtelierVariable/, 'Step 2 must immediately see extracted SFNT fontFamily');
+      assert.match(step2ToolResultSnapshot, /appliedDesignSystemTokensCss/, 'Step 2 must immediately see extracted tokensCss');
+
+      const savedResources = await listWorkspaceResources({ workspaceId: wsId });
+      const savedVarFont = savedResources.find((r) => r.kind === 'font')!;
+      assert.ok(savedVarFont);
+      const generatedFontFace = buildResourcesFontFaceCss([savedVarFont], () => '/assets/fonts/atelier.woff');
+      assert.match(
+        generatedFontFace,
+        /font-weight:\s*100 900;/,
+        'Variable @font-face weight range 100..900 must emit valid CSS "100 900" (never "100900")'
+      );
+
+      // Lock the created custom Design System as Official Locked and verify AI update_design_system cannot overwrite it in-place!
+      const createdSlug = runRes.project.productGraph.designSystemSlug;
+      await updateCustomDesignSystem({ slug: createdSlug, officialLocked: true }, wsId);
+      const blockedEdit = await executeUpdateDesignSystemTool(
+        runRes.project,
+        { slug: createdSlug, accentColor: '#00ff00' },
+        { emit: () => {}, actionsTaken: [] }
+      );
+      assert.equal(blockedEdit.ok, false, 'Official Locked custom Design System must reject in-place AI mutation');
+      if (!blockedEdit.ok) {
+        assert.match(blockedEdit.error, /Official Locked/);
+      }
+    } finally {
+      globalThis.fetch = origFetch;
+      if (prevAllowPrivate === undefined) delete process.env.HIDESIGN_ALLOW_PRIVATE_OUTBOUND_URL;
+      else process.env.HIDESIGN_ALLOW_PRIVATE_OUTBOUND_URL = prevAllowPrivate;
+    }
+  });
+});
+
+test('Audit Round 2C: Polarity Search (light/dark/dual), Multi-Screen Template Inspect, Deprecated Guard, Concurrent /api/mcp DS Lock Survival & Raw @Chip Name Protection', async () => {
+  await withIsolatedDataDir('hd-ai-round2c-', async () => {
+    const wsId = 'ws-demo';
+    // Workload router classification for resource binding/extraction prompts ending with "?"
+    assert.equal(isPureConversationalQaPrompt('帮我挂载茶饮品牌套装？'), false);
+    assert.equal(isPureConversationalQaPrompt('Can we bind the tea Brand Kit?'), false);
+
+    const lightOnlyLogo = await createWorkspaceResource({
+      workspaceId: wsId,
+      kind: 'vector',
+      name: 'Dark Ink Logo For Light UI',
+      slugHint: 'ink-on-light',
+      mimeTypeHint: 'image/svg+xml',
+      textContent: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 24"><rect width="80" height="24" fill="#111111"/></svg>',
+    });
+    const darkOnlyLogo = await createWorkspaceResource({
+      workspaceId: wsId,
+      kind: 'vector',
+      name: 'White Logo For Dark UI',
+      slugHint: 'white-on-dark',
+      mimeTypeHint: 'image/svg+xml',
+      textContent: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 24"><rect width="80" height="24" fill="#fafafa"/></svg>',
+    });
+    const dualLogo = await createWorkspaceResource({
+      workspaceId: wsId,
+      kind: 'vector',
+      name: 'Dual Polarity Brand Mark',
+      slugHint: 'dual-mark',
+      mimeTypeHint: 'image/svg+xml',
+      textContent: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 24"><rect width="80" height="24" fill="#121212"/></svg>',
+      darkVariantBuffer: Buffer.from(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 24"><rect width="80" height="24" fill="#f8f8f8"/></svg>',
+        'utf8'
+      ),
+    });
+    const dsFont = await createWorkspaceResource({
+      workspaceId: wsId,
+      kind: 'font',
+      name: 'Brand Sans',
+      slugHint: 'brand-sans',
+      mimeTypeHint: 'font/ttf',
+      buffer: buildSfntFontBuffer('BrandSans', 500),
+    });
+    const bannerImg = await createWorkspaceResource({
+      workspaceId: wsId,
+      kind: 'image',
+      name: 'Promo Banner',
+      slugHint: 'promo-banner',
+      mimeTypeHint: 'image/png',
+      buffer: buildTinyPngBuffer(120, 60),
+    });
+    const multiScreenTemplate = await createWorkspaceResource({
+      workspaceId: wsId,
+      kind: 'template',
+      name: 'Three Screen Tea Flow',
+      slugHint: 'tea-three-screen',
+      mimeTypeHint: 'application/json',
+      textContent: JSON.stringify({
+        stage: 'prototype',
+        deviceTarget: 'mobile',
+        files: {
+          'index.html': `<!doctype html><html><body><h1>Home</h1>${'<!--pad-->'.repeat(900)}</body></html>`,
+          'menu.html': `<!doctype html><html><body><h1>Menu Screen</h1>${'<!--pad-->'.repeat(900)}</body></html>`,
+          'checkout.html': `<!doctype html><html><body><h1>Checkout Screen</h1></body></html>`,
+        },
+      }),
+    });
+    const deprecatedImg = await createWorkspaceResource({
+      workspaceId: wsId,
+      kind: 'image',
+      name: 'Deprecated Legacy Banner',
+      slugHint: 'legacy-banner',
+      mimeTypeHint: 'image/png',
+      buffer: buildTinyPngBuffer(40, 40),
+    });
+    const { updateWorkspaceResource } = await import('../packages/db/src/index.ts');
+    await updateWorkspaceResource({
+      id: deprecatedImg.id,
+      workspaceId: wsId,
+      deprecated: true,
+    });
+
+    const deprecatedKit = await upsertWorkspaceBrandKit({
+      workspaceId: wsId,
+      name: 'Legacy Deprecated Kit',
+      designSystemSlug: 'minimal',
+      resourceUris: [lightOnlyLogo.uri],
+      deprecated: true,
+    });
+    const officialNonDefaultKit = await upsertWorkspaceBrandKit({
+      workspaceId: wsId,
+      name: '更新', // Deliberately matches a Chinese UI dictionary word ("更新" -> "Update") to verify raw @chip protection!
+      designSystemSlug: 'spotify',
+      resourceUris: [dualLogo.uri],
+      isDefault: false,
+      officialLocked: true,
+    });
+
+    const resources = await listWorkspaceResources({ workspaceId: wsId });
+    const brandKits = await listWorkspaceBrandKits(wsId);
+
+    // 1. Polarity search: 'dark' excludes light-only black logo; 'light' excludes dark-only white logo; 'dual' returns only paired logo
+    const darkSearch = executeSearchResourcesTool({
+      args: { kind: 'vector', polarity: 'dark' },
+      resources,
+      brandKits,
+    });
+    assert.deepEqual(
+      darkSearch.resources.map((r) => r.uri).sort(),
+      [darkOnlyLogo.uri, dualLogo.uri].sort()
+    );
+    const lightSearch = executeSearchResourcesTool({
+      args: { kind: 'vector', polarity: 'light' },
+      resources,
+      brandKits,
+    });
+    assert.deepEqual(
+      lightSearch.resources.map((r) => r.uri).sort(),
+      [dualLogo.uri, lightOnlyLogo.uri].sort()
+    );
+
+    // 2. Multi-screen >18KB template inspect returns all 3 screen previews without mid-JSON truncation!
+    const dummyProj = await createNewProject('Inspect Test', 'Inspect', { workspaceId: wsId });
+    const tplInspect = await executeInspectResourceTool({
+      uriOrId: multiScreenTemplate.uri,
+      project: dummyProj,
+      resources,
+      brandKits,
+    });
+    assert.equal(tplInspect.ok, true);
+    if ('screens' in tplInspect && Array.isArray(tplInspect.screens)) {
+      assert.equal(tplInspect.screens.length, 3);
+      assert.match(tplInspect.screens[1]!.htmlPreview, /Menu Screen/);
+      assert.match(tplInspect.screens[2]!.htmlPreview, /Checkout Screen/);
+    } else {
+      assert.fail('Expected structured screens[] from inspect_resource on template');
+    }
+
+    // 3. Deprecated Brand Kit & resource guard in bind_project_resources
+    const depKitBind = executeBindProjectResourcesTool({
+      args: { brandKitId: deprecatedKit.id },
+      project: dummyProj,
+      resources,
+      brandKits,
+    });
+    assert.equal(depKitBind.ok, false);
+    const depResBind = executeBindProjectResourcesTool({
+      args: { addResourceUris: [deprecatedImg.uri] },
+      project: dummyProj,
+      resources,
+      brandKits,
+    });
+    assert.equal(depResBind.ok, true);
+    if (depResBind.ok) {
+      assert.equal(depResBind.boundResourceUris.includes(deprecatedImg.uri), false);
+      assert.ok(depResBind.warnings?.some((w) => w.includes('deprecated')));
+    }
+
+    // 4. POST /api/projects auto-mounts officialLocked Brand Kit (even when isDefault=false) & inherits its designSystemSlug when omitted
+    const autoOfficialResp = await postProjectsRoute(
+      new Request('http://localhost:3999/api/projects', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Official Auto Mount',
+          brief: 'Auto mount official locked kit',
+        }),
+      })
+    );
+    assert.equal(autoOfficialResp.status, 201);
+    const autoOfficialProj = ((await autoOfficialResp.json()) as { project: ProjectRecord }).project;
+    assert.equal(autoOfficialProj.productGraph.brandKitId, officialNonDefaultKit.id);
+    assert.equal(autoOfficialProj.productGraph.designSystemSlug, 'spotify');
+    assert.equal(autoOfficialProj.resourceLock?.[dualLogo.uri], dualLogo.sha256);
+
+    // 5. Concurrent /api/mcp patch_screen_element removing last screen-only res:// reference while custom DS holds linkedResources!
+    const customDs = await createCustomDesignSystem(
+      {
+        name: 'Concurrent MCP Brand System',
+        accentColor: '#2563eb',
+        linkedResources: {
+          fontDisplayUri: dsFont.uri,
+          logoUri: dualLogo.uri,
+        },
+      },
+      wsId
+    );
+    const mcpProjResp = await postProjectsRoute(
+      new Request('http://localhost:3999/api/projects', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'MCP Concurrent Lock Project',
+          brief: 'Custom DS lock survival test',
+          designSystemSlug: customDs.slug,
+          designSystemLocked: true,
+          brandKitId: null,
+        }),
+      })
+    );
+    assert.equal(mcpProjResp.status, 201);
+    const mcpProj = ((await mcpProjResp.json()) as { project: ProjectRecord }).project;
+    assert.equal(
+      mcpProj.resourceLock?.[dsFont.uri],
+      dsFont.sha256,
+      'POST /api/projects with custom DS must pin DS linkedResources into initial resourceLock'
+    );
+    assert.equal(mcpProj.resourceLock?.[dualLogo.uri], dualLogo.sha256);
+
+    const pat = await createPersonalAccessToken({
+      userId: 'local-owner',
+      workspaceId: wsId,
+      name: 'Round 2C MCP PAT',
+      scopes: ['read', 'write'],
+    });
+    const callMcp = async (method: string, params: Record<string, unknown>) => {
+      const r = await postMcpRoute(
+        new Request('http://localhost:3999/api/mcp', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${pat.token}`,
+          },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+        })
+      );
+      return (await r.json()) as any;
+    };
+
+    // Write 2 screens where ONLY index.html references bannerImg (screen-only), and neither screen directly embeds dsFont/dualLogo
+    await callMcp('tools/call', {
+      name: 'update_screen_html',
+      arguments: {
+        projectId: mcpProj.id,
+        filePath: 'index.html',
+        html: `<!doctype html><html><body><h1 data-od-id="od-title">Hello</h1><img data-od-id="od-banner" src="${bannerImg.uri}" alt="Promo"></body></html>`,
+      },
+    });
+    await callMcp('tools/call', {
+      name: 'update_screen_html',
+      arguments: {
+        projectId: mcpProj.id,
+        filePath: 'about.html',
+        html: `<!doctype html><html><body><p data-od-id="od-about">About page</p></body></html>`,
+      },
+    });
+
+    // Verify list_project_resources & hidesign://project/<id>/resources include custom DS linkedResources in closure
+    const listClosure = await callMcp('tools/call', {
+      name: 'list_project_resources',
+      arguments: { projectId: mcpProj.id },
+    });
+    const listClosureData = JSON.parse(listClosure.result.content[0].text);
+    assert.ok(listClosureData.referencedUris.includes(dsFont.uri));
+    assert.ok(listClosureData.referencedUris.includes(dualLogo.uri));
+    assert.ok(listClosureData.referencedUris.includes(bannerImg.uri));
+
+    const resReadClosure = await callMcp('resources/read', {
+      uri: `hidesign://project/${mcpProj.id}/resources`,
+    });
+    const resReadData = JSON.parse(resReadClosure.result.contents[0].text);
+    assert.ok(resReadData.referencedUris.includes(dsFont.uri));
+    assert.ok(resReadData.referencedUris.includes(dualLogo.uri));
+
+    // Fire 2 CONCURRENT patch_screen_element calls: one removes bannerImg src from index.html, one updates text on about.html!
+    const [p1, p2] = await Promise.all([
+      callMcp('tools/call', {
+        name: 'patch_screen_element',
+        arguments: {
+          projectId: mcpProj.id,
+          filePath: 'index.html',
+          odId: 'od-banner',
+          attributes: { src: 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7' },
+        },
+      }),
+      callMcp('tools/call', {
+        name: 'patch_screen_element',
+        arguments: {
+          projectId: mcpProj.id,
+          filePath: 'about.html',
+          odId: 'od-about',
+          text: 'Updated about copy concurrently',
+        },
+      }),
+    ]);
+    assert.equal(JSON.parse(p1.result.content[0].text).ok, true);
+    assert.equal(JSON.parse(p2.result.content[0].text).ok, true);
+
+    const { getProjectById } = await import('../packages/db/src/index.ts');
+    const afterConcurrent = (await getProjectById(mcpProj.id, wsId))!;
+    assert.equal(
+      afterConcurrent.resourceLock?.[bannerImg.uri],
+      undefined,
+      'Screen-only bannerImg lock must prune when removed from last screen'
+    );
+    assert.equal(
+      afterConcurrent.resourceLock?.[dsFont.uri],
+      dsFont.sha256,
+      'Active custom DS fontDisplayUri lock must survive concurrent screen lock pruning'
+    );
+    assert.equal(
+      afterConcurrent.resourceLock?.[dualLogo.uri],
+      dualLogo.sha256,
+      'Active custom DS logoUri lock must survive concurrent screen lock pruning'
+    );
+    assert.match(afterConcurrent.files['about.html'] || '', /Updated about copy concurrently/);
+
+    // 6. EntryHomeView EN SSR protects user-authored Brand Kit name "更新" on hero pill (never mangled to "Update")
+    const enHomeHtml = renderToStaticMarkup(
+      React.createElement(
+        I18nProvider,
+        { initialLocale: 'en' },
+        React.createElement(EntryHomeView, {
+          projects: [],
+          trashedProjects: [],
+          catalog: {
+            upstream: 'test',
+            license: 'Apache-2.0',
+            designSystems: [customDs],
+            templates: [],
+            skills: [],
+          },
+          tokensBySlug: {},
+          section: 'home',
+          railOpen: true,
+          isLiveModel: true,
+          modelLabel: 'GPT-4.1',
+          creating: false,
+          workspaceResources: resources,
+          brandKits,
+          selectedBrandKitId: officialNonDefaultKit.id,
+          onChangeSection: () => {},
+          onCreateFromHero: async () => {},
+          onOpenProject: () => {},
+          onRenameProject: async () => {},
+          onDuplicateProject: async () => {},
+          onDeleteProject: async () => {},
+          onRestoreProject: async () => {},
+          onPermanentDeleteProject: async () => {},
+          onEmptyTrash: async () => {},
+          onPreviewDesignSystem: () => {},
+          onOpenModelSettings: () => {},
+        })
+      )
+    );
+    assert.match(enHomeHtml, /Kit:\s*(?:<!-- -->|<span[^>]*>)?更新/);
+  });
+});
+
 test(
   'Real Headless Chrome Full-Stack AI <-> Resource Library E2E (RUN_CHROME_E2E=1): Home Hero @ Picker Kickoff -> Live Mock OpenAI Tool Stream -> Stage 3 res:// Dataset/Polarity Hydration & Broken res:// First-Frame Telemetry',
   { skip: process.env.RUN_CHROME_E2E !== '1' },
@@ -1247,6 +1909,8 @@ test(
     const capturedPrompts: string[] = [];
     let mockLogoUri = 'res://vector/e2e-tea-logo';
     let mockDatasetUri = 'res://dataset/e2e-tea-menu';
+    let mockSpriteUri = 'res://spritesheet/e2e-tea-sprite';
+    let mockMotionUri = 'res://motion/e2e-tea-motion';
 
     const mockLlmServer = http.createServer((req, res) => {
       const chunks: Buffer[] = [];
@@ -1301,6 +1965,9 @@ test(
             '</head><body>',
             `<header style="display:flex;align-items:center;gap:12px"><img id="e2e-valid-logo" src="${mockLogoUri}" alt="茶叙" width="110" height="32"><img id="e2e-broken-res" src="res://vector/nonexistent-hallucinated-logo" alt="缺失测试" width="40" height="20"></header>`,
             `<ul id="e2e-decl-list" data-hd-dataset="${mockDatasetUri}"><li class="e2e-row"><span class="drink" data-hd-field="drinkName">占位</span> - <span class="price" data-hd-field="price">0</span></li></ul>`,
+            `<div id="e2e-tpl-list" data-hd-dataset="${mockDatasetUri}"><template><article class="e2e-tpl-card"><img class="e2e-tpl-img" data-hd-field="cover" alt="茶标" width="36" height="14"><span class="e2e-tpl-origin" data-hd-field="meta.origin">产地</span></article></template></div>`,
+            `<canvas id="e2e-sprite-canvas" data-hd-sprite="${mockSpriteUri}" style="width:24px;height:24px"></canvas>`,
+            `<div id="e2e-canvas-motion" data-hd-motion="${mockMotionUri}" style="width:64px;height:36px"></div>`,
             '<div id="e2e-js-dataset">loading</div>',
             `<script>
 window.HiDesignAssets.getDataset("${mockDatasetUri}").then(function(rows){
@@ -1314,12 +1981,24 @@ window.addEventListener("message", function(ev) {
     var rows = Array.prototype.slice.call(document.querySelectorAll("#e2e-decl-list .e2e-row")).map(function(n) {
       return (n.textContent || "").trim();
     });
+    var tplOrigins = Array.prototype.slice.call(document.querySelectorAll("#e2e-tpl-list .e2e-tpl-origin")).map(function(n) {
+      return (n.textContent || "").trim();
+    });
+    var tplImg = document.querySelector("#e2e-tpl-list .e2e-tpl-img");
+    var tplBox = document.getElementById("e2e-tpl-list");
+    var spriteCanvas = document.getElementById("e2e-sprite-canvas");
+    var motionCanvas = document.querySelector("#e2e-canvas-motion canvas");
     var validImg = document.getElementById("e2e-valid-logo");
     var brokenImg = document.getElementById("e2e-broken-res");
     window.parent.postMessage({
       type: "HD_E2E_LINKAGE_PONG",
       jsText: jsEl ? (jsEl.textContent || "").trim() : "",
       declRows: rows,
+      tplOrigins: tplOrigins,
+      tplImgSrc: tplImg ? (tplImg.getAttribute("src") || "") : "",
+      tplOuterHtml: tplBox ? tplBox.outerHTML : "",
+      spriteSize: spriteCanvas ? (spriteCanvas.width + "x" + spriteCanvas.height) : "",
+      hasMotionCanvas: Boolean(motionCanvas && motionCanvas.getAttribute("data-motion-painted") === "1"),
       validSrc: validImg ? (validImg.getAttribute("src") || "") : "",
       brokenFlag: brokenImg ? (brokenImg.getAttribute("data-hd-res-error") || "") : ""
     }, "*");
@@ -1480,12 +2159,40 @@ window.addEventListener("message", function(ev) {
         slugHint: 'e2e-tea-menu',
         mimeTypeHint: 'application/json',
         textContent: JSON.stringify([
-          { sku: 'D1', drinkName: '雨前龙井鲜乳茶', price: 19 },
-          { sku: 'D2', drinkName: '武夷大红袍冷萃', price: 21 },
+          {
+            sku: 'D1',
+            drinkName: '雨前龙井鲜乳茶',
+            price: 19,
+            cover: seededLogo.uri,
+            meta: { origin: '狮峰核心产区' },
+          },
+          {
+            sku: 'D2',
+            drinkName: '武夷大红袍冷萃',
+            price: 21,
+            cover: seededLogo.uri,
+            meta: { origin: '武夷正岩产区' },
+          },
         ]),
+      });
+      const seededSprite = await postResource({
+        kind: 'spritesheet',
+        name: '茶雾粒子序列帧',
+        slugHint: 'e2e-tea-sprite',
+        dataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+        spriteConfig: { frameWidth: 1, frameHeight: 1, fps: 8 },
+      });
+      const seededMotion = await postResource({
+        kind: 'motion',
+        name: '茶汤波纹Canvas动效',
+        slugHint: 'e2e-tea-motion',
+        mimeTypeHint: 'application/javascript',
+        textContent: `const c = canvas.getContext('2d'); if (c) { c.fillStyle = '#2B5B44'; c.fillRect(0, 0, 16, 16); } canvas.setAttribute('data-motion-painted', '1'); requestAnimationFrame(function(){});`,
       });
       mockLogoUri = seededLogo.uri;
       mockDatasetUri = seededDataset.uri;
+      mockSpriteUri = seededSprite.uri;
+      mockMotionUri = seededMotion.uri;
 
       const kitResp = await fetch(`http://127.0.0.1:${nextPort}/api/resources/kits`, {
         method: 'POST',
@@ -1668,6 +2375,11 @@ window.addEventListener("message", function(ev) {
         ready: boolean;
         jsDatasetText: string;
         declRowsText: string;
+        tplOriginsText: string;
+        tplImgHydrated: boolean;
+        tplOuterHtml: string;
+        spriteSize: string;
+        hasMotionCanvas: boolean;
         validLogoHydrated: boolean;
         brokenImgErrorFlag: string;
         telemetryBrokenAssets: string[];
@@ -1675,6 +2387,11 @@ window.addEventListener("message", function(ev) {
         ready: false,
         jsDatasetText: '',
         declRowsText: '',
+        tplOriginsText: '',
+        tplImgHydrated: false,
+        tplOuterHtml: '',
+        spriteSize: '',
+        hasMotionCanvas: false,
         validLogoHydrated: false,
         brokenImgErrorFlag: '',
         telemetryBrokenAssets: [],
@@ -1688,6 +2405,11 @@ window.addEventListener("message", function(ev) {
               ready: false,
               jsDatasetText: '',
               declRowsText: '',
+              tplOriginsText: '',
+              tplImgHydrated: false,
+              tplOuterHtml: '',
+              spriteSize: '',
+              hasMotionCanvas: false,
               validLogoHydrated: false,
               brokenImgErrorFlag: '',
               telemetryBrokenAssets: [],
@@ -1710,17 +2432,31 @@ window.addEventListener("message", function(ev) {
               try { f.contentWindow?.postMessage({ type: 'HD_E2E_LINKAGE_PING' }, '*'); } catch {}
             }
           });
+          const tplImgSrc = pong ? String(pong.data.tplImgSrc || '') : '';
+          const tplImgReady =
+            (tplImgSrc.startsWith('data:image/svg+xml') || tplImgSrc.startsWith('blob:')) &&
+            !tplImgSrc.startsWith('data:image/gif');
           if (
             !pong ||
             !String(pong.data.jsText || '').startsWith('JS:') ||
             !Array.isArray(pong.data.declRows) ||
             pong.data.declRows.length < 2 ||
+            !Array.isArray(pong.data.tplOrigins) ||
+            pong.data.tplOrigins.length < 2 ||
+            !tplImgReady ||
+            pong.data.spriteSize !== '1x1' ||
+            !pong.data.hasMotionCanvas ||
             pong.data.brokenFlag !== '1'
           ) {
             return {
               ready: false,
               jsDatasetText: pong ? String(pong.data.jsText || '') : '',
               declRowsText: pong && Array.isArray(pong.data.declRows) ? pong.data.declRows.join(' | ') : '',
+              tplOriginsText: pong && Array.isArray(pong.data.tplOrigins) ? pong.data.tplOrigins.join(' | ') : '',
+              tplImgHydrated: tplImgReady,
+              tplOuterHtml: pong ? String(pong.data.tplOuterHtml || '') : '',
+              spriteSize: pong ? String(pong.data.spriteSize || '') : '',
+              hasMotionCanvas: Boolean(pong && pong.data.hasMotionCanvas),
               validLogoHydrated: false,
               brokenImgErrorFlag: pong ? String(pong.data.brokenFlag || '') : '',
               telemetryBrokenAssets: [],
@@ -1758,6 +2494,11 @@ window.addEventListener("message", function(ev) {
             ready: true,
             jsDatasetText: String(pong.data.jsText || ''),
             declRowsText: pong.data.declRows.join(' | '),
+            tplOriginsText: pong.data.tplOrigins.join(' | '),
+            tplImgHydrated: tplImgReady,
+            tplOuterHtml: String(pong.data.tplOuterHtml || ''),
+            spriteSize: String(pong.data.spriteSize || ''),
+            hasMotionCanvas: Boolean(pong.data.hasMotionCanvas),
             validLogoHydrated: validSrc.startsWith('data:image/svg+xml') || validSrc.startsWith('blob:'),
             brokenImgErrorFlag: String(pong.data.brokenFlag || ''),
             telemetryBrokenAssets: telemetryAssets,
@@ -1770,6 +2511,33 @@ window.addEventListener("message", function(ev) {
       assert.equal(iframeOutcome.ready, true, 'Stage 3 prototype iframe must hydrate generated HTML');
       assert.equal(iframeOutcome.jsDatasetText, 'JS:雨前龙井鲜乳茶');
       assert.match(iframeOutcome.declRowsText, /雨前龙井鲜乳茶 - 19 \| 武夷大红袍冷萃 - 21/);
+      assert.equal(
+        iframeOutcome.tplOriginsText,
+        '狮峰核心产区 | 武夷正岩产区',
+        'HTML5 <template> inside [data-hd-dataset] must unwrap and resolve nested dot-path data-hd-field="meta.origin"'
+      );
+      assert.equal(iframeOutcome.tplImgHydrated, true, '<img data-hd-field="cover"> with res:// URI must hydrate cleanly');
+      const dehydratedTplHtml = dehydrateSandboxRuntimeDomHtml(iframeOutcome.tplOuterHtml);
+      assert.match(
+        dehydratedTplHtml,
+        /<template><article class="e2e-tpl-card">[\s\S]*<\/article><\/template>/,
+        'Direct Edit dehydrateSandboxRuntimeDomHtml must restore original <template> markup without baking cloned dataset rows'
+      );
+      assert.equal(
+        dehydratedTplHtml.includes('狮峰核心产区'),
+        false,
+        'Dehydrated [data-hd-dataset] source must not bake hydrated dataset row copy'
+      );
+      assert.equal(
+        iframeOutcome.spriteSize,
+        '1x1',
+        'Unattributed <canvas data-hd-sprite> must size to sprite frameWidth x frameHeight (1x1) rather than HTML5 default 300x150'
+      );
+      assert.equal(
+        iframeOutcome.hasMotionCanvas,
+        true,
+        '[data-hd-motion] must mount and execute canvas-format motion resource'
+      );
       assert.equal(iframeOutcome.validLogoHydrated, true);
       assert.equal(iframeOutcome.brokenImgErrorFlag, '1');
       assert.ok(
