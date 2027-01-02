@@ -5450,6 +5450,9 @@ export const OpenDesignApp: React.FC<{
               );
               void fetchDesignSystemBundle(updatedDs.slug);
             }
+            if (ev.resourcesMutated) {
+              void refreshWorkspaceResources(activeProjectIdRef.current || ctx.projectId);
+            }
           } else if (ev.type === 'project_update') {
             setStreamingHtmlPreview((curr) =>
               curr?.projectId === ev.project.id ? null : curr
@@ -5477,6 +5480,11 @@ export const OpenDesignApp: React.FC<{
             setStreamingHtmlPreview(null);
             if (ev.response.catalog) {
               setCatalog(ev.response.catalog);
+            }
+            if (ev.response.resourcesMutated) {
+              void refreshWorkspaceResources(
+                activeProjectIdRef.current || ev.response.project.id
+              );
             }
             lastPersistedSketchByProjectRef.current.set(
               ev.response.project.id,
@@ -6236,14 +6244,44 @@ export const OpenDesignApp: React.FC<{
       designSystemSlug: string;
       designSystemLocked?: boolean;
       referenceImages?: ReferenceImageAttachment[];
+      contextRefs?: ContextChipRef[];
     }) => {
       setCreating(true);
       try {
+        const mentionedBrandKitRef = input.contextRefs?.find((c) => c.kind === 'brand-kit');
+        const mentionedBrandKit = mentionedBrandKitRef
+          ? brandKits.find(
+              (k) =>
+                !k.deprecated &&
+                (k.id === mentionedBrandKitRef.value || k.slug === mentionedBrandKitRef.value)
+            )
+          : undefined;
         const explicitHeroKit = heroSelectedBrandKitId
           ? brandKits.find((k) => k.id === heroSelectedBrandKitId && !k.deprecated)
           : undefined;
         const defaultKit = brandKits.find((k) => k.isDefault && !k.deprecated);
-        const kitToBind = explicitHeroKit?.id || defaultKit?.id;
+        const kitToBind =
+          explicitHeroKit?.id || mentionedBrandKit?.id || defaultKit?.id;
+
+        const mentionedResourceUris = Array.from(
+          new Set(
+            (input.contextRefs || [])
+              .filter((c) => c.kind === 'resource' && Boolean(c.value?.trim()))
+              .map((c) => c.value.trim())
+          )
+        );
+
+        const mentionedDsRef = input.contextRefs?.find((c) => c.kind === 'design-system');
+        const effectiveHeroDsSlug =
+          !input.designSystemLocked && mentionedBrandKit?.designSystemSlug
+            ? mentionedBrandKit.designSystemSlug
+            : !input.designSystemLocked && mentionedDsRef?.value
+              ? mentionedDsRef.value
+              : input.designSystemSlug;
+        const effectiveHeroDsLocked =
+          input.designSystemLocked === true ||
+          Boolean(mentionedBrandKit?.designSystemSlug) ||
+          Boolean(mentionedDsRef?.value);
 
         const res = await fetch('/api/projects', {
           method: 'POST',
@@ -6251,9 +6289,12 @@ export const OpenDesignApp: React.FC<{
           body: JSON.stringify({
             name: input.prompt.slice(0, 18),
             brief: input.prompt,
-            designSystemSlug: input.designSystemSlug,
-            designSystemLocked: input.designSystemLocked === true,
+            designSystemSlug: effectiveHeroDsSlug,
+            designSystemLocked: effectiveHeroDsLocked,
             ...(kitToBind ? { brandKitId: kitToBind } : {}),
+            ...(mentionedResourceUris.length > 0
+              ? { boundResourceUris: mentionedResourceUris }
+              : {}),
             stage: input.stage,
           }),
         });
@@ -6283,6 +6324,7 @@ export const OpenDesignApp: React.FC<{
           void runAgentStream(createdProj, {
             prompt: input.prompt,
             referenceImages: input.referenceImages,
+            contextRefs: input.contextRefs,
           });
         } else {
           notify(json.error || '创建项目失败');

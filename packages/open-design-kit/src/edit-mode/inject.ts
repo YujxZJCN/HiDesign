@@ -2448,7 +2448,7 @@ function buildHiDesignRuntimeBridgeScript(
         }
       }
 
-      // 4. CSP-blocked external assets & broken visible images
+      // 4. CSP-blocked external assets, unresolved res:// resources & broken visible images
       var blockedOrBrokenAssets = core && typeof core.getCspViolations === 'function' ? core.getCspViolations() : [];
       var imgs = document.body ? document.body.querySelectorAll('img[src]') : [];
       for (var im = 0; im < imgs.length && blockedOrBrokenAssets.length < 6; im++) {
@@ -2456,15 +2456,43 @@ function buildHiDesignRuntimeBridgeScript(
         if (imgEl.closest('[data-od-sandbox-shim],[data-od-edit-bridge],#hidesign-runtime-state-overlay')) continue;
         var ics = window.getComputedStyle(imgEl);
         if (!isAuditElementVisible(imgEl, ics)) continue;
+        var hdResUri = (imgEl.getAttribute('data-hd-res') || '').trim();
+        if (hdResUri) {
+          if (imgEl.getAttribute('data-hd-res-loading') === '1') continue;
+          if (imgEl.getAttribute('data-hd-res-error') === '1') {
+            var hdErrMsg = 'Unresolved workspace resource URI on ' + describeAuditSelector(imgEl) + ': ' + hdResUri.slice(0, 120);
+            if (blockedOrBrokenAssets.indexOf(hdErrMsg) === -1) blockedOrBrokenAssets.push(hdErrMsg);
+          }
+          continue;
+        }
         var rawImgSrc = (imgEl.getAttribute('src') || '').trim();
         if (!rawImgSrc) continue;
         if (/^brand-asset:\\/\\//i.test(rawImgSrc)) {
           var unresolvedMsg = 'Unresolved brand asset URI on ' + describeAuditSelector(imgEl) + ': ' + rawImgSrc.slice(0, 120);
           if (blockedOrBrokenAssets.indexOf(unresolvedMsg) === -1) blockedOrBrokenAssets.push(unresolvedMsg);
+        } else if (/^res:\\/\\//i.test(rawImgSrc)) {
+          var rawResMsg = 'Unresolved workspace resource URI on ' + describeAuditSelector(imgEl) + ': ' + rawImgSrc.slice(0, 120);
+          if (blockedOrBrokenAssets.indexOf(rawResMsg) === -1) blockedOrBrokenAssets.push(rawResMsg);
         } else if (imgEl.complete && imgEl.naturalWidth === 0 && !/^data:image\\/svg\\+xml/i.test(rawImgSrc)) {
           var brokenMsg = 'Broken image failed to render on ' + describeAuditSelector(imgEl) + ': ' + rawImgSrc.slice(0, 140);
           if (blockedOrBrokenAssets.indexOf(brokenMsg) === -1) blockedOrBrokenAssets.push(brokenMsg);
         }
+      }
+      var resErrNodes = document.body ? document.body.querySelectorAll('[data-hd-res-error="1"]') : [];
+      for (var reIdx = 0; reIdx < resErrNodes.length && blockedOrBrokenAssets.length < 6; reIdx++) {
+        var errNode = resErrNodes[reIdx];
+        if ((errNode.tagName || '').toLowerCase() === 'img') continue;
+        if (errNode.closest('[data-od-sandbox-shim],[data-od-edit-bridge],#hidesign-runtime-state-overlay')) continue;
+        var failedUri = (
+          errNode.getAttribute('data-hd-res') ||
+          errNode.getAttribute('data-hd-sprite') ||
+          errNode.getAttribute('data-hd-motion') ||
+          errNode.getAttribute('data-hd-dataset') ||
+          ''
+        ).trim();
+        if (!failedUri) continue;
+        var nodeErrMsg = 'Unresolved workspace resource URI on ' + describeAuditSelector(errNode) + ': ' + failedUri.slice(0, 120);
+        if (blockedOrBrokenAssets.indexOf(nodeErrMsg) === -1) blockedOrBrokenAssets.push(nodeErrMsg);
       }
 
       postParent({
@@ -5002,11 +5030,11 @@ export function formatSelfHealPromptFromTelemetry(
   if (telemetry.blockedOrBrokenAssets && telemetry.blockedOrBrokenAssets.length > 0) {
     const assetHeading = options?.allowExternalAssets
       ? locale === 'en'
-        ? `5. Broken or Unreachable Assets (fix invalid/broken URLs or replace with working HTTPS CDN / inline SVG/Canvas):`
-        : `5. 加载失败或无效的资源地址（请修正失效 URL 或替换为可用的 HTTPS CDN / 内联 SVG/Canvas）：`
+        ? `5. Broken or Unreachable Assets (call \`search_resources\` for valid workspace \`res://...\` URIs, fix invalid URLs, or replace with working HTTPS CDN / inline SVG/Canvas):`
+        : `5. 加载失败或无效的资源地址（空间资源请调用 \`search_resources\` 核对有效 \`res://...\` URI，或修正失效 URL / 替换为可用的 HTTPS CDN / 内联 SVG/Canvas）：`
       : locale === 'en'
-        ? `5. Sandbox CSP Blocked or Broken Assets (use https://fonts.googleapis.com for web fonts and inline SVG/Canvas instead of external CDN URLs):`
-        : `5. 沙箱拦截或加载失败的外部资源（Web 字体请改用 https://fonts.googleapis.com，图标与配图请改用内联 SVG/Canvas）：`;
+        ? `5. Sandbox CSP Blocked or Broken Assets (call \`search_resources\` for valid workspace \`res://...\` URIs, use https://fonts.googleapis.com for web fonts, and use inline SVG/Canvas instead of external CDN URLs):`
+        : `5. 沙箱拦截或加载失败的外部与空间资源（空间资产请调用 \`search_resources\` 核对有效 \`res://...\` URI，Web 字体请改用 https://fonts.googleapis.com，其余图标与配图请改用内联 SVG/Canvas）：`;
     sections.push(
       `${assetHeading}\n${telemetry.blockedOrBrokenAssets.map((a) => `   - ${a}`).join('\n')}`
     );

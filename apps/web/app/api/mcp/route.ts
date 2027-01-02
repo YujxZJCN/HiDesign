@@ -1,14 +1,21 @@
 import { NextResponse } from 'next/server';
-import { checkRateLimit, loadDesignSystemBundle } from '@hidesign/agent-core';
+import {
+  checkRateLimit,
+  executeSearchResourcesTool,
+  loadDesignSystemBundle,
+  pruneStaleProjectResourceLocks,
+} from '@hidesign/agent-core';
 import {
   authenticatePersonalAccessToken,
   createWorkspaceResource,
   extractPatFromRequestHeaders,
   getCasBlobBuffer,
+  getCustomDsRecord,
   getProjectById,
   isProjectTrashed,
   listProjects,
   listWorkspaceBrandAssets,
+  listWorkspaceBrandKits,
   listWorkspaceResources,
   ResourceActionError,
   updateProjectAtomic,
@@ -18,6 +25,7 @@ import {
 import { stampSourceIds } from '@hidesign/open-design-kit/edit-mode';
 import {
   analyzePrototypeFlowGraph,
+  buildSnapshotResourceLock,
   buildW3cDtcgTokensDocument,
   detectLicenseGuardWarnings,
   ensureSnapshotBeforeOverwrite,
@@ -35,10 +43,14 @@ import {
   resolveWorkspaceResourceByUri,
   summarizeResourceTechSpecs,
   tokenizeHtmlColorsAgainstTokensCss,
+  WORKSPACE_RESOURCE_KINDS,
   type ArtifactVersionRecord,
+  type DesignSystemLinkedResources,
   type ProjectRecord,
   type ResourceLicenseType,
   type UiLocale,
+  type WorkspaceBrandKitRecord,
+  type WorkspaceResourceRecord,
 } from '@hidesign/shared';
 import { localizeRequestError } from '../../../src/lib/authz';
 import {
@@ -706,13 +718,41 @@ const MCP_TOOLS = [
   {
     name: 'list_project_resources',
     description:
-      'Read the Minimal Reference Closure Asset BOM for a project: exact fonts (.woff2/.woff/.ttf), dual-polarity SVG logos, SVG icon packs, images/spritesheets, datasets, components, recommended engineering file paths (public/assets/*, src/data/*), and commercial license warnings.',
+      'Read the Minimal Reference Closure Asset BOM for a project (exact fonts, dual-polarity SVG logos, SVG icon packs, images/spritesheets, datasets, components, recommended public/assets/* & src/data/* paths, and license warnings), or pass includeWorkspaceCatalog=true (or omit projectId) to search all unmounted Workspace Design Resources and Brand Kits by keyword/category/polarity.',
     inputSchema: {
       type: 'object',
       properties: {
-        projectId: { type: 'string', description: 'HiDesign project ID' },
+        projectId: {
+          type: 'string',
+          description: 'HiDesign project ID (omit or combine with includeWorkspaceCatalog=true to search the entire workspace resource library)',
+        },
+        includeWorkspaceCatalog: {
+          type: 'boolean',
+          description: 'Set true to also search and return all available Workspace Design Resources and Brand Kits',
+        },
+        query: {
+          type: 'string',
+          description: 'Optional keyword matching resource name, res:// URI, font family, dataset columns, or glossary terms',
+        },
+        kind: {
+          type: 'string',
+          enum: [...WORKSPACE_RESOURCE_KINDS],
+          description: 'Optional resource category filter',
+        },
+        officialLocked: {
+          type: 'boolean',
+          description: 'Optional filter for official locked brand assets',
+        },
+        polarity: {
+          type: 'string',
+          enum: ['light', 'dark', 'dual'],
+          description: 'Pass "dual" to filter vector logos with paired light/dark variants',
+        },
+        limit: {
+          type: 'number',
+          description: 'Maximum workspace catalog items to return (1-40, default 20)',
+        },
       },
-      required: ['projectId'],
       additionalProperties: false,
     },
   },
@@ -811,6 +851,9 @@ function buildScreenUpdateWithBackupState(opts: {
   summaryLabel: string;
   auth: AuthenticatedPatResult;
   locale: UiLocale;
+  workspaceResources?: readonly WorkspaceResourceRecord[];
+  workspaceBrandKits?: readonly WorkspaceBrandKitRecord[];
+  designSystemLinkedResources?: DesignSystemLinkedResources;
 }): ProjectRecord {
   const normalized: ProjectRecord = normalizeProjectScreens(opts.existing);
   const safeFp = normalizeScreenFilePath(opts.filePath) || 'index.html';
@@ -827,6 +870,7 @@ function buildScreenUpdateWithBackupState(opts: {
     createdByRole: opts.auth.user.role,
   };
 
+  const prevVerLen = (normalized.versions || []).length;
   const backedUpVersions =
     safeFp in normalized.files
       ? ensureSnapshotBeforeOverwrite(
@@ -837,6 +881,25 @@ function buildScreenUpdateWithBackupState(opts: {
           opts.locale
         )
       : [...(normalized.versions || [])];
+
+  const poolResources = opts.workspaceResources || [];
+  const poolBrandKits = opts.workspaceBrandKits || [];
+  if (backedUpVersions.length > prevVerLen && poolResources.length > 0) {
+    const backupSnap = backedUpVersions[backedUpVersions.length - 1];
+    if (backupSnap && !backupSnap.resourceLock) {
+      const backupLock = buildSnapshotResourceLock(
+        backupSnap.content,
+        poolResources,
+        normalized.resourceLock
+      );
+      if (backupLock) backupSnap.resourceLock = backupLock;
+    }
+  }
+
+  const newSnapLock =
+    poolResources.length > 0
+      ? buildSnapshotResourceLock(opts.nextHtml, poolResources, normalized.resourceLock)
+      : undefined;
 
   const verId = `ver-mcp-${now}-${Math.random().toString(36).slice(2, 6)}`;
   const branchName = resolveActiveBranchName(normalized, 'prototype_html', safeFp, 'main');
@@ -854,6 +917,7 @@ function buildScreenUpdateWithBackupState(opts: {
     filePath: safeFp,
     label: opts.summaryLabel,
     content: opts.nextHtml,
+    ...(newSnapLock ? { resourceLock: newSnapLock } : {}),
     createdAt: nowIso,
     ...versionCreatorFields,
   };
@@ -877,9 +941,17 @@ function buildScreenUpdateWithBackupState(opts: {
         },
       ];
 
-  return normalizeProjectScreens({
+  const mergedProject = normalizeProjectScreens({
     ...normalized,
     files: nextFiles,
+    ...(newSnapLock
+      ? {
+          resourceLock: {
+            ...(normalized.resourceLock || {}),
+            ...newSnapLock,
+          },
+        }
+      : {}),
     productGraph: {
       ...normalized.productGraph,
       screens: nextScreens,
@@ -890,6 +962,17 @@ function buildScreenUpdateWithBackupState(opts: {
       [getArtifactVersionKey('prototype_html', safeFp)]: verId,
     },
   });
+
+  if (poolResources.length > 0 || poolBrandKits.length > 0) {
+    pruneStaleProjectResourceLocks(
+      mergedProject,
+      poolResources,
+      poolBrandKits,
+      opts.designSystemLinkedResources
+    );
+  }
+
+  return mergedProject;
 }
 
 async function persistScreenUpdateAtomic(opts: {
@@ -901,6 +984,23 @@ async function persistScreenUpdateAtomic(opts: {
   auth: AuthenticatedPatResult;
   locale: UiLocale;
 }): Promise<ProjectRecord | null> {
+  const existingProj = await getProjectById(opts.projectId, opts.auth.user.workspaceId);
+  const [workspaceResources, workspaceBrandKits, customDs] = await Promise.all([
+    listWorkspaceResources({
+      workspaceId: opts.auth.user.workspaceId,
+      projectId: opts.projectId,
+    }).catch(() => [] as WorkspaceResourceRecord[]),
+    listWorkspaceBrandKits(opts.auth.user.workspaceId).catch(
+      () => [] as WorkspaceBrandKitRecord[]
+    ),
+    existingProj?.productGraph.designSystemSlug
+      ? getCustomDsRecord(
+          existingProj.productGraph.designSystemSlug,
+          opts.auth.user.workspaceId
+        ).catch(() => null)
+      : Promise.resolve(null),
+  ]);
+
   let trashedRejected = false;
   const saved = await updateProjectAtomic(
     opts.projectId,
@@ -918,6 +1018,9 @@ async function persistScreenUpdateAtomic(opts: {
         summaryLabel: opts.summaryLabel,
         auth: opts.auth,
         locale: opts.locale,
+        workspaceResources,
+        workspaceBrandKits,
+        designSystemLinkedResources: customDs?.manifest.linkedResources,
       });
     }
   );
@@ -929,7 +1032,7 @@ async function persistScreenUpdateAtomic(opts: {
     senderUserId: opts.auth.user.id,
     senderUserName: opts.auth.user.name,
     updatedAt: saved.updatedAt,
-    changedKeys: ['files', 'productGraph', 'versions', 'activeVersionByKey'],
+    changedKeys: ['files', 'productGraph', 'resourceLock', 'versions', 'activeVersionByKey'],
     project: saved,
   });
 
@@ -982,6 +1085,12 @@ async function handleMcpRpcRequest(
         mimeType: 'application/json',
         description: 'All active projects in the authenticated HiDesign workspace',
       },
+      {
+        uri: 'hidesign://resources',
+        name: 'Workspace Design Resource Library & Brand Kits',
+        mimeType: 'application/json',
+        description: 'All shared workspace fonts, dual-polarity SVG logos, icon packs, components, datasets, glossaries, skills, checklists, and Brand Kits',
+      },
       ...projects.slice(0, 40).flatMap((p) => [
         {
           uri: `hidesign://project/${p.id}/handoff`,
@@ -1025,6 +1134,49 @@ async function handleMcpRpcRequest(
             uri,
             mimeType: 'application/json',
             text: JSON.stringify(summary, null, 2),
+          },
+        ],
+      });
+    }
+
+    if (uri === 'hidesign://resources') {
+      const [allResources, brandKits] = await Promise.all([
+        listWorkspaceResources({ workspaceId: auth.user.workspaceId }),
+        listWorkspaceBrandKits(auth.user.workspaceId),
+      ]);
+      const catalogPayload = {
+        workspaceId: auth.user.workspaceId,
+        brandKits: brandKits
+          .filter((k) => !k.deprecated)
+          .map((k) => ({
+            id: k.id,
+            slug: k.slug,
+            name: k.name,
+            designSystemSlug: k.designSystemSlug || null,
+            officialLocked: Boolean(k.officialLocked),
+            isDefault: Boolean(k.isDefault),
+            resourceUris: k.resourceUris,
+          })),
+        resources: allResources
+          .filter((r) => !r.deprecated && !r.projectId)
+          .map((r) => ({
+            id: r.id,
+            kind: r.kind,
+            name: r.name,
+            slug: r.slug,
+            uri: r.uri,
+            sha256: r.sha256,
+            officialLocked: Boolean(r.officialLocked),
+            licenseType: r.licenseType,
+            specs: summarizeResourceTechSpecs(r, locale),
+          })),
+      };
+      return rpcOk(id, {
+        contents: [
+          {
+            uri,
+            mimeType: 'application/json',
+            text: JSON.stringify(catalogPayload, null, 2),
           },
         ],
       });
@@ -1260,21 +1412,57 @@ async function handleMcpRpcRequest(
       if (!projectId) return rpcError(id, -32602, 'Missing required argument: projectId');
       const rawProj = await getProjectById(projectId, auth.user.workspaceId);
       if (!rawProj) return toolReply(`Project not found: ${projectId}`, true);
+      const proj = normalizeProjectScreens(rawProj);
       const [ds, brandAssets] = await Promise.all([
-        loadDesignSystemBundle(rawProj.productGraph.designSystemSlug, rawProj.workspaceId),
-        listWorkspaceBrandAssets(rawProj.workspaceId).catch(() => []),
+        loadDesignSystemBundle(proj.productGraph.designSystemSlug, proj.workspaceId),
+        listWorkspaceBrandAssets(proj.workspaceId).catch(() => []),
       ]);
+      let dsLinkedResources: DesignSystemLinkedResources | undefined;
+      if (ds.isCustom && ds.manifestJson) {
+        try {
+          const parsedManifest = JSON.parse(ds.manifestJson) as {
+            linkedResources?: DesignSystemLinkedResources;
+          };
+          dsLinkedResources = parsedManifest.linkedResources;
+        } catch {
+          // ignore malformed manifest
+        }
+      }
+      const closure = await loadResolvedProjectResourceClosure(proj, {
+        tokensCss: ds.tokensCss,
+        designSystemLinkedResources: dsLinkedResources,
+      });
+      const engPlan = buildEngineeringAssetExportPlan(proj.files, closure);
       const dtcg = buildW3cDtcgTokensDocument({
         tokensCss: ds.tokensCss,
-        designSystemSlug: rawProj.productGraph.designSystemSlug,
-        tweaks: rawProj.productGraph.tweaks,
+        designSystemSlug: proj.productGraph.designSystemSlug,
+        tweaks: proj.productGraph.tweaks,
       });
       return toolReply({
-        designSystemSlug: rawProj.productGraph.designSystemSlug,
+        designSystemSlug: proj.productGraph.designSystemSlug,
         isCustom: ds.isCustom,
+        ...(dsLinkedResources ? { linkedResources: dsLinkedResources } : {}),
+        brandKitId: proj.productGraph.brandKitId || null,
+        boundResourceUris: proj.productGraph.boundResourceUris || [],
         tokensCss: ds.tokensCss,
+        ...(engPlan.engineeringFontFaceCss
+          ? { engineeringFontFaceCss: engPlan.engineeringFontFaceCss }
+          : {}),
         designMd: ds.designMd,
         dtcgTokens: dtcg,
+        workspaceFonts: closure.closureFonts.map((f) => ({
+          id: f.id,
+          name: f.name,
+          uri: f.uri,
+          sha256: closure.effectiveLock[f.uri] || f.sha256,
+          ...(f.metaJson.kind === 'font'
+            ? {
+                fontFamily: f.metaJson.fontFamily,
+                fontWeight: f.metaJson.fontWeight,
+                preventSyntheticBold: Boolean(f.metaJson.preventSyntheticBold),
+              }
+            : {}),
+        })),
         brandAssets: brandAssets.map((a) => ({
           id: a.id,
           kind: a.kind,
@@ -1387,9 +1575,26 @@ async function handleMcpRpcRequest(
           typeof args.insertHtml === 'object' &&
           typeof (args.insertHtml as any).html === 'string' &&
           String((args.insertHtml as any).html).includes('brand-asset://'));
-      const brandAssets = needsBrandRehydrate
-        ? await listWorkspaceBrandAssets(auth.user.workspaceId).catch(() => [])
-        : [];
+      const existingForPatch = await getProjectById(projectId, auth.user.workspaceId);
+      const [brandAssets, workspaceResources, workspaceBrandKits, customDsForPatch] =
+        await Promise.all([
+          needsBrandRehydrate
+            ? listWorkspaceBrandAssets(auth.user.workspaceId).catch(() => [])
+            : Promise.resolve([]),
+          listWorkspaceResources({
+            workspaceId: auth.user.workspaceId,
+            projectId,
+          }).catch(() => [] as WorkspaceResourceRecord[]),
+          listWorkspaceBrandKits(auth.user.workspaceId).catch(
+            () => [] as WorkspaceBrandKitRecord[]
+          ),
+          existingForPatch?.productGraph.designSystemSlug
+            ? getCustomDsRecord(
+                existingForPatch.productGraph.designSystemSlug,
+                auth.user.workspaceId
+              ).catch(() => null)
+            : Promise.resolve(null),
+        ]);
 
       let trashedRejected = false;
       let patchError: string | null = null;
@@ -1453,6 +1658,9 @@ async function handleMcpRpcRequest(
             summaryLabel,
             auth,
             locale,
+            workspaceResources,
+            workspaceBrandKits,
+            designSystemLinkedResources: customDsForPatch?.manifest.linkedResources,
           });
         }
       );
@@ -1470,7 +1678,7 @@ async function handleMcpRpcRequest(
         senderUserId: auth.user.id,
         senderUserName: auth.user.name,
         updatedAt: saved.updatedAt,
-        changedKeys: ['files', 'productGraph', 'versions', 'activeVersionByKey'],
+        changedKeys: ['files', 'productGraph', 'resourceLock', 'versions', 'activeVersionByKey'],
         project: saved,
       });
 
@@ -1579,7 +1787,38 @@ async function handleMcpRpcRequest(
 
     if (toolName === 'list_project_resources') {
       const projectId = typeof args.projectId === 'string' ? args.projectId.trim() : '';
-      if (!projectId) return rpcError(id, -32602, 'Missing required argument: projectId');
+      const hasSearchParams = Boolean(
+        args.includeWorkspaceCatalog === true ||
+          (typeof args.query === 'string' && args.query.trim()) ||
+          (typeof args.kind === 'string' && args.kind.trim()) ||
+          typeof args.officialLocked === 'boolean' ||
+          typeof args.polarity === 'string'
+      );
+
+      if (!projectId) {
+        const [allResources, brandKits] = await Promise.all([
+          listWorkspaceResources({ workspaceId: auth.user.workspaceId }),
+          listWorkspaceBrandKits(auth.user.workspaceId),
+        ]);
+        const found = executeSearchResourcesTool({
+          args: {
+            query: typeof args.query === 'string' ? args.query : undefined,
+            kind: typeof args.kind === 'string' ? args.kind : undefined,
+            officialLocked:
+              typeof args.officialLocked === 'boolean' ? args.officialLocked : undefined,
+            polarity:
+              args.polarity === 'light' || args.polarity === 'dark' || args.polarity === 'dual'
+                ? args.polarity
+                : undefined,
+            limit: typeof args.limit === 'number' ? args.limit : undefined,
+          },
+          resources: allResources,
+          brandKits,
+          locale,
+        });
+        return toolReply(found);
+      }
+
       const rawProj = await getProjectById(projectId, auth.user.workspaceId);
       if (!rawProj) return toolReply(`Project not found: ${projectId}`, true);
       const proj = normalizeProjectScreens(rawProj);
@@ -1589,6 +1828,34 @@ async function handleMcpRpcRequest(
       });
       const plan = buildEngineeringAssetExportPlan(proj.files, closure);
       const warnings = detectLicenseGuardWarnings(closure.closureResources);
+
+      let workspaceCatalog: ReturnType<typeof executeSearchResourcesTool> | undefined;
+      if (hasSearchParams) {
+        const [allResources, brandKits] = await Promise.all([
+          listWorkspaceResources({
+            workspaceId: auth.user.workspaceId,
+            projectId: proj.id,
+          }),
+          listWorkspaceBrandKits(auth.user.workspaceId),
+        ]);
+        workspaceCatalog = executeSearchResourcesTool({
+          args: {
+            query: typeof args.query === 'string' ? args.query : undefined,
+            kind: typeof args.kind === 'string' ? args.kind : undefined,
+            officialLocked:
+              typeof args.officialLocked === 'boolean' ? args.officialLocked : undefined,
+            polarity:
+              args.polarity === 'light' || args.polarity === 'dark' || args.polarity === 'dual'
+                ? args.polarity
+                : undefined,
+            limit: typeof args.limit === 'number' ? args.limit : undefined,
+          },
+          project: proj,
+          resources: allResources,
+          brandKits,
+          locale,
+        });
+      }
 
       return toolReply({
         projectId: proj.id,
@@ -1631,6 +1898,7 @@ async function handleMcpRpcRequest(
             recommendedRepoPath,
           };
         }),
+        ...(workspaceCatalog ? { workspaceCatalog } : {}),
       });
     }
 

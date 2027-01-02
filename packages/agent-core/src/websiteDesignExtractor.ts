@@ -35,7 +35,7 @@ import {
   type WorkspaceBrandKitRecord,
   type WorkspaceResourceRecord,
 } from '@hidesign/shared';
-import { createCustomDesignSystem, loadAssetCatalog } from './assetsLoader';
+import { createCustomDesignSystem, loadAssetCatalog, updateCustomDesignSystem } from './assetsLoader';
 import { generateLocalCliText } from './localCliRunner';
 import { isImageUnsupportedError, resolveModelRuntime } from './modelRouter';
 import {
@@ -2955,6 +2955,8 @@ export async function extractDesignSystemFromWebsite(
   previewSpecimenHtml: string;
   designSystem?: DesignSystemCatalogItem;
   catalog?: Awaited<ReturnType<typeof loadAssetCatalog>>;
+  createdBrandKit?: WorkspaceBrandKitRecord;
+  createdResources?: WorkspaceResourceRecord[];
 }> {
   const normalizedUrl = normalizeWebsiteUrl(input.url);
   // Pre-flight SSRF check before any browser launch or HTTP fetch
@@ -3408,6 +3410,21 @@ export async function extractDesignSystemFromWebsite(
               });
               createdResources.push(savedFont);
               fontDisplayUri = savedFont.uri;
+              if (
+                savedFont.metaJson.kind === 'font' &&
+                savedFont.metaJson.fontFamily &&
+                !draft.fontDisplay.toLowerCase().includes(savedFont.metaJson.fontFamily.toLowerCase())
+              ) {
+                const sfntQuoted = `'${savedFont.metaJson.fontFamily.replace(/'/g, "\\'")}'`;
+                draft = {
+                  ...draft,
+                  fontDisplay: `${sfntQuoted}, ${draft.fontDisplay}`,
+                  tokensCss: draft.tokensCss.replace(
+                    /(--font-display\s*:\s*)([^;\r\n}]+)/,
+                    `$1${sfntQuoted}, $2`
+                  ),
+                };
+              }
             }
           } else {
             await fontRes.body?.cancel().catch(() => undefined);
@@ -3460,6 +3477,7 @@ export async function extractDesignSystemFromWebsite(
     workspaceId
   );
 
+  let finalCreated = created;
   let createdBrandKit: WorkspaceBrandKitRecord | undefined;
   if (input.saveAsBrandKit) {
     const kitResourceUris = [
@@ -3479,6 +3497,20 @@ export async function extractDesignSystemFromWebsite(
       resourceUris: kitResourceUris,
       tags: ['internal-demo', 'url-extract'],
     });
+    try {
+      finalCreated = await updateCustomDesignSystem(
+        {
+          slug: created.slug,
+          linkedResources: {
+            ...(linkedResources || {}),
+            brandKitId: createdBrandKit.id,
+          },
+        },
+        workspaceId
+      );
+    } catch {
+      // keep `created` if post-link fails
+    }
   }
 
   const catalog = await loadAssetCatalog(workspaceId);
@@ -3486,7 +3518,7 @@ export async function extractDesignSystemFromWebsite(
     draft,
     evidence,
     previewSpecimenHtml,
-    designSystem: created,
+    designSystem: finalCreated,
     catalog,
     ...(createdBrandKit ? { createdBrandKit } : {}),
     ...(createdResources.length > 0 ? { createdResources } : {}),

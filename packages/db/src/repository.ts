@@ -1704,6 +1704,8 @@ export async function createNewProject(
     designSystemSlug?: string;
     designSystemLocked?: boolean;
     brandKitId?: string;
+    boundResourceUris?: string[];
+    resourceLock?: Record<string, string>;
     stage?: 'idea' | 'sketch' | 'prototype';
   }
 ): Promise<ProjectRecord> {
@@ -1747,6 +1749,9 @@ export async function createNewProject(
       ...(typeof options?.brandKitId === 'string' && options.brandKitId.trim()
         ? { brandKitId: options.brandKitId.trim() }
         : {}),
+      ...(Array.isArray(options?.boundResourceUris) && options.boundResourceUris.length > 0
+        ? { boundResourceUris: Array.from(new Set(options.boundResourceUris)) }
+        : {}),
       wireframeTemplateSlug: 'wireframe-sketch',
       prototypeTemplateSlug: 'web-prototype',
       tweaks: {
@@ -1759,6 +1764,9 @@ export async function createNewProject(
       screens: [],
     },
     files: {},
+    ...(options?.resourceLock && Object.keys(options.resourceLock).length > 0
+      ? { resourceLock: { ...options.resourceLock } }
+      : {}),
     versions: [],
     comments: [],
     critiques: [],

@@ -888,6 +888,10 @@ export interface AgentRunResponse {
   stageProposal?: StageActionProposal;
   catalog?: AssetCatalog;
   createdDesignSystems?: DesignSystemCatalogItem[];
+  /** True when the turn created or updated workspace resources / Brand Kits (e.g. live URL Brand Kit extraction) */
+  resourcesMutated?: boolean;
+  createdResourceCount?: number;
+  createdBrandKitId?: string;
   modelUsed: string;
   mode: 'live-llm';
   switchStage?: StageMode;
@@ -964,6 +968,9 @@ export type AgentStreamEvent =
       catalog: AssetCatalog;
       designSystem?: DesignSystemCatalogItem;
       action?: 'created' | 'updated';
+      resourcesMutated?: boolean;
+      createdResourceCount?: number;
+      createdBrandKitId?: string;
     }
   | { type: 'done'; response: AgentRunResponse }
   | { type: 'aborted'; runId: string }
@@ -995,6 +1002,7 @@ export interface CreateCustomDesignSystemRequest {
   styleMood?: 'minimal' | 'editorial' | 'bold' | 'dark' | 'soft';
   fontDisplay?: string;
   fontBody?: string;
+  fontMono?: string;
   linkedResources?: DesignSystemLinkedResources | null;
   officialLocked?: boolean;
   deprecated?: boolean;
@@ -1027,6 +1035,7 @@ export interface UpdateCustomDesignSystemRequest {
   styleMood?: 'minimal' | 'editorial' | 'bold' | 'dark' | 'soft';
   fontDisplay?: string;
   fontBody?: string;
+  fontMono?: string;
   linkedResources?: DesignSystemLinkedResources | null;
   officialLocked?: boolean;
   deprecated?: boolean;

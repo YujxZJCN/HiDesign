@@ -11,6 +11,7 @@ import {
   WORKSPACE_RESOURCE_KINDS,
   type ContextChipRef,
   type DesignSystemCatalogItem,
+  type DesignSystemLinkedResources,
   type ProjectRecord,
   type StageMode,
   type UiLocale,
@@ -224,7 +225,11 @@ function formatSingleTier1ResourceContract(
         meta.iconNames.length > 20
           ? ` (+${meta.iconNames.length - 20} more — call \`inspect_resource\` with uriOrId="${res.uri}" for full list)`
           : '';
-      return `${head}\n  ${meta.iconCount} monoline SVG icons: ${sampleIcons}${moreHint}`;
+      const protoHint =
+        stage === 'prototype'
+          ? `\n  HTML usage: \`<img src="res://icon/${res.slug}/<symbol>" alt="" />\` (or call \`inspect_resource\` with uriOrId="${res.uri}" to inline \`currentColor\` \`<svg>\`)`
+          : '';
+      return `${head}\n  ${meta.iconCount} monoline SVG icons: ${sampleIcons}${moreHint}${protoHint}`;
     }
     case 'image': {
       return `${head}\n  dimensions: ${meta.width}x${meta.height} (aspect-ratio: ${meta.aspectRatio}) | alpha: ${meta.hasAlpha}${
@@ -239,7 +244,12 @@ function formatSingleTier1ResourceContract(
               .map(([animName, a]) => `${animName}[frames ${a.from}..${a.to}${a.loop === false ? ', once' : ''}]`)
               .join(', ')}`
           : '';
-      return `${head}\n  sheet: ${meta.width}x${meta.height} | frame: ${meta.frameWidth}x${meta.frameHeight} (${meta.frameCount} frames @ ${meta.fps}fps)${anims}`;
+      const defaultAnimAttr = animEntries[0] ? ` data-hd-sprite-anim="${animEntries[0][0]}"` : '';
+      const protoHint =
+        stage === 'prototype'
+          ? `\n  runtime binding: \`<canvas data-hd-sprite="${res.uri}"${defaultAnimAttr}></canvas>\` or \`window.HiDesignAssets?.mountSprite(canvas, "${res.uri}", { animation })\``
+          : '';
+      return `${head}\n  sheet: ${meta.width}x${meta.height} | frame: ${meta.frameWidth}x${meta.frameHeight} (${meta.frameCount} frames @ ${meta.fps}fps)${anims}${protoHint}`;
     }
     case 'component': {
       const slots = meta.slots.length > 0 ? meta.slots.join(', ') : 'none';
@@ -247,7 +257,11 @@ function formatSingleTier1ResourceContract(
       return `${head}\n  slots: [${slots}] | tokens: [${tokens}] | script: ${meta.hasScript} — call \`inspect_resource\` with uriOrId="${res.uri}" to get exact expandable HTML stamped with \`data-hd-component="${res.uri}"\``;
     }
     case 'motion': {
-      return `${head}\n  motionFormat: ${meta.motionFormat} | ${meta.width}x${meta.height} | ${meta.durationSec}s @ ${meta.fps}fps | loop: ${meta.seamlessLoop}`;
+      const protoHint =
+        stage === 'prototype'
+          ? ` | runtime binding: \`<div data-hd-motion="${res.uri}" data-hd-motion-autoplay="true" data-hd-motion-loop="${Boolean(meta.seamlessLoop)}"></div>\` or \`window.HiDesignAssets?.mountMotion(el, "${res.uri}", { autoplay: true, loop: ${Boolean(meta.seamlessLoop)} })\``
+          : '';
+      return `${head}\n  motionFormat: ${meta.motionFormat} | ${meta.width}x${meta.height} | ${meta.durationSec}s @ ${meta.fps}fps | loop: ${meta.seamlessLoop}${protoHint}`;
     }
     case 'audio': {
       const triggers = meta.triggerTags.length > 0 ? meta.triggerTags.join(', ') : 'ui';
@@ -281,7 +295,7 @@ function formatSingleTier1ResourceContract(
           ? 'Align Step 01/03 business entities & field names with these real columns.'
           : stage === 'sketch'
             ? 'Populate wireframe table headers, filter bars, and card labels with these exact column names instead of "Title / Item 1".'
-            : `Load live data in prototype JS via \`await (await fetch("${res.uri}")).json()\` (or render real records matching sampleRows; never invent plastic Lorem/Item-1 data).`;
+            : `Load live data in prototype JS via \`await (await fetch("${res.uri}")).json()\` or \`await window.HiDesignAssets?.getDataset("${res.uri}")\` (or declarative \`data-hd-dataset="${res.uri}"\` + \`data-hd-field="<column>"\`; never invent plastic Lorem/Item-1 data).`;
       return `${head}\n  format: ${meta.sourceFormat} (${meta.rowCount} rows) | columns: ${cols}\n  sampleRows: ${samples}\n  rule: ${stageRule}`;
     }
     case 'glossary': {
@@ -306,7 +320,7 @@ function formatSingleTier1ResourceContract(
       return `${head}\n  Stage 2 wireframe stencil (${meta.itemCount} modules, target: ${meta.deviceTarget}): modules=[${items}] — call \`inspect_resource\` with uriOrId="${res.uri}" in Stage 2 to mirror exact wireframe module geometry`;
     }
     case 'template': {
-      return `${head}\n  targetStage: ${meta.stage} | device: ${meta.deviceTarget} | screens: ${meta.screenCount} (${meta.screens.map((s) => s.title || s.filePath).join(' -> ')})`;
+      return `${head}\n  targetStage: ${meta.stage} | device: ${meta.deviceTarget} | screens: ${meta.screenCount} (${meta.screens.map((s) => s.title || s.filePath).join(' -> ')}) — call \`inspect_resource\` with uriOrId="${res.uri}" to inspect screen structure`;
     }
     case 'skill': {
       const applies =
@@ -510,7 +524,7 @@ export interface SearchResourcesToolArgs {
 
 export function executeSearchResourcesTool(opts: {
   args: SearchResourcesToolArgs;
-  project: ProjectRecord;
+  project?: Pick<ProjectRecord, 'id'>;
   resources: readonly WorkspaceResourceRecord[];
   brandKits: readonly WorkspaceBrandKitRecord[];
   locale?: UiLocale;
@@ -539,7 +553,7 @@ export function executeSearchResourcesTool(opts: {
   const matchedResources = resources
     .filter((res) => {
       if (res.deprecated) return false;
-      if (res.projectId && res.projectId !== project.id) return false;
+      if (res.projectId && res.projectId !== project?.id) return false;
       if (kindFilter && res.kind !== kindFilter) return false;
       if (
         typeof args.officialLocked === 'boolean' &&
@@ -865,6 +879,8 @@ export type BindProjectResourcesResult =
       brandKitName?: string;
       designSystemSlug?: string;
       boundResourceUris: string[];
+      mountedResourceContracts?: string;
+      appliedDesignSystemTokensCss?: string;
       warnings?: string[];
     }
   | {
@@ -877,14 +893,25 @@ export function executeBindProjectResourcesTool(opts: {
   project: ProjectRecord;
   resources: readonly WorkspaceResourceRecord[];
   brandKits: readonly WorkspaceBrandKitRecord[];
+  stage?: StageMode;
+  resolveActiveDesignSystem?: () => DesignSystemCatalogItem | null | undefined;
   onSwitchDesignSystemSlug?: (nextDsSlug: string) => void;
 }): BindProjectResourcesResult {
-  const { args, project, resources, brandKits, onSwitchDesignSystemSlug } = opts;
+  const {
+    args,
+    project,
+    resources,
+    brandKits,
+    stage = 'prototype',
+    resolveActiveDesignSystem,
+    onSwitchDesignSystemSlug,
+  } = opts;
   const accessible = resources.filter((r) => !r.projectId || r.projectId === project.id);
   const warnings: string[] = [];
   let appliedKit: WorkspaceBrandKitRecord | null = null;
   const prevKitId = project.productGraph.brandKitId;
   const prevBoundUris = [...(project.productGraph.boundResourceUris || [])];
+  const prevDsSlug = project.productGraph.designSystemSlug;
 
   if (args.brandKitId !== undefined) {
     if (args.brandKitId === null || args.brandKitId.trim() === '') {
@@ -927,7 +954,8 @@ export function executeBindProjectResourcesTool(opts: {
   for (const rawUri of incomingToAdd) {
     const trimmed = (rawUri || '').trim();
     if (!trimmed) continue;
-    const hit = resolveWorkspaceResourceByUri(trimmed, accessible);
+    const byId = accessible.find((r) => r.id === trimmed || r.slug === trimmed);
+    const hit = byId ? { resource: byId } : resolveWorkspaceResourceByUri(trimmed, accessible);
     if (!hit) {
       const suggestions = suggestClosestResourceUris(trimmed, accessible);
       warnings.push(
@@ -972,8 +1000,19 @@ export function executeBindProjectResourcesTool(opts: {
     delete project.productGraph.boundResourceUris;
   }
 
-  // Synchronously pin `project.resourceLock` across all 3 stages for newly mounted Brand Kit & bound resources,
-  // and prune locks of unbound URIs that are not referenced in active screen HTML or tweaks.
+  const activeDsItem = resolveActiveDesignSystem?.() || null;
+  const dsLinkedUris: string[] = [];
+  if (activeDsItem?.linkedResources) {
+    const lr = activeDsItem.linkedResources;
+    if (lr.fontDisplayUri) dsLinkedUris.push(lr.fontDisplayUri);
+    if (lr.fontBodyUri) dsLinkedUris.push(lr.fontBodyUri);
+    if (lr.fontMonoUri) dsLinkedUris.push(lr.fontMonoUri);
+    if (lr.logoUri) dsLinkedUris.push(lr.logoUri);
+    for (const u of lr.iconPackUris || []) dsLinkedUris.push(u);
+  }
+
+  // Synchronously pin `project.resourceLock` across all 3 stages for newly mounted Brand Kit,
+  // Design System linkedResources, and bound resources, while pruning unbound URIs.
   const nextLock: Record<string, string> = { ...(project.resourceLock || {}) };
   const activeKit =
     appliedKit ||
@@ -992,6 +1031,10 @@ export function executeBindProjectResourcesTool(opts: {
       accessible,
       brandKits
     );
+    for (const dsU of dsLinkedUris) {
+      const dsHit = resolveWorkspaceResourceByUri(dsU, accessible);
+      if (dsHit) referencedInProject.add(dsHit.resource.uri);
+    }
     for (const rem of removedUris) {
       if (!referencedInProject.has(rem)) {
         delete nextLock[rem];
@@ -999,7 +1042,7 @@ export function executeBindProjectResourcesTool(opts: {
     }
   }
 
-  const toLockUris = [...Array.from(activeKitUris), ...nextBoundList];
+  const toLockUris = [...Array.from(activeKitUris), ...dsLinkedUris, ...nextBoundList];
   for (const uri of toLockUris) {
     const hit = resolveWorkspaceResourceByUri(uri, accessible);
     if (!hit) continue;
@@ -1013,13 +1056,31 @@ export function executeBindProjectResourcesTool(opts: {
     delete project.resourceLock;
   }
 
+  const refreshedPrompt = buildProgressiveResourceAgentPrompt({
+    project,
+    stage,
+    resources,
+    brandKits,
+    activeDesignSystem: activeDsItem,
+  });
+  const mountedResourceContracts = [
+    refreshedPrompt.tier1Prompt,
+    refreshedPrompt.reviewChecklistPrompt,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  const dsChanged = prevDsSlug !== project.productGraph.designSystemSlug;
+
   return {
     ok: true,
     brandKitId: project.productGraph.brandKitId || null,
-    ...(appliedKit
-      ? { brandKitName: appliedKit.name, designSystemSlug: project.productGraph.designSystemSlug }
+    ...(appliedKit ? { brandKitName: appliedKit.name } : {}),
+    ...(appliedKit || dsChanged
+      ? { designSystemSlug: project.productGraph.designSystemSlug }
       : {}),
     boundResourceUris: nextBoundList,
+    ...(mountedResourceContracts ? { mountedResourceContracts } : {}),
     ...(warnings.length > 0 ? { warnings } : {}),
   };
 }
@@ -1027,7 +1088,8 @@ export function executeBindProjectResourcesTool(opts: {
 export function collectLiveProjectResourceLockUris(
   project: ProjectRecord,
   resources: readonly WorkspaceResourceRecord[],
-  brandKits: readonly WorkspaceBrandKitRecord[]
+  brandKits: readonly WorkspaceBrandKitRecord[],
+  designSystemLinkedResources?: DesignSystemLinkedResources
 ): Set<string> {
   const accessible = resources.filter((r) => !r.projectId || r.projectId === project.id);
   const live = new Set<string>();
@@ -1053,6 +1115,26 @@ export function collectLiveProjectResourceLockUris(
   addWithCanonical(project.productGraph.tweaks.customFontDisplayUri);
   addWithCanonical(project.productGraph.tweaks.customFontBodyUri);
 
+  if (designSystemLinkedResources) {
+    addWithCanonical(designSystemLinkedResources.fontDisplayUri);
+    addWithCanonical(designSystemLinkedResources.fontBodyUri);
+    addWithCanonical(designSystemLinkedResources.fontMonoUri);
+    addWithCanonical(designSystemLinkedResources.logoUri);
+    for (const packUri of designSystemLinkedResources.iconPackUris || []) {
+      addWithCanonical(packUri);
+    }
+    if (designSystemLinkedResources.brandKitId) {
+      const dsKit = brandKits.find(
+        (k) =>
+          k.id === designSystemLinkedResources.brandKitId ||
+          k.slug === designSystemLinkedResources.brandKitId
+      );
+      for (const kitUri of dsKit?.resourceUris || []) {
+        addWithCanonical(kitUri);
+      }
+    }
+  }
+
   if (project.productGraph.brandKitId) {
     const activeKit = brandKits.find(
       (k) =>
@@ -1065,7 +1147,10 @@ export function collectLiveProjectResourceLockUris(
   }
 
   if (accessible.length > 0) {
-    const closure = computeProjectResourceClosure(project, accessible, { brandKits });
+    const closure = computeProjectResourceClosure(project, accessible, {
+      brandKits,
+      designSystemLinkedResources,
+    });
     for (const r of closure.resources) live.add(r.uri);
     for (const u of closure.referencedUris) addWithCanonical(u);
   }
@@ -1075,15 +1160,22 @@ export function collectLiveProjectResourceLockUris(
 
 /**
  * Prunes any orphaned `project.resourceLock` entries that are no longer referenced by active
- * prototype screens, Stage 2 sketch canvas, tweaks, bound resources, or mounted Brand Kit.
+ * prototype screens, Stage 2 sketch canvas, tweaks, bound resources, active Design System linkedResources,
+ * or mounted Brand Kit.
  */
 export function pruneStaleProjectResourceLocks(
   project: ProjectRecord,
   resources: readonly WorkspaceResourceRecord[],
-  brandKits: readonly WorkspaceBrandKitRecord[]
+  brandKits: readonly WorkspaceBrandKitRecord[],
+  designSystemLinkedResources?: DesignSystemLinkedResources
 ): void {
   if (!project.resourceLock || Object.keys(project.resourceLock).length === 0) return;
-  const liveUris = collectLiveProjectResourceLockUris(project, resources, brandKits);
+  const liveUris = collectLiveProjectResourceLockUris(
+    project,
+    resources,
+    brandKits,
+    designSystemLinkedResources
+  );
   const nextLock: Record<string, string> = {};
   for (const [uri, sha] of Object.entries(project.resourceLock)) {
     if (liveUris.has(uri) && typeof sha === 'string' && sha) {
@@ -1095,4 +1187,357 @@ export function pruneStaleProjectResourceLocks(
   } else {
     delete project.resourceLock;
   }
+}
+
+/**
+ * Pins resolved workspace resources into `project.resourceLock` (preserving any existing locked SHA
+ * for already-pinned URIs so intentional version locks remain deterministic).
+ */
+export function pinResourcesIntoProjectLock(
+  project: ProjectRecord,
+  toPin: readonly WorkspaceResourceRecord[]
+): void {
+  if (!toPin || toPin.length === 0) return;
+  const nextLock: Record<string, string> = { ...(project.resourceLock || {}) };
+  for (const res of toPin) {
+    if (!res?.uri || !res?.sha256) continue;
+    nextLock[res.uri] = nextLock[res.uri] || res.sha256;
+  }
+  if (Object.keys(nextLock).length > 0) {
+    project.resourceLock = nextLock;
+  }
+}
+
+function escapeRegExp(raw: string): string {
+  return raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function syncCssFontStackWithResource(
+  currentStack: string | undefined,
+  fontResource: WorkspaceResourceRecord,
+  fallbackTail: string
+): string {
+  if (fontResource.metaJson.kind !== 'font') {
+    return currentStack || fallbackTail;
+  }
+  const sfntFamily = (fontResource.metaJson.fontFamily || '').trim();
+  if (!sfntFamily) {
+    return currentStack || fallbackTail;
+  }
+  const quotedSfnt = `'${sfntFamily.replace(/'/g, "\\'")}'`;
+  let stack = (currentStack || '').trim();
+  if (!stack) {
+    return `${quotedSfnt}, ${fallbackTail}`;
+  }
+  const humanName = (fontResource.name || '').trim();
+  if (humanName && humanName.toLowerCase() !== sfntFamily.toLowerCase()) {
+    const humanPattern = new RegExp(
+      `(?:'${escapeRegExp(humanName)}'|"${escapeRegExp(humanName)}"|${escapeRegExp(humanName)})`,
+      'gi'
+    );
+    if (humanPattern.test(stack)) {
+      stack = stack.replace(humanPattern, quotedSfnt);
+    }
+  }
+  if (!stack.toLowerCase().includes(sfntFamily.toLowerCase())) {
+    stack = `${quotedSfnt}, ${stack}`;
+  }
+  return stack;
+}
+
+export interface ResolvedDesignSystemLinkedResourcesResult {
+  linkedResources?: DesignSystemLinkedResources;
+  fontDisplay?: string;
+  fontBody?: string;
+  fontMono?: string;
+  resolvedResources: WorkspaceResourceRecord[];
+  warnings: string[];
+}
+
+/**
+ * Validates, canonicalizes, and syncs `linkedResources` on `create_design_system` / `update_design_system`:
+ * - Resolves URIs (or slugs/IDs) against accessible workspace resources and checks resource kinds.
+ * - Syncs linked `res://font/*` true SFNT `metaJson.fontFamily` into `fontDisplay` / `fontBody` / `fontMono`
+ *   (replacing accidental human display names like `"茶叙宋刻体"` with the `@font-face` family `"TeaHouseSerif"`).
+ * - Emits actionable closest-URI suggestions when a hallucinated URI is passed.
+ */
+export function resolveAndSyncDesignSystemLinkedResources(opts: {
+  linkedResources?: DesignSystemLinkedResources;
+  fontDisplay?: string;
+  fontBody?: string;
+  fontMono?: string;
+  resources: readonly WorkspaceResourceRecord[];
+  brandKits: readonly WorkspaceBrandKitRecord[];
+  projectId?: string;
+}): ResolvedDesignSystemLinkedResourcesResult {
+  const { linkedResources, resources, brandKits, projectId } = opts;
+  let fontDisplay = opts.fontDisplay;
+  let fontBody = opts.fontBody;
+  let fontMono = opts.fontMono;
+  const warnings: string[] = [];
+  const resolvedResources: WorkspaceResourceRecord[] = [];
+  const seenResIds = new Set<string>();
+
+  if (!linkedResources) {
+    return {
+      linkedResources: undefined,
+      fontDisplay,
+      fontBody,
+      fontMono,
+      resolvedResources,
+      warnings,
+    };
+  }
+
+  const accessible = resources.filter((r) => !r.projectId || (projectId && r.projectId === projectId));
+  const activePool = accessible.filter((r) => !r.deprecated);
+  const normalized: DesignSystemLinkedResources = {};
+
+  const pushResolved = (res: WorkspaceResourceRecord) => {
+    if (!seenResIds.has(res.id)) {
+      seenResIds.add(res.id);
+      resolvedResources.push(res);
+    }
+  };
+
+  const resolveSlot = (
+    rawUri: string | undefined,
+    fieldName: string,
+    expectedKinds: readonly WorkspaceResourceKind[]
+  ): WorkspaceResourceRecord | null => {
+    const trimmed = (rawUri || '').trim();
+    if (!trimmed) return null;
+    const byId = accessible.find((r) => r.id === trimmed || r.slug === trimmed);
+    const hit = byId ? { resource: byId } : resolveWorkspaceResourceByUri(trimmed, accessible);
+    if (!hit) {
+      const suggestions = suggestClosestResourceUris(trimmed, activePool);
+      warnings.push(
+        `linkedResources.${fieldName} ("${trimmed}") was not found in workspace resources.${
+          suggestions.length > 0 ? ` Closest available URIs: ${suggestions.join(', ')}.` : ''
+        }`
+      );
+      return null;
+    }
+    if (!expectedKinds.includes(hit.resource.kind)) {
+      warnings.push(
+        `linkedResources.${fieldName} ("${trimmed}") resolved to kind "${hit.resource.kind}", expected ${expectedKinds.join(' or ')}.`
+      );
+      return null;
+    }
+    pushResolved(hit.resource);
+    return hit.resource;
+  };
+
+  const displayFontRes = resolveSlot(linkedResources.fontDisplayUri, 'fontDisplayUri', ['font']);
+  if (displayFontRes) {
+    normalized.fontDisplayUri = displayFontRes.uri;
+    fontDisplay = syncCssFontStackWithResource(
+      fontDisplay,
+      displayFontRes,
+      'system-ui, -apple-system, sans-serif'
+    );
+  }
+
+  const bodyFontRes = resolveSlot(linkedResources.fontBodyUri, 'fontBodyUri', ['font']);
+  if (bodyFontRes) {
+    normalized.fontBodyUri = bodyFontRes.uri;
+    fontBody = syncCssFontStackWithResource(
+      fontBody,
+      bodyFontRes,
+      'system-ui, -apple-system, sans-serif'
+    );
+  }
+
+  const monoFontRes = resolveSlot(linkedResources.fontMonoUri, 'fontMonoUri', ['font']);
+  if (monoFontRes) {
+    normalized.fontMonoUri = monoFontRes.uri;
+    fontMono = syncCssFontStackWithResource(
+      fontMono,
+      monoFontRes,
+      'ui-monospace, SFMono-Regular, Menlo, monospace'
+    );
+  }
+
+  const logoRes = resolveSlot(linkedResources.logoUri, 'logoUri', ['vector', 'image']);
+  if (logoRes) {
+    normalized.logoUri = logoRes.uri;
+  }
+
+  if (Array.isArray(linkedResources.iconPackUris) && linkedResources.iconPackUris.length > 0) {
+    const validIconPacks: string[] = [];
+    for (const rawPackUri of linkedResources.iconPackUris) {
+      const packRes = resolveSlot(rawPackUri, 'iconPackUris', ['icon-pack']);
+      if (packRes && !validIconPacks.includes(packRes.uri)) {
+        validIconPacks.push(packRes.uri);
+      }
+    }
+    if (validIconPacks.length > 0) {
+      normalized.iconPackUris = validIconPacks;
+    }
+  }
+
+  if (linkedResources.brandKitId && linkedResources.brandKitId.trim()) {
+    const kitQ = linkedResources.brandKitId.trim();
+    const foundKit = brandKits.find(
+      (k) => k.id === kitQ || k.slug === kitQ || k.name.toLowerCase() === kitQ.toLowerCase()
+    );
+    if (foundKit) {
+      normalized.brandKitId = foundKit.id;
+      for (const kitUri of foundKit.resourceUris || []) {
+        const hit = resolveWorkspaceResourceByUri(kitUri, accessible);
+        if (hit) pushResolved(hit.resource);
+      }
+    } else {
+      warnings.push(
+        `linkedResources.brandKitId ("${kitQ}") was not found. Available Brand Kits: ${
+          brandKits.map((k) => `${k.name} (id=${k.id})`).join(', ') || 'none'
+        }.`
+      );
+    }
+  }
+
+  const hasAnyNormalized = Object.keys(normalized).length > 0;
+  return {
+    linkedResources: hasAnyNormalized ? normalized : undefined,
+    fontDisplay,
+    fontBody,
+    fontMono,
+    resolvedResources,
+    warnings,
+  };
+}
+
+export interface GlossaryViolationHit {
+  glossaryName: string;
+  glossaryUri: string;
+  forbidden: string;
+  replacement?: string;
+  reason?: string;
+}
+
+function extractVisibleCopyForGlossaryLint(raw: string, isHtml: boolean): string {
+  if (!raw) return '';
+  if (!isHtml) return raw;
+
+  const attrTexts: string[] = [];
+  const visibleAttrRe = /\b(?:placeholder|aria-label|title|alt)\s*=\s*(?:"([^"]+)"|'([^']+)')/gi;
+  let m: RegExpExecArray | null;
+  while ((m = visibleAttrRe.exec(raw)) !== null) {
+    const val = (m[1] || m[2] || '').trim();
+    if (val) attrTexts.push(val);
+  }
+
+  const stripped = raw
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return [stripped, ...attrTexts].filter(Boolean).join(' \n ');
+}
+
+function containsForbiddenGlossaryTerm(visibleText: string, forbiddenRaw: string): boolean {
+  const term = (forbiddenRaw || '').trim();
+  if (!term || !visibleText) return false;
+  // Pure ASCII alphanumeric phrases use ASCII word-boundary guards so "bot" never false-matches
+  // "bottom" or "robot", while still matching mixed CJK+English copy like "立即开通VIP会员".
+  if (/^[A-Za-z0-9][A-Za-z0-9 _-]*[A-Za-z0-9]$|^[A-Za-z0-9]$/.test(term)) {
+    const re = new RegExp(`(?<![A-Za-z0-9_])${escapeRegExp(term)}(?![A-Za-z0-9_])`, 'i');
+    return re.test(visibleText);
+  }
+  return visibleText.toLowerCase().includes(term.toLowerCase());
+}
+
+/**
+ * Deterministically audits generated Stage 1 (Brief/ProductGraph), Stage 2 (Sketch labels), or
+ * Stage 3 (HTML Prototype) copy against active Tier-1 `glossary` `forbiddenTerms`, returning
+ * actionable self-heal warnings with exact preferred replacement terms.
+ */
+export function lintGlossaryForbiddenTerms(opts: {
+  content: string;
+  tier1Resources: readonly WorkspaceResourceRecord[];
+  isHtml?: boolean;
+  locale?: UiLocale;
+}): {
+  hits: GlossaryViolationHit[];
+  warnings: string[];
+} {
+  const { content, tier1Resources, isHtml = false, locale = 'zh' } = opts;
+  const glossaries = tier1Resources.filter(
+    (r) => r.metaJson.kind === 'glossary' && r.metaJson.forbiddenTerms.length > 0
+  );
+  if (!content || glossaries.length === 0) {
+    return { hits: [], warnings: [] };
+  }
+
+  const visibleText = extractVisibleCopyForGlossaryLint(content, isHtml);
+  if (!visibleText) {
+    return { hits: [], warnings: [] };
+  }
+
+  const hits: GlossaryViolationHit[] = [];
+  const preferredPoolByUri = new Map<string, string>();
+  const seenKeys = new Set<string>();
+
+  for (const res of glossaries) {
+    if (res.metaJson.kind !== 'glossary') continue;
+    const fallbackPreferred = res.metaJson.preferredTerms
+      .slice(0, 5)
+      .map((t) => `"${t.term}"`)
+      .join(', ');
+    if (fallbackPreferred) {
+      preferredPoolByUri.set(res.uri, fallbackPreferred);
+    }
+
+    for (const entry of res.metaJson.forbiddenTerms) {
+      const forbidden = (entry.forbidden || '').trim();
+      if (!forbidden) continue;
+      const dedupeKey = `${res.uri}::${forbidden.toLowerCase()}`;
+      if (seenKeys.has(dedupeKey)) continue;
+      if (containsForbiddenGlossaryTerm(visibleText, forbidden)) {
+        seenKeys.add(dedupeKey);
+        hits.push({
+          glossaryName: res.name,
+          glossaryUri: res.uri,
+          forbidden,
+          replacement: entry.replacement,
+          reason: entry.reason,
+        });
+      }
+    }
+  }
+
+  if (hits.length === 0) {
+    return { hits: [], warnings: [] };
+  }
+
+  const warnings = hits.map((h) => {
+    const pool = preferredPoolByUri.get(h.glossaryUri);
+    if (locale === 'en') {
+      const repHint = h.replacement
+        ? ` Replace immediately with "${h.replacement}".`
+        : pool
+          ? ` Replace with preferred glossary terms (${pool}).`
+          : '';
+      const reasonHint = h.reason ? ` (${h.reason})` : '';
+      return `[Brand Glossary Violation — ${h.glossaryName} (${h.glossaryUri})]: Forbidden term "${h.forbidden}" detected in generated copy${reasonHint}.${repHint}`;
+    }
+    const repHint = h.replacement
+      ? ` 请立即替换为规范词「${h.replacement}」。`
+      : pool
+        ? ` 请替换为品牌词表规范用语（${pool}）。`
+        : ' 请立即替换为品牌词表中的规范用语。';
+    const reasonHint = h.reason ? `（原因：${h.reason}）` : '';
+    return `[品牌术语词表违规 — ${h.glossaryName} (${h.glossaryUri})]：检测到禁用词「${h.forbidden}」${reasonHint}。${repHint}`;
+  });
+
+  return { hits, warnings };
 }

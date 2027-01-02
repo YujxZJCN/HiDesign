@@ -1660,7 +1660,12 @@ export function dehydrateSandboxRuntimeDomHtml(fragment: string): string {
           attrs = ` src="${safeUri}"${attrs}`;
         }
         attrs = attrs.replace(
-          /\s+data-hd-(?:res|light-src|dark-src|res-static|res-muted|res-hydrated)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>"']*)/gi,
+          /\s+data-hd-(?:res|light-src|dark-src|res-static|res-muted|res-hydrated|res-loading|res-error)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>"']*)/gi,
+          ''
+        );
+      } else {
+        attrs = attrs.replace(
+          /\s+data-hd-(?:res-loading|res-error)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>"']*)/gi,
           ''
         );
       }

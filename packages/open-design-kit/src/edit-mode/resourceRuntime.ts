@@ -513,11 +513,19 @@ export function buildHiDesignAssetsRuntimeJs(
       }
       var hasPreLight = el.hasAttribute('data-hd-light-src');
       if (tag === 'img' && hasPreLight) {
+        el.removeAttribute('data-hd-res-loading');
+        el.removeAttribute('data-hd-res-error');
         applyPolarityToImg(el, null);
         return;
       }
+      el.setAttribute('data-hd-res-loading', '1');
       loadEntry(uri).then(function(entry) {
-        if (!entry || !entry.url) return;
+        el.removeAttribute('data-hd-res-loading');
+        if (!entry || !entry.url) {
+          el.setAttribute('data-hd-res-error', '1');
+          return;
+        }
+        el.removeAttribute('data-hd-res-error');
         if (tag === 'img') {
           if (entry.darkUrl) {
             el.setAttribute('data-hd-light-src', entry.url);
@@ -577,6 +585,50 @@ export function buildHiDesignAssetsRuntimeJs(
         el.__hdMotionStop = window.HiDesignAssets.mountMotion(el, cleanMotionUri);
       }
     }
+
+    var dsUri = el.getAttribute('data-hd-dataset');
+    if (dsUri && isResUri(dsUri) && window.HiDesignAssets) {
+      var cleanDsUri = dsUri.trim();
+      if (el.__hdDatasetUri !== cleanDsUri) {
+        el.__hdDatasetUri = cleanDsUri;
+        if (!el.__hdDatasetTpl && el.firstElementChild) {
+          el.__hdDatasetTpl = el.firstElementChild.cloneNode(true);
+        }
+        el.setAttribute('data-hd-res-loading', '1');
+        window.HiDesignAssets.getDataset(cleanDsUri).then(function(rows) {
+          el.removeAttribute('data-hd-res-loading');
+          if (!rows || !Array.isArray(rows)) {
+            el.setAttribute('data-hd-res-error', '1');
+            return;
+          }
+          el.removeAttribute('data-hd-res-error');
+          var tpl = el.__hdDatasetTpl;
+          if (!tpl) return;
+          el.innerHTML = '';
+          for (var rIdx = 0; rIdx < rows.length; rIdx++) {
+            var rowObj = rows[rIdx];
+            if (!rowObj || typeof rowObj !== 'object') continue;
+            var clone = tpl.cloneNode(true);
+            var bindTargets = clone.querySelectorAll ? Array.prototype.slice.call(clone.querySelectorAll('[data-hd-field]')) : [];
+            if (clone.hasAttribute && clone.hasAttribute('data-hd-field')) bindTargets.unshift(clone);
+            for (var b = 0; b < bindTargets.length; b++) {
+              var bNode = bindTargets[b];
+              var fKey = bNode.getAttribute('data-hd-field') || '';
+              if (!fKey || !(fKey in rowObj)) continue;
+              var fVal = rowObj[fKey];
+              var bTag = (bNode.tagName || '').toLowerCase();
+              if (bTag === 'img' && typeof fVal === 'string') {
+                bNode.setAttribute('src', fVal);
+              } else if (fVal !== null && fVal !== undefined) {
+                bNode.textContent = String(fVal);
+              }
+            }
+            el.appendChild(clone);
+            hydrateSubtree(clone);
+          }
+        });
+      }
+    }
   }
 
   function hydrateStyleSheets(root) {
@@ -603,7 +655,7 @@ export function buildHiDesignAssetsRuntimeJs(
     if (!root) return;
     if (root.nodeType === 1) hydrateElement(root);
     if (!root.querySelectorAll) return;
-    var nodes = root.querySelectorAll('[data-hd-res],[data-hd-sprite],[data-hd-motion],[src^="res://"],[poster^="res://"],[style*="res://"]');
+    var nodes = root.querySelectorAll('[data-hd-res],[data-hd-sprite],[data-hd-motion],[data-hd-dataset],[src^="res://"],[poster^="res://"],[style*="res://"]');
     for (var i = 0; i < nodes.length; i++) hydrateElement(nodes[i]);
     hydrateStyleSheets(root);
   }
@@ -703,7 +755,7 @@ export function buildHiDesignAssetsRuntimeJs(
         childList: true,
         subtree: true,
         attributes: true,
-        attributeFilter: ['src', 'poster', 'data-hd-res', 'data-hd-sprite', 'data-hd-sprite-anim', 'data-hd-motion', 'style', 'data-theme', 'data-mode', 'class']
+        attributeFilter: ['src', 'poster', 'data-hd-res', 'data-hd-sprite', 'data-hd-sprite-anim', 'data-hd-motion', 'data-hd-dataset', 'style', 'data-theme', 'data-mode', 'class']
       });
     }
   }
@@ -730,6 +782,19 @@ export function buildHiDesignAssetsRuntimeJs(
         return t ? JSON.parse(t) : null;
       });
     },
+    getDataset: function(uri) {
+      return window.HiDesignAssets.loadJson(uri).then(function(parsed) {
+        if (!parsed) return null;
+        if (Array.isArray(parsed)) return parsed;
+        if (typeof parsed === 'object') {
+          if (Array.isArray(parsed.data)) return parsed.data;
+          if (Array.isArray(parsed.items)) return parsed.items;
+          if (Array.isArray(parsed.rows)) return parsed.rows;
+          return [parsed];
+        }
+        return null;
+      }).catch(function() { return null; });
+    },
     playAudio: function(uri, opts) {
       if (IS_STATIC) return Promise.resolve();
       return loadEntry(uri).then(function(e) {
@@ -745,8 +810,15 @@ export function buildHiDesignAssetsRuntimeJs(
       if (!canvas) return function(){};
       var stopped = false;
       var rafId = 0;
+      canvas.setAttribute('data-hd-res-loading', '1');
       loadEntry(uri).then(function(entry) {
-        if (stopped || !entry || !entry.url) return;
+        canvas.removeAttribute('data-hd-res-loading');
+        if (stopped) return;
+        if (!entry || !entry.url) {
+          canvas.setAttribute('data-hd-res-error', '1');
+          return;
+        }
+        canvas.removeAttribute('data-hd-res-error');
         var img = new Image();
         img.onload = function() {
           if (stopped) return;
@@ -814,8 +886,15 @@ export function buildHiDesignAssetsRuntimeJs(
       if (!box) return function(){};
       var stopped = false;
       var rafId = 0;
+      box.setAttribute('data-hd-res-loading', '1');
       window.HiDesignAssets.loadText(uri).then(function(txt) {
-        if (stopped || !txt) return;
+        box.removeAttribute('data-hd-res-loading');
+        if (stopped) return;
+        if (!txt) {
+          box.setAttribute('data-hd-res-error', '1');
+          return;
+        }
+        box.removeAttribute('data-hd-res-error');
         try {
           var lottie = JSON.parse(txt);
           var w = lottie.w || 200;

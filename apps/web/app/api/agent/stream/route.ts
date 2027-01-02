@@ -35,7 +35,10 @@ import {
   checkWorkspacePermission,
   localizeRequestError,
 } from '../../../../src/lib/authz';
-import { publishCollabProjectUpdate } from '../../../../src/lib/collabHub';
+import {
+  publishCollabProjectUpdate,
+  publishWorkspaceResourcesUpdated,
+} from '../../../../src/lib/collabHub';
 import {
   API_BODY_LIMIT_MULTIMODAL_BYTES,
   readJsonBodyWithLimit,
@@ -288,6 +291,13 @@ export async function POST(request: Request) {
             'messages',
           ],
           project: merged,
+        });
+      }
+      if (result.resourcesMutated) {
+        publishWorkspaceResourcesUpdated(user.workspaceId, {
+          action: 'agent_resource_created',
+          ...(result.createdBrandKitId ? { brandKitId: result.createdBrandKitId } : {}),
+          senderUserId: user.id,
         });
       }
       return merged || result.project;

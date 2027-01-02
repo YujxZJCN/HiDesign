@@ -1,11 +1,17 @@
 import { generateText } from 'ai';
 import {
+  listWorkspaceBrandKits,
+  listWorkspaceResources,
+} from '@hidesign/db';
+import {
   translateUiText,
   type ByokProviderConfig,
   type ProjectRecord,
   type TensionCard,
   type TensionShuffleJobSnapshot,
   type UiLocale,
+  type WorkspaceBrandKitRecord,
+  type WorkspaceResourceRecord,
 } from '@hidesign/shared';
 import {
   formatAvailableDesignSystemsForPrompt,
@@ -18,6 +24,7 @@ import {
   isRetryableFailoverModelError,
   resolveModelRuntime,
 } from './modelRouter';
+import { resolveActiveProjectResourceBundle } from './resourceAgentContext';
 
 export interface ShuffleTensionPromptInput {
   projectName: string;
@@ -26,7 +33,114 @@ export interface ShuffleTensionPromptInput {
   siblingCards: TensionCard[];
   previousTitles?: string[];
   availableDesignSystems: DesignSystemPromptCandidate[];
+  resourceConstraintPrompt?: string;
   locale?: UiLocale;
+}
+
+export function buildShuffleResourceConstraintPrompt(opts: {
+  mountedBrandKit: WorkspaceBrandKitRecord | null;
+  tier1Resources: readonly WorkspaceResourceRecord[];
+  locale?: UiLocale;
+}): string {
+  const { mountedBrandKit, tier1Resources, locale = 'zh' } = opts;
+  const isEn = locale === 'en';
+  const lines: string[] = [];
+
+  if (mountedBrandKit) {
+    if (isEn) {
+      lines.push(
+        `Mounted Brand Kit: "${mountedBrandKit.name}"${
+          mountedBrandKit.designSystemSlug
+            ? ` (official Design System slug: "${mountedBrandKit.designSystemSlug}" — prioritize "${mountedBrandKit.designSystemSlug}" when the direction aligns with the brand identity)`
+            : ''
+        }`
+      );
+    } else {
+      lines.push(
+        `当前项目已挂载品牌套装：「${mountedBrandKit.name}」${
+          mountedBrandKit.designSystemSlug
+            ? `（官方关联设计规范 slug：「${mountedBrandKit.designSystemSlug}」——当新方向契合品牌主调时请优先选用该 slug）`
+            : ''
+        }`
+      );
+    }
+  }
+
+  for (const res of tier1Resources) {
+    if (res.metaJson.kind === 'glossary') {
+      const pref = res.metaJson.preferredTerms
+        .slice(0, 10)
+        .map((t) => `"${t.term}"`)
+        .join(', ');
+      const forbidden = res.metaJson.forbiddenTerms
+        .slice(0, 12)
+        .map((f) =>
+          f.replacement ? `"${f.forbidden}" -> "${f.replacement}"` : `"${f.forbidden}"`
+        )
+        .join(', ');
+      if (pref || forbidden) {
+        lines.push(
+          isEn
+            ? `Brand Glossary "${res.name}":${pref ? ` preferred terms=[${pref}];` : ''}${
+                forbidden ? ` FORBIDDEN terms (NEVER output)=[${forbidden}]` : ''
+              }`
+            : `品牌术语词表「${res.name}」：${pref ? `推荐规范词=[${pref}]；` : ''}${
+                forbidden ? `严禁出现禁用词=[${forbidden}]` : ''
+              }`
+        );
+      }
+    } else if (res.metaJson.kind === 'dataset') {
+      const cols = res.metaJson.columns
+        .slice(0, 10)
+        .map((c) => c.name)
+        .join(', ');
+      if (cols) {
+        lines.push(
+          isEn
+            ? `Domain Dataset "${res.name}" (${res.uri}): real fields=[${cols}]`
+            : `业务数据集「${res.name}」(${res.uri})：真实字段=[${cols}]`
+        );
+      }
+    }
+  }
+
+  return lines.join('\n');
+}
+
+export function sanitizeTensionCardWithGlossary(
+  card: TensionCard,
+  tier1Resources: readonly WorkspaceResourceRecord[]
+): TensionCard {
+  const glossaries = tier1Resources.filter(
+    (r) => r.metaJson.kind === 'glossary' && r.metaJson.forbiddenTerms.length > 0
+  );
+  if (glossaries.length === 0) return card;
+
+  const replaceInField = (raw: string): string => {
+    let out = raw;
+    for (const res of glossaries) {
+      if (res.metaJson.kind !== 'glossary') continue;
+      for (const entry of res.metaJson.forbiddenTerms) {
+        const forbidden = (entry.forbidden || '').trim();
+        const replacement = (entry.replacement || '').trim();
+        if (!forbidden || !replacement) continue;
+        const escaped = forbidden.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const re = /^[A-Za-z0-9][A-Za-z0-9 _-]*[A-Za-z0-9]$|^[A-Za-z0-9]$/.test(forbidden)
+          ? new RegExp(`(?<![A-Za-z0-9_])${escaped}(?![A-Za-z0-9_])`, 'gi')
+          : new RegExp(escaped, 'gi');
+        out = out.replace(re, replacement);
+      }
+    }
+    return out;
+  };
+
+  return {
+    ...card,
+    title: replaceInField(card.title),
+    tagline: replaceInField(card.tagline),
+    persona: replaceInField(card.persona),
+    differentiator: replaceInField(card.differentiator),
+  };
 }
 
 /**
@@ -84,6 +198,7 @@ export function buildShuffleTensionPrompt(input: ShuffleTensionPromptInput): str
       avoidTitles.length > 1
         ? `Do NOT repeat these previously seen direction titles: ${avoidTitles.join(', ')}`
         : 'Propose a clearly distinct positioning angle from the replaced direction.',
+      input.resourceConstraintPrompt ? `\nActive Project Brand & Domain Constraints:\n${input.resourceConstraintPrompt}` : '',
       '',
       dsCatalogPrompt,
       '',
@@ -110,6 +225,7 @@ export function buildShuffleTensionPrompt(input: ShuffleTensionPromptInput): str
     avoidTitles.length > 1
       ? `请避免重复以下已看过的方向标题：${avoidTitles.join('、')}`
       : '请给出一个与原方向明显不同的新切入角度。',
+    input.resourceConstraintPrompt ? `\n项目当前挂载的品牌与业务资源约束：\n${input.resourceConstraintPrompt}` : '',
     '',
     dsCatalogPrompt,
     '',
@@ -247,7 +363,32 @@ export async function shuffleSingleTensionCard(
     throw new Error('请先配置模型 API Key 或启用本地 CLI 后再重新生成方向');
   }
 
-  const catalog = await loadAssetCatalog(opts.project.workspaceId).catch(() => null);
+  const [catalog, workspaceResources, workspaceBrandKits] = await Promise.all([
+    loadAssetCatalog(opts.project.workspaceId).catch(() => null),
+    listWorkspaceResources({
+      workspaceId: opts.project.workspaceId || 'ws-demo',
+      projectId: opts.project.id,
+    }).catch(() => [] as WorkspaceResourceRecord[]),
+    listWorkspaceBrandKits(opts.project.workspaceId || 'ws-demo').catch(
+      () => [] as WorkspaceBrandKitRecord[]
+    ),
+  ]);
+  const activeDsItem =
+    catalog?.designSystems.find(
+      (d) => d.slug === opts.project.productGraph.designSystemSlug
+    ) || null;
+  const resourceBundle = resolveActiveProjectResourceBundle({
+    project: opts.project,
+    resources: workspaceResources,
+    brandKits: workspaceBrandKits,
+    activeDesignSystem: activeDsItem,
+  });
+  const resourceConstraintPrompt = buildShuffleResourceConstraintPrompt({
+    mountedBrandKit: resourceBundle.mountedBrandKit,
+    tier1Resources: resourceBundle.tier1Resources,
+    locale: opts.locale,
+  });
+
   const availableDesignSystems: DesignSystemPromptCandidate[] = (catalog?.designSystems || []).map(
     (d) => ({
       slug: d.slug,
@@ -277,6 +418,7 @@ export async function shuffleSingleTensionCard(
     siblingCards,
     previousTitles: opts.previousTitles,
     availableDesignSystems,
+    resourceConstraintPrompt: resourceConstraintPrompt || undefined,
     locale: opts.locale,
   });
 
@@ -322,7 +464,13 @@ export async function shuffleSingleTensionCard(
                 abortSignal: controller.signal,
               })
             ).text;
-      return parseShuffledTensionCardJson(rawText, targetCard, validSlugs, swatchAccentBySlug);
+      const parsedCard = parseShuffledTensionCardJson(
+        rawText,
+        targetCard,
+        validSlugs,
+        swatchAccentBySlug
+      );
+      return sanitizeTensionCardWithGlossary(parsedCard, resourceBundle.tier1Resources);
     } catch (err) {
       lastErr = err;
       const canFailover =

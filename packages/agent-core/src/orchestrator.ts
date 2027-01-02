@@ -100,12 +100,17 @@ import {
   executeInspectResourceTool,
   executeSearchResourcesTool,
   formatMentionedResourceContextNote,
+  lintGlossaryForbiddenTerms,
+  pinResourcesIntoProjectLock,
   pruneStaleProjectResourceLocks,
+  resolveActiveProjectResourceBundle,
+  resolveAndSyncDesignSystemLinkedResources,
 } from './resourceAgentContext';
 export { countSketchScreenFrames, sanitizeSketchLabel };
 import {
   buildDesignSystemPromptContext,
   createCustomDesignSystem,
+  distillTokensCssForPrompt,
   formatAvailableDesignSystemsForPrompt,
   loadAssetCatalog,
   loadCraftGuide,
@@ -1234,6 +1239,7 @@ export interface PrototypeHtmlAuditResult {
   syntaxError?: string;
   warnings: string[];
   antiSlopFindings: AntiSlopFinding[];
+  glossaryViolationCount?: number;
   sanitizedHtml: string;
 }
 
@@ -2579,6 +2585,8 @@ export function auditPrototypeHtml(
   options?: {
     allowExternalAssets?: boolean;
     workspaceResources?: readonly WorkspaceResourceRecord[];
+    tier1Resources?: readonly WorkspaceResourceRecord[];
+    locale?: UiLocale;
   }
 ): PrototypeHtmlAuditResult {
   const html = normalizeAuditStyleImportsInHtml(rawInputHtml);
@@ -2787,13 +2795,48 @@ export function auditPrototypeHtml(
     }
   }
 
+  // 3c. Detect empty unexpanded macro-component placeholder shells `<div data-hd-component="res://component/..."></div>`
+  const emptyCompShellRe =
+    /<([a-zA-Z][a-zA-Z0-9:-]*)\b[^>]*?\bdata-hd-component\s*=\s*(?:"(res:\/\/component\/[^"]+)"|'(res:\/\/component\/[^']+)')[^>]*>\s*<\/\1\s*>/gi;
+  const emptyCompUris = new Set<string>();
+  let emptyCompMatch: RegExpExecArray | null;
+  while ((emptyCompMatch = emptyCompShellRe.exec(sanitizedHtml)) !== null) {
+    const uri = (emptyCompMatch[2] || emptyCompMatch[3] || '').trim();
+    if (uri) emptyCompUris.add(uri);
+  }
+  for (const emptyUri of emptyCompUris) {
+    warnings.push(
+      `[Unexpanded Component Shell] Found empty <... data-hd-component="${emptyUri}"> container with no inner DOM. Workspace components are expand-on-insert macros: call inspect_resource({ uriOrId: "${emptyUri}" }) and embed its returned expandedHtml.`
+    );
+  }
+
+  // 3d. Deterministic Brand Glossary forbidden-term audit against active Tier-1 glossaries
+  let glossaryViolationCount = 0;
+  if (options?.tier1Resources && options.tier1Resources.length > 0) {
+    const glossaryAudit = lintGlossaryForbiddenTerms({
+      content: sanitizedHtml,
+      tier1Resources: options.tier1Resources,
+      isHtml: true,
+      locale: options.locale,
+    });
+    glossaryViolationCount = glossaryAudit.hits.length;
+    if (glossaryAudit.warnings.length > 0) {
+      warnings.push(...glossaryAudit.warnings);
+    }
+  }
+
   // 4. Deterministic Anti-AI-Slop & visual craft check
   const antiSlopFindings = lintPrototypeAntiSlop(sanitizedHtml);
   if (antiSlopFindings.length > 0) {
     warnings.push(...formatAntiSlopWarningsForAgent(antiSlopFindings));
   }
 
-  return { warnings, antiSlopFindings, sanitizedHtml };
+  return {
+    warnings,
+    antiSlopFindings,
+    ...(glossaryViolationCount > 0 ? { glossaryViolationCount } : {}),
+    sanitizedHtml,
+  };
 }
 
 /**
@@ -3141,6 +3184,7 @@ export function buildPrototypeStageSystemRules(
       ? `  * EXTERNAL CDN & ASSET SANDBOX ESCAPE HATCH ENABLED (\`allowExternalAssets: true\`): This project's sandbox CSP explicitly permits external HTTPS scripts/modules (\`<script src="https://...">\`, \`<script type="importmap">\`, \`<script type="module">\`, e.g. \`Phaser\`, \`PixiJS\`, \`Three.js\`), external HTTPS stylesheets, and HTTPS image/audio/binary fetches when needed by the domain, while still preferring clean inline SVG icons for standard UI controls.`
       : `  * Use bespoke inline SVG icons, diagrams, or domain visuals only where they clarify the product; NEVER rely on external image, audio, script, or icon-font CDN URLs that are blocked by the sandbox or break offline.`,
     `- WEB FONTS, ARTISTIC TYPOGRAPHY & MULTI-PAGE FONT CONSISTENCY:`,
+    `  * PRIORITY 1 — WORKSPACE CUSTOM FONTS (\`res://font/*\`): Whenever \`ACTIVE PROJECT DESIGN RESOURCES (TIER 1)\` or the active Design System links a workspace custom font (\`res://font/*\`), its \`@font-face\` rule is ALREADY pre-injected offline in the sandbox and exported bundles. Reference its exact CSS \`font-family\` name directly in \`--font-display\` / \`--font-body\` / \`--font-mono\` (and strictly honor any \`STRICT WEIGHT GUARD\`, e.g. \`font-weight: 400; font-synthesis: none;\`). NEVER try to load a workspace custom font from \`fonts.googleapis.com\`, and NEVER override an official Brand Kit / Design System workspace font with an unrelated Google Font unless the user explicitly asks to switch typefaces.`,
     `  * HiDesign's prototype sandbox CSP natively permits webfont stylesheets from \`https://fonts.googleapis.com\` (as well as \`https://fonts.bunny.net\`, \`https://use.typekit.net\`, and \`https://fonts.font.im\`). Load web fonts via \`<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=...&display=swap">\` inside \`<head>\` (if using CSS \`@import\`, it MUST sit at the very top of \`<style>\` before \`:root\`).`,
     `  * Whenever the user asks for an artistic, calligraphic, handwritten, editorial, signage, or rounded typeface (e.g. "艺术字体", "手写体", "毛笔字", "招牌字", "圆体", "复古衬线") OR the active Design System specifies open-source web fonts, load a genuine Google Font rather than relying solely on plain OS Kaiti/Songti: e.g. Chinese expressive faces \`Ma Shan Zheng\` (马善政毛笔书), \`ZCOOL XiaoWei\` (站酷小薇体 — refined artistic signage), \`ZCOOL KuaiLe\` (站酷快乐体 — playful rounded signage), \`ZCOOL QingKe HuangYou\` (站酷庆科黄油体), \`LXGW WenKai TC\` (霞鹜文楷), \`Long Cang\` (龙藏体), \`Zhi Mang Xing\` (志莽行书), \`Liu Jian Mao Cao\` (流江毛草), \`Noto Serif SC\` (思源宋体 400/600/700); Latin faces \`Fraunces\`, \`Playfair Display\`, \`Newsreader\`, \`Source Serif 4\`, \`Syne\`, \`Bricolage Grotesque\`, \`Space Grotesk\`, \`Plus Jakarta Sans\`, \`Nunito\`, \`Fredoka\`, \`Mona Sans\`, \`Geist\`, \`Inter\`, \`JetBrains Mono\`.`,
     `  * Font Stack & Weight Craft: Always place Latin typefaces BEFORE CJK typefaces in \`font-family\` stacks (so CJK fonts' built-in ASCII glyphs never hijack English words or numerals) and end with cross-platform macOS/Windows CJK fallbacks. Keep single-weight brush/artistic CJK fonts (\`Ma Shan Zheng\`, \`ZCOOL XiaoWei\`, \`ZCOOL KuaiLe\`, \`Long Cang\`, \`Kaiti SC\`, \`STKaiti\`) at natural \`font-weight: 400\` (avoid synthetic \`700\`/\`800\` faux-bold that smears strokes), and reserve artistic faces for brand marks / display headings while keeping body copy, prices, and buttons crisp and scannable.`,
@@ -4062,9 +4106,11 @@ export interface AgentCreateDesignSystemInput {
   radiusPx?: number | null;
   fontDisplay?: string | null;
   fontBody?: string | null;
+  fontMono?: string | null;
   designMd?: string | null;
   linkedResources?: DesignSystemLinkedResources | null;
   applyToProject?: boolean | null;
+  locale?: UiLocale;
 }
 
 export interface AgentUpdateDesignSystemInput {
@@ -4083,6 +4129,7 @@ export interface AgentUpdateDesignSystemInput {
   radiusPx?: number | null;
   fontDisplay?: string | null;
   fontBody?: string | null;
+  fontMono?: string | null;
   designMd?: string | null;
   linkedResources?: DesignSystemLinkedResources | null;
   applyToProject?: boolean | null;
@@ -4095,6 +4142,8 @@ export async function executeCreateDesignSystemTool(
     emit: (event: AgentStreamEvent) => void;
     actionsTaken: string[];
     onCatalogUpdated?: (catalog: AssetCatalog, created: DesignSystemCatalogItem) => void;
+    workspaceResources?: readonly WorkspaceResourceRecord[];
+    workspaceBrandKits?: readonly WorkspaceBrandKitRecord[];
   }
 ): Promise<
   | {
@@ -4102,8 +4151,10 @@ export async function executeCreateDesignSystemTool(
       slug: string;
       name: string;
       swatch: DesignSystemCatalogItem['swatch'];
+      linkedResources?: DesignSystemLinkedResources;
       appliedToProject: boolean;
       activeDesignSystemSlug: string;
+      warnings?: string[];
     }
   | { ok: false; error: string }
 > {
@@ -4112,8 +4163,37 @@ export async function executeCreateDesignSystemTool(
     return { ok: false, error: 'Design system name is required.' };
   }
   const cleanDescription =
-    (input.description || '').trim().slice(0, 240) || `${cleanName} 视觉设计规范`;
+    (input.description || '').trim().slice(0, 240) ||
+    (input.locale === 'en' ? `${cleanName} visual design system` : `${cleanName} 视觉设计规范`);
   const normalizedMood = normalizeDesignSystemStyleMood(input.styleMood) || 'minimal';
+
+  const [poolResources, poolBrandKits] =
+    input.linkedResources &&
+    (!callbacks.workspaceResources || !callbacks.workspaceBrandKits)
+      ? await Promise.all([
+          callbacks.workspaceResources
+            ? Promise.resolve(callbacks.workspaceResources)
+            : listWorkspaceResources({
+                workspaceId: project.workspaceId || 'ws-demo',
+                projectId: project.id,
+              }).catch(() => [] as WorkspaceResourceRecord[]),
+          callbacks.workspaceBrandKits
+            ? Promise.resolve(callbacks.workspaceBrandKits)
+            : listWorkspaceBrandKits(project.workspaceId || 'ws-demo').catch(
+                () => [] as WorkspaceBrandKitRecord[]
+              ),
+        ])
+      : [callbacks.workspaceResources || [], callbacks.workspaceBrandKits || []];
+
+  const syncedLinks = resolveAndSyncDesignSystemLinkedResources({
+    linkedResources: input.linkedResources ?? undefined,
+    fontDisplay: input.fontDisplay ?? undefined,
+    fontBody: input.fontBody ?? undefined,
+    fontMono: input.fontMono ?? undefined,
+    resources: poolResources,
+    brandKits: poolBrandKits,
+    projectId: project.id,
+  });
 
   let created: DesignSystemCatalogItem;
   try {
@@ -4136,11 +4216,13 @@ export async function executeCreateDesignSystemTool(
         borderColor: input.borderColor ?? undefined,
         accentOnColor: input.accentOnColor ?? undefined,
         radiusPx: typeof input.radiusPx === 'number' ? input.radiusPx : undefined,
-        fontDisplay: input.fontDisplay ?? undefined,
-        fontBody: input.fontBody ?? undefined,
+        fontDisplay: syncedLinks.fontDisplay,
+        fontBody: syncedLinks.fontBody,
+        fontMono: syncedLinks.fontMono,
         designMd: input.designMd ?? undefined,
-        ...(input.linkedResources ? { linkedResources: input.linkedResources } : {}),
+        ...(syncedLinks.linkedResources ? { linkedResources: syncedLinks.linkedResources } : {}),
         skipLlmEnrichment: true,
+        locale: input.locale,
       },
       project.workspaceId
     );
@@ -4164,6 +4246,9 @@ export async function executeCreateDesignSystemTool(
       darkMode: false,
       themePolarity: 'auto',
     };
+    if (syncedLinks.resolvedResources.length > 0) {
+      pinResourcesIntoProjectLock(project, syncedLinks.resolvedResources);
+    }
     callbacks.actionsTaken.push(`新建并应用视觉设计规范「${created.name}」`);
   } else {
     callbacks.actionsTaken.push(`新建视觉设计规范「${created.name}」（已加入第 04 步可选列表）`);
@@ -4188,8 +4273,10 @@ export async function executeCreateDesignSystemTool(
     slug: created.slug,
     name: created.name,
     swatch: created.swatch,
+    ...(created.linkedResources ? { linkedResources: created.linkedResources } : {}),
     appliedToProject: shouldApply,
     activeDesignSystemSlug: project.productGraph.designSystemSlug,
+    ...(syncedLinks.warnings.length > 0 ? { warnings: syncedLinks.warnings } : {}),
   };
 }
 
@@ -4200,6 +4287,8 @@ export async function executeUpdateDesignSystemTool(
     emit: (event: AgentStreamEvent) => void;
     actionsTaken: string[];
     onCatalogUpdated?: (catalog: AssetCatalog, updated: DesignSystemCatalogItem) => void;
+    workspaceResources?: readonly WorkspaceResourceRecord[];
+    workspaceBrandKits?: readonly WorkspaceBrandKitRecord[];
   }
 ): Promise<
   | {
@@ -4207,8 +4296,10 @@ export async function executeUpdateDesignSystemTool(
       slug: string;
       name: string;
       swatch: DesignSystemCatalogItem['swatch'];
+      linkedResources?: DesignSystemLinkedResources;
       appliedToProject: boolean;
       activeDesignSystemSlug: string;
+      warnings?: string[];
     }
   | { ok: false; error: string }
 > {
@@ -4233,6 +4324,44 @@ export async function executeUpdateDesignSystemTool(
     }
   }
 
+  const [poolResources, poolBrandKits] =
+    input.linkedResources &&
+    (!callbacks.workspaceResources || !callbacks.workspaceBrandKits)
+      ? await Promise.all([
+          callbacks.workspaceResources
+            ? Promise.resolve(callbacks.workspaceResources)
+            : listWorkspaceResources({
+                workspaceId: project.workspaceId || 'ws-demo',
+                projectId: project.id,
+              }).catch(() => [] as WorkspaceResourceRecord[]),
+          callbacks.workspaceBrandKits
+            ? Promise.resolve(callbacks.workspaceBrandKits)
+            : listWorkspaceBrandKits(project.workspaceId || 'ws-demo').catch(
+                () => [] as WorkspaceBrandKitRecord[]
+              ),
+        ])
+      : [callbacks.workspaceResources || [], callbacks.workspaceBrandKits || []];
+
+  const syncedLinks =
+    input.linkedResources !== undefined
+      ? resolveAndSyncDesignSystemLinkedResources({
+          linkedResources: input.linkedResources ?? undefined,
+          fontDisplay: input.fontDisplay ?? undefined,
+          fontBody: input.fontBody ?? undefined,
+          fontMono: input.fontMono ?? undefined,
+          resources: poolResources,
+          brandKits: poolBrandKits,
+          projectId: project.id,
+        })
+      : {
+          linkedResources: undefined,
+          fontDisplay: input.fontDisplay ?? undefined,
+          fontBody: input.fontBody ?? undefined,
+          fontMono: input.fontMono ?? undefined,
+          resolvedResources: [] as WorkspaceResourceRecord[],
+          warnings: [] as string[],
+        };
+
   const normalizedMood = normalizeDesignSystemStyleMood(input.styleMood);
   const hasTokenPatch = Boolean(
     input.accentColor ||
@@ -4244,8 +4373,9 @@ export async function executeUpdateDesignSystemTool(
       input.accentOnColor ||
       typeof input.radiusPx === 'number' ||
       normalizedMood ||
-      input.fontDisplay ||
-      input.fontBody
+      syncedLinks.fontDisplay ||
+      syncedLinks.fontBody ||
+      syncedLinks.fontMono
   );
 
   let updated: DesignSystemCatalogItem;
@@ -4265,10 +4395,13 @@ export async function executeUpdateDesignSystemTool(
         borderColor: input.borderColor ?? undefined,
         accentOnColor: input.accentOnColor ?? undefined,
         radiusPx: typeof input.radiusPx === 'number' ? input.radiusPx : undefined,
-        fontDisplay: input.fontDisplay ?? undefined,
-        fontBody: input.fontBody ?? undefined,
+        fontDisplay: syncedLinks.fontDisplay,
+        fontBody: syncedLinks.fontBody,
+        fontMono: syncedLinks.fontMono,
         designMd: input.designMd ?? undefined,
-        ...(input.linkedResources !== undefined ? { linkedResources: input.linkedResources || undefined } : {}),
+        ...(input.linkedResources !== undefined
+          ? { linkedResources: syncedLinks.linkedResources ?? null }
+          : {}),
       },
       project.workspaceId
     );
@@ -4326,6 +4459,14 @@ export async function executeUpdateDesignSystemTool(
     }
   }
 
+  if (
+    syncedLinks.resolvedResources.length > 0 &&
+    project.productGraph.designSystemSlug.trim().toLowerCase() === updated.slug.toLowerCase()
+  ) {
+    pinResourcesIntoProjectLock(project, syncedLinks.resolvedResources);
+    projectMutated = true;
+  }
+
   callbacks.actionsTaken.push(
     appliedNow
       ? `更新并应用自定义视觉规范「${updated.name}」`
@@ -4351,8 +4492,10 @@ export async function executeUpdateDesignSystemTool(
     slug: updated.slug,
     name: updated.name,
     swatch: updated.swatch,
+    ...(updated.linkedResources ? { linkedResources: updated.linkedResources } : {}),
     appliedToProject: project.productGraph.designSystemSlug === updated.slug,
     activeDesignSystemSlug: project.productGraph.designSystemSlug,
+    ...(syncedLinks.warnings.length > 0 ? { warnings: syncedLinks.warnings } : {}),
   };
 }
 
@@ -4360,7 +4503,9 @@ export interface AgentExtractWebsiteDesignSystemInput {
   url: string;
   name?: string | null;
   category?: string | null;
+  saveAsBrandKit?: boolean | null;
   applyToProject?: boolean | null;
+  locale?: UiLocale;
 }
 
 export async function executeExtractDesignSystemFromUrlTool(
@@ -4370,6 +4515,10 @@ export async function executeExtractDesignSystemFromUrlTool(
     emit: (event: AgentStreamEvent) => void;
     actionsTaken: string[];
     onCatalogUpdated?: (catalog: AssetCatalog, created: DesignSystemCatalogItem) => void;
+    onResourcesCreated?: (payload: {
+      resources: WorkspaceResourceRecord[];
+      brandKit?: WorkspaceBrandKitRecord;
+    }) => void;
   }
 ): Promise<
   | {
@@ -4383,6 +4532,8 @@ export async function executeExtractDesignSystemFromUrlTool(
       cssVarsFound: number;
       appliedToProject: boolean;
       activeDesignSystemSlug: string;
+      createdBrandKitId?: string;
+      createdResourceUris?: string[];
     }
   | { ok: false; error: string }
 > {
@@ -4400,6 +4551,8 @@ export async function executeExtractDesignSystemFromUrlTool(
         category: input.category?.trim() || undefined,
         previewOnly: false,
         useAiEnhancement: false,
+        saveAsBrandKit: Boolean(input.saveAsBrandKit),
+        locale: input.locale,
       },
       project.workspaceId
     );
@@ -4415,6 +4568,16 @@ export async function executeExtractDesignSystemFromUrlTool(
     return { ok: false, error: 'Failed to persist extracted design system.' };
   }
 
+  const createdResources = extracted.createdResources || [];
+  const createdBrandKit = extracted.createdBrandKit;
+  const didCreateResources = Boolean(createdBrandKit || createdResources.length > 0);
+  if (didCreateResources) {
+    callbacks.onResourcesCreated?.({
+      resources: createdResources,
+      brandKit: createdBrandKit,
+    });
+  }
+
   const shouldApply = input.applyToProject !== false;
   if (shouldApply) {
     if (project.productGraph.designSystemSlug !== created.slug) {
@@ -4428,8 +4591,16 @@ export async function executeExtractDesignSystemFromUrlTool(
       darkMode: false,
       themePolarity: 'auto',
     };
+    if (createdBrandKit) {
+      project.productGraph.brandKitId = createdBrandKit.id;
+    }
+    if (createdResources.length > 0) {
+      pinResourcesIntoProjectLock(project, createdResources);
+    }
     callbacks.actionsTaken.push(
-      `从网址 ${extracted.evidence.hostname} 提炼并应用设计规范「${created.name}」`
+      createdBrandKit
+        ? `从网址 ${extracted.evidence.hostname} 提炼并挂载品牌套装与设计规范「${created.name}」`
+        : `从网址 ${extracted.evidence.hostname} 提炼并应用设计规范「${created.name}」`
     );
   } else {
     callbacks.actionsTaken.push(
@@ -4445,6 +4616,13 @@ export async function executeExtractDesignSystemFromUrlTool(
       catalog: latestCatalog,
       designSystem: created,
       action: 'created',
+      ...(didCreateResources
+        ? {
+            resourcesMutated: true,
+            createdResourceCount: createdResources.length,
+            ...(createdBrandKit ? { createdBrandKitId: createdBrandKit.id } : {}),
+          }
+        : {}),
     });
   }
   if (shouldApply) {
@@ -4462,6 +4640,10 @@ export async function executeExtractDesignSystemFromUrlTool(
     cssVarsFound: extracted.evidence.cssVarsFound,
     appliedToProject: shouldApply,
     activeDesignSystemSlug: project.productGraph.designSystemSlug,
+    ...(createdBrandKit ? { createdBrandKitId: createdBrandKit.id } : {}),
+    ...(createdResources.length > 0
+      ? { createdResourceUris: createdResources.map((r) => r.uri) }
+      : {}),
   };
 }
 
@@ -4630,6 +4812,9 @@ export async function streamCloudDesignAgent(
   let thinkingAcc = '';
   let latestCatalogForResponse: AssetCatalog | undefined;
   const createdDesignSystems: DesignSystemCatalogItem[] = [];
+  let resourcesMutatedThisRun = false;
+  let createdResourceCountThisRun = 0;
+  let createdBrandKitIdThisRun: string | undefined;
 
   const localizeStepText = (txt: string): string =>
     runLocale === 'en' ? translateUiText(normalizeLegacyIdeaTraceLabel(txt), 'en') : txt;
@@ -4760,8 +4945,8 @@ export async function streamCloudDesignAgent(
     templateGuide,
     assetCatalog,
     workspaceBrandAssets,
-    workspaceResources,
-    workspaceBrandKits,
+    initialWorkspaceResources,
+    initialWorkspaceBrandKits,
   ] =
     await runToolStep(
       'load_context',
@@ -4814,6 +4999,25 @@ export async function streamCloudDesignAgent(
           : `读取设计规范「${displayName}」与工艺细则`;
       }
     );
+  let workspaceResources = [...initialWorkspaceResources];
+  let workspaceBrandKits = [...initialWorkspaceBrandKits];
+  const resolveCurrentActiveDesignSystemItem = (): DesignSystemCatalogItem | null => {
+    const activeCatalog = latestCatalogForResponse || assetCatalog;
+    return (
+      activeCatalog?.designSystems.find(
+        (d) => d.slug === next.productGraph.designSystemSlug
+      ) || null
+    );
+  };
+  const getActiveTier1Resources = (): WorkspaceResourceRecord[] =>
+    resolveActiveProjectResourceBundle({
+      project: next,
+      resources: workspaceResources,
+      brandKits: workspaceBrandKits,
+      activeDesignSystem: resolveCurrentActiveDesignSystemItem(),
+      contextRefs: request.contextRefs,
+    }).tier1Resources;
+
   const activeDsDisplayName =
     extractManifestName(dsBundle.manifestJson) ||
     (/^custom-/i.test((dsBundle.slug || '').trim()) ? '自定义规范' : dsBundle.slug);
@@ -5480,12 +5684,33 @@ export async function streamCloudDesignAgent(
                       : '更新产品定位与机会张力卡'
                   );
                   emit({ type: 'project_update', project: next });
+                  const ideaCopyToLint = [
+                    projectName || '',
+                    brief || '',
+                    ...(tensionCards || []).map(
+                      (c) => `${c.title} ${c.tagline} ${c.persona} ${c.differentiator}`
+                    ),
+                  ]
+                    .filter(Boolean)
+                    .join('\n');
+                  const glossaryAudit = lintGlossaryForbiddenTerms({
+                    content: ideaCopyToLint,
+                    tier1Resources: getActiveTier1Resources(),
+                    locale: runLocale,
+                  });
                   return {
                     ok: true,
                     projectName: next.name,
                     designSystemSlug: next.productGraph.designSystemSlug,
                     tensionCount: next.productGraph.tensionCards.length,
                     activeTensionId: next.productGraph.activeTensionId,
+                    ...(glossaryAudit.warnings.length > 0
+                      ? {
+                          warnings: glossaryAudit.warnings,
+                          actionRequired:
+                            'Detected forbidden brand glossary terms in Step 01/02 copy (see warnings). Call update_product_graph right now to replace them with preferred brand terminology.',
+                        }
+                      : {}),
                   };
                 }
               );
@@ -5493,12 +5718,16 @@ export async function streamCloudDesignAgent(
           }),
           create_design_system: tool({
             description:
-              'Create and persist a new custom visual design system (DESIGN.md, tokens.css, and live component specimen preview) directly into Step 04 of the Right Idea canvas and workspace catalog, and apply it to the current project by default. Supports either authoring from tokens/brief OR extracting automatically from a live website via `sourceUrl`.',
+              'Create and persist a new custom visual design system (DESIGN.md, tokens.css, and live component specimen preview) directly into Step 04 of the Right Idea canvas and workspace catalog, and apply it to the current project by default. Supports either authoring from tokens/brief OR extracting automatically from a live website via `sourceUrl` (optionally saving extracted logo/icons/font into a Brand Kit via `saveAsBrandKit`).',
             parameters: z.object({
               sourceUrl: z
                 .string()
                 .nullish()
                 .describe('Optional live website URL (http:// or https://, e.g. https://linear.app). When provided, fetches and analyzes the website HTML/CSS to extract its real visual palette, typography, and radii automatically.'),
+              saveAsBrandKit: z
+                .boolean()
+                .nullish()
+                .describe('When sourceUrl is provided: set true to also extract and save detected website logo SVG, icon pack, and webfont into the Workspace Resource Library as a Brand Kit'),
               name: z
                 .string()
                 .nullish()
@@ -5566,6 +5795,10 @@ export async function streamCloudDesignAgent(
                 .string()
                 .nullish()
                 .describe('Optional CSS font-family stack for body copy'),
+              fontMono: z
+                .string()
+                .nullish()
+                .describe('Optional CSS font-family stack for monospace/code'),
               linkedResources: z
                 .object({
                   fontDisplayUri: z.string().optional().describe('Optional workspace custom heading font URI e.g. res://font/brand-display'),
@@ -5594,6 +5827,11 @@ export async function streamCloudDesignAgent(
               const sourceUrl = (input.sourceUrl || '').trim();
               if (sourceUrl) {
                 const targetLabel = sourceUrl.slice(0, 64);
+                const inferredBrandKit =
+                  input.saveAsBrandKit ??
+                  /brand\s*kit|品牌套[装件]|资源库|提取品牌资源|save\s+as\s+kit/i.test(
+                    request.prompt || ''
+                  );
                 return runToolStep(
                   'create_design_system',
                   `从网址提炼设计规范（${targetLabel}）`,
@@ -5604,7 +5842,9 @@ export async function streamCloudDesignAgent(
                         url: sourceUrl,
                         name: input.name,
                         category: input.category,
+                        saveAsBrandKit: inferredBrandKit,
                         applyToProject: input.applyToProject,
+                        locale: runLocale,
                       },
                       {
                         emit,
@@ -5613,23 +5853,47 @@ export async function streamCloudDesignAgent(
                           latestCatalogForResponse = catalog;
                           createdDesignSystems.push(created);
                         },
+                        onResourcesCreated: ({ resources: newRes, brandKit: newKit }) => {
+                          resourcesMutatedThisRun = true;
+                          if (newRes.length > 0) {
+                            const existingIds = new Set(workspaceResources.map((r) => r.id));
+                            const fresh = newRes.filter((r) => !existingIds.has(r.id));
+                            workspaceResources = [...fresh, ...workspaceResources];
+                            createdResourceCountThisRun += fresh.length;
+                          }
+                          if (newKit) {
+                            workspaceBrandKits = [
+                              newKit,
+                              ...workspaceBrandKits.filter((k) => k.id !== newKit.id),
+                            ];
+                            createdBrandKitIdThisRun = newKit.id;
+                          }
+                        },
                       }
                     ),
                   targetLabel,
                   (res) => (res.ok ? `已从网址提炼设计规范「${res.name}」` : undefined)
                 );
               }
-              const displayName = (input.name || '').trim().slice(0, 32) || '自定义规范';
+              const displayName =
+                (input.name || '').trim().slice(0, 32) ||
+                (runLocale === 'en' ? 'Custom Design System' : '自定义规范');
               return runToolStep(
                 'create_design_system',
                 `新建视觉设计规范「${displayName}」`,
                 () =>
                   executeCreateDesignSystemTool(
                     next,
-                    { ...input, name: (input.name || '').trim() || displayName },
+                    {
+                      ...input,
+                      name: (input.name || '').trim() || displayName,
+                      locale: runLocale,
+                    },
                     {
                       emit,
                       actionsTaken,
+                      workspaceResources,
+                      workspaceBrandKits,
                       onCatalogUpdated: (catalog, created) => {
                         latestCatalogForResponse = catalog;
                         createdDesignSystems.push(created);
@@ -5666,6 +5930,7 @@ export async function streamCloudDesignAgent(
               ),
               fontDisplay: z.string().nullish(),
               fontBody: z.string().nullish(),
+              fontMono: z.string().nullish(),
               linkedResources: z
                 .object({
                   fontDisplayUri: z.string().optional(),
@@ -5704,6 +5969,8 @@ export async function streamCloudDesignAgent(
                   executeUpdateDesignSystemTool(next, input, {
                     emit,
                     actionsTaken,
+                    workspaceResources,
+                    workspaceBrandKits,
                     onCatalogUpdated: (catalog) => {
                       latestCatalogForResponse = catalog;
                     },
@@ -5809,6 +6076,15 @@ export async function streamCloudDesignAgent(
                       : `绘制线框草图（${built.semanticCount} 个元素）`
                   );
                   emit({ type: 'project_update', project: next });
+                  const sketchCopy = rawElements
+                    .map((el) => `${el.label || ''} ${el.text || ''}`.trim())
+                    .filter(Boolean)
+                    .join('\n');
+                  const glossaryAudit = lintGlossaryForbiddenTerms({
+                    content: sketchCopy,
+                    tier1Resources: getActiveTier1Resources(),
+                    locale: runLocale,
+                  });
                   return {
                     ok: true as const,
                     mode: built.mode,
@@ -5816,6 +6092,13 @@ export async function streamCloudDesignAgent(
                     elementCount: built.semanticCount,
                     ...(built.truncatedCount > 0
                       ? { truncatedCount: built.truncatedCount, warning: built.warning }
+                      : {}),
+                    ...(glossaryAudit.warnings.length > 0
+                      ? {
+                          warnings: glossaryAudit.warnings,
+                          actionRequired:
+                            'Detected forbidden brand glossary terms in wireframe labels (see warnings). Call patch_sketch_elements right now to replace them with preferred brand terminology.',
+                        }
                       : {}),
                   };
                 },
@@ -5932,6 +6215,17 @@ export async function streamCloudDesignAgent(
                     `局部精修线框（${summaryParts.join('、')}，共 ${patched.semanticCount} 个元素）`
                   );
                   emit({ type: 'project_update', project: next });
+                  const patchedSketchCopy = [
+                    ...(update || []).map((u) => `${u.label || ''} ${u.text || ''}`.trim()),
+                    ...(add || []).map((a) => `${a.label || ''} ${a.text || ''}`.trim()),
+                  ]
+                    .filter(Boolean)
+                    .join('\n');
+                  const glossaryAudit = lintGlossaryForbiddenTerms({
+                    content: patchedSketchCopy,
+                    tier1Resources: getActiveTier1Resources(),
+                    locale: runLocale,
+                  });
                   return {
                     ok: true as const,
                     updatedCount: patched.updatedCount,
@@ -5939,6 +6233,13 @@ export async function streamCloudDesignAgent(
                     removedCount: patched.removedCount,
                     tidiedStrokeCount: patched.tidiedStrokeCount,
                     elementCount: patched.semanticCount,
+                    ...(glossaryAudit.warnings.length > 0
+                      ? {
+                          warnings: glossaryAudit.warnings,
+                          actionRequired:
+                            'Remaining forbidden brand glossary terms in wireframe patch (see warnings). Replace them via patch_sketch_elements before finishing.',
+                        }
+                      : {}),
                   };
                 }
               );
@@ -6075,6 +6376,8 @@ export async function streamCloudDesignAgent(
                         next.productGraph.prototypeConfig?.allowExternalAssets
                       ),
                       workspaceResources,
+                      tier1Resources: getActiveTier1Resources(),
+                      locale: runLocale,
                     }
                   );
                   if (audit.syntaxError) {
@@ -6123,7 +6426,12 @@ export async function streamCloudDesignAgent(
                       ...writeSnapshotLock,
                     };
                   }
-                  pruneStaleProjectResourceLocks(next, workspaceResources, workspaceBrandKits);
+                  pruneStaleProjectResourceLocks(
+                    next,
+                    workspaceResources,
+                    workspaceBrandKits,
+                    resolveCurrentActiveDesignSystemItem()?.linkedResources
+                  );
                   next.activeScreenFilePath = filePath;
                   writtenScreensThisRun.add(filePath);
                   registerOrUpdateScreen(next, filePath, title, purpose);
@@ -6169,16 +6477,22 @@ export async function streamCloudDesignAgent(
                   actionsTaken.push(`生成/更新 ${filePath}（${label}）`);
                   emit({ type: 'project_update', project: next });
                   const p0Count = audit.antiSlopFindings.filter((f) => f.severity === 'P0').length;
+                  const glossaryCount = audit.glossaryViolationCount || 0;
+                  const actionRequired =
+                    p0Count > 0 && glossaryCount > 0
+                      ? `Detected ${p0Count} P0 anti-AI-slop issue(s) and ${glossaryCount} Brand Glossary forbidden-term violation(s). Call patch_html right now to fix them before finishing.`
+                      : p0Count > 0
+                        ? `Detected ${p0Count} P0 anti-AI-slop issue(s). Call patch_html right now to fix them before finishing.`
+                        : glossaryCount > 0
+                          ? `Detected ${glossaryCount} Brand Glossary forbidden-term violation(s) (see warnings). Call patch_html right now to replace them with preferred brand terminology before finishing.`
+                          : undefined;
                   return {
                     ok: true,
                     filePath,
                     ...(audit.warnings.length > 0 ? { warnings: audit.warnings } : {}),
-                    ...(p0Count > 0
-                      ? {
-                          antiSlopP0Count: p0Count,
-                          actionRequired: `Detected ${p0Count} P0 anti-AI-slop issue(s). Call patch_html right now to fix them before finishing.`,
-                        }
-                      : {}),
+                    ...(p0Count > 0 ? { antiSlopP0Count: p0Count } : {}),
+                    ...(glossaryCount > 0 ? { glossaryViolationCount: glossaryCount } : {}),
+                    ...(actionRequired ? { actionRequired } : {}),
                   };
                 },
                 filePath
@@ -6329,6 +6643,8 @@ export async function streamCloudDesignAgent(
                         next.productGraph.prototypeConfig?.allowExternalAssets
                       ),
                       workspaceResources,
+                      tier1Resources: getActiveTier1Resources(),
+                      locale: runLocale,
                     }
                   );
                   if (audit.syntaxError) {
@@ -6376,7 +6692,12 @@ export async function streamCloudDesignAgent(
                       ...patchSnapshotLock,
                     };
                   }
-                  pruneStaleProjectResourceLocks(next, workspaceResources, workspaceBrandKits);
+                  pruneStaleProjectResourceLocks(
+                    next,
+                    workspaceResources,
+                    workspaceBrandKits,
+                    resolveCurrentActiveDesignSystemItem()?.linkedResources
+                  );
                   writtenScreensThisRun.add(filePath);
                   if (isBlankProject || Boolean(request.syncSource) || Boolean(syncedWithUpstream)) {
                     next.stageSync = markPrototypeSynced(next, undefined, {
@@ -6420,16 +6741,22 @@ export async function streamCloudDesignAgent(
                   actionsTaken.push(`局部修补 ${filePath}（${label}）`);
                   emit({ type: 'project_update', project: next });
                   const p0Count = audit.antiSlopFindings.filter((f) => f.severity === 'P0').length;
+                  const glossaryCount = audit.glossaryViolationCount || 0;
+                  const actionRequired =
+                    p0Count > 0 && glossaryCount > 0
+                      ? `Remaining ${p0Count} P0 anti-AI-slop issue(s) and ${glossaryCount} Brand Glossary forbidden-term violation(s). Clean them up with patch_html before finishing.`
+                      : p0Count > 0
+                        ? `Remaining ${p0Count} P0 anti-AI-slop issue(s). Clean them up with patch_html before finishing.`
+                        : glossaryCount > 0
+                          ? `Remaining ${glossaryCount} Brand Glossary forbidden-term violation(s) (see warnings). Replace them with preferred brand terminology via patch_html before finishing.`
+                          : undefined;
                   return {
                     ok: true,
                     filePath,
                     ...(audit.warnings.length > 0 ? { warnings: audit.warnings } : {}),
-                    ...(p0Count > 0
-                      ? {
-                          antiSlopP0Count: p0Count,
-                          actionRequired: `Remaining ${p0Count} P0 anti-AI-slop issue(s). Clean them up with patch_html before finishing.`,
-                        }
-                      : {}),
+                    ...(p0Count > 0 ? { antiSlopP0Count: p0Count } : {}),
+                    ...(glossaryCount > 0 ? { glossaryViolationCount: glossaryCount } : {}),
+                    ...(actionRequired ? { actionRequired } : {}),
                   };
                 },
                 filePath
@@ -6483,7 +6810,12 @@ export async function streamCloudDesignAgent(
                     }
                   }
                   Object.assign(next, res.project);
-                  pruneStaleProjectResourceLocks(next, workspaceResources, workspaceBrandKits);
+                  pruneStaleProjectResourceLocks(
+                    next,
+                    workspaceResources,
+                    workspaceBrandKits,
+                    resolveCurrentActiveDesignSystemItem()?.linkedResources
+                  );
                   if (preDeleteSync) {
                     next.stageSync = preDeleteSync;
                   }
@@ -6549,7 +6881,12 @@ export async function streamCloudDesignAgent(
                     };
                   }
                   Object.assign(next, res.project);
-                  pruneStaleProjectResourceLocks(next, workspaceResources, workspaceBrandKits);
+                  pruneStaleProjectResourceLocks(
+                    next,
+                    workspaceResources,
+                    workspaceBrandKits,
+                    resolveCurrentActiveDesignSystemItem()?.linkedResources
+                  );
                   if (preRenameSync) {
                     next.stageSync = preRenameSync;
                   }
@@ -6776,7 +7113,28 @@ export async function streamCloudDesignAgent(
                     stage === 'idea' ? ideaActionLabel : `推送决策确认卡：${surface.title}`
                   );
                   emit({ type: 'project_update', project: next });
-                  return { ok: true };
+                  const genuiCopy = [
+                    effectiveTitle,
+                    surface.description || '',
+                    ...normalizedOptions.map((o) => `${o.label} ${o.description || ''}`),
+                  ]
+                    .filter(Boolean)
+                    .join('\n');
+                  const glossaryAudit = lintGlossaryForbiddenTerms({
+                    content: genuiCopy,
+                    tier1Resources: getActiveTier1Resources(),
+                    locale: runLocale,
+                  });
+                  return {
+                    ok: true,
+                    ...(glossaryAudit.warnings.length > 0
+                      ? {
+                          warnings: glossaryAudit.warnings,
+                          actionRequired:
+                            'Detected forbidden brand glossary terms in Step 03 feature checklist (see warnings). Re-emit clean copy via emit_genui_decision.',
+                        }
+                      : {}),
+                  };
                 }
               );
             },
@@ -7155,11 +7513,14 @@ export async function streamCloudDesignAgent(
                   ? `挂载品牌套装（${args.brandKitId}）`
                   : '更新项目挂载资源',
                 async () => {
+                  const prevDsSlug = next.productGraph.designSystemSlug;
                   const res = executeBindProjectResourcesTool({
                     args,
                     project: next,
                     resources: workspaceResources,
                     brandKits: workspaceBrandKits,
+                    stage,
+                    resolveActiveDesignSystem: resolveCurrentActiveDesignSystemItem,
                     onSwitchDesignSystemSlug: (nextDsSlug) => {
                       if (next.productGraph.designSystemSlug !== nextDsSlug) {
                         next.stageSync = prepareStageSyncBeforeDesignSystemMutation(
@@ -7178,12 +7539,28 @@ export async function streamCloudDesignAgent(
                     },
                   });
                   if (res.ok) {
+                    let appliedDesignSystemTokensCss: string | undefined;
+                    if (prevDsSlug !== next.productGraph.designSystemSlug) {
+                      const switchedBundle = await loadDesignSystemBundle(
+                        next.productGraph.designSystemSlug,
+                        next.workspaceId
+                      ).catch(() => null);
+                      if (switchedBundle?.tokensCss) {
+                        appliedDesignSystemTokensCss = distillTokensCssForPrompt(
+                          switchedBundle.tokensCss,
+                          2400
+                        );
+                      }
+                    }
                     actionsTaken.push(
                       res.brandKitName
                         ? `挂载品牌套装「${res.brandKitName}」`
                         : `更新项目挂载资源（${res.boundResourceUris.length} 项）`
                     );
                     emit({ type: 'project_update', project: next });
+                    return appliedDesignSystemTokensCss
+                      ? { ...res, appliedDesignSystemTokensCss }
+                      : res;
                   }
                   return res;
                 },
@@ -7753,7 +8130,12 @@ export async function streamCloudDesignAgent(
                 ...fallbackSnapshotLock,
               };
             }
-            pruneStaleProjectResourceLocks(next, workspaceResources, workspaceBrandKits);
+            pruneStaleProjectResourceLocks(
+                    next,
+                    workspaceResources,
+                    workspaceBrandKits,
+                    resolveCurrentActiveDesignSystemItem()?.linkedResources
+                  );
             next.activeScreenFilePath = activeFilePath;
             writtenScreensThisRun.add(activeFilePath);
             registerOrUpdateScreen(next, activeFilePath, next.name);
@@ -8036,6 +8418,15 @@ export async function streamCloudDesignAgent(
         ...(stageProposal ? { stageProposal } : {}),
         ...(latestCatalogForResponse ? { catalog: latestCatalogForResponse } : {}),
         ...(createdDesignSystems.length > 0 ? { createdDesignSystems } : {}),
+        ...(resourcesMutatedThisRun
+          ? {
+              resourcesMutated: true,
+              createdResourceCount: createdResourceCountThisRun,
+              ...(createdBrandKitIdThisRun
+                ? { createdBrandKitId: createdBrandKitIdThisRun }
+                : {}),
+            }
+          : {}),
         modelUsed: effectiveModelUsed,
         mode: 'live-llm',
         switchStage,
