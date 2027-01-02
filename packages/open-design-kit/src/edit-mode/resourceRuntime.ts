@@ -1110,7 +1110,9 @@ export function buildHiDesignAssetsRuntimeJs(
               for (var s = 0; s < scripts.length; s++) {
                 var code = scripts[s].textContent || '';
                 if (code.trim()) {
-                  try { (new Function('container', code))(box); } catch (se) {}
+                  try {
+                    (new Function('container', 'return (function(){\\n' + code + '\\n})();'))(box);
+                  } catch (se) {}
                 }
               }
             }
@@ -1131,7 +1133,13 @@ export function buildHiDesignAssetsRuntimeJs(
             if (!cJs.hasAttribute('height')) cJs.height = 360;
           }
           var ctxJs = cJs.getContext('2d');
-          var ret = (new Function('canvas', 'ctx', 'container', 'options', trimmed))(
+          var ret = (new Function(
+            'canvas',
+            'ctx',
+            'container',
+            'options',
+            'return (function(){\\n' + trimmed + '\\n})();'
+          ))(
             cJs,
             ctxJs,
             box,

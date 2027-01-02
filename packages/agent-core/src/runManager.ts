@@ -301,6 +301,10 @@ export interface StartAgentRunOptions {
   onCompleted?: (result: AgentRunResponse, saved: ProjectRecord) => Promise<void> | void;
   /** Invoked immediately as each streaming step finishes so consumed tokens persist even if the run is later stopped */
   onStepTokenUsage?: (stepTokens: number) => Promise<void> | void;
+  /** Invoked immediately when an Agent tool creates or updates a workspace resource or Brand Kit mid-run */
+  onResourcesMutated?: (
+    event: Extract<AgentStreamEvent, { type: 'resources_update' }>
+  ) => Promise<void> | void;
   /** Invoked on every terminal outcome (completed, aborted, error, or watchdog timeout) for final token settlement */
   onSettled?: (outcome: {
     status: 'completed' | 'aborted' | 'error';
@@ -552,6 +556,8 @@ export function startAgentRun(options: StartAgentRunOptions): {
       entry.streamingHtmlPreview = undefined;
     } else if (ev.type === 'catalog_update') {
       entry.latestCatalog = ev.catalog;
+    } else if (ev.type === 'resources_update') {
+      void Promise.resolve(options.onResourcesMutated?.(ev)).catch(() => undefined);
     }
     broadcast(entry, ev);
   };

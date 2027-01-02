@@ -791,6 +791,7 @@ html[data-studio-theme="dark"]
   :is(
     span.bg-\[\#f4f3ef\],
     span.bg-\[\#f4f4f1\],
+    span.bg-\[\#f1f1ef\],
     span.bg-\[\#efefec\],
     span.bg-\[\#ebe9e3\],
     code.bg-\[\#f4f3ef\]
@@ -803,6 +804,12 @@ html[data-studio-theme="dark"]
     )
   ) {
   background-color: #272622;
+}
+
+/* Active keyboard highlight inside @ mention resource/context popovers */
+html[data-studio-theme="dark"] [data-at-active="true"] {
+  background-color: #282723 !important;
+  box-shadow: inset 0 0 0 1px rgba(245, 244, 239, 0.14) !important;
 }
 
 /* Level 1.5: Inset Sub-Cards, Modal Headers/Footers, Docked Bars & Unfocused Inputs */

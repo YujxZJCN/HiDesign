@@ -406,6 +406,7 @@ export interface VersionActorInfo {
   userId?: string;
   userName: string;
   role?: WorkspaceRole;
+  isWorkspaceOwner?: boolean;
 }
 
 export interface ArtifactVersionRecord {
@@ -867,6 +868,8 @@ export interface AgentRunRequest {
   selectedSketchElementIds?: string[];
   /** Bounded 1-round automatic first-frame self-healing pass marker */
   isAutoHealPass?: boolean;
+  /** Server-verified triggering workspace actor context for RBAC & official-lock governance */
+  actor?: VersionActorInfo;
   byok?: ByokProviderConfig;
   /** Active UI language preference so the Agent replies and authors copy in the matching language */
   locale?: UiLocale;
@@ -971,6 +974,16 @@ export type AgentStreamEvent =
       resourcesMutated?: boolean;
       createdResourceCount?: number;
       createdBrandKitId?: string;
+    }
+  | {
+      type: 'resources_update';
+      action:
+        | 'resource_created'
+        | 'resource_updated'
+        | 'brand_kit_created'
+        | 'brand_kit_updated';
+      resource?: WorkspaceResourceRecord;
+      brandKit?: WorkspaceBrandKitRecord;
     }
   | { type: 'done'; response: AgentRunResponse }
   | { type: 'aborted'; runId: string }

@@ -1,20 +1,40 @@
-import { getCasBlobBuffer } from '@hidesign/db';
+import { z } from 'zod';
+import {
+  createWorkspaceResource,
+  getCasBlobBuffer,
+  listWorkspaceBrandKits,
+  listWorkspaceResources,
+  ResourceActionError,
+  updateWorkspaceResource,
+  upsertWorkspaceBrandKit,
+  type ResourceActorContext,
+} from '@hidesign/db';
 import {
   buildIconPackSymbolUri,
   computeProjectResourceClosure,
+  dehydrateBrandAssetDataUrlsForPrompt,
+  dehydrateSandboxRuntimeDomHtml,
   expandComponentResourceForCanvas,
   extractResourceLockCandidateUris,
+  hasWorkspacePermission,
   isWorkspaceResourceKind,
+  normalizeResourceLicenseType,
+  resolveEntryScreenFilePath,
   resolveWorkspaceResourceByUri,
   suggestClosestResourceUris,
   summarizeResourceTechSpecs,
+  tokenizeHtmlColorsAgainstTokensCss,
   WORKSPACE_RESOURCE_KINDS,
+  WORKSPACE_ROLE_RANK,
   type ContextChipRef,
   type DesignSystemCatalogItem,
   type DesignSystemLinkedResources,
   type ProjectRecord,
+  type ResourceLicenseType,
   type StageMode,
   type UiLocale,
+  type VersionActorInfo,
+  type WorkspaceBrandAssetRecord,
   type WorkspaceBrandKitRecord,
   type WorkspaceResourceKind,
   type WorkspaceResourceRecord,
@@ -24,6 +44,8 @@ export const CROSS_STAGE_RESOURCE_TOOLS = [
   'search_resources',
   'inspect_resource',
   'bind_project_resources',
+  'save_workspace_resource',
+  'save_brand_kit',
 ] as const;
 
 export interface ResolvedProjectResourceBundle {
@@ -477,7 +499,7 @@ export function buildProgressiveResourceAgentPrompt(opts: {
     tier2Parts.length > 0
       ? `WORKSPACE DESIGN RESOURCE LIBRARY OVERVIEW (TIER 2 — ON-DEMAND TOOLS AVAILABLE):\n- ${tier2Parts.join(
           '\n- '
-        )}\n- Tools available in ALL stages: \`search_resources\` (filter by keyword/kind/officialLocked), \`inspect_resource\` (expand icon-pack symbols, component HTML, dataset rows, stencil geometry, or skill/checklist Markdown), and \`bind_project_resources\` (mount a Brand Kit or \`res://\` resources onto this project).`
+        )}\n- Tools available in ALL stages: \`search_resources\` (filter by keyword/kind/officialLocked), \`inspect_resource\` (expand icon-pack symbols, component HTML, dataset rows, stencil geometry, or skill/checklist Markdown), \`bind_project_resources\` (mount a Brand Kit or \`res://\` resources onto this project), \`save_workspace_resource\` (author or precipitate a glossary, checklist, skill, dataset, dual-polarity vector logo, icon-pack, auto-tokenized component, motion, template, or stencil into the library), and \`save_brand_kit\` (assemble/update a Workspace Brand Kit).`
       : '';
 
   const combinedPrompt = [tier1Prompt, reviewChecklistPrompt, tier2Prompt]
@@ -1852,4 +1874,1211 @@ export function lintGlossaryForbiddenTerms(opts: {
   });
 
   return { hits, warnings };
+}
+
+// ============================================================================
+// Bidirectional AI -> Resource Library Authoring, Precipitation & Brand Kits
+// ============================================================================
+
+export const SAVE_WORKSPACE_RESOURCE_PARAMETERS = z.object({
+  kind: z
+    .enum(WORKSPACE_RESOURCE_KINDS as unknown as [string, ...string[]])
+    .describe(
+      'Resource category to author or precipitate: "glossary" (Markdown/JSON brand terms & forbidden words), "checklist" (Markdown design review items), "skill" (Markdown craft rules), "dataset" (JSON array or CSV with header), "vector" (SVG logo/illustration), "icon-pack" (SVG <symbol> sprite, multiple <svg id="..."> icons, or { viewBox, icons } JSON), "component" (reusable HTML/CSS/JS UI component, auto-tokenized to CSS variables), "motion" (Canvas 2D JS/HTML snippet or Lottie JSON), "template" (Stage 2/3 screen or multi-screen template), "stencil" (Stage 2 Excalidraw wireframe module), or "image"'
+    ),
+  name: z
+    .string()
+    .describe('Concise human-readable display name for the resource'),
+  slugHint: z
+    .string()
+    .optional()
+    .describe(
+      'Optional canonical lowercase ASCII kebab-case slug (e.g. "tea-glossary", "tea-menu", "brand-logo") determining the res://<kind>/<slug> URI'
+    ),
+  content: z
+    .string()
+    .optional()
+    .describe(
+      'UTF-8 resource payload: Markdown for glossary/checklist/skill, JSON or CSV for dataset, <svg> markup for vector/icon-pack, HTML/CSS/JS for component/template, Canvas JS or Lottie JSON for motion, or Excalidraw JSON for stencil. May be omitted when precipitating template/stencil/component directly from the project or a template resource.'
+    ),
+  darkVariantSvg: z
+    .string()
+    .optional()
+    .describe(
+      'Optional paired dark-background <svg> logo markup when kind is "vector" for automatic light/dark polarity switching'
+    ),
+  dataUrl: z
+    .string()
+    .optional()
+    .describe('Optional data:...;base64,... payload when saving binary/encoded assets'),
+  format: z
+    .enum(['markdown', 'json', 'csv', 'svg', 'html', 'javascript'])
+    .optional()
+    .describe('Optional explicit content format hint (e.g. "csv" vs "json" for dataset)'),
+  scope: z
+    .enum(['workspace', 'project'])
+    .optional()
+    .describe(
+      'Storage scope: "workspace" (default — L2 shared across all workspace projects) or "project" (L1 temporary asset scoped only to the current project)'
+    ),
+  updateExistingUriOrId: z
+    .string()
+    .optional()
+    .describe(
+      'Optional existing res://... URI or resource ID to update in-place as a new version (preserving historical SHA-256 locks)'
+    ),
+  overwriteBySlug: z
+    .boolean()
+    .optional()
+    .describe(
+      'When true and slugHint matches an existing resource of the same kind and scope, updates that resource to a new version instead of suffixing a new slug'
+    ),
+  precipitateFromProject: z
+    .boolean()
+    .optional()
+    .describe(
+      'Set true to precipitate directly from the active project artifacts when content is omitted: packages live Stage 3 screens (or Stage 2 wireframe) for "template", live Stage 2 wireframe elements for "stencil", or target screen/element for "component"'
+    ),
+  sourceScreenFilePath: z
+    .string()
+    .optional()
+    .describe(
+      'Optional Stage 3 screen file path (e.g. "index.html") to precipitate a template or UI component from'
+    ),
+  sourceTemplateUri: z
+    .string()
+    .optional()
+    .describe(
+      'Optional existing res://template/<slug> URI to precipitate a reusable UI component from'
+    ),
+  sourceOdId: z
+    .string()
+    .optional()
+    .describe(
+      'Optional data-od-id or HTML element id inside sourceScreenFilePath / sourceTemplateUri to extract and auto-tokenize when precipitating a "component"'
+    ),
+  templateStage: z
+    .enum(['prototype', 'sketch'])
+    .optional()
+    .describe(
+      'When precipitating kind="template" from the project, selects whether to package Stage 3 HTML screens ("prototype") or Stage 2 wireframe ("sketch")'
+    ),
+  designSystemSlug: z
+    .string()
+    .optional()
+    .describe(
+      'Optional design system slug whose tokens.css should be used when auto-tokenizing hardcoded hex colors in a "component" (defaults to the active project design system)'
+    ),
+  autoTokenizeColors: z
+    .boolean()
+    .optional()
+    .describe(
+      'When true (default for kind="component"), automatically converts matching hardcoded hex colors to semantic CSS variables like var(--bg), var(--surface), var(--fg), var(--accent)'
+    ),
+  bindToProject: z
+    .boolean()
+    .optional()
+    .describe(
+      'When true (default), immediately binds the saved resource onto the active project, pins its SHA-256 into project.resourceLock, and returns refreshed Tier-1 mountedResourceContracts'
+    ),
+  officialLocked: z
+    .boolean()
+    .optional()
+    .describe(
+      'Optional official brand lock flag (workspace owner/admin only; stripped with warning for editor role)'
+    ),
+  licenseType: z
+    .enum(['open-commercial', 'enterprise-licensed', 'internal-demo'])
+    .optional()
+    .describe('Optional license classification (defaults to "enterprise-licensed")'),
+});
+
+export type SaveWorkspaceResourceToolArgs = z.infer<
+  typeof SAVE_WORKSPACE_RESOURCE_PARAMETERS
+>;
+
+export const SAVE_BRAND_KIT_PARAMETERS = z.object({
+  id: z
+    .string()
+    .optional()
+    .describe(
+      'Optional existing Brand Kit ID or slug to update in-place. Omit to create a new Brand Kit.'
+    ),
+  name: z
+    .string()
+    .describe('Display name of the Workspace Brand Kit'),
+  slugHint: z
+    .string()
+    .optional()
+    .describe('Optional canonical lowercase ASCII kebab-case slug hint'),
+  description: z
+    .string()
+    .optional()
+    .describe('Concise 1-2 sentence description of the Brand Kit visual identity and included assets'),
+  designSystemSlug: z
+    .string()
+    .optional()
+    .describe(
+      'Design System slug paired with this Brand Kit (defaults to the active project designSystemSlug when omitted)'
+    ),
+  resourceUris: z
+    .array(z.string())
+    .optional()
+    .describe(
+      'List of res://... URIs (or resource IDs/slugs) to bundle into this Brand Kit. When omitted or when includeProjectBoundResources is true, merges resources currently bound/linked to the active project.'
+    ),
+  includeProjectBoundResources: z
+    .boolean()
+    .optional()
+    .describe(
+      'When true (or when resourceUris is omitted on creation), automatically includes the active project bound resources and active Design System linkedResources'
+    ),
+  tags: z
+    .array(z.string())
+    .optional()
+    .describe('Optional short classification tags for the Brand Kit'),
+  isDefault: z
+    .boolean()
+    .optional()
+    .describe('Set true to mark this Brand Kit as the workspace default Brand Kit for new projects'),
+  officialLocked: z
+    .boolean()
+    .optional()
+    .describe(
+      'Optional official brand lock flag (workspace owner/admin only; stripped with warning for editor role)'
+    ),
+  overwriteBySlug: z
+    .boolean()
+    .optional()
+    .describe(
+      'When true and slugHint matches an existing Brand Kit slug, updates that Brand Kit in-place'
+    ),
+  bindToProject: z
+    .boolean()
+    .optional()
+    .describe(
+      'When true (default), mounts this Brand Kit onto the active project, applies its designSystemSlug if different, pins all kit resources into project.resourceLock, and returns refreshed Tier-1 mountedResourceContracts'
+    ),
+});
+
+export type SaveBrandKitToolArgs = z.infer<typeof SAVE_BRAND_KIT_PARAMETERS>;
+
+function canActorManageOfficialLock(actor?: ResourceActorContext | VersionActorInfo): boolean {
+  if (!actor || !actor.role) return true; // safe local single-user default
+  if (actor.isWorkspaceOwner) return true;
+  return (WORKSPACE_ROLE_RANK[actor.role] || 0) >= WORKSPACE_ROLE_RANK.admin;
+}
+
+function toResourceActorContext(
+  actor?: ResourceActorContext | VersionActorInfo
+): ResourceActorContext | undefined {
+  if (!actor) return undefined;
+  return {
+    ...(actor.userId ? { userId: actor.userId } : {}),
+    ...(actor.userName ? { userName: actor.userName } : {}),
+    ...(actor.role ? { role: actor.role } : {}),
+    ...(actor.isWorkspaceOwner !== undefined
+      ? { isWorkspaceOwner: actor.isWorkspaceOwner }
+      : {}),
+  };
+}
+
+function normalizeSlugLookup(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/\.[a-z0-9]{2,14}$/i, '')
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40);
+}
+
+function formatHintToMimeType(
+  format?: SaveWorkspaceResourceToolArgs['format'],
+  kind?: WorkspaceResourceKind
+): string | undefined {
+  switch (format) {
+    case 'csv':
+      return 'text/csv';
+    case 'json':
+      return 'application/json';
+    case 'markdown':
+      return 'text/markdown';
+    case 'svg':
+      return 'image/svg+xml';
+    case 'html':
+      return 'text/html';
+    case 'javascript':
+      return 'application/javascript';
+    default:
+      if (kind === 'vector') return 'image/svg+xml';
+      if (kind === 'component') return 'text/html';
+      return undefined;
+  }
+}
+
+const PRECIPITATE_VOID_TAGS = new Set([
+  'area',
+  'base',
+  'br',
+  'col',
+  'embed',
+  'hr',
+  'img',
+  'input',
+  'link',
+  'meta',
+  'param',
+  'source',
+  'track',
+  'wbr',
+]);
+
+function stripStampedOdIdsFromComponent(html: string): string {
+  return html.replace(/\s+data-od-id\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+}
+
+function extractHtmlSubtreeByOdIdOrElementId(
+  rawHtml: string,
+  rawTargetId: string
+): string | null {
+  const target = rawTargetId.trim().replace(/^#/, '');
+  if (!target) return null;
+
+  const readAttr = (rawAttrs: string, attrLower: string): string | null => {
+    const attrScanRe = /([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+    let am: RegExpExecArray | null;
+    while ((am = attrScanRe.exec(rawAttrs)) !== null) {
+      if (am[1]!.toLowerCase() === attrLower) {
+        return (am[2] ?? am[3] ?? am[4] ?? '').trim();
+      }
+    }
+    return null;
+  };
+
+  const openRe =
+    /<!--[\s\S]*?-->|<script\b(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?<\/script\s*>|<style\b(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?<\/style\s*>|<([a-zA-Z][a-zA-Z0-9:-]*)(\s(?:[^>"']|"[^"]*"|'[^']*')*)?\s*(\/?)>/gi;
+  let found: {
+    tagLower: string;
+    openStart: number;
+    openEnd: number;
+    isVoid: boolean;
+  } | null = null;
+  let m: RegExpExecArray | null;
+  while ((m = openRe.exec(rawHtml)) !== null) {
+    const tag = m[1];
+    if (!tag) continue;
+    const attrs = m[2] || '';
+    const odId = readAttr(attrs, 'data-od-id');
+    const htmlId = readAttr(attrs, 'id');
+    if (odId === target || htmlId === target) {
+      const tagLower = tag.toLowerCase();
+      found = {
+        tagLower,
+        openStart: m.index,
+        openEnd: m.index + m[0].length,
+        isVoid: m[3] === '/' || PRECIPITATE_VOID_TAGS.has(tagLower),
+      };
+      break;
+    }
+  }
+  if (!found) return null;
+  if (found.isVoid) {
+    return rawHtml.slice(found.openStart, found.openEnd);
+  }
+
+  const scanRe =
+    /<!--[\s\S]*?-->|<script\b(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?<\/script\s*>|<style\b(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?<\/style\s*>|<(\/?)([a-zA-Z][a-zA-Z0-9:-]*)(\s(?:[^>"']|"[^"]*"|'[^']*')*)?\s*(\/?)>/gi;
+  scanRe.lastIndex = found.openEnd;
+  let depth = 1;
+  let sm: RegExpExecArray | null;
+  while ((sm = scanRe.exec(rawHtml)) !== null) {
+    const tag = sm[2];
+    if (!tag) continue;
+    const isClose = sm[1] === '/';
+    const selfClose = sm[4] === '/' || PRECIPITATE_VOID_TAGS.has(tag.toLowerCase());
+    if (tag.toLowerCase() !== found.tagLower) continue;
+    if (!isClose && !selfClose) {
+      depth += 1;
+    } else if (isClose) {
+      depth -= 1;
+      if (depth === 0) {
+        return rawHtml.slice(found.openStart, sm.index + sm[0].length);
+      }
+    }
+  }
+  return rawHtml.slice(found.openStart);
+}
+
+function extractPrimaryBodyMarkupForComponent(rawHtml: string): string {
+  const mainMatch = /<main\b[^>]*>[\s\S]*?<\/main\s*>/i.exec(rawHtml);
+  if (mainMatch?.[0]) return mainMatch[0];
+  const bodyMatch = /<body\b[^>]*>([\s\S]*?)<\/body\s*>/i.exec(rawHtml);
+  if (bodyMatch?.[1]?.trim()) return bodyMatch[1].trim();
+  return rawHtml;
+}
+
+function parseLiveExcalidrawElements(
+  rawSceneJson: string | undefined,
+  selectedIds?: readonly string[]
+): Array<Record<string, unknown>> {
+  if (!rawSceneJson || !rawSceneJson.trim()) return [];
+  try {
+    const parsed = JSON.parse(rawSceneJson) as {
+      elements?: Array<Record<string, unknown>>;
+    };
+    const live = (Array.isArray(parsed.elements) ? parsed.elements : []).filter(
+      (el) => Boolean(el && typeof el === 'object' && !el.isDeleted)
+    );
+    if (selectedIds && selectedIds.length > 0) {
+      const selSet = new Set(selectedIds);
+      const selected = live.filter((el) => typeof el.id === 'string' && selSet.has(el.id));
+      if (selected.length > 0) return selected;
+    }
+    return live;
+  } catch {
+    return [];
+  }
+}
+
+export type SaveWorkspaceResourceToolResult =
+  | {
+      ok: true;
+      action: 'created' | 'updated';
+      uri: string;
+      resource: {
+        id: string;
+        kind: WorkspaceResourceKind;
+        name: string;
+        slug: string;
+        uri: string;
+        scope: 'workspace' | 'project';
+        version: number;
+        sha256: string;
+        officialLocked: boolean;
+        hasDarkVariant: boolean;
+        licenseType: ResourceLicenseType;
+        metaJson: WorkspaceResourceRecord['metaJson'];
+      };
+      boundToProject: boolean;
+      boundResourceUris: string[];
+      mountedResourceContracts?: string;
+      expandedHtml?: string;
+      iconUris?: string[];
+      autoTokenizedCssVars?: string[];
+      warnings?: string[];
+    }
+  | {
+      ok: false;
+      code?: string;
+      error: string;
+    };
+
+export async function executeSaveWorkspaceResourceTool(opts: {
+  args: SaveWorkspaceResourceToolArgs;
+  project: ProjectRecord;
+  resources: readonly WorkspaceResourceRecord[];
+  brandKits: readonly WorkspaceBrandKitRecord[];
+  stage?: StageMode;
+  activeFilePath?: string;
+  selectedSketchElementIds?: readonly string[];
+  brandAssets?: readonly WorkspaceBrandAssetRecord[];
+  actor?: ResourceActorContext | VersionActorInfo;
+  resolveActiveDesignSystem?: () => DesignSystemCatalogItem | null | undefined;
+  resolveTokensCss?: (designSystemSlug?: string) => Promise<string | undefined> | string | undefined;
+  onResourceSaved?: (saved: WorkspaceResourceRecord, isUpdate: boolean) => void;
+}): Promise<SaveWorkspaceResourceToolResult> {
+  const {
+    args,
+    project,
+    brandKits,
+    stage = 'prototype',
+    activeFilePath,
+    selectedSketchElementIds,
+    brandAssets = [],
+    actor,
+    resolveActiveDesignSystem,
+    resolveTokensCss,
+    onResourceSaved,
+  } = opts;
+
+  const rawKind = (args.kind || '').trim();
+  if (!isWorkspaceResourceKind(rawKind)) {
+    return {
+      ok: false,
+      code: 'INVALID_RESOURCE_KIND',
+      error: `Unsupported resource kind "${rawKind}". Allowed kinds: ${WORKSPACE_RESOURCE_KINDS.join(', ')}.`,
+    };
+  }
+  const kind: WorkspaceResourceKind = rawKind;
+  const cleanName = (args.name || '').trim();
+  if (!cleanName) {
+    return { ok: false, error: 'Resource "name" is required.' };
+  }
+
+  const scope: 'workspace' | 'project' = args.scope === 'project' ? 'project' : 'workspace';
+  const targetProjectId = scope === 'project' ? project.id : null;
+  const workspaceId = (project.workspaceId || 'ws-demo').trim() || 'ws-demo';
+  const actorCtx = toResourceActorContext(actor);
+
+  // Enforce RBAC permissions when an authenticated workspace role is present
+  if (actorCtx?.role) {
+    const requiredPerm = scope === 'project' ? 'project:write' : 'design_system:write';
+    if (
+      !hasWorkspacePermission(actorCtx.role, requiredPerm, {
+        isWorkspaceOwner: actorCtx.isWorkspaceOwner,
+      })
+    ) {
+      return {
+        ok: false,
+        code: 'FORBIDDEN',
+        error: `Your workspace role (${actorCtx.role}) does not have permission (${requiredPerm}) to save ${scope}-scoped resources.`,
+      };
+    }
+  }
+
+  const canManageLock = canActorManageOfficialLock(actorCtx);
+  const warnings: string[] = [];
+
+  // Pool of latest known resources (combine in-memory with DB lookup if needed)
+  let poolResources = [...opts.resources];
+  if (poolResources.length === 0) {
+    poolResources = await listWorkspaceResources({
+      workspaceId,
+      projectId: project.id,
+    }).catch(() => []);
+  }
+  const accessible = poolResources.filter((r) => !r.projectId || r.projectId === project.id);
+
+  // 1. Resolve payload (explicit content / dataUrl OR precipitation from project / template)
+  let textContent = typeof args.content === 'string' && args.content.trim() ? args.content : undefined;
+  const dataUrl = typeof args.dataUrl === 'string' && args.dataUrl.trim() ? args.dataUrl.trim() : undefined;
+
+  if (!textContent && !dataUrl) {
+    if (kind === 'template') {
+      const liveFiles = project.files || {};
+      const liveFileEntries = Object.entries(liveFiles).filter(([, html]) => Boolean(html?.trim()));
+      const liveSketchElements = parseLiveExcalidrawElements(project.sketchSceneJson);
+      const targetTplStage: 'prototype' | 'sketch' =
+        args.templateStage ||
+        (stage === 'sketch' && liveSketchElements.length > 0 && !args.sourceScreenFilePath
+          ? 'sketch'
+          : liveFileEntries.length > 0
+            ? 'prototype'
+            : 'sketch');
+
+      if (targetTplStage === 'sketch') {
+        if (liveSketchElements.length === 0) {
+          return {
+            ok: false,
+            error:
+              'Cannot precipitate Stage 2 sketch template: the current project has no wireframe elements on the Sketch canvas. Draw a wireframe first or pass template payload in "content".',
+          };
+        }
+        const deviceTarget =
+          project.productGraph.wireframeConfig?.device === 'mobile' ? 'mobile' : 'desktop';
+        textContent = JSON.stringify(
+          {
+            stage: 'sketch',
+            deviceTarget,
+            sketchSceneJson: project.sketchSceneJson,
+          },
+          null,
+          2
+        );
+      } else {
+        if (liveFileEntries.length === 0) {
+          return {
+            ok: false,
+            error:
+              'Cannot precipitate Stage 3 prototype template: the current project has no HTML screens yet. Build a prototype screen first or pass HTML/JSON in "content".',
+          };
+        }
+        const requestedFp = args.sourceScreenFilePath?.trim();
+        const selectedEntries = requestedFp
+          ? liveFileEntries.filter(
+              ([fp]) => fp === requestedFp || fp === `${requestedFp.replace(/\.html$/i, '')}.html`
+            )
+          : liveFileEntries;
+        if (selectedEntries.length === 0) {
+          return {
+            ok: false,
+            error: `Screen "${requestedFp}" not found in current project files (${liveFileEntries.map(([fp]) => fp).join(', ')}).`,
+          };
+        }
+        const cleanFiles: Record<string, string> = {};
+        const screensSummary: Array<{ filePath: string; title: string; route?: string }> = [];
+        for (const [fp, rawHtml] of selectedEntries) {
+          const dehydrated = dehydrateBrandAssetDataUrlsForPrompt(
+            dehydrateSandboxRuntimeDomHtml(rawHtml),
+            brandAssets
+          );
+          cleanFiles[fp] = dehydrated;
+          const meta = project.productGraph.screens.find((s) => s.filePath === fp);
+          screensSummary.push({
+            filePath: fp,
+            title: meta?.title || fp.replace(/\.html$/i, ''),
+          });
+        }
+        const deviceTarget =
+          project.productGraph.wireframeConfig?.device === 'mobile' ? 'mobile' : 'desktop';
+        textContent = JSON.stringify(
+          {
+            stage: 'prototype',
+            deviceTarget,
+            screens: screensSummary,
+            files: cleanFiles,
+          },
+          null,
+          2
+        );
+      }
+    } else if (kind === 'stencil') {
+      const elements = parseLiveExcalidrawElements(
+        project.sketchSceneJson,
+        selectedSketchElementIds
+      );
+      if (elements.length === 0) {
+        return {
+          ok: false,
+          error:
+            'Cannot precipitate Stage 2 wireframe stencil: the current project has no live Excalidraw elements. Draw wireframe modules first or pass Excalidraw JSON in "content".',
+        };
+      }
+      textContent = JSON.stringify(
+        {
+          type: 'excalidrawlib',
+          version: 2,
+          source: 'https://hidesign.local',
+          libraryItems: [
+            {
+              id: 'stencil-item-1',
+              name: cleanName,
+              status: 'published',
+              elements,
+            },
+          ],
+        },
+        null,
+        2
+      );
+    } else if (kind === 'component') {
+      let sourceHtml = '';
+      if (args.sourceTemplateUri?.trim()) {
+        const tplHit = resolveWorkspaceResourceByUri(args.sourceTemplateUri.trim(), accessible);
+        if (!tplHit || tplHit.resource.kind !== 'template') {
+          return {
+            ok: false,
+            error: `Source template "${args.sourceTemplateUri}" was not found or is not a template resource.`,
+          };
+        }
+        const blob = await getCasBlobBuffer(tplHit.resource.sha256).catch(() => null);
+        const tplText = (blob ? blob.buffer.toString('utf8') : tplHit.resource.inlinePreviewText || '').trim();
+        if (tplText.startsWith('{')) {
+          try {
+            const parsedTpl = JSON.parse(tplText) as {
+              files?: Record<string, string>;
+              screens?: Array<{ filePath?: string; html?: string }>;
+            };
+            const targetFp = args.sourceScreenFilePath?.trim();
+            if (targetFp && parsedTpl.files?.[targetFp]) {
+              sourceHtml = parsedTpl.files[targetFp]!;
+            } else if (parsedTpl.files && Object.values(parsedTpl.files).length > 0) {
+              sourceHtml = Object.values(parsedTpl.files)[0] || '';
+            } else if (Array.isArray(parsedTpl.screens) && parsedTpl.screens[0]?.html) {
+              sourceHtml = parsedTpl.screens[0].html;
+            }
+          } catch {
+            sourceHtml = tplText;
+          }
+        } else {
+          sourceHtml = tplText;
+        }
+      } else {
+        const targetFp =
+          args.sourceScreenFilePath?.trim() ||
+          activeFilePath ||
+          resolveEntryScreenFilePath(project);
+        sourceHtml = (targetFp && project.files?.[targetFp]) || '';
+      }
+
+      if (!sourceHtml.trim()) {
+        return {
+          ok: false,
+          error:
+            'Component "content" is empty and no source screen/template HTML was found to precipitate from. Pass component HTML/CSS/JS in "content" or specify a valid sourceScreenFilePath / sourceTemplateUri.',
+        };
+      }
+
+      if (args.sourceOdId?.trim()) {
+        const extracted = extractHtmlSubtreeByOdIdOrElementId(sourceHtml, args.sourceOdId);
+        if (!extracted) {
+          return {
+            ok: false,
+            error: `Element "${args.sourceOdId}" was not found in the source HTML. Pass the component HTML snippet directly in "content" or verify the element id / data-od-id.`,
+          };
+        }
+        textContent = dehydrateBrandAssetDataUrlsForPrompt(
+          dehydrateSandboxRuntimeDomHtml(extracted),
+          brandAssets
+        );
+      } else {
+        const cleanSource = dehydrateBrandAssetDataUrlsForPrompt(
+          dehydrateSandboxRuntimeDomHtml(sourceHtml),
+          brandAssets
+        );
+        textContent = extractPrimaryBodyMarkupForComponent(cleanSource);
+      }
+    } else if (kind === 'font' || kind === 'audio' || kind === 'video-loop' || kind === 'spritesheet') {
+      return {
+        ok: false,
+        error: `Binary resource kind "${kind}" requires a valid Base64 "dataUrl" payload (or upload via the Resource Library).`,
+      };
+    } else {
+      return {
+        ok: false,
+        error: `Non-empty "content" is required when saving a "${kind}" resource.`,
+      };
+    }
+  }
+
+  // 2. Clean & auto-tokenize component HTML against active Design System tokens.css
+  let autoTokenizedCssVars: string[] = [];
+  if (kind === 'component' && textContent) {
+    textContent = stripStampedOdIdsFromComponent(
+      dehydrateBrandAssetDataUrlsForPrompt(dehydrateSandboxRuntimeDomHtml(textContent), brandAssets)
+    ).trim();
+    if (args.autoTokenizeColors !== false && resolveTokensCss) {
+      const targetDsSlug =
+        args.designSystemSlug?.trim() || project.productGraph.designSystemSlug;
+      const tokensCss = await Promise.resolve(resolveTokensCss(targetDsSlug)).catch(
+        () => undefined
+      );
+      if (tokensCss && tokensCss.trim()) {
+        const tokenized = tokenizeHtmlColorsAgainstTokensCss(textContent, tokensCss);
+        textContent = tokenized.tokenizedHtml;
+        autoTokenizedCssVars = tokenized.consumedTokens;
+      }
+    }
+  } else if (kind === 'template' && textContent && !textContent.trim().startsWith('{')) {
+    textContent = dehydrateBrandAssetDataUrlsForPrompt(
+      dehydrateSandboxRuntimeDomHtml(textContent),
+      brandAssets
+    ).trim();
+  }
+
+  // 3. Locate existing resource if updating in-place
+  let existingMatch: WorkspaceResourceRecord | undefined;
+  if (args.updateExistingUriOrId?.trim()) {
+    const q = args.updateExistingUriOrId.trim();
+    const byId = accessible.find(
+      (r) => r.id === q || r.uri.toLowerCase() === q.toLowerCase()
+    );
+    const byUri = !byId ? resolveWorkspaceResourceByUri(q, accessible)?.resource : undefined;
+    existingMatch = byId || byUri;
+    if (!existingMatch) {
+      return {
+        ok: false,
+        code: 'RESOURCE_NOT_FOUND',
+        error: `Target resource "${q}" not found in workspace or project library.`,
+      };
+    }
+    if (existingMatch.kind !== kind) {
+      return {
+        ok: false,
+        error: `Target resource "${existingMatch.uri}" has kind "${existingMatch.kind}" and cannot be overwritten as kind "${kind}".`,
+      };
+    }
+  } else if (args.overwriteBySlug && args.slugHint?.trim()) {
+    const cleanSlug = normalizeSlugLookup(args.slugHint);
+    if (cleanSlug) {
+      existingMatch = accessible.find(
+        (r) =>
+          r.kind === kind &&
+          (r.projectId || null) === targetProjectId &&
+          r.slug.toLowerCase() === cleanSlug
+      );
+    }
+  }
+
+  // 4. Enforce Official-Lock governance strictly matching /api/resources RBAC
+  if (existingMatch && existingMatch.officialLocked && !canManageLock) {
+    return {
+      ok: false,
+      code: 'OFFICIAL_LOCKED',
+      error: `Resource "${existingMatch.name}" (${existingMatch.uri}) is Official Locked and can only be modified by a workspace owner or admin. Omit updateExistingUriOrId / overwriteBySlug and pass a distinct slugHint (or scope: "project") to save an unlocked variant instead.`,
+    };
+  }
+
+  let effectiveOfficialLocked: boolean | undefined = args.officialLocked;
+  if (args.officialLocked === true && !canManageLock) {
+    effectiveOfficialLocked = existingMatch ? undefined : false;
+    warnings.push(
+      'Only workspace owners or admins can mark resources as Official Locked (officialLocked=true); saved as an unlocked resource instead.'
+    );
+  } else if (args.officialLocked === false && existingMatch && !canManageLock) {
+    effectiveOfficialLocked = undefined;
+  }
+
+  const licenseType: ResourceLicenseType = normalizeResourceLicenseType(
+    args.licenseType || existingMatch?.licenseType || 'enterprise-licensed'
+  );
+  const mimeTypeHint = formatHintToMimeType(args.format, kind);
+  const darkVariantBuffer =
+    kind === 'vector' && typeof args.darkVariantSvg === 'string' && args.darkVariantSvg.trim()
+      ? Buffer.from(args.darkVariantSvg.trim(), 'utf8')
+      : undefined;
+
+  // 5. Persist into Content-Addressed Storage + DB
+  let savedResource: WorkspaceResourceRecord;
+  const isUpdate = Boolean(existingMatch);
+  try {
+    if (existingMatch) {
+      savedResource = await updateWorkspaceResource({
+        id: existingMatch.id,
+        workspaceId,
+        name: cleanName,
+        ...(effectiveOfficialLocked !== undefined
+          ? { officialLocked: effectiveOfficialLocked }
+          : {}),
+        ...(scope === 'workspace' && existingMatch.projectId
+          ? { promoteToWorkspace: true }
+          : {}),
+        licenseType,
+        ...(textContent !== undefined ? { textContent } : {}),
+        ...(dataUrl !== undefined ? { dataUrl } : {}),
+        ...(mimeTypeHint ? { mimeTypeHint } : {}),
+        ...(darkVariantBuffer ? { darkVariantBuffer } : {}),
+        actor: actorCtx,
+      });
+    } else {
+      savedResource = await createWorkspaceResource({
+        workspaceId,
+        projectId: targetProjectId,
+        kind,
+        name: cleanName,
+        ...(args.slugHint?.trim() ? { slugHint: args.slugHint.trim() } : {}),
+        ...(textContent !== undefined ? { textContent } : {}),
+        ...(dataUrl !== undefined ? { dataUrl } : {}),
+        ...(mimeTypeHint ? { mimeTypeHint } : {}),
+        ...(darkVariantBuffer ? { darkVariantBuffer } : {}),
+        officialLocked: Boolean(effectiveOfficialLocked),
+        licenseType,
+        actor: actorCtx,
+      });
+    }
+  } catch (err) {
+    if (err instanceof ResourceActionError) {
+      return { ok: false, code: err.code, error: err.message };
+    }
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+
+  // 6. Synchronously update caller in-memory workspaceResources & optionally bind to active project
+  onResourceSaved?.(savedResource, isUpdate);
+  const nextResourcesPool = [
+    savedResource,
+    ...poolResources.filter((r) => r.id !== savedResource.id),
+  ];
+
+  const shouldBind = args.bindToProject !== false;
+  if (shouldBind) {
+    const boundSet = new Set<string>(project.productGraph.boundResourceUris || []);
+    boundSet.add(savedResource.uri);
+    project.productGraph.boundResourceUris = Array.from(boundSet);
+    pinResourcesIntoProjectLock(project, [savedResource]);
+    project.resourceLock = {
+      ...(project.resourceLock || {}),
+      [savedResource.uri]: savedResource.sha256,
+    };
+  }
+
+  const activeDsItem = resolveActiveDesignSystem?.() || null;
+  const refreshedPrompt = buildProgressiveResourceAgentPrompt({
+    project,
+    stage,
+    resources: nextResourcesPool,
+    brandKits,
+    activeDesignSystem: activeDsItem,
+  });
+  const mountedResourceContracts = [
+    refreshedPrompt.tier1Prompt,
+    refreshedPrompt.reviewChecklistPrompt,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  const hasDarkVariant = Boolean(
+    (savedResource.metaJson.kind === 'vector' && savedResource.metaJson.hasDarkVariant) ||
+      savedResource.darkVariantSha256
+  );
+
+  let expandedHtml: string | undefined;
+  if (savedResource.kind === 'component') {
+    const compHtml = textContent || savedResource.inlinePreviewText || '';
+    if (compHtml) {
+      expandedHtml = expandComponentResourceForCanvas(savedResource, compHtml);
+    }
+  }
+
+  let iconUris: string[] | undefined;
+  if (savedResource.metaJson.kind === 'icon-pack') {
+    iconUris = savedResource.metaJson.iconNames.map((n) =>
+      buildIconPackSymbolUri(savedResource.slug, n)
+    );
+  }
+
+  return {
+    ok: true,
+    action: isUpdate ? 'updated' : 'created',
+    uri: savedResource.uri,
+    resource: {
+      id: savedResource.id,
+      kind: savedResource.kind,
+      name: savedResource.name,
+      slug: savedResource.slug,
+      uri: savedResource.uri,
+      scope: savedResource.projectId ? 'project' : 'workspace',
+      version: savedResource.version,
+      sha256: savedResource.sha256,
+      officialLocked: Boolean(savedResource.officialLocked),
+      hasDarkVariant,
+      licenseType: savedResource.licenseType,
+      metaJson: savedResource.metaJson,
+    },
+    boundToProject: shouldBind,
+    boundResourceUris: [...(project.productGraph.boundResourceUris || [])],
+    ...(mountedResourceContracts ? { mountedResourceContracts } : {}),
+    ...(expandedHtml ? { expandedHtml } : {}),
+    ...(iconUris ? { iconUris } : {}),
+    ...(autoTokenizedCssVars.length > 0 ? { autoTokenizedCssVars } : {}),
+    ...(warnings.length > 0 ? { warnings } : {}),
+  };
+}
+
+export type SaveBrandKitToolResult =
+  | {
+      ok: true;
+      action: 'created' | 'updated';
+      brandKit: WorkspaceBrandKitRecord;
+      boundToProject: boolean;
+      boundResourceUris: string[];
+      mountedResourceContracts?: string;
+      appliedDesignSystemTokensCss?: string;
+      warnings?: string[];
+    }
+  | {
+      ok: false;
+      code?: string;
+      error: string;
+    };
+
+export async function executeSaveBrandKitTool(opts: {
+  args: SaveBrandKitToolArgs;
+  project: ProjectRecord;
+  resources: readonly WorkspaceResourceRecord[];
+  brandKits: readonly WorkspaceBrandKitRecord[];
+  stage?: StageMode;
+  actor?: ResourceActorContext | VersionActorInfo;
+  availableDesignSystems?: readonly DesignSystemCatalogItem[];
+  resolveActiveDesignSystem?: () => DesignSystemCatalogItem | null | undefined;
+  onSwitchDesignSystemSlug?: (nextDsSlug: string) => void;
+  onBrandKitSaved?: (
+    savedKit: WorkspaceBrandKitRecord,
+    isUpdate: boolean,
+    promotedResources: WorkspaceResourceRecord[]
+  ) => void;
+}): Promise<SaveBrandKitToolResult> {
+  const {
+    args,
+    project,
+    stage = 'prototype',
+    actor,
+    availableDesignSystems,
+    resolveActiveDesignSystem,
+    onSwitchDesignSystemSlug,
+    onBrandKitSaved,
+  } = opts;
+
+  const cleanName = (args.name || '').trim();
+  if (!cleanName) {
+    return { ok: false, error: 'Brand Kit "name" is required.' };
+  }
+
+  const workspaceId = (project.workspaceId || 'ws-demo').trim() || 'ws-demo';
+  const actorCtx = toResourceActorContext(actor);
+
+  if (actorCtx?.role) {
+    if (
+      !hasWorkspacePermission(actorCtx.role, 'design_system:write', {
+        isWorkspaceOwner: actorCtx.isWorkspaceOwner,
+      })
+    ) {
+      return {
+        ok: false,
+        code: 'FORBIDDEN',
+        error: `Your workspace role (${actorCtx.role}) does not have permission (design_system:write) to create or modify Workspace Brand Kits.`,
+      };
+    }
+  }
+
+  const canManageLock = canActorManageOfficialLock(actorCtx);
+  const warnings: string[] = [];
+
+  let poolResources = [...opts.resources];
+  if (poolResources.length === 0) {
+    poolResources = await listWorkspaceResources({
+      workspaceId,
+      projectId: project.id,
+    }).catch(() => []);
+  }
+  let poolBrandKits = [...opts.brandKits];
+  if (poolBrandKits.length === 0) {
+    poolBrandKits = await listWorkspaceBrandKits(workspaceId).catch(() => []);
+  }
+
+  // 1. Locate existing Brand Kit if updating
+  let existingKit: WorkspaceBrandKitRecord | undefined;
+  if (args.id?.trim()) {
+    const q = args.id.trim();
+    existingKit = poolBrandKits.find(
+      (k) => k.id === q || k.slug.toLowerCase() === q.toLowerCase()
+    );
+    if (!existingKit) {
+      return {
+        ok: false,
+        code: 'KIT_NOT_FOUND',
+        error: `Brand Kit "${q}" not found. Omit "id" to create a new Brand Kit.`,
+      };
+    }
+  } else if (args.overwriteBySlug && args.slugHint?.trim()) {
+    const cleanSlug = normalizeSlugLookup(args.slugHint);
+    if (cleanSlug) {
+      existingKit = poolBrandKits.find((k) => k.slug.toLowerCase() === cleanSlug);
+    }
+  }
+
+  // 2. Enforce Official-Lock governance strictly matching /api/resources/kits RBAC
+  if (existingKit && existingKit.officialLocked && !canManageLock) {
+    return {
+      ok: false,
+      code: 'OFFICIAL_LOCKED',
+      error: `Brand Kit "${existingKit.name}" (id=${existingKit.id}) is Official Locked and can only be modified by a workspace owner or admin. Omit id / overwriteBySlug and pass a distinct name or slugHint to create an unlocked Brand Kit variant instead.`,
+    };
+  }
+
+  let effectiveOfficialLocked: boolean | undefined = args.officialLocked;
+  if (args.officialLocked === true && !canManageLock) {
+    effectiveOfficialLocked = existingKit ? undefined : false;
+    warnings.push(
+      'Only workspace owners or admins can mark Brand Kits as Official Locked (officialLocked=true); saved without official lock.'
+    );
+  } else if (args.officialLocked === false && existingKit && !canManageLock) {
+    effectiveOfficialLocked = undefined;
+  }
+
+  let effectiveIsDefault: boolean | undefined = args.isDefault;
+  if (args.isDefault === true && !canManageLock) {
+    const lockedDefault = poolBrandKits.find(
+      (k) => k.id !== existingKit?.id && !k.deprecated && k.isDefault && k.officialLocked
+    );
+    if (lockedDefault) {
+      effectiveIsDefault = false;
+      warnings.push(
+        `Workspace default Brand Kit "${lockedDefault.name}" is Official Locked and can only be replaced by a workspace owner or admin; saved Brand Kit as non-default.`
+      );
+    }
+  }
+
+  // 3. Validate & resolve designSystemSlug
+  let resolvedDsSlug: string | undefined;
+  if (args.designSystemSlug?.trim()) {
+    const rawDs = args.designSystemSlug.trim();
+    if (availableDesignSystems && availableDesignSystems.length > 0) {
+      const matchedDs = availableDesignSystems.find(
+        (d) =>
+          d.slug.toLowerCase() === rawDs.toLowerCase() ||
+          d.name.trim().toLowerCase() === rawDs.toLowerCase()
+      );
+      if (!matchedDs) {
+        const suggestions = availableDesignSystems
+          .slice(0, 12)
+          .map((d) => d.slug)
+          .join(', ');
+        return {
+          ok: false,
+          error: `Unknown designSystemSlug "${rawDs}". Pick a valid design system slug (${suggestions}) or create one via create_design_system first.`,
+        };
+      }
+      resolvedDsSlug = matchedDs.slug;
+    } else {
+      resolvedDsSlug = rawDs;
+    }
+  } else if (!existingKit) {
+    resolvedDsSlug = project.productGraph.designSystemSlug;
+  }
+
+  // 4. Resolve & canonicalize resourceUris (auto-promoting project-scoped L1 assets to workspace L2)
+  const accessible = poolResources.filter((r) => !r.projectId || r.projectId === project.id);
+  const activePool = accessible.filter((r) => !r.deprecated);
+  const candidateUris: string[] = [...(args.resourceUris || [])];
+  const shouldIncludeBound =
+    args.includeProjectBoundResources === true ||
+    (args.resourceUris === undefined && !existingKit);
+
+  if (shouldIncludeBound) {
+    for (const u of project.productGraph.boundResourceUris || []) {
+      candidateUris.push(u);
+    }
+    const activeDs = resolveActiveDesignSystem?.();
+    const lr = activeDs?.linkedResources;
+    if (lr) {
+      if (lr.fontDisplayUri) candidateUris.push(lr.fontDisplayUri);
+      if (lr.fontBodyUri) candidateUris.push(lr.fontBodyUri);
+      if (lr.fontMonoUri) candidateUris.push(lr.fontMonoUri);
+      if (lr.logoUri) candidateUris.push(lr.logoUri);
+      for (const packUri of lr.iconPackUris || []) candidateUris.push(packUri);
+    }
+  }
+
+  const resolvedUris: string[] = [];
+  const resolvedRecords: WorkspaceResourceRecord[] = [];
+  const promotedResources: WorkspaceResourceRecord[] = [];
+  const seenResIds = new Set<string>();
+
+  if (args.resourceUris !== undefined || shouldIncludeBound) {
+    for (const rawCandidate of candidateUris) {
+      const trimmed = (rawCandidate || '').trim();
+      if (!trimmed) continue;
+      const byId = accessible.find((r) => r.id === trimmed || r.slug === trimmed);
+      const hit = byId ? { resource: byId } : resolveWorkspaceResourceByUri(trimmed, accessible);
+      if (!hit) {
+        const suggestions = suggestClosestResourceUris(trimmed, activePool);
+        warnings.push(
+          `Resource "${trimmed}" was not found and skipped.${
+            suggestions.length > 0 ? ` Closest available URIs: ${suggestions.join(', ')}.` : ''
+          }`
+        );
+        continue;
+      }
+      let targetRes = hit.resource;
+      if (targetRes.deprecated && !(existingKit?.resourceUris || []).includes(targetRes.uri)) {
+        warnings.push(
+          `Resource "${targetRes.uri}" ("${targetRes.name}") is deprecated and skipped.`
+        );
+        continue;
+      }
+      if (seenResIds.has(targetRes.id)) continue;
+      seenResIds.add(targetRes.id);
+
+      // Promote L1 project-temp resources to L2 workspace shared so the Brand Kit works across all workspace projects
+      if (targetRes.projectId) {
+        try {
+          const promoted = await updateWorkspaceResource({
+            id: targetRes.id,
+            workspaceId,
+            promoteToWorkspace: true,
+            actor: actorCtx,
+          });
+          targetRes = promoted;
+          promotedResources.push(promoted);
+        } catch {
+          // Keep as-is if promotion fails
+        }
+      }
+      resolvedUris.push(targetRes.uri);
+      resolvedRecords.push(targetRes);
+    }
+  } else if (existingKit) {
+    resolvedUris.push(...existingKit.resourceUris);
+  }
+
+  // 5. Persist Workspace Brand Kit
+  const isUpdate = Boolean(existingKit);
+  let savedKit: WorkspaceBrandKitRecord;
+  try {
+    savedKit = await upsertWorkspaceBrandKit({
+      ...(existingKit ? { id: existingKit.id } : {}),
+      workspaceId,
+      name: cleanName,
+      ...(args.slugHint?.trim() ? { slugHint: args.slugHint.trim() } : {}),
+      ...(args.description !== undefined ? { description: args.description } : {}),
+      ...(resolvedDsSlug !== undefined ? { designSystemSlug: resolvedDsSlug } : {}),
+      resourceUris: resolvedUris,
+      ...(args.tags ? { tags: args.tags } : {}),
+      ...(effectiveIsDefault !== undefined ? { isDefault: effectiveIsDefault } : {}),
+      ...(effectiveOfficialLocked !== undefined
+        ? { officialLocked: effectiveOfficialLocked }
+        : {}),
+      actor: actorCtx,
+    });
+  } catch (err) {
+    if (err instanceof ResourceActionError) {
+      return { ok: false, code: err.code, error: err.message };
+    }
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+
+  // 6. Synchronously update caller in-memory pools & mount onto active project when bindToProject !== false
+  onBrandKitSaved?.(savedKit, isUpdate, promotedResources);
+
+  const promotedById = new Map(promotedResources.map((r) => [r.id, r]));
+  const nextResourcesPool = poolResources.map((r) => promotedById.get(r.id) || r);
+  for (const pr of promotedResources) {
+    if (!nextResourcesPool.some((r) => r.id === pr.id)) {
+      nextResourcesPool.unshift(pr);
+    }
+  }
+  const nextBrandKitsPool = [
+    savedKit,
+    ...poolBrandKits
+      .filter((k) => k.id !== savedKit.id)
+      .map((k) => (savedKit.isDefault ? { ...k, isDefault: false } : k)),
+  ];
+
+  const shouldBind = args.bindToProject !== false;
+  let mountedResourceContracts: string | undefined;
+  if (shouldBind) {
+    const bindRes = executeBindProjectResourcesTool({
+      args: {
+        brandKitId: savedKit.id,
+        applyBrandKitDesignSystem: true,
+      },
+      project,
+      resources: nextResourcesPool,
+      brandKits: nextBrandKitsPool,
+      stage,
+      resolveActiveDesignSystem,
+      onSwitchDesignSystemSlug,
+    });
+    if (bindRes.ok) {
+      mountedResourceContracts = bindRes.mountedResourceContracts;
+      if (bindRes.warnings?.length) {
+        warnings.push(...bindRes.warnings);
+      }
+    }
+    // Ensure latest SHA-256 locks for all bundled kit resources
+    for (const rec of resolvedRecords) {
+      project.resourceLock = {
+        ...(project.resourceLock || {}),
+        [rec.uri]: rec.sha256,
+      };
+    }
+  }
+
+  return {
+    ok: true,
+    action: isUpdate ? 'updated' : 'created',
+    brandKit: savedKit,
+    boundToProject: shouldBind,
+    boundResourceUris: [...(project.productGraph.boundResourceUris || [])],
+    ...(mountedResourceContracts ? { mountedResourceContracts } : {}),
+    ...(warnings.length > 0 ? { warnings } : {}),
+  };
 }

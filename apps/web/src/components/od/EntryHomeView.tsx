@@ -1038,8 +1038,11 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
   const [heroContextRefs, setHeroContextRefs] = useState<ContextChipRef[]>([]);
   const [heroAtOpen, setHeroAtOpen] = useState(false);
   const [heroAtSearch, setHeroAtSearch] = useState('');
+  const [heroAtActiveIndex, setHeroAtActiveIndex] = useState(0);
   const heroInlineAtTriggeredRef = useRef(false);
   const heroComposerWrapRef = useRef<HTMLDivElement>(null);
+  const heroAtPopoverRef = useRef<HTMLDivElement>(null);
+  const heroAtTriggerRef = useRef<HTMLButtonElement>(null);
   const [heroImageError, setHeroImageError] = useState<string | null>(null);
   const placeholderIdxRef = useRef(0);
   const heroTextareaRef = useRef<HTMLTextAreaElement>(null);
@@ -1220,22 +1223,42 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
     }
   }, [canWriteProject]);
 
+  const closeHeroAtPopover = useCallback(() => {
+    heroInlineAtTriggeredRef.current = false;
+    setHeroAtOpen(false);
+    setHeroAtSearch('');
+    setHeroAtActiveIndex(0);
+  }, []);
+
   useEffect(() => {
     if (!heroAtOpen || typeof document === 'undefined') return;
-    const handlePointerDown = (ev: MouseEvent) => {
-      if (
-        heroComposerWrapRef.current &&
-        ev.target instanceof Node &&
-        !heroComposerWrapRef.current.contains(ev.target)
-      ) {
-        heroInlineAtTriggeredRef.current = false;
-        setHeroAtOpen(false);
-        setHeroAtSearch('');
+    const handlePointerDown = (ev: MouseEvent | PointerEvent) => {
+      const target = ev.target instanceof Node ? ev.target : null;
+      if (!target) return;
+      const insidePopover = Boolean(heroAtPopoverRef.current?.contains(target));
+      const insideTrigger = Boolean(heroAtTriggerRef.current?.contains(target));
+      const insideInlineTextarea = Boolean(
+        heroInlineAtTriggeredRef.current && heroTextareaRef.current?.contains(target)
+      );
+      if (!insidePopover && !insideTrigger && !insideInlineTextarea) {
+        closeHeroAtPopover();
       }
     };
+    const handleKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        closeHeroAtPopover();
+        heroTextareaRef.current?.focus();
+      }
+    };
+    document.addEventListener('pointerdown', handlePointerDown);
     document.addEventListener('mousedown', handlePointerDown);
-    return () => document.removeEventListener('mousedown', handlePointerDown);
-  }, [heroAtOpen]);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('mousedown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [heroAtOpen, closeHeroAtPopover]);
 
   useEffect(() => {
     if (!canDeleteProject) {
@@ -1492,10 +1515,144 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
       heroInlineAtTriggeredRef.current = false;
       setHeroAtSearch('');
       setHeroAtOpen(false);
+      setHeroAtActiveIndex(0);
       heroTextareaRef.current?.focus();
     },
     [brandKits, effectiveDsLocked, setSelectedDs]
   );
+
+  const heroAtPopoverModel = useMemo(() => {
+    if (!heroAtOpen) {
+      return {
+        matchedKits: [] as typeof brandKits,
+        matchedResources: [] as typeof workspaceResources,
+        matchedDsList: [] as typeof designSystems,
+        flatOptions: [] as Array<{ key: string; ref: Omit<ContextChipRef, 'id'> }>,
+      };
+    }
+    const q = heroAtSearch.trim().toLowerCase();
+    const matchesQ = (haystack: string) => !q || haystack.toLowerCase().includes(q);
+    const matchedKits = brandKits
+      .filter(
+        (kit) =>
+          !kit.deprecated &&
+          matchesQ(
+            `${kit.name} ${kit.slug} ${kit.description || ''} ${kit.designSystemSlug || ''} brand kit 品牌套装`
+          )
+      )
+      .slice(0, 6);
+    const matchedResources = workspaceResources
+      .filter(
+        (res) =>
+          !res.deprecated &&
+          !res.projectId &&
+          matchesQ(
+            `${res.name} ${res.slug} ${res.uri} ${res.kind} ${getResourceKindLabel(res.kind, locale)} ${summarizeResourceTechSpecs(res, locale)}`
+          )
+      )
+      .slice(0, q ? 16 : 10);
+    const matchedDsList = q
+      ? designSystems
+          .filter((ds) => !ds.deprecated && matchesDesignSystemCatalogSearch(ds, q))
+          .slice(0, 4)
+      : [];
+
+    const flatOptions: Array<{ key: string; ref: Omit<ContextChipRef, 'id'> }> = [];
+    for (const kit of matchedKits) {
+      flatOptions.push({
+        key: `kit:${kit.id}`,
+        ref: { kind: 'brand-kit', label: kit.name, value: kit.id },
+      });
+    }
+    for (const res of matchedResources) {
+      flatOptions.push({
+        key: `res:${res.id}`,
+        ref: {
+          kind: 'resource',
+          label: res.name,
+          value: res.uri,
+          resourceKind: res.kind,
+        },
+      });
+    }
+    for (const ds of matchedDsList) {
+      flatOptions.push({
+        key: `ds:${ds.slug}`,
+        ref: {
+          kind: 'design-system',
+          label: formatDesignSystemDocLabel(ds.slug, [ds], 'DESIGN.md', '/', locale),
+          value: ds.slug,
+        },
+      });
+    }
+    return {
+      matchedKits,
+      matchedResources,
+      matchedDsList,
+      flatOptions,
+    };
+  }, [heroAtOpen, heroAtSearch, brandKits, workspaceResources, designSystems, locale]);
+
+  const safeHeroAtActiveIndex =
+    heroAtPopoverModel.flatOptions.length === 0
+      ? -1
+      : Math.min(heroAtActiveIndex, heroAtPopoverModel.flatOptions.length - 1);
+
+  useEffect(() => {
+    if (!heroAtOpen || safeHeroAtActiveIndex < 0 || !heroAtPopoverRef.current) return;
+    const activeEl = heroAtPopoverRef.current.querySelector<HTMLElement>(
+      `[data-at-option-index="${safeHeroAtActiveIndex}"]`
+    );
+    activeEl?.scrollIntoView?.({ block: 'nearest' });
+  }, [heroAtOpen, safeHeroAtActiveIndex]);
+
+  const handleHeroAtPopoverKeyDown = (
+    e: React.KeyboardEvent<HTMLTextAreaElement | HTMLInputElement>,
+    source: 'textarea' | 'search'
+  ): boolean => {
+    if (!heroAtOpen) return false;
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return true;
+    const total = heroAtPopoverModel.flatOptions.length;
+
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      closeHeroAtPopover();
+      heroTextareaRef.current?.focus();
+      return true;
+    }
+    if (e.key === 'ArrowDown' && total > 0) {
+      e.preventDefault();
+      setHeroAtActiveIndex((prev) => ((Math.min(prev, total - 1) + 1) % total));
+      return true;
+    }
+    if (e.key === 'ArrowUp' && total > 0) {
+      e.preventDefault();
+      setHeroAtActiveIndex((prev) => ((Math.min(prev, total - 1) - 1 + total) % total));
+      return true;
+    }
+    if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey) {
+      if (total > 0) {
+        e.preventDefault();
+        const chosen =
+          heroAtPopoverModel.flatOptions[
+            safeHeroAtActiveIndex >= 0 ? safeHeroAtActiveIndex : 0
+          ];
+        if (chosen) {
+          addHeroContextRef(chosen.ref);
+        }
+        return true;
+      }
+      if (source === 'search') {
+        e.preventDefault();
+        return true;
+      }
+      if (e.key === 'Enter') {
+        closeHeroAtPopover();
+      }
+    }
+    return false;
+  };
 
   const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
@@ -1950,11 +2107,10 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
                     if (atMatch) {
                       heroInlineAtTriggeredRef.current = true;
                       setHeroAtSearch(atMatch[1] || '');
+                      setHeroAtActiveIndex(0);
                       setHeroAtOpen(true);
                     } else if (heroInlineAtTriggeredRef.current) {
-                      heroInlineAtTriggeredRef.current = false;
-                      setHeroAtSearch('');
-                      setHeroAtOpen(false);
+                      closeHeroAtPopover();
                     }
                   }}
                   onPaste={(e) => {
@@ -1975,73 +2131,8 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
                   }}
                   onKeyDown={(e) => {
                     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                    if (e.key === 'Escape' && heroAtOpen) {
-                      e.preventDefault();
-                      heroInlineAtTriggeredRef.current = false;
-                      setHeroAtSearch('');
-                      setHeroAtOpen(false);
-                      return;
-                    }
+                    if (handleHeroAtPopoverKeyDown(e, 'textarea')) return;
                     if (e.key === 'Enter' && !e.shiftKey) {
-                      if (heroAtOpen && (heroInlineAtTriggeredRef.current || heroAtSearch.trim())) {
-                        const q = heroAtSearch.trim().toLowerCase();
-                        const matchesQ = (haystack: string) =>
-                          !q || haystack.toLowerCase().includes(q);
-                        const topKit = brandKits.find(
-                          (kit) =>
-                            !kit.deprecated &&
-                            matchesQ(
-                              `${kit.name} ${kit.slug} ${kit.description || ''} ${kit.designSystemSlug || ''} brand kit 品牌套装`
-                            )
-                        );
-                        if (topKit) {
-                          e.preventDefault();
-                          addHeroContextRef({
-                            kind: 'brand-kit',
-                            label: topKit.name,
-                            value: topKit.id,
-                          });
-                          return;
-                        }
-                        const topRes = workspaceResources.find(
-                          (res) =>
-                            !res.deprecated &&
-                            !res.projectId &&
-                            matchesQ(
-                              `${res.name} ${res.slug} ${res.uri} ${res.kind} ${getResourceKindLabel(res.kind, locale)} ${summarizeResourceTechSpecs(res, locale)}`
-                            )
-                        );
-                        if (topRes) {
-                          e.preventDefault();
-                          addHeroContextRef({
-                            kind: 'resource',
-                            label: topRes.name,
-                            value: topRes.uri,
-                            resourceKind: topRes.kind,
-                          });
-                          return;
-                        }
-                        const topDs = q
-                          ? designSystems.find(
-                              (ds) => !ds.deprecated && matchesDesignSystemCatalogSearch(ds, q)
-                            )
-                          : undefined;
-                        if (topDs) {
-                          e.preventDefault();
-                          addHeroContextRef({
-                            kind: 'design-system',
-                            label: formatDesignSystemDocLabel(
-                              topDs.slug,
-                              [topDs],
-                              'DESIGN.md',
-                              '/',
-                              locale
-                            ),
-                            value: topDs.slug,
-                          });
-                          return;
-                        }
-                      }
                       e.preventDefault();
                       void handleSubmit();
                     }
@@ -2088,12 +2179,14 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
                     </button>
 
                     <button
+                      ref={heroAtTriggerRef}
                       type="button"
                       disabled={!canWriteProject}
                       data-hidesign-hero-at-trigger="true"
                       onClick={() => {
                         if (!canWriteProject) return;
                         heroInlineAtTriggeredRef.current = false;
+                        setHeroAtActiveIndex(0);
                         setHeroAtOpen((prev) => {
                           if (prev) setHeroAtSearch('');
                           return !prev;
@@ -2284,7 +2377,9 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
 
               {canWriteProject && heroAtOpen && (
                 <div
+                  ref={heroAtPopoverRef}
                   data-hero-at-popover="true"
+                  role="listbox"
                   className="thin-scroll absolute top-full left-0 z-40 mt-1.5 max-h-[290px] w-84 max-w-full overflow-y-auto rounded-[11px] border border-black/[0.1] bg-white p-1.5 text-[12px] shadow-[0_12px_32px_rgba(20,20,19,0.12)]"
                 >
                   <div className="flex items-center justify-between px-2 py-1 text-[10.5px] font-medium text-[#8e8d87]">
@@ -2297,14 +2392,23 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
                         type="text"
                         data-hero-at-search="true"
                         value={heroAtSearch}
-                        onChange={(e) => setHeroAtSearch(e.target.value)}
+                        onChange={(e) => {
+                          setHeroAtSearch(e.target.value);
+                          setHeroAtActiveIndex(0);
+                        }}
+                        onKeyDown={(e) => {
+                          handleHeroAtPopoverKeyDown(e, 'search');
+                        }}
                         placeholder="搜索品牌套装、字体、Logo、图标包、数据集或设计规范..."
                         className="h-7 w-full rounded-[5px] border border-black/[0.1] bg-[#fafaf9] pr-6 pl-6.5 text-[11.5px] text-[#141413] outline-none placeholder:text-[#9b9991] focus:border-[#141413] focus:bg-white"
                       />
                       {heroAtSearch && (
                         <button
                           type="button"
-                          onClick={() => setHeroAtSearch('')}
+                          onClick={() => {
+                            setHeroAtSearch('');
+                            setHeroAtActiveIndex(0);
+                          }}
                           aria-label="清空引用搜索"
                           className="absolute top-1/2 right-1.5 grid h-4 w-4 -translate-y-1/2 place-items-center rounded text-[#8e8d87] hover:text-[#141413]"
                         >
@@ -2314,45 +2418,25 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
                     </div>
                   </div>
                   {(() => {
-                    const q = heroAtSearch.trim().toLowerCase();
-                    const matchesQ = (haystack: string) =>
-                      !q || haystack.toLowerCase().includes(q);
-                    const matchedKits = brandKits
-                      .filter(
-                        (kit) =>
-                          !kit.deprecated &&
-                          matchesQ(
-                            `${kit.name} ${kit.slug} ${kit.description || ''} ${kit.designSystemSlug || ''} brand kit 品牌套装`
-                          )
-                      )
-                      .slice(0, 6);
-                    const matchedResources = workspaceResources
-                      .filter(
-                        (res) =>
-                          !res.deprecated &&
-                          !res.projectId &&
-                          matchesQ(
-                            `${res.name} ${res.slug} ${res.uri} ${res.kind} ${getResourceKindLabel(res.kind, locale)} ${summarizeResourceTechSpecs(res, locale)}`
-                          )
-                      )
-                      .slice(0, q ? 16 : 10);
-                    const matchedDsList = q
-                      ? designSystems
-                          .filter(
-                            (ds) => !ds.deprecated && matchesDesignSystemCatalogSearch(ds, q)
-                          )
-                          .slice(0, 4)
-                      : [];
-                    const totalCount =
-                      matchedKits.length + matchedResources.length + matchedDsList.length;
+                    const { matchedKits, matchedResources, matchedDsList, flatOptions } =
+                      heroAtPopoverModel;
 
-                    if (totalCount === 0) {
+                    if (flatOptions.length === 0) {
                       return (
                         <div className="px-2 py-4 text-center text-[11.5px] text-[#8e8d87]">
                           未找到匹配的品牌套装或设计资源
                         </div>
                       );
                     }
+
+                    let optionCursor = 0;
+                    const nextIdx = () => optionCursor++;
+                    const itemClass = (idx: number) =>
+                      `flex w-full items-center gap-2 rounded-[5px] px-2 py-1.5 text-left text-[#141413] ${
+                        idx === safeHeroAtActiveIndex
+                          ? 'bg-[#f4f3ef] ring-1 ring-inset ring-black/[0.08]'
+                          : 'hover:bg-[#f4f4f2]'
+                      }`;
 
                     return (
                       <>
@@ -2361,74 +2445,98 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
                             <div className="px-2 py-0.5 text-[10px] font-medium text-[#8e8d87]">
                               品牌套装
                             </div>
-                            {matchedKits.map((kit) => (
-                              <button
-                                key={kit.id}
-                                type="button"
-                                data-hero-at-brand-kit={kit.id}
-                                onClick={() =>
-                                  addHeroContextRef({
-                                    kind: 'brand-kit',
-                                    label: kit.name,
-                                    value: kit.id,
-                                  })
-                                }
-                                className="flex w-full items-center gap-2 rounded-[5px] px-2 py-1.5 text-left text-[#141413] hover:bg-[#f4f4f2]"
-                              >
-                                <Layers className="h-3.5 w-3.5 shrink-0 text-[#666560]" />
-                                <span className="truncate text-[11.5px] font-medium">
-                                  <RawText>{kit.name}</RawText>
-                                </span>
-                                {kit.officialLocked && (
-                                  <Lock className="h-2.5 w-2.5 shrink-0 text-[#68665f]" />
-                                )}
-                                <span className="ml-auto shrink-0 whitespace-nowrap rounded bg-[#141413]/[0.07] px-1 py-0.5 text-[9.5px] font-medium text-[#3d3d3a]">
-                                  品牌套装
-                                </span>
-                              </button>
-                            ))}
+                            {matchedKits.map((kit) => {
+                              const idx = nextIdx();
+                              return (
+                                <button
+                                  key={kit.id}
+                                  type="button"
+                                  role="option"
+                                  aria-selected={idx === safeHeroAtActiveIndex}
+                                  data-at-option-index={idx}
+                                  data-at-active={
+                                    idx === safeHeroAtActiveIndex ? 'true' : undefined
+                                  }
+                                  data-hero-at-brand-kit={kit.id}
+                                  onMouseEnter={() => setHeroAtActiveIndex(idx)}
+                                  onClick={() =>
+                                    addHeroContextRef({
+                                      kind: 'brand-kit',
+                                      label: kit.name,
+                                      value: kit.id,
+                                    })
+                                  }
+                                  className={itemClass(idx)}
+                                >
+                                  <Layers className="h-3.5 w-3.5 shrink-0 text-[#666560]" />
+                                  <span className="truncate text-[11.5px] font-medium">
+                                    <RawText>{kit.name}</RawText>
+                                  </span>
+                                  {kit.officialLocked && (
+                                    <Lock className="h-2.5 w-2.5 shrink-0 text-[#68665f]" />
+                                  )}
+                                  <span className="ml-auto shrink-0 whitespace-nowrap rounded bg-[#141413]/[0.07] px-1 py-0.5 text-[9.5px] font-medium text-[#3d3d3a]">
+                                    品牌套装
+                                  </span>
+                                </button>
+                              );
+                            })}
                           </div>
                         )}
 
                         {matchedResources.length > 0 && (
-                          <div className={matchedKits.length > 0 ? 'mt-1 border-t border-black/[0.06] pt-1' : ''}>
+                          <div
+                            className={
+                              matchedKits.length > 0 ? 'mt-1 border-t border-black/[0.06] pt-1' : ''
+                            }
+                          >
                             <div className="px-2 py-0.5 text-[10px] font-medium text-[#8e8d87]">
                               设计资源
                             </div>
-                            {matchedResources.map((res) => (
-                              <button
-                                key={res.id}
-                                type="button"
-                                data-hero-at-resource={res.uri}
-                                onClick={() =>
-                                  addHeroContextRef({
-                                    kind: 'resource',
-                                    label: res.name,
-                                    value: res.uri,
-                                    resourceKind: res.kind,
-                                  })
-                                }
-                                className="flex w-full items-center gap-2 rounded-[5px] px-2 py-1.5 text-left text-[#141413] hover:bg-[#f4f4f2]"
-                              >
-                                <Package className="h-3.5 w-3.5 shrink-0 text-[#666560]" />
-                                <div className="min-w-0 flex-1">
-                                  <div className="flex items-center gap-1">
-                                    <span className="truncate text-[11.5px] font-medium">
-                                      <RawText>{res.name}</RawText>
-                                    </span>
-                                    {res.officialLocked && (
-                                      <Lock className="h-2.5 w-2.5 shrink-0 text-[#68665f]" />
-                                    )}
+                            {matchedResources.map((res) => {
+                              const idx = nextIdx();
+                              return (
+                                <button
+                                  key={res.id}
+                                  type="button"
+                                  role="option"
+                                  aria-selected={idx === safeHeroAtActiveIndex}
+                                  data-at-option-index={idx}
+                                  data-at-active={
+                                    idx === safeHeroAtActiveIndex ? 'true' : undefined
+                                  }
+                                  data-hero-at-resource={res.uri}
+                                  onMouseEnter={() => setHeroAtActiveIndex(idx)}
+                                  onClick={() =>
+                                    addHeroContextRef({
+                                      kind: 'resource',
+                                      label: res.name,
+                                      value: res.uri,
+                                      resourceKind: res.kind,
+                                    })
+                                  }
+                                  className={itemClass(idx)}
+                                >
+                                  <Package className="h-3.5 w-3.5 shrink-0 text-[#666560]" />
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-center gap-1">
+                                      <span className="truncate text-[11.5px] font-medium">
+                                        <RawText>{res.name}</RawText>
+                                      </span>
+                                      {res.officialLocked && (
+                                        <Lock className="h-2.5 w-2.5 shrink-0 text-[#68665f]" />
+                                      )}
+                                    </div>
+                                    <div className="truncate font-mono text-[10px] text-[#8e8d87]">
+                                      <RawText>{res.uri}</RawText>
+                                    </div>
                                   </div>
-                                  <div className="truncate font-mono text-[10px] text-[#8e8d87]">
-                                    <RawText>{res.uri}</RawText>
-                                  </div>
-                                </div>
-                                <span className="ml-auto shrink-0 whitespace-nowrap rounded bg-black/[0.05] px-1 py-0.5 text-[9.5px] text-[#575652]">
-                                  {getResourceKindLabel(res.kind, locale)}
-                                </span>
-                              </button>
-                            ))}
+                                  <span className="ml-auto shrink-0 whitespace-nowrap rounded bg-black/[0.05] px-1 py-0.5 text-[9.5px] text-[#575652]">
+                                    {getResourceKindLabel(res.kind, locale)}
+                                  </span>
+                                </button>
+                              );
+                            })}
                           </div>
                         )}
 
@@ -2440,35 +2548,47 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
                                 : ''
                             }
                           >
-                            {matchedDsList.map((ds) => (
-                              <button
-                                key={`ds-${ds.slug}`}
-                                type="button"
-                                data-hero-at-ds={ds.slug}
-                                onClick={() =>
-                                  addHeroContextRef({
-                                    kind: 'design-system',
-                                    label: formatDesignSystemDocLabel(
-                                      ds.slug,
-                                      [ds],
-                                      'DESIGN.md',
-                                      '/',
-                                      locale
-                                    ),
-                                    value: ds.slug,
-                                  })
-                                }
-                                className="flex w-full items-center gap-2 rounded-[5px] px-2 py-1.5 text-left text-[#141413] hover:bg-[#f4f4f2]"
-                              >
-                                <SwatchBook className="h-3.5 w-3.5 shrink-0 text-[#666560]" />
-                                <span className="truncate text-[11.5px] font-medium">
-                                  <RawText>{formatDesignSystemFullName(ds.slug, [ds], locale)}</RawText>
-                                </span>
-                                <span className="ml-auto shrink-0 whitespace-nowrap rounded bg-black/[0.04] px-1 py-0.5 text-[9.5px] text-[#8e8d87]">
-                                  设计规范
-                                </span>
-                              </button>
-                            ))}
+                            {matchedDsList.map((ds) => {
+                              const idx = nextIdx();
+                              return (
+                                <button
+                                  key={`ds-${ds.slug}`}
+                                  type="button"
+                                  role="option"
+                                  aria-selected={idx === safeHeroAtActiveIndex}
+                                  data-at-option-index={idx}
+                                  data-at-active={
+                                    idx === safeHeroAtActiveIndex ? 'true' : undefined
+                                  }
+                                  data-hero-at-ds={ds.slug}
+                                  onMouseEnter={() => setHeroAtActiveIndex(idx)}
+                                  onClick={() =>
+                                    addHeroContextRef({
+                                      kind: 'design-system',
+                                      label: formatDesignSystemDocLabel(
+                                        ds.slug,
+                                        [ds],
+                                        'DESIGN.md',
+                                        '/',
+                                        locale
+                                      ),
+                                      value: ds.slug,
+                                    })
+                                  }
+                                  className={itemClass(idx)}
+                                >
+                                  <SwatchBook className="h-3.5 w-3.5 shrink-0 text-[#666560]" />
+                                  <span className="truncate text-[11.5px] font-medium">
+                                    <RawText>
+                                      {formatDesignSystemFullName(ds.slug, [ds], locale)}
+                                    </RawText>
+                                  </span>
+                                  <span className="ml-auto shrink-0 whitespace-nowrap rounded bg-black/[0.04] px-1 py-0.5 text-[9.5px] text-[#8e8d87]">
+                                    设计规范
+                                  </span>
+                                </button>
+                              );
+                            })}
                           </div>
                         )}
                       </>

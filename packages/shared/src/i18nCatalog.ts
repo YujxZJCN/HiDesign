@@ -3645,4 +3645,12 @@ export const ZH_TO_EN_EXACT: Readonly<Record<string, string>> = {
   '搜索品牌套装、字体、Logo、图标包、数据集或设计规范...':
     'Search Brand Kits, fonts, logos, icon packs, datasets, or design systems...',
   '未找到匹配的品牌套装或设计资源': 'No matching Brand Kits or design resources found',
+  '正在沉淀并保存设计资源...': 'Saving resource to Workspace Library...',
+  '正在组装并保存品牌套装...': 'Saving Workspace Brand Kit...',
+  '请将我引用的品牌套装与设计资源挂载并应用到当前阶段产物中':
+    'Please mount and apply my referenced Brand Kit and design resources to the current stage.',
+  '请结合我引用的上下文审视并优化当前阶段设计':
+    'Please review and refine the current stage design based on my referenced context.',
+  '当前个人访问令牌需要具备写入（write）权限方可推送设计资源。':
+    'PAT requires "write" scope to push workspace design resources.',
 };

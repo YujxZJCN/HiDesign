@@ -2023,7 +2023,7 @@ const PURE_QA_PROMPT_RE =
   /^(?:为什么|为何|怎么理解|解释(?:一下)?|分析(?:一下)?|总结(?:一下)?|介绍(?:一下)?|请问|什么是|有哪些区别|对比一下|what\b|why\b|how\s+does\b|explain\b|summarize\b|tell\s+me\s+about\b)/i;
 
 const MUTATION_INTENT_IN_QA_RE =
-  /(?:修改|改成|改为|调整|生成|重写|绘制|添加|新增|删除|移除|修复|优化|同步|走查|审查|规整|替换|挂载|绑定|切换|提炼|导入|write_html|patch_html|patch_sketch|generate_wireframe|run_design_review|bind_project_resources|create_design_system|\b(?:change|update|modify|edit|create|generate|build|add|remove|delete|fix|refactor|sync|review|audit|patch|bind|mount|switch|extract|apply)\b)/i;
+  /(?:修改|改成|改为|调整|生成|重写|绘制|添加|新增|删除|移除|修复|优化|同步|走查|审查|规整|替换|挂载|绑定|切换|提炼|导入|沉淀|入库|存入|保存|归档|封装|打包.*套装|打包成|组装|收纳|write_html|patch_html|patch_sketch|generate_wireframe|run_design_review|bind_project_resources|create_design_system|save_workspace_resource|save_brand_kit|\b(?:change|update|modify|edit|create|generate|build|add|remove|delete|fix|refactor|sync|review|audit|patch|bind|mount|switch|extract|apply|precipitate|save|persist|store|archive|package|assemble)\b)/i;
 
 export function isPureConversationalQaPrompt(prompt: string): boolean {
   const trimmed = (prompt || '').trim();

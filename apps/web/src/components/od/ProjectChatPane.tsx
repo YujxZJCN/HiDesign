@@ -1164,6 +1164,7 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
   const [dsSearch, setDsSearch] = useState('');
   const [atOpen, setAtOpen] = useState(false);
   const [atSearch, setAtSearch] = useState('');
+  const [atActiveIndex, setAtActiveIndex] = useState(0);
   const inlineAtTriggeredRef = useRef(false);
   const [modelOpen, setModelOpen] = useState(false);
   const [stageFilter, setStageFilter] = useState<'all' | 'current'>('all');
@@ -1196,6 +1197,9 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
     rafId: 0,
   });
   const composerRef = useRef<HTMLDivElement>(null);
+  const atPopoverRef = useRef<HTMLDivElement>(null);
+  const atTriggerRef = useRef<HTMLButtonElement>(null);
+  const composerTextareaRef = useRef<HTMLTextAreaElement>(null);
   const headerRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -1608,34 +1612,64 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
     }
   }, [canWriteProject]);
 
-  // Dismiss inline popovers on Escape or outside pointerdown
+  const closeAtPopover = useCallback(() => {
+    inlineAtTriggeredRef.current = false;
+    setAtSearch('');
+    setAtOpen(false);
+    setAtActiveIndex(0);
+  }, []);
+
+  // Dismiss inline popovers on Escape, outside pointer/mouse click, or iframe focus transfer
   useEffect(() => {
     if (!dsOpen && !atOpen && !modelOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setDsOpen(false);
-        setAtOpen(false);
+        closeAtPopover();
         setModelOpen(false);
       }
     };
-    const onPointer = (e: PointerEvent) => {
-      const target = e.target as Node | null;
+    const dismissOutsideTarget = (target: Node | null) => {
       if (!target) return;
       if (dsOpen && headerRef.current && !headerRef.current.contains(target)) {
         setDsOpen(false);
       }
-      if ((atOpen || modelOpen) && composerRef.current && !composerRef.current.contains(target)) {
-        setAtOpen(false);
+      if (atOpen) {
+        const insideAtPopover = Boolean(atPopoverRef.current?.contains(target));
+        const insideAtTrigger = Boolean(atTriggerRef.current?.contains(target));
+        const insideInlineTextarea = Boolean(
+          inlineAtTriggeredRef.current && composerTextareaRef.current?.contains(target)
+        );
+        if (!insideAtPopover && !insideAtTrigger && !insideInlineTextarea) {
+          closeAtPopover();
+        }
+      }
+      if (modelOpen && composerRef.current && !composerRef.current.contains(target)) {
+        setModelOpen(false);
+      }
+    };
+    const onPointer = (e: PointerEvent | MouseEvent) => {
+      dismissOutsideTarget(e.target as Node | null);
+    };
+    const onWindowBlur = () => {
+      // Clicking inside a cross-document Stage 3 preview <iframe> blurs parent window without bubbling pointerdown
+      if (typeof document !== 'undefined' && document.activeElement?.tagName === 'IFRAME') {
+        setDsOpen(false);
+        closeAtPopover();
         setModelOpen(false);
       }
     };
     window.addEventListener('keydown', onKey);
     window.addEventListener('pointerdown', onPointer);
+    window.addEventListener('mousedown', onPointer);
+    window.addEventListener('blur', onWindowBlur);
     return () => {
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('pointerdown', onPointer);
+      window.removeEventListener('mousedown', onPointer);
+      window.removeEventListener('blur', onWindowBlur);
     };
-  }, [dsOpen, atOpen, modelOpen]);
+  }, [dsOpen, atOpen, modelOpen, closeAtPopover]);
 
   useEffect(() => {
     if (!dsOpen && dsSearch) {
@@ -1805,7 +1839,7 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
     }
   };
 
-  const addContextRef = (ref: Omit<ContextChipRef, 'id'>) => {
+  const addContextRef = useCallback((ref: Omit<ContextChipRef, 'id'>) => {
     setContextRefs((prev) => {
       if (prev.some((c) => c.kind === ref.kind && c.value === ref.value)) return prev;
       return [...prev, { ...ref, id: `ctx-${Date.now()}-${Math.random().toString(36).slice(2, 5)}` }];
@@ -1816,26 +1850,285 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
     inlineAtTriggeredRef.current = false;
     setAtSearch('');
     setAtOpen(false);
+    setAtActiveIndex(0);
+    composerTextareaRef.current?.focus();
+  }, []);
+
+  const atPopoverModel = useMemo(() => {
+    if (!atOpen) {
+      return {
+        allScreensLabel: '',
+        showAllScreens: false,
+        liveScreens: [] as typeof project.productGraph.screens,
+        currentDsDocLabel: '',
+        showCurrentDs: false,
+        extraMatchedDs: [] as typeof designSystems,
+        showSketch: false,
+        sketchLabel: '',
+        matchedKits: [] as typeof brandKits,
+        matchedResources: [] as typeof workspaceResources,
+        flatOptions: [] as Array<{ key: string; ref: Omit<ContextChipRef, 'id'> }>,
+      };
+    }
+    const q = atSearch.trim().toLowerCase();
+    const matchesQ = (haystack: string) => !q || haystack.toLowerCase().includes(q);
+    const liveScreens = (
+      isHydratingSummary
+        ? hasPrototypeFiles
+          ? project.productGraph.screens.filter((scr) => Boolean(scr.filePath))
+          : []
+        : project.productGraph.screens.filter(
+            (scr) => scr.filePath in (project.files || {})
+          )
+    ).filter((scr) => matchesQ(`${scr.title || ''} ${scr.filePath} screen 页面`));
+    const allScreensLabel = isEn
+      ? `All Screens (${project.productGraph.screens.length})`
+      : `全部页面（${project.productGraph.screens.length} 页）`;
+    const showAllScreens =
+      project.productGraph.screens.length >= 2 &&
+      matchesQ(`${allScreensLabel} all screens 全部页面`);
+    const currentDsDocLabel = formatDesignSystemDocLabel(
+      project.productGraph.designSystemSlug,
+      designSystems,
+      'DESIGN.md',
+      '/',
+      locale
+    );
+    const showCurrentDs = matchesQ(
+      `${currentDsDocLabel} ${project.productGraph.designSystemSlug} design.md 当前设计规范`
+    );
+    const extraMatchedDs = q
+      ? designSystems
+          .filter(
+            (ds) =>
+              ds.slug !== project.productGraph.designSystemSlug &&
+              !ds.deprecated &&
+              matchesDesignSystemCatalogSearch(ds, q)
+          )
+          .slice(0, 4)
+      : [];
+    const showSketch =
+      (sketchElementCount > 0 || Boolean(isHydratingSummary && project.hasSketchSummary)) &&
+      matchesQ('sketch wireframe 草图画布 线框');
+    const sketchLabel =
+      sketchElementCount > 0
+        ? isEn
+          ? `Sketch Canvas (${sketchElementCount} ${sketchElementCount === 1 ? 'element' : 'elements'})`
+          : `草图画布 (${sketchElementCount} 元素)`
+        : isEn
+          ? 'Sketch Canvas'
+          : '草图画布';
+    const matchedKits = brandKits
+      .filter(
+        (kit) =>
+          !kit.deprecated &&
+          matchesQ(
+            `${kit.name} ${kit.slug} ${kit.description || ''} ${kit.designSystemSlug || ''} brand kit 品牌套装`
+          )
+      )
+      .slice(0, 6);
+    const matchedResources = workspaceResources
+      .filter(
+        (res) =>
+          !res.deprecated &&
+          (!res.projectId || res.projectId === project.id) &&
+          matchesQ(
+            `${res.name} ${res.slug} ${res.uri} ${res.kind} ${getResourceKindLabel(res.kind, locale)} ${summarizeResourceTechSpecs(res, locale)}`
+          )
+      )
+      .slice(0, q ? 18 : 10);
+
+    const flatOptions: Array<{ key: string; ref: Omit<ContextChipRef, 'id'> }> = [];
+    if (showAllScreens) {
+      flatOptions.push({
+        key: 'file:*',
+        ref: { kind: 'file', label: allScreensLabel, value: '*' },
+      });
+    }
+    for (const scr of liveScreens) {
+      flatOptions.push({
+        key: `file:${scr.id}`,
+        ref: {
+          kind: 'file',
+          label: scr.title ? `${scr.title} (${scr.filePath})` : scr.filePath,
+          value: scr.filePath,
+        },
+      });
+    }
+    if (showCurrentDs) {
+      flatOptions.push({
+        key: `ds-cur:${project.productGraph.designSystemSlug}`,
+        ref: {
+          kind: 'design-system',
+          label: currentDsDocLabel,
+          value: project.productGraph.designSystemSlug,
+        },
+      });
+    }
+    for (const ds of extraMatchedDs) {
+      flatOptions.push({
+        key: `ds:${ds.slug}`,
+        ref: {
+          kind: 'design-system',
+          label: formatDesignSystemDocLabel(ds.slug, [ds], 'DESIGN.md', '/', locale),
+          value: ds.slug,
+        },
+      });
+    }
+    if (showSketch) {
+      flatOptions.push({
+        key: 'sketch:canvas',
+        ref: {
+          kind: 'sketch',
+          label: sketchLabel,
+          value: 'sketch.excalidraw.json',
+        },
+      });
+    }
+    for (const kit of matchedKits) {
+      flatOptions.push({
+        key: `kit:${kit.id}`,
+        ref: {
+          kind: 'brand-kit',
+          label: kit.name,
+          value: kit.id,
+        },
+      });
+    }
+    for (const res of matchedResources) {
+      flatOptions.push({
+        key: `res:${res.id}`,
+        ref: {
+          kind: 'resource',
+          label: res.name,
+          value: res.uri,
+          resourceKind: res.kind,
+        },
+      });
+    }
+
+    return {
+      allScreensLabel,
+      showAllScreens,
+      liveScreens,
+      currentDsDocLabel,
+      showCurrentDs,
+      extraMatchedDs,
+      showSketch,
+      sketchLabel,
+      matchedKits,
+      matchedResources,
+      flatOptions,
+    };
+  }, [
+    atOpen,
+    atSearch,
+    brandKits,
+    designSystems,
+    hasPrototypeFiles,
+    isEn,
+    isHydratingSummary,
+    locale,
+    project.files,
+    project.hasSketchSummary,
+    project.id,
+    project.productGraph.designSystemSlug,
+    project.productGraph.screens,
+    sketchElementCount,
+    workspaceResources,
+  ]);
+
+  const safeAtActiveIndex =
+    atPopoverModel.flatOptions.length === 0
+      ? -1
+      : Math.min(atActiveIndex, atPopoverModel.flatOptions.length - 1);
+
+  useEffect(() => {
+    if (!atOpen || safeAtActiveIndex < 0 || !atPopoverRef.current) return;
+    const activeEl = atPopoverRef.current.querySelector<HTMLElement>(
+      `[data-at-option-index="${safeAtActiveIndex}"]`
+    );
+    activeEl?.scrollIntoView?.({ block: 'nearest' });
+  }, [atOpen, safeAtActiveIndex]);
+
+  const handleAtPopoverKeyDown = (
+    e: React.KeyboardEvent<HTMLTextAreaElement | HTMLInputElement>,
+    source: 'textarea' | 'search'
+  ): boolean => {
+    if (!atOpen) return false;
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return true;
+    const total = atPopoverModel.flatOptions.length;
+
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      closeAtPopover();
+      composerTextareaRef.current?.focus();
+      return true;
+    }
+    if (e.key === 'ArrowDown' && total > 0) {
+      e.preventDefault();
+      setAtActiveIndex((prev) => ((Math.min(prev, total - 1) + 1) % total));
+      return true;
+    }
+    if (e.key === 'ArrowUp' && total > 0) {
+      e.preventDefault();
+      setAtActiveIndex((prev) => ((Math.min(prev, total - 1) - 1 + total) % total));
+      return true;
+    }
+    if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey) {
+      if (total > 0) {
+        e.preventDefault();
+        const chosen =
+          atPopoverModel.flatOptions[safeAtActiveIndex >= 0 ? safeAtActiveIndex : 0];
+        if (chosen) {
+          addContextRef(chosen.ref);
+        }
+        return true;
+      }
+      if (source === 'search') {
+        e.preventDefault();
+        return true;
+      }
+      if (e.key === 'Enter') {
+        closeAtPopover();
+      }
+    }
+    return false;
   };
 
   const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
     if (!canWriteProject) return;
     const trimmed = input.trim();
-    if (!trimmed && attachments.length === 0) return;
+    if (!trimmed && attachments.length === 0 && contextRefs.length === 0) return;
 
+    const hasResourceOrKitRef = contextRefs.some(
+      (r) => r.kind === 'brand-kit' || r.kind === 'resource'
+    );
     const payload = {
       prompt:
         trimmed ||
-        tx(
-          '请参考我上传的图片进行设计与修改',
-          'Please design and refine based on my uploaded reference image(s).'
-        ),
+        (attachments.length > 0
+          ? tx(
+              '请参考我上传的图片进行设计与修改',
+              'Please design and refine based on my uploaded reference image(s).'
+            )
+          : hasResourceOrKitRef
+            ? tx(
+                '请将我引用的品牌套装与设计资源挂载并应用到当前阶段产物中',
+                'Please mount and apply my referenced Brand Kit and design resources to the current stage.'
+              )
+            : tx(
+                '请结合我引用的上下文审视并优化当前阶段设计',
+                'Please review and refine the current stage design based on my referenced context.'
+              )),
       referenceImages: attachments.length > 0 ? [...attachments] : undefined,
       contextRefs: contextRefs.length > 0 ? [...contextRefs] : undefined,
       quotedContext: quotedContext || undefined,
     };
 
+    closeAtPopover();
     setInput('');
     setAttachments([]);
     setContextRefs([]);
@@ -2528,7 +2821,9 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
         {/* @Context Picker Popover (anchored directly above composer container) */}
         {canWriteProject && atOpen && (
           <div
+            ref={atPopoverRef}
             data-chat-at-popover="true"
+            role="listbox"
             className="thin-scroll absolute bottom-full left-3 mb-2 z-40 max-h-[min(320px,calc(100dvh-205px-var(--od-safe-top,0px)-var(--od-safe-bottom,0px)))] w-84 max-w-[calc(100%-24px)] overflow-y-auto rounded-[11px] border border-black/[0.1] bg-white p-1.5 text-[12px] shadow-[0_12px_32px_rgba(20,20,19,0.12)]"
           >
             <div className="flex items-center justify-between px-2 py-1 text-[10.5px] font-medium text-[#8e8d87]">
@@ -2544,14 +2839,23 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
                   type="text"
                   data-chat-at-search="true"
                   value={atSearch}
-                  onChange={(e) => setAtSearch(e.target.value)}
+                  onChange={(e) => {
+                    setAtSearch(e.target.value);
+                    setAtActiveIndex(0);
+                  }}
+                  onKeyDown={(e) => {
+                    handleAtPopoverKeyDown(e, 'search');
+                  }}
                   placeholder="搜索页面、套装、字体、图标、数据集、技能..."
                   className="h-7 w-full rounded-[5px] border border-black/[0.1] bg-[#fafaf9] pr-6 pl-6.5 text-[11.5px] text-[#141413] outline-none placeholder:text-[#9b9991] focus:border-[#141413] focus:bg-white"
                 />
                 {atSearch && (
                   <button
                     type="button"
-                    onClick={() => setAtSearch('')}
+                    onClick={() => {
+                      setAtSearch('');
+                      setAtActiveIndex(0);
+                    }}
                     aria-label="清空引用搜索"
                     className="absolute top-1/2 right-1.5 grid h-4 w-4 -translate-y-1/2 place-items-center rounded text-[#8e8d87] hover:text-[#141413]"
                   >
@@ -2561,75 +2865,21 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
               </div>
             </div>
             {(() => {
-              const q = atSearch.trim().toLowerCase();
-              const matchesQ = (haystack: string) => !q || haystack.toLowerCase().includes(q);
-              const liveScreens = (
-                isHydratingSummary
-                  ? hasPrototypeFiles
-                    ? project.productGraph.screens.filter((scr) => Boolean(scr.filePath))
-                    : []
-                  : project.productGraph.screens.filter(
-                      (scr) => scr.filePath in (project.files || {})
-                    )
-              ).filter((scr) => matchesQ(`${scr.title || ''} ${scr.filePath} screen 页面`));
-              const allScreensLabel = isEn
-                ? `All Screens (${project.productGraph.screens.length})`
-                : `全部页面（${project.productGraph.screens.length} 页）`;
-              const showAllScreens =
-                project.productGraph.screens.length >= 2 &&
-                matchesQ(`${allScreensLabel} all screens 全部页面`);
-              const currentDsDocLabel = formatDesignSystemDocLabel(
-                project.productGraph.designSystemSlug,
-                designSystems,
-                'DESIGN.md',
-                '/',
-                locale
-              );
-              const showCurrentDs = matchesQ(
-                `${currentDsDocLabel} ${project.productGraph.designSystemSlug} design.md 当前设计规范`
-              );
-              const extraMatchedDs = q
-                ? designSystems
-                    .filter(
-                      (ds) =>
-                        ds.slug !== project.productGraph.designSystemSlug &&
-                        !ds.deprecated &&
-                        matchesDesignSystemCatalogSearch(ds, q)
-                    )
-                    .slice(0, 4)
-                : [];
-              const showSketch =
-                (sketchElementCount > 0 || Boolean(isHydratingSummary && project.hasSketchSummary)) &&
-                matchesQ('sketch wireframe 草图画布 线框');
-              const matchedKits = brandKits
-                .filter(
-                  (kit) =>
-                    !kit.deprecated &&
-                    matchesQ(
-                      `${kit.name} ${kit.slug} ${kit.description || ''} ${kit.designSystemSlug} brand kit 品牌套装`
-                    )
-                )
-                .slice(0, 6);
-              const matchedResources = workspaceResources
-                .filter(
-                  (res) =>
-                    !res.deprecated &&
-                    (!res.projectId || res.projectId === project.id) &&
-                    matchesQ(
-                      `${res.name} ${res.slug} ${res.uri} ${res.kind} ${getResourceKindLabel(res.kind, locale)} ${summarizeResourceTechSpecs(res, locale)}`
-                    )
-                )
-                .slice(0, q ? 18 : 10);
-              const totalCount =
-                (showAllScreens ? 1 : 0) +
-                liveScreens.length +
-                (showCurrentDs ? 1 : 0) +
-                extraMatchedDs.length +
-                (showSketch ? 1 : 0) +
-                matchedKits.length +
-                matchedResources.length;
+              const {
+                allScreensLabel,
+                showAllScreens,
+                liveScreens,
+                currentDsDocLabel,
+                showCurrentDs,
+                extraMatchedDs,
+                showSketch,
+                sketchLabel,
+                matchedKits,
+                matchedResources,
+                flatOptions,
+              } = atPopoverModel;
 
-              if (totalCount === 0) {
+              if (flatOptions.length === 0) {
                 return (
                   <div className="px-2 py-4 text-center text-[11.5px] text-[#8e8d87]">
                     未找到匹配的页面或设计资源
@@ -2637,28 +2887,46 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
                 );
               }
 
+              let optionCursor = 0;
+              const nextIdx = () => optionCursor++;
+              const itemClass = (idx: number, extra = '') =>
+                `${extra ? `${extra} ` : ''}flex w-full items-center gap-2 rounded-[5px] px-2 py-1.5 text-left text-[#141413] ${
+                  idx === safeAtActiveIndex
+                    ? 'bg-[#f4f3ef] ring-1 ring-inset ring-black/[0.08]'
+                    : 'hover:bg-[#f4f4f2]'
+                }`;
+
               return (
                 <>
-                  {showAllScreens && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        addContextRef({
-                          kind: 'file',
-                          label: allScreensLabel,
-                          value: '*',
-                        })
-                      }
-                      className="mb-0.5 flex w-full items-center gap-2 rounded-[5px] px-2 py-1.5 text-left text-[#141413] hover:bg-[#f4f4f2]"
-                    >
-                      <Layers className="h-3.5 w-3.5 shrink-0 text-[#666560]" />
-                      <span className="truncate font-medium">{allScreensLabel}</span>
-                      <span className="ml-auto shrink-0 whitespace-nowrap rounded bg-[#141413]/[0.07] px-1 py-0.5 text-[9.5px] font-medium text-[#3d3d3a]">
-                        {stage === 'prototype' ? '全站上下文' : '只读参考'}
-                      </span>
-                    </button>
-                  )}
+                  {showAllScreens && (() => {
+                    const idx = nextIdx();
+                    return (
+                      <button
+                        type="button"
+                        role="option"
+                        aria-selected={idx === safeAtActiveIndex}
+                        data-at-option-index={idx}
+                        data-at-active={idx === safeAtActiveIndex ? 'true' : undefined}
+                        onMouseEnter={() => setAtActiveIndex(idx)}
+                        onClick={() =>
+                          addContextRef({
+                            kind: 'file',
+                            label: allScreensLabel,
+                            value: '*',
+                          })
+                        }
+                        className={itemClass(idx, 'mb-0.5')}
+                      >
+                        <Layers className="h-3.5 w-3.5 shrink-0 text-[#666560]" />
+                        <span className="truncate font-medium">{allScreensLabel}</span>
+                        <span className="ml-auto shrink-0 whitespace-nowrap rounded bg-[#141413]/[0.07] px-1 py-0.5 text-[9.5px] font-medium text-[#3d3d3a]">
+                          {stage === 'prototype' ? '全站上下文' : '只读参考'}
+                        </span>
+                      </button>
+                    );
+                  })()}
                   {liveScreens.map((scr) => {
+                    const idx = nextIdx();
                     const roleBadge =
                       stage === 'prototype'
                         ? scr.filePath === activeFilePath
@@ -2669,6 +2937,12 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
                       <button
                         key={scr.id}
                         type="button"
+                        role="option"
+                        aria-selected={idx === safeAtActiveIndex}
+                        data-at-option-index={idx}
+                        data-at-active={idx === safeAtActiveIndex ? 'true' : undefined}
+                        data-at-screen={scr.filePath}
+                        onMouseEnter={() => setAtActiveIndex(idx)}
                         onClick={() =>
                           addContextRef({
                             kind: 'file',
@@ -2676,7 +2950,7 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
                             value: scr.filePath,
                           })
                         }
-                        className="flex w-full items-center gap-2 rounded-[5px] px-2 py-1.5 text-left text-[#141413] hover:bg-[#f4f4f2]"
+                        className={itemClass(idx)}
                       >
                         <FileCode2 className="h-3.5 w-3.5 shrink-0 text-[#666560]" />
                         <span className="truncate font-medium text-[11.5px]">
@@ -2697,119 +2971,139 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
                       </button>
                     );
                   })}
-                  {showCurrentDs && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        addContextRef({
-                          kind: 'design-system',
-                          label: currentDsDocLabel,
-                          value: project.productGraph.designSystemSlug,
-                        });
-                      }}
-                      className="flex w-full items-center gap-2 rounded-[5px] px-2 py-1.5 text-left text-[#141413] hover:bg-[#f4f4f2]"
-                    >
-                      <SwatchBook className="h-3.5 w-3.5 shrink-0 text-[#666560]" />
-                      <span className="truncate">当前设计规范 (DESIGN.md)</span>
-                      <span className="ml-auto shrink-0 whitespace-nowrap rounded bg-black/[0.04] px-1 py-0.5 text-[9.5px] text-[#8e8d87]">
-                        规范参考
-                      </span>
-                    </button>
-                  )}
-                  {extraMatchedDs.map((ds) => (
-                    <button
-                      key={`ds-${ds.slug}`}
-                      type="button"
-                      onClick={() =>
-                        addContextRef({
-                          kind: 'design-system',
-                          label: formatDesignSystemDocLabel(ds.slug, [ds], 'DESIGN.md', '/', locale),
-                          value: ds.slug,
-                        })
-                      }
-                      className="flex w-full items-center gap-2 rounded-[5px] px-2 py-1.5 text-left text-[#141413] hover:bg-[#f4f4f2]"
-                    >
-                      <SwatchBook className="h-3.5 w-3.5 shrink-0 text-[#666560]" />
-                      <span className="truncate font-medium text-[11.5px]">
-                        <RawText>{formatDesignSystemFullName(ds.slug, [ds], locale)}</RawText>
-                      </span>
-                      <span className="ml-auto shrink-0 whitespace-nowrap rounded bg-black/[0.04] px-1 py-0.5 text-[9.5px] text-[#8e8d87]">
-                        设计规范
-                      </span>
-                    </button>
-                  ))}
-                  {showSketch && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        addContextRef({
-                          kind: 'sketch',
-                          label:
-                            sketchElementCount > 0
-                              ? isEn
-                                ? `Sketch Canvas (${sketchElementCount} ${sketchElementCount === 1 ? 'element' : 'elements'})`
-                                : `草图画布 (${sketchElementCount} 元素)`
-                              : isEn
-                                ? 'Sketch Canvas'
-                                : '草图画布',
-                          value: 'sketch.excalidraw.json',
-                        })
-                      }
-                      className="flex w-full items-center gap-2 rounded-[5px] px-2 py-1.5 text-left text-[#141413] hover:bg-[#f4f4f2]"
-                    >
-                      <FileCode2 className="h-3.5 w-3.5 shrink-0 text-[#666560]" />
-                      <span className="truncate">
-                        {sketchElementCount > 0
-                          ? isEn
-                            ? `Sketch Canvas (${sketchElementCount} ${sketchElementCount === 1 ? 'element' : 'elements'})`
-                            : `草图画布 (${sketchElementCount} 元素)`
-                          : isEn
-                            ? 'Sketch Canvas'
-                            : '草图画布'}
-                      </span>
-                      <span
-                        className={`ml-auto shrink-0 whitespace-nowrap rounded px-1 py-0.5 text-[9.5px] ${
-                          stage === 'sketch'
-                            ? 'bg-[#141413]/[0.07] font-medium text-[#3d3d3a]'
-                            : 'bg-black/[0.04] text-[#8e8d87]'
-                        }`}
+                  {showCurrentDs && (() => {
+                    const idx = nextIdx();
+                    return (
+                      <button
+                        type="button"
+                        role="option"
+                        aria-selected={idx === safeAtActiveIndex}
+                        data-at-option-index={idx}
+                        data-at-active={idx === safeAtActiveIndex ? 'true' : undefined}
+                        data-at-ds={project.productGraph.designSystemSlug}
+                        onMouseEnter={() => setAtActiveIndex(idx)}
+                        onClick={() => {
+                          addContextRef({
+                            kind: 'design-system',
+                            label: currentDsDocLabel,
+                            value: project.productGraph.designSystemSlug,
+                          });
+                        }}
+                        className={itemClass(idx)}
                       >
-                        {stage === 'sketch' ? '当前可编辑' : '只读参考'}
-                      </span>
-                    </button>
-                  )}
+                        <SwatchBook className="h-3.5 w-3.5 shrink-0 text-[#666560]" />
+                        <span className="truncate">当前设计规范 (DESIGN.md)</span>
+                        <span className="ml-auto shrink-0 whitespace-nowrap rounded bg-black/[0.04] px-1 py-0.5 text-[9.5px] text-[#8e8d87]">
+                          规范参考
+                        </span>
+                      </button>
+                    );
+                  })()}
+                  {extraMatchedDs.map((ds) => {
+                    const idx = nextIdx();
+                    return (
+                      <button
+                        key={`ds-${ds.slug}`}
+                        type="button"
+                        role="option"
+                        aria-selected={idx === safeAtActiveIndex}
+                        data-at-option-index={idx}
+                        data-at-active={idx === safeAtActiveIndex ? 'true' : undefined}
+                        data-at-ds={ds.slug}
+                        onMouseEnter={() => setAtActiveIndex(idx)}
+                        onClick={() =>
+                          addContextRef({
+                            kind: 'design-system',
+                            label: formatDesignSystemDocLabel(ds.slug, [ds], 'DESIGN.md', '/', locale),
+                            value: ds.slug,
+                          })
+                        }
+                        className={itemClass(idx)}
+                      >
+                        <SwatchBook className="h-3.5 w-3.5 shrink-0 text-[#666560]" />
+                        <span className="truncate font-medium text-[11.5px]">
+                          <RawText>{formatDesignSystemFullName(ds.slug, [ds], locale)}</RawText>
+                        </span>
+                        <span className="ml-auto shrink-0 whitespace-nowrap rounded bg-black/[0.04] px-1 py-0.5 text-[9.5px] text-[#8e8d87]">
+                          设计规范
+                        </span>
+                      </button>
+                    );
+                  })}
+                  {showSketch && (() => {
+                    const idx = nextIdx();
+                    return (
+                      <button
+                        type="button"
+                        role="option"
+                        aria-selected={idx === safeAtActiveIndex}
+                        data-at-option-index={idx}
+                        data-at-active={idx === safeAtActiveIndex ? 'true' : undefined}
+                        data-at-sketch="true"
+                        onMouseEnter={() => setAtActiveIndex(idx)}
+                        onClick={() =>
+                          addContextRef({
+                            kind: 'sketch',
+                            label: sketchLabel,
+                            value: 'sketch.excalidraw.json',
+                          })
+                        }
+                        className={itemClass(idx)}
+                      >
+                        <FileCode2 className="h-3.5 w-3.5 shrink-0 text-[#666560]" />
+                        <span className="truncate">{sketchLabel}</span>
+                        <span
+                          className={`ml-auto shrink-0 whitespace-nowrap rounded px-1 py-0.5 text-[9.5px] ${
+                            stage === 'sketch'
+                              ? 'bg-[#141413]/[0.07] font-medium text-[#3d3d3a]'
+                              : 'bg-black/[0.04] text-[#8e8d87]'
+                          }`}
+                        >
+                          {stage === 'sketch' ? '当前可编辑' : '只读参考'}
+                        </span>
+                      </button>
+                    );
+                  })()}
 
                   {matchedKits.length > 0 && (
                     <div className="mt-1 border-t border-black/[0.06] pt-1">
                       <div className="px-2 py-0.5 text-[10px] font-medium text-[#8e8d87]">
                         品牌套装
                       </div>
-                      {matchedKits.map((kit) => (
-                        <button
-                          key={kit.id}
-                          type="button"
-                          data-at-brand-kit={kit.id}
-                          onClick={() =>
-                            addContextRef({
-                              kind: 'brand-kit',
-                              label: kit.name,
-                              value: kit.id,
-                            })
-                          }
-                          className="flex w-full items-center gap-2 rounded-[5px] px-2 py-1.5 text-left text-[#141413] hover:bg-[#f4f4f2]"
-                        >
-                          <Layers className="h-3.5 w-3.5 shrink-0 text-[#666560]" />
-                          <span className="truncate font-medium text-[11.5px]">
-                            <RawText>{kit.name}</RawText>
-                          </span>
-                          {kit.officialLocked && (
-                            <Lock className="h-2.5 w-2.5 shrink-0 text-[#68665f]" />
-                          )}
-                          <span className="ml-auto shrink-0 whitespace-nowrap rounded bg-[#141413]/[0.07] px-1 py-0.5 text-[9.5px] font-medium text-[#3d3d3a]">
-                            品牌套装
-                          </span>
-                        </button>
-                      ))}
+                      {matchedKits.map((kit) => {
+                        const idx = nextIdx();
+                        return (
+                          <button
+                            key={kit.id}
+                            type="button"
+                            role="option"
+                            aria-selected={idx === safeAtActiveIndex}
+                            data-at-option-index={idx}
+                            data-at-active={idx === safeAtActiveIndex ? 'true' : undefined}
+                            data-at-brand-kit={kit.id}
+                            onMouseEnter={() => setAtActiveIndex(idx)}
+                            onClick={() =>
+                              addContextRef({
+                                kind: 'brand-kit',
+                                label: kit.name,
+                                value: kit.id,
+                              })
+                            }
+                            className={itemClass(idx)}
+                          >
+                            <Layers className="h-3.5 w-3.5 shrink-0 text-[#666560]" />
+                            <span className="truncate font-medium text-[11.5px]">
+                              <RawText>{kit.name}</RawText>
+                            </span>
+                            {kit.officialLocked && (
+                              <Lock className="h-2.5 w-2.5 shrink-0 text-[#68665f]" />
+                            )}
+                            <span className="ml-auto shrink-0 whitespace-nowrap rounded bg-[#141413]/[0.07] px-1 py-0.5 text-[9.5px] font-medium text-[#3d3d3a]">
+                              品牌套装
+                            </span>
+                          </button>
+                        );
+                      })}
                     </div>
                   )}
 
@@ -2818,40 +3112,48 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
                       <div className="px-2 py-0.5 text-[10px] font-medium text-[#8e8d87]">
                         设计资源
                       </div>
-                      {matchedResources.map((res) => (
-                        <button
-                          key={res.id}
-                          type="button"
-                          data-at-resource={res.uri}
-                          onClick={() =>
-                            addContextRef({
-                              kind: 'resource',
-                              label: res.name,
-                              value: res.uri,
-                              resourceKind: res.kind,
-                            })
-                          }
-                          className="flex w-full items-center gap-2 rounded-[5px] px-2 py-1.5 text-left text-[#141413] hover:bg-[#f4f4f2]"
-                        >
-                          <Package className="h-3.5 w-3.5 shrink-0 text-[#666560]" />
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1">
-                              <span className="truncate font-medium text-[11.5px]">
-                                <RawText>{res.name}</RawText>
-                              </span>
-                              {res.officialLocked && (
-                                <Lock className="h-2.5 w-2.5 shrink-0 text-[#68665f]" />
-                              )}
+                      {matchedResources.map((res) => {
+                        const idx = nextIdx();
+                        return (
+                          <button
+                            key={res.id}
+                            type="button"
+                            role="option"
+                            aria-selected={idx === safeAtActiveIndex}
+                            data-at-option-index={idx}
+                            data-at-active={idx === safeAtActiveIndex ? 'true' : undefined}
+                            data-at-resource={res.uri}
+                            onMouseEnter={() => setAtActiveIndex(idx)}
+                            onClick={() =>
+                              addContextRef({
+                                kind: 'resource',
+                                label: res.name,
+                                value: res.uri,
+                                resourceKind: res.kind,
+                              })
+                            }
+                            className={itemClass(idx)}
+                          >
+                            <Package className="h-3.5 w-3.5 shrink-0 text-[#666560]" />
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1">
+                                <span className="truncate font-medium text-[11.5px]">
+                                  <RawText>{res.name}</RawText>
+                                </span>
+                                {res.officialLocked && (
+                                  <Lock className="h-2.5 w-2.5 shrink-0 text-[#68665f]" />
+                                )}
+                              </div>
+                              <div className="truncate font-mono text-[10px] text-[#8e8d87]">
+                                <RawText>{res.uri}</RawText>
+                              </div>
                             </div>
-                            <div className="truncate font-mono text-[10px] text-[#8e8d87]">
-                              <RawText>{res.uri}</RawText>
-                            </div>
-                          </div>
-                          <span className="ml-auto shrink-0 whitespace-nowrap rounded bg-black/[0.05] px-1 py-0.5 text-[9.5px] text-[#575652]">
-                            {getResourceKindLabel(res.kind, locale)}
-                          </span>
-                        </button>
-                      ))}
+                            <span className="ml-auto shrink-0 whitespace-nowrap rounded bg-black/[0.05] px-1 py-0.5 text-[9.5px] text-[#575652]">
+                              {getResourceKindLabel(res.kind, locale)}
+                            </span>
+                          </button>
+                        );
+                      })}
                     </div>
                   )}
                 </>
@@ -3088,6 +3390,7 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
               {contextRefs.map((ref) => (
                 <span
                   key={ref.id}
+                  data-chat-context-chip={`${ref.kind}:${ref.value}`}
                   className="inline-flex items-center gap-1 rounded-[5px] bg-[#f1f1ef] px-1.5 py-0.5 font-mono text-[10.5px] text-[#141413]"
                 >
                   @
@@ -3121,6 +3424,7 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
           )}
 
           <textarea
+            ref={composerTextareaRef}
             rows={2}
             disabled={!canWriteProject}
             value={input}
@@ -3132,23 +3436,16 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
                 inlineAtTriggeredRef.current = true;
                 setModelOpen(false);
                 setAtSearch(atMatch[1] || '');
+                setAtActiveIndex(0);
                 setAtOpen(true);
               } else if (inlineAtTriggeredRef.current) {
-                inlineAtTriggeredRef.current = false;
-                setAtSearch('');
-                setAtOpen(false);
+                closeAtPopover();
               }
             }}
             onPaste={handlePaste}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-              if (e.key === 'Escape' && atOpen) {
-                e.preventDefault();
-                inlineAtTriggeredRef.current = false;
-                setAtSearch('');
-                setAtOpen(false);
-                return;
-              }
+              if (handleAtPopoverKeyDown(e, 'textarea')) return;
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
                 void handleSubmit();
@@ -3205,11 +3502,14 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
                 <ImagePlus className="h-3.5 w-3.5" />
               </button>
               <button
+                ref={atTriggerRef}
                 type="button"
+                data-hidesign-chat-at-trigger="true"
                 disabled={!canWriteProject}
                 onClick={() => {
                   setModelOpen(false);
                   inlineAtTriggeredRef.current = false;
+                  setAtActiveIndex(0);
                   setAtOpen((v) => {
                     if (v) setAtSearch('');
                     return !v;
@@ -3232,7 +3532,7 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
                     onOpenModelSettings();
                     return;
                   }
-                  setAtOpen(false);
+                  closeAtPopover();
                   setModelOpen((v) => !v);
                 }}
                 className="inline-flex h-6 min-w-0 items-center gap-1 rounded-[5px] px-1.5 text-[11px] text-[#666560] hover:bg-black/[0.05] hover:text-[#141413]"
@@ -3264,7 +3564,11 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
               </button>
             </div>
 
-            {canWriteProject && streaming.active && !input.trim() && attachments.length === 0 ? (
+            {canWriteProject &&
+            streaming.active &&
+            !input.trim() &&
+            attachments.length === 0 &&
+            contextRefs.length === 0 ? (
               <button
                 type="button"
                 data-hidesign-stop-streaming="true"
@@ -3277,7 +3581,10 @@ export const ProjectChatPane: React.FC<ProjectChatPaneProps> = React.memo(({
             ) : (
               <button
                 type="submit"
-                disabled={!canWriteProject || (!input.trim() && attachments.length === 0)}
+                disabled={
+                  !canWriteProject ||
+                  (!input.trim() && attachments.length === 0 && contextRefs.length === 0)
+                }
                 className="od-send-btn grid h-7 w-7 shrink-0 place-items-center rounded-[6px]"
                 title={!canWriteProject ? '只读角色不可发送' : streaming.active ? '加入队列' : '发送'}
               >

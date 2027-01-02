@@ -5453,6 +5453,27 @@ export const OpenDesignApp: React.FC<{
             if (ev.resourcesMutated) {
               void refreshWorkspaceResources(activeProjectIdRef.current || ctx.projectId);
             }
+          } else if (ev.type === 'resources_update') {
+            if (ev.resource) {
+              const savedRes = ev.resource;
+              const currentPid = activeProjectIdRef.current || ctx.projectId;
+              if (!savedRes.projectId || savedRes.projectId === currentPid) {
+                setWorkspaceResources((prev) => [
+                  savedRes,
+                  ...prev.filter((r) => r.id !== savedRes.id),
+                ]);
+              }
+            }
+            if (ev.brandKit) {
+              const savedKit = ev.brandKit;
+              setBrandKits((prev) => [
+                savedKit,
+                ...prev
+                  .filter((k) => k.id !== savedKit.id)
+                  .map((k) => (savedKit.isDefault ? { ...k, isDefault: false } : k)),
+              ]);
+            }
+            void refreshWorkspaceResources(activeProjectIdRef.current || ctx.projectId);
           } else if (ev.type === 'project_update') {
             setStreamingHtmlPreview((curr) =>
               curr?.projectId === ev.project.id ? null : curr
