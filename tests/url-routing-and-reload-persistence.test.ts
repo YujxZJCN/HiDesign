@@ -1679,7 +1679,7 @@ test(
         }
         setter.call(searchInput, '');
         searchInput.dispatchEvent(new Event('input', { bubbles: true }));
-        const allPolBtn = [...document.querySelectorAll('main button')].find((b) => (b.textContent || '').trim() === '全极性');
+        const allPolBtn = [...document.querySelectorAll('main button')].find((b) => (b.textContent || '').trim() === '全部明暗');
         allPolBtn?.click();
         return count;
       })()`);

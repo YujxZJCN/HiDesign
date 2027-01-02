@@ -2573,7 +2573,7 @@ export const EntryHomeView: React.FC<EntryHomeViewProps> = React.memo(({
                   <div className="inline-flex h-8 items-center gap-0.5 rounded-[7px] bg-[#f4f3ef] p-[2px] text-[11px]">
                     {(
                       [
-                        { id: 'all', label: '全极性' },
+                        { id: 'all', label: '全部明暗' },
                         { id: 'light', label: '浅色' },
                         { id: 'warm', label: '暖纸' },
                         { id: 'dark', label: '深色' },

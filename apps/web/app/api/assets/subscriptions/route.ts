@@ -71,7 +71,7 @@ export async function GET(request: Request) {
     return NextResponse.json({ subscriptions });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    return NextResponse.json({ error: msg }, { status: 500 });
+    return NextResponse.json({ error: localizeRequestError(request, msg) }, { status: 500 });
   }
 }
 
@@ -125,7 +125,10 @@ export async function POST(request: Request) {
         const msg = syncErr instanceof Error ? syncErr.message : String(syncErr);
         const subscriptions = await listWorkspaceSubscriptions(user.workspaceId).catch(() => undefined);
         return NextResponse.json(
-          { error: msg, ...(subscriptions ? { subscriptions } : {}) },
+          {
+            error: localizeRequestError(request, msg),
+            ...(subscriptions ? { subscriptions } : {}),
+          },
           { status: mapSubscriptionErrorStatus(msg) }
         );
       }
@@ -183,7 +186,10 @@ export async function PUT(request: Request) {
       const msg = updateErr instanceof Error ? updateErr.message : String(updateErr);
       const subscriptions = await listWorkspaceSubscriptions(user.workspaceId).catch(() => undefined);
       return NextResponse.json(
-        { error: msg, ...(subscriptions ? { subscriptions } : {}) },
+        {
+          error: localizeRequestError(request, msg),
+          ...(subscriptions ? { subscriptions } : {}),
+        },
         { status: mapSubscriptionErrorStatus(msg) }
       );
     }

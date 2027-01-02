@@ -3608,4 +3608,35 @@ export const ZH_TO_EN_EXACT: Readonly<Record<string, string>> = {
   '汇总产品简报、已选方向、线框图概览、页面跳转关系、双主题视口与团队批注清单':
     'Summarizes Product Brief, selected direction, wireframe overview, screen navigation, dual-theme viewports & comment checklist',
   '无效的消息格式': 'Invalid message format',
+  '全部明暗': 'All',
+  '预览主题：跟随设计规范': 'Preview Theme: Follow Design System',
+  '预览主题：浅色预览': 'Preview Theme: Light',
+  '预览主题：深色预览': 'Preview Theme: Dark',
+  '主题明暗': 'Theme tone',
+  '演示主题明暗': 'Presentation theme',
+  '同步至想法与草图': 'Sync to Idea & Sketch',
+  '将手绘笔迹规整为 8px 网格对齐的线框形状与箭头':
+    'Tidy freehand strokes into 8px grid-aligned wireframe shapes and arrows',
+  '此页面当前已从画布移除，选中后可恢复':
+    'This screen was removed from the canvas — select to restore',
+  '当前尚未配置模型或本地 CLI，已展示本地静态转换代码':
+    'No model or local CLI configured — showing local static component output',
+  '重置公开链接，旧地址立即失效': 'Reset public link (invalidates previous URL immediately)',
+  '当前公开分享已关闭，外部访客无法通过链接访问。点击右上角「开启公开链接」即可生成公开评审地址。':
+    'Public sharing is turned off — external visitors cannot access this project. Click "Enable Public Link" above to create a review URL.',
+  '当前公开分享已关闭，外部访客无法通过链接访问（仅编辑者及以上角色可管理分享设置）。':
+    'Public sharing is turned off — external visitors cannot access this project (only Editors and above can manage share settings).',
+  '完整导出三阶段内容、版本树、批注记录与自建设计规范，可用于离线备份或跨实例导入':
+    'Exports all 3 stages, version tree, comments, and custom design systems for offline backup or cross-instance import',
+  '远程 MCP 服务（/api/mcp · 令牌鉴权）': 'Live /api/mcp Handoff Server (PAT Auth)',
+  '生成 MCP 令牌 (PAT)': 'Generate MCP Token (PAT)',
+  '在真实浏览器中渲染页面，读取计算样式、首屏配色、字体与圆角变量（无浏览器环境时自动回退为静态 CSS 解析），不抓取原站业务文案。':
+    'Renders the page in a real browser to inspect computed styles, palette, typography, and radii (falls back to static CSS parsing when headless browser is unavailable) without copying site copy.',
+  '输入公开网址，提炼页面配色、字体与圆角规范':
+    'Enter a public URL to extract palette, typography, and radius tokens',
+  '提炼完成后可直接在弹窗中微调色板、字体与圆角，并实时预览组件效果。':
+    'Fine-tune extracted colors, fonts, and border radii directly with live component preview before saving.',
+  '默认预览态': 'Default preview fallback',
+  '当前为只读权限，可查看已订阅的品牌套装源（仅编辑者及以上角色可新增或同步订阅）。':
+    'Read-only access — you can view subscribed Brand Kit feeds (only Editors and above can subscribe or sync).',
 };

@@ -992,7 +992,7 @@ const TweaksInspectorDrawer: React.FC<TweaksInspectorDrawerProps> = React.memo(
 
           <div>
             <div className="mb-1.5 flex items-center justify-between text-[11px] text-[#666560]">
-              <span>主题明暗极性</span>
+              <span>主题明暗</span>
               <span className="font-mono text-[10px] text-[#8e8d87]">
                 {isEn
                   ? `Default: ${dsIsNativeDark ? 'Dark' : 'Light'}`
@@ -5378,8 +5378,8 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                   ? `Target page "${normTarget}" does not exist (Single-Page mode — convert to in-page state or create the page in Pages & Links)`
                   : `目标页面「${normTarget}」不存在（当前为单页模式，可在左侧「页面与链接」改为页内交互或补建页面）`
                 : isEnNow
-                  ? `Target page "${normTarget}" has not been created — create it in one click under Pages & Links`
-                  : `目标页面「${normTarget}」尚未创建，可在左侧「页面与链接」一键补建`
+                  ? `Target page "${normTarget}" has not been created — create it under Pages & Links`
+                  : `目标页面「${normTarget}」尚未创建，可在左侧「页面与链接」补建`
           );
           setTimeout(() => setEditNotice(null), 3200);
         }
@@ -6866,7 +6866,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                       }}
                       className="flex w-full items-center justify-between rounded-[6px] px-2 py-1.5 text-left font-medium text-[#181715] transition hover:bg-[#f4f3ef]"
                     >
-                      <span>一键同步至想法与草图</span>
+                      <span>同步至想法与草图</span>
                     </button>
                   </div>
                 )}
@@ -8772,7 +8772,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                   data-hidesign-tidy-freedraw="true"
                   onClick={() => void onTidyFreedrawSketch(selectedSketchElementIds)}
                   className="inline-flex shrink-0 items-center gap-1 rounded-[6px] border border-black/[0.12] bg-white px-2.5 py-1 text-[11px] font-medium text-[#141413] transition hover:border-black/[0.28] hover:bg-[#f4f3ef] disabled:opacity-40"
-                  title="将手绘自由笔迹一键几何识别并规整为 8px 网格对齐的标准线框形状与箭头"
+                  title="将手绘笔迹规整为 8px 网格对齐的线框形状与箭头"
                 >
                   <PenTool className="h-3 w-3" />
                   <span>
@@ -9252,7 +9252,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
               {/* Independent Theme Polarity Switcher (auto / light / dark — orthogonal to viewState!) */}
               <div
                 role="group"
-                aria-label="主题明暗极性"
+                aria-label="主题明暗"
                 className={`inline-flex h-6 items-center gap-0.5 rounded-[6px] border border-black/[0.08] bg-black/[0.03] p-[2px] ${
                   !hasPrototypeFiles || !canWriteProject ? 'opacity-45' : ''
                 }`}
@@ -12432,7 +12432,7 @@ export const ProjectRightWorkspace: React.FC<ProjectRightWorkspaceProps> = React
                 {canWriteProject && (
                   <div
                     role="group"
-                    aria-label="演示主题极性"
+                    aria-label="演示主题明暗"
                     className="hidden h-7 shrink-0 items-center gap-0.5 rounded-[6px] border border-white/15 bg-white/5 p-[2px] sm:inline-flex"
                   >
                     {THEME_POLARITY_OPTIONS.map((opt) => (

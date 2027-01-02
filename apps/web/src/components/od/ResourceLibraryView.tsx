@@ -1547,9 +1547,13 @@ const StructuredMetaSpecimenBody: React.FC<{ res: WorkspaceResourceRecord }> = (
               key={ft.forbidden}
               className="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] text-amber-800"
             >
-              <RawText>
-                {ft.replacement ? `${ft.forbidden} → ${ft.replacement}` : `❌ ${ft.forbidden}`}
-              </RawText>
+              {ft.replacement ? (
+                <RawText>{`${ft.forbidden} → ${ft.replacement}`}</RawText>
+              ) : (
+                <span className="line-through">
+                  <RawText>{ft.forbidden}</RawText>
+                </span>
+              )}
             </span>
           ))}
         </div>
@@ -1728,7 +1732,9 @@ export const ResourceLibraryView: React.FC<ResourceLibraryViewProps> = ({
           />
         </div>
 
-        {(Boolean(onOpenDesignSystems) || canWriteResources) && (
+        {(Boolean(onOpenDesignSystems) ||
+          canWriteResources ||
+          feeds.length + subscriptions.length > 0) && (
           <div className="flex flex-wrap items-center gap-1.5">
             {onOpenDesignSystems && (
               <button
@@ -1766,23 +1772,25 @@ export const ResourceLibraryView: React.FC<ResourceLibraryViewProps> = ({
               </button>
             )}
 
+            {(canWriteResources || feeds.length + subscriptions.length > 0) && (
+              <button
+                type="button"
+                data-hidesign-open-brand-kit-feeds="true"
+                onClick={() => setFeedsModalOpen(true)}
+                className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[7px] border border-black/[0.12] bg-white px-3 text-[12px] font-medium text-[#181715] transition hover:border-black/[0.28] hover:bg-[#faf9f6]"
+              >
+                <Rss className="h-3.5 w-3.5 text-[#575652]" />
+                <span>分发与订阅</span>
+                {feeds.length + subscriptions.length > 0 && (
+                  <span className="rounded bg-[#f4f3ef] px-1.5 py-0.5 font-mono text-[10.5px] text-[#575652]">
+                    {feeds.length + subscriptions.length}
+                  </span>
+                )}
+              </button>
+            )}
+
             {canWriteResources && (
               <>
-                <button
-                  type="button"
-                  data-hidesign-open-brand-kit-feeds="true"
-                  onClick={() => setFeedsModalOpen(true)}
-                  className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[7px] border border-black/[0.12] bg-white px-3 text-[12px] font-medium text-[#181715] transition hover:border-black/[0.28] hover:bg-[#faf9f6]"
-                >
-                  <Rss className="h-3.5 w-3.5 text-[#575652]" />
-                  <span>分发与订阅</span>
-                  {feeds.length + subscriptions.length > 0 && (
-                    <span className="rounded bg-[#f4f3ef] px-1.5 py-0.5 font-mono text-[10.5px] text-[#575652]">
-                      {feeds.length + subscriptions.length}
-                    </span>
-                  )}
-                </button>
-
                 <button
                   type="button"
                   data-hidesign-create-brand-kit="true"
@@ -2191,6 +2199,7 @@ export const ResourceLibraryView: React.FC<ResourceLibraryViewProps> = ({
         brandKits={brandKits}
         feeds={feeds}
         subscriptions={subscriptions}
+        canWriteResources={canWriteResources}
         canManageOfficialLock={canManageOfficialLock}
         onChanged={async () => {
           await onFeedsOrSubscriptionsChanged?.();
@@ -2207,6 +2216,7 @@ const BrandKitFeedsAndSubscriptionsModal: React.FC<{
   brandKits: WorkspaceBrandKitRecord[];
   feeds: WorkspaceResourceFeedRecord[];
   subscriptions: WorkspaceResourceSubscriptionRecord[];
+  canWriteResources?: boolean;
   canManageOfficialLock: boolean;
   onChanged: () => Promise<void>;
   onNotify?: (msg: string) => void;
@@ -2216,6 +2226,7 @@ const BrandKitFeedsAndSubscriptionsModal: React.FC<{
   brandKits,
   feeds,
   subscriptions,
+  canWriteResources = true,
   canManageOfficialLock,
   onChanged,
   onNotify,
@@ -2464,34 +2475,40 @@ const BrandKitFeedsAndSubscriptionsModal: React.FC<{
         <div className="thin-scroll flex-1 space-y-4 overflow-y-auto p-5 text-[12px]">
           {tab === 'subscribe' ? (
             <>
-              <form onSubmit={handleSubscribe} className="space-y-2.5 rounded-[8px] border border-black/[0.08] bg-[#faf9f6] p-3.5">
-                <div className="text-[11.5px] font-medium text-[#181715]">
-                  新增品牌套装订阅（支持同实例 hidesign://feed/ 与远程 https://）
+              {canWriteResources ? (
+                <form onSubmit={handleSubscribe} className="space-y-2.5 rounded-[8px] border border-black/[0.08] bg-[#faf9f6] p-3.5">
+                  <div className="text-[11.5px] font-medium text-[#181715]">
+                    新增品牌套装订阅（支持同实例 hidesign://feed/ 与远程 https://）
+                  </div>
+                  <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_160px_auto]">
+                    <input
+                      type="text"
+                      value={subUrl}
+                      onChange={(e) => setSubUrl(e.target.value)}
+                      placeholder="hidesign://feed/hq-brand 或 https://.../api/resources/feeds/hq"
+                      className="h-8 rounded-[6px] border border-black/[0.12] bg-white px-2.5 font-mono text-[11.5px] text-[#181715] outline-none focus:border-[#181715]"
+                    />
+                    <input
+                      type="text"
+                      value={subName}
+                      onChange={(e) => setSubName(e.target.value)}
+                      placeholder="可选显示别名"
+                      className="h-8 rounded-[6px] border border-black/[0.12] bg-white px-2.5 text-[11.5px] text-[#181715] outline-none focus:border-[#181715]"
+                    />
+                    <button
+                      type="submit"
+                      disabled={busy || !subUrl.trim()}
+                      className="inline-flex h-8 shrink-0 items-center justify-center rounded-[6px] border border-transparent bg-[#181715] px-3.5 text-[11.5px] font-medium text-white hover:bg-[#2e2c29] disabled:opacity-45"
+                    >
+                      订阅并同步
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                <div className="rounded-[8px] border border-black/[0.08] bg-[#faf9f6] p-3.5 text-[11.5px] text-[#68665f]">
+                  当前为只读权限，可查看已订阅的品牌套装源（仅编辑者及以上角色可新增或同步订阅）。
                 </div>
-                <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_160px_auto]">
-                  <input
-                    type="text"
-                    value={subUrl}
-                    onChange={(e) => setSubUrl(e.target.value)}
-                    placeholder="hidesign://feed/hq-brand 或 https://.../api/resources/feeds/hq"
-                    className="h-8 rounded-[6px] border border-black/[0.12] bg-white px-2.5 font-mono text-[11.5px] text-[#181715] outline-none focus:border-[#181715]"
-                  />
-                  <input
-                    type="text"
-                    value={subName}
-                    onChange={(e) => setSubName(e.target.value)}
-                    placeholder="可选显示别名"
-                    className="h-8 rounded-[6px] border border-black/[0.12] bg-white px-2.5 text-[11.5px] text-[#181715] outline-none focus:border-[#181715]"
-                  />
-                  <button
-                    type="submit"
-                    disabled={busy || !subUrl.trim()}
-                    className="inline-flex h-8 shrink-0 items-center justify-center rounded-[6px] border border-transparent bg-[#181715] px-3.5 text-[11.5px] font-medium text-white hover:bg-[#2e2c29] disabled:opacity-45"
-                  >
-                    订阅并同步
-                  </button>
-                </div>
-              </form>
+              )}
 
               {subscriptions.length === 0 ? (
                 <div className="rounded-[8px] border border-dashed border-black/[0.1] bg-[#faf9f6] p-5 text-center text-[11.5px] text-[#8a8880]">
@@ -2522,26 +2539,28 @@ const BrandKitFeedsAndSubscriptionsModal: React.FC<{
                             <RawText>{sub.url}</RawText>
                           </div>
                         </div>
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => void handleResync(sub.id)}
-                            className="inline-flex h-7 items-center gap-1 rounded-[5px] border border-black/[0.12] bg-white px-2.5 text-[11px] text-[#181715] hover:bg-[#f4f3ef]"
-                          >
-                            <RefreshCw className="h-3 w-3" />
-                            <span>同步</span>
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => void handleUnsubscribe(sub.id)}
-                            className="inline-flex h-7 w-7 items-center justify-center rounded-[5px] border border-black/[0.1] bg-white text-[#8a8880] hover:border-red-200 hover:bg-red-50 hover:text-red-600"
-                            title="取消订阅"
-                          >
-                            <Trash2 className="h-3 w-3" />
-                          </button>
-                        </div>
+                        {canWriteResources && (
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleResync(sub.id)}
+                              className="inline-flex h-7 items-center gap-1 rounded-[5px] border border-black/[0.12] bg-white px-2.5 text-[11px] text-[#181715] hover:bg-[#f4f3ef]"
+                            >
+                              <RefreshCw className="h-3 w-3" />
+                              <span>同步</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleUnsubscribe(sub.id)}
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-[5px] border border-black/[0.1] bg-white text-[#8a8880] hover:border-red-200 hover:bg-red-50 hover:text-red-600"
+                              title="取消订阅"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          </div>
+                        )}
                       </div>
                     );
                   })}

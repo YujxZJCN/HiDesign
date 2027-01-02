@@ -1450,7 +1450,7 @@ export function buildInteractiveMultiPageBundleHtml(
         <button class="btn" data-state-btn="loading" type="button">${isEn ? 'Loading' : '加载态'}</button>
         <button class="btn" data-state-btn="error" type="button">${isEn ? 'Error' : '报错态'}</button>
         <span class="divider" aria-hidden="true"></span>
-        <button class="btn" data-theme-btn="auto" type="button" title="${isEn ? 'Follow design system default polarity' : '跟随设计规范默认极性'}">${isEn ? 'Auto' : '自动'}</button>
+        <button class="btn" data-theme-btn="auto" type="button" title="${isEn ? 'Follow design system default theme' : '跟随设计规范默认主题'}">${isEn ? 'Auto' : '自动'}</button>
         <button class="btn" data-theme-btn="light" type="button" title="${isEn ? 'Light preview' : '浅色预览'}">${isEn ? 'Light' : '浅色'}</button>
         <button class="btn" data-theme-btn="dark" type="button" title="${isEn ? 'Dark preview' : '深色预览'}">${isEn ? 'Dark' : '深色'}</button>
       </div>

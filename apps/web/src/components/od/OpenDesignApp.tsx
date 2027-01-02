@@ -550,7 +550,9 @@ function hasStage3ExclusiveRouteQuery(query?: ProjectRouteQuery | null): boolean
       query.screen ||
       query.viewport ||
       query.state ||
-      query.panel === 'tweaks'
+      query.panel === 'tweaks' ||
+      query.files ||
+      query.file
   );
 }
 
@@ -631,18 +633,23 @@ export const OpenDesignApp: React.FC<{
       ? { projectId: initialProjectId, query: initialProjectQuery }
       : null
   );
+  const bootstrappedStageInferred = Boolean(
+    rawBootstrappedProject &&
+      bootstrappedProject &&
+      bootstrappedProject.activeStage !== rawBootstrappedProject.activeStage
+  );
   const projectUrlNavOverridesRef = useRef<
     Map<string, { includeStage?: boolean; includeScreen?: boolean }>
   >(
     new Map(
       initialProjectId &&
         !bootstrappedMissingProject &&
-        (initialProjectQuery?.stage || initialProjectQuery?.screen)
+        (initialProjectQuery?.stage || initialProjectQuery?.screen || bootstrappedStageInferred)
         ? [
             [
               initialProjectId,
               {
-                includeStage: Boolean(initialProjectQuery?.stage),
+                includeStage: Boolean(initialProjectQuery?.stage || bootstrappedStageInferred),
                 includeScreen: Boolean(initialProjectQuery?.screen),
               },
             ],
@@ -1911,6 +1918,9 @@ export const OpenDesignApp: React.FC<{
       setDsSubscriptions([]);
       setDsSubscriptionsHydrated(false);
       setSyncingSubscriptions(false);
+      inflightResourcesSeqRef.current += 1;
+      inflightResourcesFetchRef.current = null;
+      workspaceResourcesRef.current = [];
       setBrandAssets([]);
       setWorkspaceResources([]);
       setBrandKits([]);
@@ -2002,7 +2012,9 @@ export const OpenDesignApp: React.FC<{
 
   const refreshWorkspaceResources = useCallback(
     async (projectIdHint?: string | null): Promise<WorkspaceResourceRecord[]> => {
-      const cacheKey = projectIdHint ? `p:${projectIdHint}` : '__ws__';
+      const loadEpoch = workspaceLoadEpochRef.current;
+      const wsScope = userRef.current?.workspaceId || 'default';
+      const cacheKey = `${loadEpoch}:${wsScope}:${projectIdHint ? `p:${projectIdHint}` : '__ws__'}`;
       if (inflightResourcesFetchRef.current?.key === cacheKey) {
         return inflightResourcesFetchRef.current.promise;
       }
@@ -2023,7 +2035,12 @@ export const OpenDesignApp: React.FC<{
             feeds?: WorkspaceResourceFeedRecord[];
             subscriptions?: WorkspaceResourceSubscriptionRecord[];
           };
-          if (reqId !== inflightResourcesSeqRef.current) {
+          const latestWsScope = userRef.current?.workspaceId || 'default';
+          if (
+            reqId !== inflightResourcesSeqRef.current ||
+            loadEpoch !== workspaceLoadEpochRef.current ||
+            (wsScope !== 'default' && latestWsScope !== wsScope)
+          ) {
             return workspaceResourcesRef.current;
           }
           if (Array.isArray(json.resources)) {
@@ -2572,6 +2589,9 @@ export const OpenDesignApp: React.FC<{
               const target = projectsWithNotices.find((p) => p.id === pendingProjQ.projectId);
               if (target) {
                 const nextStage = resolveProjectRouteQueryStage(pendingProjQ.query, target);
+                if (nextStage && nextStage !== target.activeStage) {
+                  markProjectUrlNavOverride(target.id, { stage: true });
+                }
                 const nextScreen = !target.listSummaryOnly
                   ? pendingProjQ.query.screen && pendingProjQ.query.screen in (target.files || {})
                     ? pendingProjQ.query.screen
@@ -2699,7 +2719,15 @@ export const OpenDesignApp: React.FC<{
         setWorkspaceLoading(false);
       }
     },
-    [clearWorkspaceSessionState, handleUnauthorized, initialProjectId, notify, syncUrlPath, updateProjectsState]
+    [
+      clearWorkspaceSessionState,
+      handleUnauthorized,
+      initialProjectId,
+      markProjectUrlNavOverride,
+      notify,
+      syncUrlPath,
+      updateProjectsState,
+    ]
   );
   loadWorkspaceDataRef.current = loadWorkspaceData;
 
@@ -3133,6 +3161,9 @@ export const OpenDesignApp: React.FC<{
         if (existing && !existing.listSummaryOnly) {
           pendingUrlProjectQueryRef.current = null;
           const nextStage = resolveProjectRouteQueryStage(pq, existing);
+          if (nextStage && nextStage !== existing.activeStage) {
+            markProjectUrlNavOverride(pid, { stage: true });
+          }
           const nextScreen =
             pq.screen && pq.screen in (existing.files || {}) ? pq.screen : undefined;
           if (
@@ -3225,7 +3256,7 @@ export const OpenDesignApp: React.FC<{
         resolveDsModalFromQuery(hq.ds, hq.tab);
       }
     },
-    [authRequired, flushSyncLocalDrafts, updateProjectsState]
+    [authRequired, flushSyncLocalDrafts, markProjectUrlNavOverride, updateProjectsState]
   );
 
   // Browser Back / Forward URL synchronization (/, /projects, /design-systems, /trash, and /p/[id])
@@ -3651,10 +3682,14 @@ export const OpenDesignApp: React.FC<{
           if (pendingProjQ) {
             pendingUrlProjectQueryRef.current = null;
           }
+          const pendingStageForHydrate = resolveProjectRouteQueryStage(pendingProjQ, hydrated);
+          if (pendingStageForHydrate && pendingStageForHydrate !== hydrated.activeStage) {
+            markProjectUrlNavOverride(projectId, { stage: true });
+          }
           updateProjectsState((prev) =>
             prev.map((p) => {
               if (p.id !== projectId) return p;
-              const pendingStage = resolveProjectRouteQueryStage(pendingProjQ, hydrated);
+              const pendingStage = pendingStageForHydrate;
               const pendingScreen =
                 pendingProjQ?.screen && pendingProjQ.screen in (hydrated.files || {})
                   ? pendingProjQ.screen
@@ -3708,7 +3743,7 @@ export const OpenDesignApp: React.FC<{
       hydratingSummaryPromisesRef.current.set(projectId, task);
       return task;
     },
-    [handleUnauthorized, updateProjectsState]
+    [handleUnauthorized, markProjectUrlNavOverride, updateProjectsState]
   );
   hydrateSummaryProjectRef.current = hydrateSummaryProject;
 
@@ -3957,6 +3992,8 @@ export const OpenDesignApp: React.FC<{
           dsCategory: 'all',
           dsPolarityFilter: 'all',
           dsSourceFilter: 'all',
+          resSearch: '',
+          resCategory: 'all',
         };
         setHomeSyncQuery(undefined);
         workspaceViewRef.current = {};
@@ -3993,6 +4030,9 @@ export const OpenDesignApp: React.FC<{
         setDsSubscriptions([]);
         setDsSubscriptionsHydrated(false);
         setSyncingSubscriptions(false);
+        inflightResourcesSeqRef.current += 1;
+        inflightResourcesFetchRef.current = null;
+        workspaceResourcesRef.current = [];
         setBrandAssets([]);
         setWorkspaceResources([]);
         setBrandKits([]);
@@ -7920,7 +7960,7 @@ export const OpenDesignApp: React.FC<{
         // ignore transient network failures on background focus sync
       }
     },
-    [handleUnauthorized, updateProjectsState]
+    [handleUnauthorized, markProjectUrlNavOverride, updateProjectsState]
   );
   refreshActiveProjectCommentsRef.current = refreshActiveProjectComments;
 
@@ -12771,7 +12811,7 @@ const ProjectPrepaintScripts = React.memo(function ProjectPrepaintScripts() {
 });
 
 const EARLY_INTERACTION_CAPTURE_HTML = {
-  __html: `(function(){try{if(window.__odEarlyHydrated)return;var s={cmdK:false,section:null,btn:null};window.__odEarlyQueue=s;function onKey(e){if((e.metaKey||e.ctrlKey)&&String(e.key||'').toLowerCase()==='k'){e.preventDefault();s.cmdK=!s.cmdK;}}function onClick(e){var t=e&&e.target&&e.target.closest?e.target.closest('[data-home-nav-section]'):null;if(t){var sec=t.getAttribute('data-home-nav-section');if(sec){s.section=sec;s.btn=null;return;}}var b=e&&e.target&&e.target.closest?e.target.closest('button'):null;if(b&&!b.disabled&&b.getAttribute('type')!=='submit'&&!Object.keys(b).some(function(k){return k.indexOf('__reactProps')===0;})){s.btn=b;}}window.addEventListener('keydown',onKey);document.addEventListener('click',onClick,true);window.__odDisposeEarlyQueue=function(){window.__odEarlyHydrated=true;window.removeEventListener('keydown',onKey);document.removeEventListener('click',onClick,true);};}catch(_){}})();`,
+  __html: `(function(){try{if(window.__odEarlyHydrated)return;var s={cmdK:false,section:null,btn:null};window.__odEarlyQueue=s;function onKey(e){if((e.metaKey||e.ctrlKey)&&String(e.key||'').toLowerCase()==='k'){e.preventDefault();s.cmdK=!s.cmdK;}}function onClick(e){var t=e&&e.target&&e.target.closest?e.target.closest('[data-home-nav-section]'):null;if(t){var sec=t.getAttribute('data-home-nav-section');if(sec){s.section=sec;s.btn=null;return;}}var b=e&&e.target&&e.target.closest?e.target.closest('button'):null;if(b&&!b.disabled&&b.type!=='submit'&&b.getAttribute('type')!=='submit'&&!Object.keys(b).some(function(k){return k.indexOf('__reactProps')===0;})){s.btn=b;}else{s.btn=null;}}window.addEventListener('keydown',onKey);document.addEventListener('click',onClick,true);window.__odDisposeEarlyQueue=function(){window.__odEarlyHydrated=true;window.removeEventListener('keydown',onKey);document.removeEventListener('click',onClick,true);};}catch(_){}})();`,
 };
 
 const EarlyInteractionCaptureScript = React.memo(function EarlyInteractionCaptureScript() {
