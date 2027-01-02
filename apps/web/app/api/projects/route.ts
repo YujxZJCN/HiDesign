@@ -14,7 +14,7 @@ import {
   toProjectSummaryDescriptor,
   type StageMode,
 } from '@hidesign/shared';
-import { checkWorkspacePermission } from '../../../src/lib/authz';
+import { checkWorkspacePermission, localizeRequestError } from '../../../src/lib/authz';
 import {
   API_BODY_LIMIT_MULTIMODAL_BYTES,
   readJsonBodyWithLimit,
@@ -65,7 +65,8 @@ export async function GET(request: Request) {
       ...(hasExplicitPagination ? { nextCursor: page.nextCursor, hasMore: page.hasMore } : {}),
     });
   } catch (err) {
-    return NextResponse.json({ error: String(err) }, { status: 500 });
+    const msg = err instanceof Error ? err.message : String(err);
+    return NextResponse.json({ error: localizeRequestError(request, msg) }, { status: 500 });
   }
 }
 
@@ -90,13 +91,21 @@ export async function POST(request: Request) {
     const designSystemSlug =
       typeof body.designSystemSlug === 'string' ? body.designSystemSlug.trim() || undefined : undefined;
     const designSystemLocked = body.designSystemLocked === true;
+    const explicitUnbindBrandKit = body.brandKitId === null;
     const requestedBrandKitId =
       typeof body.brandKitId === 'string' ? body.brandKitId.trim() || undefined : undefined;
     let verifiedBrandKitId: string | undefined = undefined;
-    if (requestedBrandKitId) {
+    if (!explicitUnbindBrandKit) {
       const workspaceKits = await listWorkspaceBrandKits(user.workspaceId);
-      if (workspaceKits.some((k) => k.id === requestedBrandKitId && !k.deprecated)) {
-        verifiedBrandKitId = requestedBrandKitId;
+      if (requestedBrandKitId) {
+        if (workspaceKits.some((k) => k.id === requestedBrandKitId && !k.deprecated)) {
+          verifiedBrandKitId = requestedBrandKitId;
+        }
+      } else {
+        const defaultKit = workspaceKits.find((k) => k.isDefault && !k.deprecated);
+        if (defaultKit) {
+          verifiedBrandKitId = defaultKit.id;
+        }
       }
     }
     const stage = parseStage(body.stage);
@@ -116,6 +125,7 @@ export async function POST(request: Request) {
     });
     return NextResponse.json({ project }, { status: 201 });
   } catch (err) {
-    return NextResponse.json({ error: String(err) }, { status: 500 });
+    const msg = err instanceof Error ? err.message : String(err);
+    return NextResponse.json({ error: localizeRequestError(request, msg) }, { status: 500 });
   }
 }

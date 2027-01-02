@@ -53,7 +53,8 @@ test('AES-256-GCM BYOK secret encryption round-trips and detects tampering', () 
 
   // Tamper ciphertext byte -> must throw auth tag verification error
   const parts = encrypted.split(':');
-  const tampered = `${parts[0]}:${parts[1]}:${parts[2]}:ff${parts[3].slice(2)}`;
+  const flippedFirstByte = parts[3].slice(0, 2).toLowerCase() === 'ff' ? '00' : 'ff';
+  const tampered = `${parts[0]}:${parts[1]}:${parts[2]}:${flippedFirstByte}${parts[3].slice(2)}`;
   assert.throws(() => decryptSecret(tampered, key));
 });
 

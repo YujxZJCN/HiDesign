@@ -1279,7 +1279,7 @@ export default function PublicSharePage() {
                                     : 'bg-emerald-500'
                                   : 'bg-black/20'
                               }`}
-                              title={isNative ? '原生业务态' : '系统兜底预览'}
+                              title={isNative ? '原生业务态' : '默认预览态'}
                             />
                           </button>
                         );
@@ -1291,7 +1291,7 @@ export default function PublicSharePage() {
                 {/* Independent Theme Polarity Switcher */}
                 <div
                   role="group"
-                  aria-label="主题明暗极性"
+                  aria-label="主题明暗"
                   className="inline-flex h-7 items-center gap-0.5 rounded-[6px] border border-black/[0.08] bg-[#f4f3ef] p-[2px]"
                 >
                   {SHARE_THEME_MODES.map((m) => (

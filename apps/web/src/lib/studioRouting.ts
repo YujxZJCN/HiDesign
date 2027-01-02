@@ -615,7 +615,8 @@ export function buildHomeQueryFromSyncState(
   if (folder && folder !== 'all') out.folder = folder;
   const tag = state.filters?.tagFilter;
   if (tag && tag !== 'all') out.tag = tag;
-  const cat = state.filters?.dsCategory;
+  const cat =
+    section === 'resources' ? state.filters?.resCategory : state.filters?.dsCategory;
   if (cat && cat !== 'all') out.category = cat;
   const pol = state.filters?.dsPolarityFilter;
   if (pol && pol !== 'all') out.polarity = pol;

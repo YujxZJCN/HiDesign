@@ -31,6 +31,7 @@ import {
   buildServerVersionActor,
   checkWorkspacePermission,
   getRequestSessionToken,
+  localizeRequestError,
 } from '../../../../src/lib/authz';
 import {
   publishCollabProjectDeleted,
@@ -271,7 +272,8 @@ export async function PUT(
       ...(hasMergeSummary ? { mergeSummary } : {}),
     });
   } catch (err) {
-    return NextResponse.json({ error: String(err) }, { status: 500 });
+    const msg = err instanceof Error ? err.message : String(err);
+    return NextResponse.json({ error: localizeRequestError(request, msg) }, { status: 500 });
   }
 }
 
@@ -395,7 +397,7 @@ export async function POST(
         });
       } catch (shareErr) {
         const msg = shareErr instanceof Error ? shareErr.message : String(shareErr);
-        return NextResponse.json({ error: msg }, { status: 400 });
+        return NextResponse.json({ error: localizeRequestError(request, msg) }, { status: 400 });
       }
       if (!updated) return NextResponse.json({ error: 'Project not found' }, { status: 404 });
       const cleanUpdated = sanitizeWorkspaceProjectShareSecrets(updated);
@@ -415,7 +417,8 @@ export async function POST(
     }
     return NextResponse.json({ error: 'Unsupported action' }, { status: 400 });
   } catch (err) {
-    return NextResponse.json({ error: String(err) }, { status: 500 });
+    const msg = err instanceof Error ? err.message : String(err);
+    return NextResponse.json({ error: localizeRequestError(request, msg) }, { status: 500 });
   }
 }
 
@@ -482,6 +485,7 @@ export async function DELETE(
       ...(deletedAt ? { deletedAt } : {}),
     });
   } catch (err) {
-    return NextResponse.json({ error: String(err) }, { status: 500 });
+    const msg = err instanceof Error ? err.message : String(err);
+    return NextResponse.json({ error: localizeRequestError(request, msg) }, { status: 500 });
   }
 }

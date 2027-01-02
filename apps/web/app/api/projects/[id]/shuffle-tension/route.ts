@@ -299,8 +299,11 @@ export async function POST(
         return NextResponse.json(
           {
             code: 'MODEL_ERROR',
-            error: diag.hint ? `${diag.error}｜${diag.hint}` : diag.error,
-            hint: diag.hint,
+            error: localizeRequestError(
+              request,
+              diag.hint ? `${diag.error}｜${diag.hint}` : diag.error
+            ),
+            hint: diag.hint ? localizeRequestError(request, diag.hint) : undefined,
           },
           { status: 400 }
         );

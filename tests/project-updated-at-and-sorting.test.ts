@@ -2005,13 +2005,14 @@ test(
       await cdp.send('Runtime.enable');
       await cdp.send('Page.navigate', { url: `http://127.0.0.1:${nextPort}/` });
 
-      // Wait until both project cards render on Home
+      // Wait until both project cards render AND React hydration completes on Home
       const bootOk = await cdp.evalJson<boolean>(`
         (async () => {
           const deadline = Date.now() + 12000;
           while (Date.now() < deadline) {
             const times = document.querySelectorAll('time[data-project-updated-at]');
-            if (times.length >= 2) return true;
+            const hydrated = Boolean(window.__odEarlyHydrated);
+            if (times.length >= 2 && hydrated) return true;
             await new Promise((r) => setTimeout(r, 80));
           }
           return false;

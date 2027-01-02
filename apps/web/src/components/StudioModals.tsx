@@ -3457,7 +3457,7 @@ export const ShareHandoffModal: React.FC<{
         return;
       }
       if (!json.usedAi) {
-        setAiError('当前尚未配置在线模型或本地 CLI，已展示确定性 AST 状态机转译结果');
+        setAiError('当前尚未配置模型或本地 CLI，已展示本地静态转换代码');
       }
       const ext = framework === 'vue3' ? '.vue' : '.tsx';
       const compDir = framework === 'vue3' ? 'vue/src/components' : 'nextjs/components';
@@ -3882,7 +3882,7 @@ export const ShareHandoffModal: React.FC<{
                             disabled={shareBusy}
                             onClick={() => setConfirmRotate(true)}
                             className="inline-flex items-center gap-1 rounded-[6px] border border-black/[0.1] bg-white px-2.5 py-1 text-[11.5px] text-[#57554e] hover:bg-[#f4f3ef] hover:text-[#181715] disabled:opacity-40"
-                            title="生成全新高熵随机地址，旧链接立即失效"
+                            title="重置公开链接，旧地址立即失效"
                           >
                             <RotateCcw className="h-3 w-3" />
                             <span>重置链接</span>
@@ -4210,8 +4210,8 @@ export const ShareHandoffModal: React.FC<{
                 ) : (
                   <p className="mt-2 text-[11.5px] leading-relaxed text-[#68665f]">
                     {canShareProject
-                      ? '当前公开分享处于关闭状态，外部访客无法通过链接访问该项目。点击右上角「开启公开链接」即可生成带高熵随机令牌的公开评审地址。'
-                      : '当前公开分享处于关闭状态，外部访客无法通过链接访问该项目（仅编辑者及以上角色可管理分享设置）。'}
+                      ? '当前公开分享已关闭，外部访客无法通过链接访问。点击右上角「开启公开链接」即可生成公开评审地址。'
+                      : '当前公开分享已关闭，外部访客无法通过链接访问（仅编辑者及以上角色可管理分享设置）。'}
                   </p>
                 )}
               </div>
@@ -4523,7 +4523,7 @@ export const ShareHandoffModal: React.FC<{
                   <FileJson className="h-4 w-4 text-[#181715]" />
                   <h3 className="mt-3 text-[13px] font-medium text-[#181715]">离线归档 .hidesign.json</h3>
                   <p className="mt-1 text-[11.5px] leading-relaxed text-[#68665f]">
-                    完整导出三阶段内容、版本树、批注记录与自建设计规范，支持离线备份与跨实例一键导入
+                    完整导出三阶段内容、版本树、批注记录与自建设计规范，可用于离线备份或跨实例导入
                   </p>
                 </div>
                 <a
@@ -4945,7 +4945,7 @@ export const ShareHandoffModal: React.FC<{
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5 text-[13px] font-medium text-[#181715]">
                         <Terminal className="h-4 w-4 text-[#181715]" />
-                        <span>在线实时 /api/mcp Handoff Server（PAT 鉴权）</span>
+                        <span>远程 MCP 服务（/api/mcp · 令牌鉴权）</span>
                       </div>
                       <p className="mt-1 text-[11.5px] leading-relaxed text-[#68665f]">
                         支持 Cursor、Claude Code 与 Windsurf 通过 Streamable HTTP MCP 实时拉取最新设计规范 Token、页面带 ID 的 DOM 结构、未解决批注与审查意见，并直接写回原型源码。
@@ -4963,7 +4963,7 @@ export const ShareHandoffModal: React.FC<{
                       ) : (
                         <KeyRound className="h-3.5 w-3.5" />
                       )}
-                      <span>{patMintBusy ? '生成中...' : '一键生成 MCP 令牌 (PAT)'}</span>
+                      <span>{patMintBusy ? '生成中...' : '生成 MCP 令牌 (PAT)'}</span>
                     </button>
                   </div>
 

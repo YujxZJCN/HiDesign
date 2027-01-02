@@ -1064,7 +1064,7 @@ test('Stage 2 Stencil save/insert round-trip, Stage 3 component expansion + outd
     false,
     'Glossary card without replacement must never render "undefined" in visible DOM'
   );
-  assert.match(specimenCheckHtml, /❌ SynergySlop/);
+  assert.match(specimenCheckHtml, /<span class="line-through">SynergySlop<\/span>/);
   assert.match(specimenCheckHtml, /<canvas[^>]+width="160"/, 'Motion specimen card must render interactive <canvas>');
   assert.match(specimenCheckHtml, /BrandCustom/, 'Component specimen iframe must receive workspace brandFontCss');
   assert.match(specimenCheckHtml, /data-hd-res/, 'Component specimen iframe must compile res:// URIs');

@@ -542,19 +542,19 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         }> = [
           {
             id: 'auto',
-            label: '主题极性：跟随设计规范',
+            label: '预览主题：跟随设计规范',
             keywords: 'theme auto 跟随规范 默认 主题',
             icon: <SunMoon className="h-3.5 w-3.5" />,
           },
           {
             id: 'light',
-            label: '主题极性：浅色预览',
+            label: '预览主题：浅色预览',
             keywords: 'theme light 浅色 日间 亮色',
             icon: <Sun className="h-3.5 w-3.5" />,
           },
           {
             id: 'dark',
-            label: '主题极性：深色预览',
+            label: '预览主题：深色预览',
             keywords: 'theme dark 深色 暗黑 夜间',
             icon: <Moon className="h-3.5 w-3.5" />,
           },

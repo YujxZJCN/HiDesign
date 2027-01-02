@@ -875,7 +875,7 @@ export const ExtractUrlDesignSystemModal: React.FC<{
             <InfoTip
               align="start"
               label="网址提炼说明"
-              content="优先通过受保护的无头浏览器真实渲染页面，结合计算样式、首屏色彩占比与 CSS 变量精准提炼主辅色板、字体栈和圆角几何；无浏览器环境时自动降级为静态样式解析，绝不复制原站业务文案。"
+              content="在真实浏览器中渲染页面，读取计算样式、首屏配色、字体与圆角变量（无浏览器环境时自动回退为静态 CSS 解析），不抓取原站业务文案。"
             />
           </div>
           <button
@@ -980,10 +980,10 @@ export const ExtractUrlDesignSystemModal: React.FC<{
             <div className="rounded-[9px] border border-dashed border-black/[0.12] bg-[#faf9f6] p-5 text-center">
               <Globe className="mx-auto h-6 w-6 text-[#8a8880]" />
               <div className="mt-2 text-[13px] font-medium text-[#181715]">
-                输入任意公开网址，自动解析其视觉设计语言
+                输入公开网址，提炼页面配色、字体与圆角规范
               </div>
               <p className="mx-auto mt-1 max-w-md text-[11.5px] text-[#8a8880]">
-                优先在真实浏览器环境中渲染页面并读取计算样式、首屏画布色、主按钮强调色、实际加载字体与组件圆角（无浏览器时自动降级静态 CSS 解析），并实时预览组件效果。
+                提炼完成后可直接在弹窗中微调色板、字体与圆角，并实时预览组件效果。
               </p>
             </div>
           </div>

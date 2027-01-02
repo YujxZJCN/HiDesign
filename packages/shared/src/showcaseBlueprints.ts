@@ -481,7 +481,7 @@ function buildRoasterySketchSceneJson(isEn: boolean): string {
       h: 68,
       text: isEn
         ? 'Brew Recipe Card\n93°C · 1:15.5 · 2m 15s total\nSkip or reschedule next roast'
-        : '随袋冲煮参数卡\n93°C 水温 · 1:15.5 粉水比 · 2分15秒\n支持一键顺延下期烘焙',
+        : '随袋冲煮参数卡\n93°C 水温 · 1:15.5 粉水比 · 2分15秒\n支持顺延下期烘焙',
       fontSize: 13,
       containerId: 'sk-f3-log',
     }),
@@ -1420,7 +1420,7 @@ export function buildShowcaseProjectRecord(options: {
           {
             id: 'feat-roast-filter',
             label: isEn ? 'Roast & flavor quadrant filter' : '烘焙度与风味象限即时筛选',
-            description: isEn ? 'Filter light floral vs medium cocoa lots' : '浅烘花果与中深坚果批次一键切换',
+            description: isEn ? 'Filter light floral vs medium cocoa lots' : '浅烘花果与中深坚果批次快速切换',
             tag: 'P0',
           },
           {
@@ -1432,7 +1432,7 @@ export function buildShowcaseProjectRecord(options: {
           {
             id: 'feat-pickup-pass',
             label: isEn ? '48h degassing timeline & counter pickup pass' : '48h 养豆时间线与吧台免排队自提码',
-            description: isEn ? 'Code #YS-208 + 1-click postpone' : '自提码 #YS-208 与下期一键顺延',
+            description: isEn ? 'Code #YS-208 + postpone option' : '自提码 #YS-208 与下期顺延',
             tag: 'P0',
           },
           {
@@ -1601,7 +1601,7 @@ export function buildShowcaseProjectRecord(options: {
       label: isEn ? 'Pickup Pass & V60 Brew Card' : '自提凭证与三段式冲煮卡',
       note: isEn
         ? '48h degassing timeline, counter code #YS-208, postpone toggle, and calibration recipe'
-        : '包含 48 小时养豆进度、自提码 #YS-208、一键顺延下期与烘焙师冲煮参数卡',
+        : '包含 48 小时养豆进度、自提码 #YS-208、顺延下期与烘焙师冲煮参数卡',
       content: ordersHtml,
       createdAt: ts(-110),
     },

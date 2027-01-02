@@ -3210,7 +3210,7 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
                                 className="rounded-[4px] bg-amber-50 px-1.5 py-px font-medium text-amber-800"
                                 title={
                                   canWriteProject
-                                    ? '此页面当前已从画布移除，选中后可一键找回'
+                                    ? '此页面当前已从画布移除，选中后可恢复'
                                     : '此页面当前已从画布移除（只读权限仅支持查看与对比）'
                                 }
                               >
@@ -3910,7 +3910,7 @@ export const VersionTreeModal: React.FC<VersionTreeModalProps> = ({
                                 ? '正在载入历史版本内容，请稍候'
                                 : agentBusy
                                   ? '生成任务进行中，请等待完成或先停止'
-                                  : `一键恢复本组全部 ${selectedGroupSiblings.length} 个页面（恢复前自动备份未归档改动）`
+                                  : `恢复本组全部 ${selectedGroupSiblings.length} 个页面（恢复前自动备份未归档改动）`
                             }
                             className="inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-[5px] border border-black/[0.14] bg-white px-2 text-[10.5px] font-medium text-[#181715] transition hover:border-black/[0.3] hover:bg-[#faf9f6] disabled:cursor-not-allowed disabled:opacity-45"
                           >

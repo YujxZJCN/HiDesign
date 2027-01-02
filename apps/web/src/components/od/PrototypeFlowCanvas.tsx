@@ -1024,9 +1024,20 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
   ]);
 
   const targetHydratedCount = Math.min(MAX_CONCURRENT_FLOW_OOPIFS, prioritizedScreens.length);
-  const [hydratedIframeCount, setHydratedIframeCount] = useState<number>(() =>
-    typeof window === 'undefined' ? Infinity : Math.min(2, targetHydratedCount)
-  );
+  const [hydratedIframeCount, setHydratedIframeCount] = useState<number>(() => {
+    if (typeof window === 'undefined') return targetHydratedCount;
+    const win = window as Window & { __odEarlyHydrated?: boolean };
+    if (
+      !win.__odEarlyHydrated &&
+      typeof document !== 'undefined' &&
+      document.querySelector(
+        '[data-hidesign-flow-canvas="true"], [data-hidesign-flow-canvas-warm="true"]'
+      )
+    ) {
+      return targetHydratedCount;
+    }
+    return Math.min(2, targetHydratedCount);
+  });
   useEffect(() => {
     if (typeof window === 'undefined' || !active) return;
     if (hydratedIframeCount >= targetHydratedCount) return;
@@ -1037,7 +1048,6 @@ export const PrototypeFlowCanvas: React.FC<PrototypeFlowCanvasProps> = ({
   }, [active, hydratedIframeCount, targetHydratedCount]);
 
   const hydratedScreenSet = useMemo(() => {
-    if (typeof window === 'undefined') return null;
     if (
       realScreenFilePaths.length <= MAX_CONCURRENT_FLOW_OOPIFS &&
       hydratedIframeCount >= targetHydratedCount

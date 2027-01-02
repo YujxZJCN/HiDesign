@@ -2179,9 +2179,33 @@ test(
       );
 
       // ======================================================================
-      // PATH 10: Public `/share/[slug]` cross-screen comment card click scrolls
-      //          shared prototype iframe to below-the-fold 2200px footer anchor
+      // PATH 10: Public `/share/[slug]` enforces internal-comment privacy by
+      //          default, then cross-screen comment card click (after explicit
+      //          exposeInternalComments opt-in) scrolls shared prototype iframe
+      //          to below-the-fold 2200px footer anchor
       // ======================================================================
+      await cdp.send('Page.navigate', { url: `${baseUrl}/share/share-${projAId}` });
+      await waitFor('Public /share/[slug] shell rendered', () =>
+        cdp!.eval<boolean>(
+          `Boolean(document.body && (document.body.innerText || '').includes('企业级协作设计中台'))`
+        )
+      );
+      const leakedBeforeOptIn = await cdp.eval<boolean>(
+        `Boolean(document.body && (document.body.innerText || '').includes('SLA 响应时效条款'))`
+      );
+      assert.equal(
+        leakedBeforeOptIn,
+        false,
+        'Internal team comments must stay hidden on /share/[slug] until exposeInternalComments is opted in'
+      );
+
+      const optInRes = await fetch(`${baseUrl}/api/projects/${encodeURIComponent(projAId)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: baseUrl },
+        body: JSON.stringify({ action: 'update-share', exposeInternalComments: true }),
+      });
+      assert.equal(optInRes.status, 200);
+
       await cdp.send('Page.navigate', { url: `${baseUrl}/share/share-${projAId}` });
       await waitFor('Public /share/[slug] loaded comment sidebar', () =>
         cdp!.eval<boolean>(
@@ -2233,9 +2257,9 @@ test(
       //          and immediately trigger "按草图更新原型" BEFORE hydration completes!
       // ======================================================================
       await cdp.send('Page.navigate', { url: `${baseUrl}/` });
-      await waitFor('Home loaded with Stage 2 Project C', () =>
+      await waitFor('Home loaded & hydrated with Stage 2 Project C', () =>
         cdp!.eval<boolean>(
-          `Boolean(document.body && (document.body.innerText || '').includes('高密线框流程工作台'))`
+          `Boolean(window.__odEarlyHydrated && document.body && (document.body.innerText || '').includes('高密线框流程工作台'))`
         )
       );
       await cdp.eval(`(() => {
@@ -2384,8 +2408,10 @@ test(
         deviceScaleFactor: 2,
         mobile: true,
       });
-      await cdp.send('Page.navigate', { url: `${baseUrl}/p/${projBId}` });
+      await cdp.send('Page.navigate', { url: `${baseUrl}/p/${projBId}?pane=chat` });
       await waitFor('Mobile Stage 1 Project B loaded on Chat tab', async () => {
+        const hydrated = await cdp!.eval<boolean>(`Boolean(window.__odEarlyHydrated)`);
+        if (!hydrated) return null;
         const m = await readChatScrollMetrics();
         return m && m.turnCount === 72 && m.clientHeight > 200 ? m : null;
       });

@@ -32,7 +32,14 @@ import {
 import { EntryHomeView } from '../apps/web/src/components/od/EntryHomeView';
 import { resolveProjectRouteQueryStage } from '../apps/web/src/components/od/OpenDesignApp';
 import { ProjectResourceDrawer } from '../apps/web/src/components/od/ProjectResourceDrawer';
+import { ResourceLibraryView } from '../apps/web/src/components/od/ResourceLibraryView';
+import { buildHomeQueryFromSyncState } from '../apps/web/src/lib/studioRouting';
 import { POST as projectsPost } from '../apps/web/app/api/projects/route';
+import { POST as projectByIdPost } from '../apps/web/app/api/projects/[id]/route';
+import {
+  POST as assetSubscriptionsPost,
+  PUT as assetSubscriptionsPut,
+} from '../apps/web/app/api/assets/subscriptions/route';
 import { POST as agentStreamPost } from '../apps/web/app/api/agent/stream/route';
 import { POST as shuffleTensionPost } from '../apps/web/app/api/projects/[id]/shuffle-tension/route';
 import { POST as forgotPasswordPost } from '../apps/web/app/api/auth/forgot-password/route';
@@ -186,6 +193,49 @@ test('POST /api/projects atomically persists verified workspace brandKitId and r
         project: { productGraph: { brandKitId?: string } };
       };
       assert.equal(jsonDeprecated.project.productGraph.brandKitId, undefined);
+
+      // 4. Workspace Default Brand Kit (isDefault: true) auto-binds when brandKitId is omitted, unless brandKitId: null is explicitly sent
+      const defaultKitA = await upsertWorkspaceBrandKit({
+        workspaceId: ownerA.user.workspaceId,
+        name: 'Alice Workspace Default Kit',
+        designSystemSlug: 'claude',
+        resourceUris: [],
+        isDefault: true,
+      });
+      const resAutoDefault = await projectsPost(
+        new Request('http://localhost:3000/api/projects', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie: cookieA },
+          body: JSON.stringify({
+            name: 'Fast SSR Hero Create',
+            brief: 'Created before client /api/resources hydrated.',
+            designSystemSlug: 'claude',
+          }),
+        })
+      );
+      assert.equal(resAutoDefault.status, 201);
+      const jsonAutoDefault = (await resAutoDefault.json()) as {
+        project: { productGraph: { brandKitId?: string } };
+      };
+      assert.equal(jsonAutoDefault.project.productGraph.brandKitId, defaultKitA.id);
+
+      const resExplicitNull = await projectsPost(
+        new Request('http://localhost:3000/api/projects', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie: cookieA },
+          body: JSON.stringify({
+            name: 'Explicit Unbound Create',
+            brief: 'Explicitly opted out of default Brand Kit.',
+            designSystemSlug: 'claude',
+            brandKitId: null,
+          }),
+        })
+      );
+      assert.equal(resExplicitNull.status, 201);
+      const jsonExplicitNull = (await resExplicitNull.json()) as {
+        project: { productGraph: { brandKitId?: string } };
+      };
+      assert.equal(jsonExplicitNull.project.productGraph.brandKitId, undefined);
     }
   );
 });
@@ -300,6 +350,20 @@ test('Stage-3 deep-link query stage inference, 390px mobile probe resilient kick
   assert.equal(resolveProjectRouteQueryStage({ viewport: 'mobile' }, projWithProto), 'prototype');
   assert.equal(resolveProjectRouteQueryStage({ state: 'empty' }, projWithProto), 'prototype');
   assert.equal(resolveProjectRouteQueryStage({ panel: 'tweaks' }, projWithProto), 'prototype');
+  assert.equal(resolveProjectRouteQueryStage({ files: true }, projWithProto), 'prototype');
+  assert.equal(resolveProjectRouteQueryStage({ file: 'DESIGN.md' }, projWithProto), 'prototype');
+
+  // /resources category filter serializes resCategory (never leaking dsCategory)
+  assert.deepEqual(
+    buildHomeQueryFromSyncState('resources', {
+      filters: {
+        dsCategory: 'saas',
+        resCategory: 'fonts',
+        resSearch: 'Inter',
+      },
+    }),
+    { q: 'Inter', category: 'fonts' }
+  );
 
   // 2. Explicit ?stage= parameter always wins, and projects with zero prototype files never jump to blank Stage 3
   assert.equal(resolveProjectRouteQueryStage({ stage: 'idea', view: 'flow' }, projWithProto), 'idea');
@@ -312,14 +376,19 @@ test('Stage-3 deep-link query stage inference, 390px mobile probe resilient kick
 
   // 3. ProjectRightWorkspace kicks mobileProbeIframeRef via kickTimers (never stalling on slow external Google Fonts onLoad),
   //    and OpenDesignApp replays pre-hydration /resources nav + unhydrated <button> clicks
-  const [rightWsSrc, openDesignAppSrc] = await Promise.all([
+  const [rightWsSrc, openDesignAppSrc, flowCanvasSrc] = await Promise.all([
     fsp.readFile(path.join(process.cwd(), 'apps/web/src/components/od/ProjectRightWorkspace.tsx'), 'utf8'),
     fsp.readFile(path.join(process.cwd(), 'apps/web/src/components/od/OpenDesignApp.tsx'), 'utf8'),
+    fsp.readFile(path.join(process.cwd(), 'apps/web/src/components/od/PrototypeFlowCanvas.tsx'), 'utf8'),
   ]);
   assert.match(rightWsSrc, /const postMobileProbeAuditRequest = \(\) =>/);
   assert.match(rightWsSrc, /setTimeout\(postMobileProbeAuditRequest,\s*240\)/);
   assert.match(openDesignAppSrc, /queued\.section === 'resources'/);
   assert.match(openDesignAppSrc, /queued\.btn && queued\.btn\.isConnected/);
+  assert.match(openDesignAppSrc, /inflightResourcesSeqRef\.current \+= 1/);
+  assert.match(openDesignAppSrc, /inflightResourcesFetchRef\.current = null/);
+  assert.match(openDesignAppSrc, /workspaceResourcesRef\.current = \[\]/);
+  assert.match(flowCanvasSrc, /!win\.__odEarlyHydrated/);
 });
 
 test('Zero-AI-Slop copy & craft invariants across ResourceLibraryView, BrandAssetsModal, ManualEditPanel, AccountWorkspacePanel, ProductSpecExporter, and ShowcaseBlueprints', async () => {
@@ -334,6 +403,11 @@ test('Zero-AI-Slop copy & craft invariants across ResourceLibraryView, BrandAsse
     studioModalsSrc,
     rightWsSrc,
     specExporterSrc,
+    entryHomeSrc,
+    cmdPaletteSrc,
+    versionTreeSrc,
+    dsAcquireSrc,
+    exportersSrc,
   ] = await Promise.all([
     read('apps/web/src/components/od/ResourceLibraryView.tsx'),
     read('apps/web/src/components/od/BrandAssetsModal.tsx'),
@@ -342,6 +416,11 @@ test('Zero-AI-Slop copy & craft invariants across ResourceLibraryView, BrandAsse
     read('apps/web/src/components/StudioModals.tsx'),
     read('apps/web/src/components/od/ProjectRightWorkspace.tsx'),
     read('apps/web/src/lib/productSpecExporter.ts'),
+    read('apps/web/src/components/od/EntryHomeView.tsx'),
+    read('apps/web/src/components/od/CommandPaletteModal.tsx'),
+    read('apps/web/src/components/od/VersionTreeModal.tsx'),
+    read('apps/web/src/components/od/DesignSystemAcquireModals.tsx'),
+    read('apps/web/src/lib/exporters.ts'),
   ]);
 
   // 1. InfoTip tucking & removal of corporate buzzwords / backend jargon in UI surfaces
@@ -365,7 +444,88 @@ test('Zero-AI-Slop copy & craft invariants across ResourceLibraryView, BrandAsse
   assert.equal(manualEditSrc.includes('沉淀矢量图标'), false);
   assert.equal(manualEditSrc.includes('沉淀交互组件'), false);
   assert.equal(studioModalsSrc.includes('AI 深度组件化重构'), false);
+  assert.equal(studioModalsSrc.includes('确定性 AST 状态机转译结果'), false);
+  assert.equal(studioModalsSrc.includes('高熵随机'), false);
+  assert.equal(studioModalsSrc.includes('一键生成 MCP 令牌'), false);
   assert.equal(rightWsSrc.includes('无限缩放全景交互流画布'), false);
+  assert.equal(rightWsSrc.includes('主题明暗极性'), false);
+  assert.equal(rightWsSrc.includes('一键同步至想法与草图'), false);
+  assert.equal(entryHomeSrc.includes('全极性'), false);
+  assert.equal(cmdPaletteSrc.includes('主题极性：'), false);
+  assert.equal(versionTreeSrc.includes('一键找回'), false);
+  assert.equal(versionTreeSrc.includes('一键恢复本组全部'), false);
+  assert.equal(dsAcquireSrc.includes('受保护的无头浏览器'), false);
+  assert.equal(exportersSrc.includes('跟随设计规范默认极性'), false);
+  assert.equal(resourceLibSrc.includes('❌'), false, 'Glossary specimen must use clean line-through rather than ❌ emoji');
+
+  // Viewer read-only /resources renders "分发与订阅" trigger when feeds or subscriptions exist
+  const viewerResHtml = renderToStaticMarkup(
+    React.createElement(
+      I18nProvider,
+      { initialLocale: 'en' },
+      React.createElement(ResourceLibraryView, {
+        resources: [
+          {
+            id: 'res-gl-1',
+            workspaceId: 'ws-1',
+            kind: 'glossary',
+            name: 'CopyRules',
+            slug: 'copy-rules',
+            uri: 'res://glossary/copy-rules',
+            sha256: 'a'.repeat(64),
+            mimeType: 'text/markdown',
+            sizeBytes: 42,
+            licenseType: 'commercial',
+            deprecated: false,
+            inlinePreviewText: '# Forbidden\n- ClosedLoop',
+            metaJson: {
+              kind: 'glossary',
+              preferredTerms: [{ term: 'Workspace', definition: 'Workspace' }],
+              forbiddenTerms: [{ forbidden: 'ClosedLoop' }],
+            },
+            createdAt: '2027-01-01T00:00:00.000Z',
+            updatedAt: '2027-01-01T00:00:00.000Z',
+          },
+        ],
+        brandKits: [],
+        feeds: [
+          {
+            id: 'feed-1',
+            workspaceId: 'ws-1',
+            slug: 'hq-feed',
+            name: 'HQ Feed',
+            description: '',
+            brandKitId: 'kit-1',
+            visibility: 'public',
+            revision: 1,
+            createdAt: '2027-01-01T00:00:00.000Z',
+            updatedAt: '2027-01-01T00:00:00.000Z',
+          },
+        ],
+        subscriptions: [],
+        designSystems: [],
+        tokensBySlug: {},
+        canWriteResources: false,
+        canManageOfficialLock: false,
+        canWriteProject: false,
+        onCreateResource: async () => {
+          throw new Error('noop');
+        },
+        onUpdateResource: async () => {
+          throw new Error('noop');
+        },
+        onDeleteResource: async () => {},
+        onUpsertBrandKit: async () => {
+          throw new Error('noop');
+        },
+        onDeleteBrandKit: async () => {},
+      })
+    )
+  );
+  assertZeroCjk('Viewer ResourceLibraryView (EN)', viewerResHtml);
+  assert.equal(viewerResHtml.includes('data-hidesign-open-brand-kit-feeds="true"'), true);
+  assert.equal(viewerResHtml.includes('line-through'), true);
+  assert.equal(viewerResHtml.includes('❌'), false);
 
   // 2. AccountWorkspacePanel checks inv.expiresAt before prepending "截止 " (never renders "截止 永久有效")
   assert.match(
@@ -569,6 +729,44 @@ test('All hardened API routes return 100% English (zero leaked CJK) error payloa
       );
       assert.equal(sharePost404.status, 404);
       assertZeroCjk('POST /api/share/[slug] (404 EN)', await sharePost404.text());
+
+      // 7. POST /api/projects/[id] update-share invalid pinnedVersionId in EN
+      const badSharePin = await projectByIdPost(
+        new Request(`http://localhost:3000/api/projects/${proj.id}`, {
+          method: 'POST',
+          headers: enHeaders,
+          body: JSON.stringify({
+            action: 'update-share',
+            pinnedVersionId: 'ver-does-not-exist',
+          }),
+        }),
+        { params: Promise.resolve({ id: proj.id }) }
+      );
+      assert.equal(badSharePin.status, 400);
+      const badSharePinText = await badSharePin.text();
+      assertZeroCjk('POST /api/projects/[id] update-share (400 EN)', badSharePinText);
+      assert.match(badSharePinText, /Specified historical version snapshot does not exist/);
+
+      // 8. POST & PUT /api/assets/subscriptions missing subscription ID in EN
+      const subSync404 = await assetSubscriptionsPost(
+        new Request('http://localhost:3000/api/assets/subscriptions', {
+          method: 'POST',
+          headers: enHeaders,
+          body: JSON.stringify({ action: 'sync', id: 'sub-nonexistent' }),
+        })
+      );
+      assert.equal(subSync404.status, 404);
+      assertZeroCjk('POST /api/assets/subscriptions sync (404 EN)', await subSync404.text());
+
+      const subPut404 = await assetSubscriptionsPut(
+        new Request('http://localhost:3000/api/assets/subscriptions', {
+          method: 'PUT',
+          headers: enHeaders,
+          body: JSON.stringify({ id: 'sub-nonexistent', autoSync: true }),
+        })
+      );
+      assert.equal(subPut404.status, 404);
+      assertZeroCjk('PUT /api/assets/subscriptions (404 EN)', await subPut404.text());
     }
   );
 
@@ -1163,7 +1361,111 @@ test(
       assert.equal(ownerAudit.popoverOpen, true);
       assert.ok(ownerAudit.unreadNotifications >= 1, 'Expected Owner to receive @mention notification');
       assert.equal(ownerAudit.hasBrokenInviteExpiry, false, 'Non-expiring invite codes must never render "截止 永久有效"');
-      assert.deepEqual(uncaughtExceptions, [], 'Expected zero uncaught browser JS exceptions');
+
+      // 3. Verify SSR /p/[id]?stage=prototype&view=flow on a >=3-screen project hydrates cleanly (0 React #418),
+      //    Stage-3 deep-link inference (/p/[id]?view=flow & /p/[id]?files=1) on stored Stage 1 ('idea') survives exit+reload,
+      //    and rapid workspace switch while /api/resources is slow in Workspace A never leaks Brand Kits into Workspace B!
+      const showcaseSetup = await ownerTab.evalJs<{ showcaseId: string }>(`(async () => {
+        const res = await fetch('/api/projects/showcase', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ locale: 'zh' }),
+        });
+        const j = await res.json();
+        await fetch('/api/projects/' + j.project.id, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ activeStage: 'idea' }),
+        });
+        return { showcaseId: j.project.id };
+      })()`);
+
+      await ownerTab.send('Page.navigate', {
+        url: `http://127.0.0.1:${nextPort}/p/${showcaseSetup.showcaseId}?view=flow`,
+      });
+      for (let i = 0; i < 40; i += 1) {
+        const cards = await ownerTab.evalJs<number>(
+          `document.querySelectorAll('[data-flow-card="true"]').length`
+        );
+        if (cards >= 3) break;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      // Exit Flow Canvas and reload page -> must remain on Stage 3 Prototype (never snap back to Stage 1!)
+      await ownerTab.evalJs(
+        `document.querySelector('[data-hidesign-flow-canvas-toggle="true"]')?.click()`
+      );
+      await new Promise((r) => setTimeout(r, 300));
+      await ownerTab.send('Page.reload', {});
+      await new Promise((r) => setTimeout(r, 1100));
+      const stayedOnStage3AfterReload = await ownerTab.evalJs<boolean>(
+        `Boolean(document.querySelector('[data-hidesign-flow-canvas-toggle="true"]'))`
+      );
+      assert.equal(
+        stayedOnStage3AfterReload,
+        true,
+        'Exiting ?view=flow on a Stage-1-stored project and reloading must stay on Stage 3 Prototype'
+      );
+
+      // Deep-link /p/[id]?files=1 on stored Stage 1 project -> must infer Stage 3 and preserve ?files=1
+      await ownerTab.send('Page.navigate', {
+        url: `http://127.0.0.1:${nextPort}/p/${showcaseSetup.showcaseId}?files=1`,
+      });
+      await new Promise((r) => setTimeout(r, 1000));
+      const filesDeepLinkCheck = await ownerTab.evalJs<{ search: string; onProto: boolean }>(
+        `({ search: location.search, onProto: Boolean(document.querySelector('[data-hidesign-flow-canvas-toggle="true"]')) })`
+      );
+      assert.equal(filesDeepLinkCheck.onProto, true);
+      assert.match(filesDeepLinkCheck.search, /files=1/);
+
+      // Rapid workspace switch while Workspace A /api/resources is delayed must never leak Workspace A Brand Kits into Workspace B
+      const alphaWsId = await ownerTab.evalJs<string>(
+        `(async () => (await (await fetch('/api/auth/me')).json()).user.workspaceId)()`
+      );
+      const betaWsId = await ownerTab.evalJs<string>(`(async () => {
+        const r = await fetch('/api/workspaces', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: 'Isolated Beta Space' }),
+        });
+        const j = await r.json();
+        await fetch('/api/workspaces/${alphaWsId}/switch', { method: 'POST' });
+        return j.workspace.id;
+      })()`);
+      await ownerTab.send('Page.navigate', {
+        url: `http://127.0.0.1:${nextPort}/resources`,
+      });
+      await new Promise((r) => setTimeout(r, 800));
+      const leakedAlphaKitIntoBeta = await ownerTab.evalJs<boolean>(`(async () => {
+        const origFetch = window.fetch.bind(window);
+        let delayedOnce = false;
+        window.fetch = async (input, init) => {
+          const u = typeof input === 'string' ? input : (input instanceof URL ? input.toString() : input.url);
+          if (u.startsWith('/api/resources') && !delayedOnce) {
+            delayedOnce = true;
+            const p = origFetch(input, init);
+            await new Promise((r) => setTimeout(r, 550));
+            return p;
+          }
+          return origFetch(input, init);
+        };
+        document.querySelector('[data-home-nav-section="home"]')?.click();
+        await new Promise((r) => setTimeout(r, 50));
+        document.querySelector('[data-home-nav-section="resources"]')?.click();
+        await new Promise((r) => setTimeout(r, 60));
+        document.querySelector('[data-hidesign-account-trigger="true"]')?.click();
+        await new Promise((r) => setTimeout(r, 200));
+        const betaSwitchBtn = document.querySelector('[data-workspace-row="${betaWsId}"] button');
+        betaSwitchBtn?.click();
+        await new Promise((r) => setTimeout(r, 900));
+        return (document.body?.innerText || '').includes('Celadon Official Kit');
+      })()`);
+      assert.equal(
+        leakedAlphaKitIntoBeta,
+        false,
+        'Slow in-flight /api/resources from previous workspace must never overwrite Brand Kits after switching workspaces'
+      );
+
+      assert.deepEqual(uncaughtExceptions, [], 'Expected zero uncaught browser JS exceptions (including zero React #418 hydration errors)');
 
       bws.close();
 

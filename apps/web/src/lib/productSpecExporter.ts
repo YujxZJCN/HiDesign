@@ -757,7 +757,7 @@ export function buildMergedProductSpecDocument(
             ? [`${isEn ? 'Dialogs/Drawers' : '弹窗/抽屉'}: ${digest.overlays.join(', ')}`]
             : []),
           isEn
-            ? 'Rendered in Light & Dark theme polarity viewports.'
+            ? 'Rendered in Light & Dark theme viewports.'
             : '已包含浅色（Light）与深色（Dark）双主题对照视口。',
         ],
       };
